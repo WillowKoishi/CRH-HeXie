@@ -2,7 +2,6 @@ package willow.train.hexie.mc.neoforge1211.running;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Collection;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -13,10 +12,8 @@ import net.minecraft.ChatFormatting;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.component.DataComponents;
-import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.chat.Component;
-import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResult;
@@ -35,7 +32,6 @@ import net.minecraft.world.level.block.DoorBlock;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.DoubleBlockHalf;
-import net.minecraft.world.level.block.state.properties.Property;
 import net.neoforged.neoforge.common.NeoForge;
 import net.neoforged.neoforge.event.entity.player.PlayerEvent;
 import net.neoforged.neoforge.event.server.ServerStoppingEvent;
@@ -44,11 +40,9 @@ import willow.train.hexie.HexieCore;
 import willow.train.hexie.base.math.Point3;
 import willow.train.hexie.base.network.PacketDirection;
 import willow.train.hexie.base.space.AttachmentData;
-import willow.train.hexie.base.space.BlockId;
 import willow.train.hexie.base.space.BlockSpace;
 import willow.train.hexie.base.space.BlockStateData;
 import willow.train.hexie.base.space.payload.BogeyAttachmentPayload;
-import willow.train.hexie.base.space.payload.CellPayload;
 import willow.train.hexie.base.spatial.model.Cell;
 import willow.train.hexie.base.spatial.model.Pose;
 import willow.train.hexie.base.spatial.model.Quat;
@@ -57,11 +51,11 @@ import willow.train.hexie.base.text.TextSpec;
 import willow.train.hexie.consist.model.CarriageDefinition;
 import willow.train.hexie.consist.model.ConsistTopology;
 import willow.train.hexie.consist.sync.CarriageBlockSpace;
-import willow.train.hexie.consist.sync.SyncMessage;
 import willow.train.hexie.mc.neoforge1211.base.HexieWrenchable;
 import willow.train.hexie.mc.neoforge1211.carbody.CustomRenderedDoorBlock;
 import willow.train.hexie.mc.neoforge1211.carbody.CustomRenderedDoorEntity;
 import willow.train.hexie.mc.neoforge1211.codec.BlockEntityPayloadCodec;
+import willow.train.hexie.mc.neoforge1211.codec.BlockStateCodec;
 import willow.train.hexie.mc.neoforge1211.consist.NeoForgeCarriageInteractionAdapter;
 import willow.train.hexie.mc.neoforge1211.consist.NeoForgeConsistRuntimeBridge;
 import willow.train.hexie.mc.neoforge1211.network.NeoForgeNetworkChannel;
@@ -352,7 +346,7 @@ public final class HarmonyWrenchItem extends Item {
             if (m == WrenchSessionController.Mode.REVERSE) {
                 BlockPos ownerPos = NeoForgeLevelBlockSpace.toBlockPos(support.ownerCell());
                 if (!level.isClientSide
-                        && level.hasChunkAt(pos) && level.hasChunkAt(ownerPos)
+                        && level.isLoaded(pos) && level.isLoaded(ownerPos)
                         && level.mayInteract(player, pos) && level.mayInteract(player, ownerPos)) {
                     boolean nextReversed = !support.bogeyData().reversed();
                     if (BogeySupportResolver.writeReversed(worldSpace, support, nextReversed)) {
@@ -375,7 +369,7 @@ public final class HarmonyWrenchItem extends Item {
             }
             BlockPos lowerPos = (state.hasProperty(DoorBlock.HALF) && state.getValue(DoorBlock.HALF) == DoubleBlockHalf.UPPER)
                     ? pos.below() : pos;
-            if (level.hasChunkAt(lowerPos)
+            if (level.isLoaded(lowerPos)
                     && level.getBlockState(lowerPos).is(doorBlock)
                     && level.getBlockEntity(lowerPos) instanceof CustomRenderedDoorEntity doorBe) {
                 beginUsingDoor(player, hand, doorBe);
@@ -594,7 +588,7 @@ public final class HarmonyWrenchItem extends Item {
         }
 
         BlockPos pos = NeoForgeLevelBlockSpace.toBlockPos(target.targetCell());
-        if (!level.hasChunkAt(pos)
+        if (!level.isLoaded(pos)
                 || !level.mayInteract(player, pos)
                 || !player.canInteractWithBlock(pos, WrenchSessionController.STATIC_REACH_MARGIN)) {
             return false;
@@ -611,7 +605,7 @@ public final class HarmonyWrenchItem extends Item {
                 new StaticBogeyBlockSpace(level), target.targetCell(), HexieCore.bogeys());
         if (supportOpt.isEmpty()) return false;
         BlockPos ownerPos = NeoForgeLevelBlockSpace.toBlockPos(supportOpt.get().ownerCell());
-        return level.hasChunkAt(ownerPos) && level.mayInteract(player, ownerPos);
+        return level.isLoaded(ownerPos) && level.mayInteract(player, ownerPos);
     }
 
     private static void applyTarget(
@@ -633,7 +627,7 @@ public final class HarmonyWrenchItem extends Item {
             int value) {
         Level level = player.serverLevel();
         BlockPos pos = NeoForgeLevelBlockSpace.toBlockPos(target.targetCell());
-        if (!level.hasChunkAt(pos)
+        if (!level.isLoaded(pos)
                 || !level.mayInteract(player, pos)
                 || !player.canInteractWithBlock(pos, WrenchSessionController.STATIC_REACH_MARGIN)) {
             return;
@@ -644,7 +638,7 @@ public final class HarmonyWrenchItem extends Item {
         if (supportOpt.isEmpty()) return;
         BogeySupportResolver.ResolvedSupport support = supportOpt.get();
         BlockPos ownerPos = NeoForgeLevelBlockSpace.toBlockPos(support.ownerCell());
-        if (!level.hasChunkAt(ownerPos) || !level.mayInteract(player, ownerPos)) {
+        if (!level.isLoaded(ownerPos) || !level.mayInteract(player, ownerPos)) {
             return;
         }
         boolean wrote = mode == WrenchSessionController.Mode.HEIGHT
@@ -698,10 +692,7 @@ public final class HarmonyWrenchItem extends Item {
             long baseRev = space.revision();
             BogeySupportResolver.writeLongitudinal(space, support, value);
             if (space.revision() != baseRev) {
-                Cell owner = support.ownerCell();
-                NeoForgeConsistRuntimeBridge.broadcastCarriageCellPatch(
-                        carriageId, baseRev, space.revision(),
-                        List.of(new SyncMessage.CellChange(owner, Optional.of(space.getBlock(owner)))));
+                NeoForgeConsistRuntimeBridge.broadcastSpaceCellPatch(space, baseRev, List.of(support.ownerCell()));
                 NeoForgeConsistRuntimeBridge.broadcastCarriageAttachments(space);
             }
             NeoForgeConsistRuntimeBridge.flushImmediateMotionSync();
@@ -771,33 +762,23 @@ public final class HarmonyWrenchItem extends Item {
         @Override
         public boolean inBounds(Cell cell) {
             BlockPos pos = NeoForgeLevelBlockSpace.toBlockPos(cell);
-            return level.isInWorldBounds(pos) && level.hasChunkAt(pos);
+            return level.isInWorldBounds(pos) && level.isLoaded(pos);
         }
 
         @Override
         public BlockStateData getBlock(Cell cell) {
             BlockPos pos = NeoForgeLevelBlockSpace.toBlockPos(cell);
-            if (!level.isInWorldBounds(pos) || !level.hasChunkAt(pos)) return BlockStateData.AIR;
+            if (!level.isInWorldBounds(pos) || !level.isLoaded(pos)) return BlockStateData.AIR;
             BlockState state = level.getBlockState(pos);
             if (state.isAir()) return BlockStateData.AIR;
-            ResourceLocation rl = BuiltInRegistries.BLOCK.getKey(state.getBlock());
-            BlockId id = new BlockId(rl.getNamespace(), rl.getPath());
-            Map<String, String> props = new LinkedHashMap<>();
-            for (Property<?> prop : state.getProperties()) {
-                props.put(prop.getName(), valueName(state, prop));
-            }
-            BlockEntity be = level.getBlockEntity(pos);
-            Optional<CellPayload> payload = be != null
-                    ? BlockEntityPayloadCodec.fromBlockEntity(be, level.registryAccess())
-                    : Optional.empty();
-            return new BlockStateData(id, props, payload);
+            return BlockStateCodec.capture(level, state, level.getBlockEntity(pos));
         }
 
         @Override
         public boolean setBlock(Cell cell, BlockStateData data) {
             if (data == null || data.payload().isEmpty()) return false;
             BlockPos pos = NeoForgeLevelBlockSpace.toBlockPos(cell);
-            if (!level.isInWorldBounds(pos) || !level.hasChunkAt(pos)) return false;
+            if (!level.isInWorldBounds(pos) || !level.isLoaded(pos)) return false;
             BlockEntity be = level.getBlockEntity(pos);
             if (be == null) return false;
             BlockEntityPayloadCodec.applyToBlockEntity(be, data.payload().get(), level.registryAccess());
@@ -824,9 +805,5 @@ public final class HarmonyWrenchItem extends Item {
         }
 
         @Override public boolean removeAttachment(UUID attachmentId) { return false; }
-
-        private static <T extends Comparable<T>> String valueName(BlockState state, Property<T> prop) {
-            return prop.getName(state.getValue(prop));
-        }
     }
 }

@@ -11,6 +11,11 @@ java {
 
 tasks.withType(JavaCompile).configureEach {
     options.release = 17
+    // The 1.21.1 release includes core classes in the main jar. Keep the same
+    // source and line information as the platform classes in that build.
+    if (providers.gradleProperty('hexieRelease1211').map { it.toBoolean() }.getOrElse(false)) {
+        options.debugOptions.debugLevel = 'source,lines'
+    }
 }
 
 repositories {

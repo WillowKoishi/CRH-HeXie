@@ -37,7 +37,6 @@ public final class AssemblyBenchScreen extends TextInputScreen<AssemblyBenchMenu
 
     private static final int RIGHT_STEP_X = 200;
     private static final int RIGHT_VAL_X = 216;
-    private static final int RIGHT_PLUS_X = 240;
 
     private static final int OFF_X_STEP = 71;
     private static final int OFF_Y_STEP = 137;
@@ -64,7 +63,7 @@ public final class AssemblyBenchScreen extends TextInputScreen<AssemblyBenchMenu
 
     private StorageMediaRef mediaSummary;
     private boolean prefab;
-    private final MacClassicUi.FloppyDriveAnimator driveAnim = new MacClassicUi.FloppyDriveAnimator();
+    private final DriveMediaAnimation driveAnim = new DriveMediaAnimation(DriveMediaAnimation.Style.CLASSIC);
     private final CreateToFloppyMorphAnimator createMorphAnim = new CreateToFloppyMorphAnimator();
     private final List<StepperHitbox> stepperHitboxes = new ArrayList<>();
 
@@ -445,9 +444,9 @@ public final class AssemblyBenchScreen extends TextInputScreen<AssemblyBenchMenu
         stepperHitboxes.add(new StepperHitbox(relX, relY, OFF_PLUS_DX + OFF_BTN_W, STEP_H, onStep));
     }
 
-    private void rejectUnsupportedItem(ItemStack attempted) {
+    private void rejectUnsupportedItem() {
         Component msg = Component.translatable("gui.hexie.mac.unsupported_floppy_only");
-        driveAnim.triggerUnsupportedReject(attempted, msg, "0F0003");
+        driveAnim.triggerUnsupportedReject(msg);
         statusOk = false;
         statusComponent = msg;
         statusExpiresAtMs = System.currentTimeMillis() + 5000L;
@@ -529,7 +528,7 @@ public final class AssemblyBenchScreen extends TextInputScreen<AssemblyBenchMenu
             ItemStack carried = menu.getCarried();
             if (!carried.isEmpty() && !AssemblyBenchMenu.isAcceptedDriveItem(carried)
                     && !CreateSchematicBridge.isEmptyCreateSchematic(carried)) {
-                rejectUnsupportedItem(carried);
+                rejectUnsupportedItem();
                 return true;
             }
             if (slotState == CarriageAssemblyBench.SlotState.LOADED_EDITING) {
@@ -580,7 +579,7 @@ public final class AssemblyBenchScreen extends TextInputScreen<AssemblyBenchMenu
                     ItemStack offhand = minecraft.player.getOffhandItem();
                     if (!offhand.isEmpty() && !AssemblyBenchMenu.isAcceptedDriveItem(offhand)
                             && !CreateSchematicBridge.isEmptyCreateSchematic(offhand)) {
-                        rejectUnsupportedItem(offhand);
+                        rejectUnsupportedItem();
                         return true;
                     }
                 }
@@ -589,7 +588,7 @@ public final class AssemblyBenchScreen extends TextInputScreen<AssemblyBenchMenu
                         ItemStack hot = minecraft.player.getInventory().getItem(i);
                         if (!hot.isEmpty() && !AssemblyBenchMenu.isAcceptedDriveItem(hot)
                                 && !CreateSchematicBridge.isEmptyCreateSchematic(hot)) {
-                            rejectUnsupportedItem(hot);
+                            rejectUnsupportedItem();
                             return true;
                         }
                     }
@@ -765,8 +764,8 @@ public final class AssemblyBenchScreen extends TextInputScreen<AssemblyBenchMenu
     protected void renderSlot(GuiGraphics gui, Slot slot) {
         if (slot.index == 0) {
             if (driveAnim.isInserting() || driveAnim.isEjecting()) return;
-            if (slot.hasItem() && !prefab && driveAnim.medium.present()) {
-                driveAnim.medium.draw(gui, slot.x, slot.y, 16);
+            if (slot.hasItem() && !prefab && driveAnim.present()) {
+                driveAnim.draw(gui, slot.x, slot.y, 16);
                 return;
             }
         } else if (slot.index >= 1) {
@@ -833,7 +832,7 @@ public final class AssemblyBenchScreen extends TextInputScreen<AssemblyBenchMenu
                 : Component.translatable("gui.hexie.mac.insert_disk").getString()))));
         String sadCode = driveAnim.isSadActive() ? driveAnim.sadHexCode() : "0F00C0";
         MacClassicUi.renderMacStatusFace(
-                gui, font, x, y, mood, faceCaption, sadCode, driveAnim.sadStartMs(), driveAnim, createMorphAnim);
+                gui, font, x, y, mood, faceCaption, sadCode, driveAnim, createMorphAnim);
     }
 
     @Override
@@ -927,7 +926,7 @@ public final class AssemblyBenchScreen extends TextInputScreen<AssemblyBenchMenu
 
     @Override
     public void render(GuiGraphics gui, int mouseX, int mouseY, float partialTick) {
-        if (driveAnim.hasPreview()) driveAnim.medium.sample();
+        driveAnim.sample();
         int bgMouseX = overwriteConfirmOpen ? -1 : mouseX;
         int bgMouseY = overwriteConfirmOpen ? -1 : mouseY;
         super.render(gui, bgMouseX, bgMouseY, partialTick);

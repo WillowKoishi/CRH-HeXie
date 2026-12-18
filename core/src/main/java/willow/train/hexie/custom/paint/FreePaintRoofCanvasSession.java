@@ -9,10 +9,8 @@ import java.util.Deque;
 import java.util.EnumMap;
 import java.util.EnumSet;
 import java.util.LinkedHashMap;
-import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.UUID;
 import java.util.function.BiConsumer;
 import java.util.function.Function;
 import java.util.function.Predicate;
@@ -45,24 +43,15 @@ import willow.train.hexie.custom.paint.PaintTypes.RoofPaintSlot;
  *       and {@link CrhPanelLibraryService}.</li>
  * </ul>
  */
-public final class FreePaintRoofCanvasSession {
+public final class FreePaintRoofCanvasSession
+        extends PaintCanvasSession<RoofConfig, FreePaintRoofCanvasSession.UndoEntry> {
+    /** Existing editor API. All three editors use the same tool names and translations. */
     public enum Tool {
-        BRUSH("gui.hexie.free_paint.tool_brush"),
-        ERASER("gui.hexie.free_paint.tool_eraser"),
-        FILL("gui.hexie.free_paint.tool_fill"),
-        LINE("gui.hexie.free_paint.tool_line"),
-        RECT("gui.hexie.free_paint.tool_rect"),
-        EYEDROPPER("gui.hexie.free_paint.tool_pick");
+        BRUSH, ERASER, FILL, LINE, RECT, EYEDROPPER;
 
-        private final String langKey;
+        private final ToolKind kind = ToolKind.valueOf(name());
 
-        Tool(String langKey) {
-            this.langKey = langKey;
-        }
-
-        public String langKey() {
-            return langKey;
-        }
+        public String langKey() { return kind.langKey(); }
     }
 
     /** Logical editable roof surfaces; paired wide surfaces seamlessly stitch {@code SIDE + MID} slots. */
@@ -115,7 +104,7 @@ public final class FreePaintRoofCanvasSession {
     }
 
     /** Exported content-addressed roof configuration plus PNG blobs not yet known to the server. */
-    public record ExportedRoof(RoofConfig config, Map<String, byte[]> dirtyPngBlobs) {
+    public record ExportedRoof(RoofConfig config, Map<String, byte[]> dirtyPngBlobs) implements Export<RoofConfig> {
         public ExportedRoof {
             config = config != null ? config : RoofConfig.DEFAULT;
             dirtyPngBlobs = dirtyPngBlobs == null
@@ -128,64 +117,39 @@ public final class FreePaintRoofCanvasSession {
     public record Canvas2DRect(
             int x, int y, int width, int height,
             int cellSize, int stitchedW, int stitchedH, int seamRowY
-    ) {}
+    ) implements PixelGrid {
+        public int columns() { return stitchedW; }
+        public int rows() { return stitchedH; }
+    }
 
     /** Pure-Java status hint emitted by session state transitions. */
-    public record StatusHint(String langKey, String arg) {}
+    public record StatusHint(String langKey, String arg) implements Hint {}
 
-    private record UndoEntry(Map<RoofPaintSlot, int[]> snapshot, Set<RoofPaintSlot> customized) {}
+    record UndoEntry(Map<RoofPaintSlot, int[]> snapshot, Set<RoofPaintSlot> customized) {}
 
     public static final int MAX_UNDO = 36;
-    public static final int MIN_BRUSH_SIZE = 1;
-    public static final int MAX_BRUSH_SIZE = 4;
-    public static final int MAX_RECENT_COLORS = 12;
     public static final int DEFAULT_COLOR_RGB = 0x7B808A;
-    public static final String DEFAULT_MOD_VERSION = "1.1.4";
 
-    private PaintResolution resolution = PaintResolution.RES_16;
     private float wallHeight = RoofConfig.DEFAULT_WALL_HEIGHT;
     private float verticalOffset = RoofConfig.DEFAULT_VERTICAL_OFFSET;
     private boolean gutterEnabled = true;
     private int gutterColorRgb = RoofConfig.DEFAULT_GUTTER_COLOR;
-    private int edgeColorRgb = RoofConfig.DEFAULT_EDGE_COLOR;
-    private String presetId = "";
-    private String presetName = "";
 
     private final Map<RoofPaintSlot, int[]> slotPixels = new EnumMap<>(RoofPaintSlot.class);
     private final Set<RoofPaintSlot> customizedSlots = EnumSet.noneOf(RoofPaintSlot.class);
     private final Set<RoofPaintSlot> dirtySlots = EnumSet.allOf(RoofPaintSlot.class);
 
     private SurfaceGroup activeSurface = SurfaceGroup.CROWN;
-    private Tool tool = Tool.BRUSH;
-    private int currentColorRgb = DEFAULT_COLOR_RGB;
-    private int brushSize = 1;
-    private boolean mirrorH = false;
-    private boolean mirrorV = false;
-    private boolean view2DMode = false;
     private boolean previewAcCutout = false;
-    private boolean showGrid = true;
-
-    private final Deque<Integer> recentColors = new ArrayDeque<>();
-    private final Deque<UndoEntry> undoStack = new ArrayDeque<>();
-    private final Deque<UndoEntry> redoStack = new ArrayDeque<>();
 
     // Interactive 2D/3D stroke tracking
-    private boolean strokeActive = false;
-    private boolean externalUndoArmed = false;
     private SurfaceGroup strokeGroup = null;
     private RoofPaintSlot strokeSlot = null;
-    private int lastPaintX = -1;
-    private int lastPaintY = -1;
-    private int shapeStartX = -1;
-    private int shapeStartY = -1;
-    private int shapeHoverX = -1;
-    private int shapeHoverY = -1;
     private int[] shapeBasePrimary = null;
     private int[] shapeBaseSecondary = null;
     private boolean shapeBasePrimaryCustomized = false;
     private boolean shapeBaseSecondaryCustomized = false;
 
-    private long revision = 1L;
     private StatusHint pendingStatus = null;
 
     public FreePaintRoofCanvasSession() {
@@ -198,25 +162,15 @@ public final class FreePaintRoofCanvasSession {
 
     public FreePaintRoofCanvasSession(RoofConfig initialConfig, boolean initialAcCutout,
                                       Function<String, byte[]> blobLookup) {
+        super(DEFAULT_COLOR_RGB, MAX_UNDO);
         this.previewAcCutout = initialAcCutout;
         loadConfig(initialConfig != null ? initialConfig : RoofConfig.DEFAULT, blobLookup);
     }
 
     // ---- Swatches ----
 
-    public static int swatchCount() {
-        return FreePaintCanvasSession.swatchCount();
-    }
-
     public static int swatchRgb(int index) {
-        if (index < 0 || index >= FreePaintCanvasSession.swatchCount()) {
-            return DEFAULT_COLOR_RGB;
-        }
-        return FreePaintCanvasSession.swatchRgb(index);
-    }
-
-    public static int[] railwaySwatches() {
-        return FreePaintCanvasSession.railwaySwatches();
+        return swatchOrDefault(index, DEFAULT_COLOR_RGB);
     }
 
     // ---- Workspace Load & Preset Load ----
@@ -245,11 +199,11 @@ public final class FreePaintRoofCanvasSession {
         }
 
         endStroke();
-        undoStack.clear();
-        redoStack.clear();
+        clearHistory();
         markAllSlotsDirty();
     }
 
+    @Override
     public boolean loadPreset(PaintPresetEntry preset, Function<String, byte[]> blobLookup) {
         if (preset == null || !preset.isRoof() || preset.roofConfig() == null) {
             return false;
@@ -261,30 +215,16 @@ public final class FreePaintRoofCanvasSession {
 
     // ---- State Getters & Mutators ----
 
-    public PaintResolution resolution() { return resolution; }
-    public int resolutionSize() { return resolution.size(); }
     public float wallHeight() { return wallHeight; }
     public float verticalOffset() { return verticalOffset; }
     public boolean isGutterEnabled() { return gutterEnabled; }
     public int gutterColorRgb() { return gutterColorRgb; }
-    public int edgeColorRgb() { return edgeColorRgb; }
-    public String presetId() { return presetId; }
-    public String presetName() { return presetName; }
     public SurfaceGroup activeSurface() { return activeSurface; }
     public RoofPaintSlot.Zone activeZone() { return activeSurface.zone(); }
-    public Tool tool() { return tool; }
-    public int currentColorRgb() { return currentColorRgb; }
-    public int currentColorArgb() { return 0xFF000000 | currentColorRgb; }
-    public int brushSize() { return brushSize; }
-    public boolean mirrorH() { return mirrorH; }
-    public boolean mirrorV() { return mirrorV; }
-    public boolean isView2DMode() { return view2DMode; }
+    public Tool tool() { return Tool.valueOf(tool.name()); }
     public boolean isPreviewAcCutout() { return previewAcCutout; }
-    public boolean isShowGrid() { return showGrid; }
-    public boolean isStrokeActive() { return strokeActive; }
     public SurfaceGroup strokeGroup() { return strokeGroup; }
     public RoofPaintSlot strokeSlot() { return strokeSlot; }
-    public long revision() { return revision; }
 
     public boolean isSlotCustomized(RoofPaintSlot slot) {
         return slot != null && customizedSlots.contains(slot);
@@ -312,46 +252,8 @@ public final class FreePaintRoofCanvasSession {
     }
 
     public void setTool(Tool tool) {
-        if (tool != null && tool != this.tool) {
-            endStroke();
-            this.tool = tool;
-        }
+        if (tool != null) selectTool(tool.kind);
     }
-
-    public void setCurrentColorRgb(int rgb) {
-        this.currentColorRgb = rgb & 0xFFFFFF;
-        recordRecentColor(this.currentColorRgb);
-    }
-
-    public void setCurrentColorArgb(int argb) {
-        setCurrentColorRgb(argb & 0xFFFFFF);
-    }
-
-    public void selectSwatch(int index) {
-        if (index < 0 || index >= FreePaintCanvasSession.swatchCount()) return;
-        this.currentColorRgb = FreePaintCanvasSession.swatchRgb(index);
-        recordRecentColor(this.currentColorRgb);
-        if (this.tool == Tool.ERASER) {
-            endStroke();
-            this.tool = Tool.BRUSH;
-        }
-    }
-
-    public List<Integer> recentColors() {
-        return List.copyOf(recentColors);
-    }
-
-    public void setBrushSize(int size) {
-        this.brushSize = FreePaintCanvasSession.clamp(size, MIN_BRUSH_SIZE, MAX_BRUSH_SIZE);
-    }
-
-    public void setMirrorH(boolean mirrorH) { this.mirrorH = mirrorH; }
-    public void toggleMirrorH() { this.mirrorH = !this.mirrorH; }
-    public void setMirrorV(boolean mirrorV) { this.mirrorV = mirrorV; }
-    public void toggleMirrorV() { this.mirrorV = !this.mirrorV; }
-
-    public void setView2DMode(boolean view2DMode) { this.view2DMode = view2DMode; }
-    public void toggleView2DMode() { this.view2DMode = !this.view2DMode; }
 
     public void setPreviewAcCutout(boolean open) {
         if (this.previewAcCutout == open) return;
@@ -362,9 +264,6 @@ public final class FreePaintRoofCanvasSession {
     public void togglePreviewAcCutout() {
         setPreviewAcCutout(!this.previewAcCutout);
     }
-
-    public void setShowGrid(boolean showGrid) { this.showGrid = showGrid; }
-    public void toggleShowGrid() { this.showGrid = !this.showGrid; }
 
     public void setWallHeight(float height) {
         float clamped = RoofConfig.clampWallHeight(height);
@@ -417,18 +316,11 @@ public final class FreePaintRoofCanvasSession {
         revision++;
     }
 
-    public void setPresetId(String presetId) {
-        this.presetId = presetId != null ? presetId.trim() : "";
-    }
-
-    public void setPresetName(String presetName) {
-        this.presetName = PaintLimits.sanitizePresetName(presetName);
-    }
-
     public StatusHint peekStatus() {
         return pendingStatus;
     }
 
+    @Override
     public StatusHint consumeStatus() {
         StatusHint out = pendingStatus;
         pendingStatus = null;
@@ -479,7 +371,7 @@ public final class FreePaintRoofCanvasSession {
     public int toStitchedY(RoofPaintSlot slot, int localPy) {
         SurfaceGroup group = SurfaceGroup.ofSlot(slot);
         int sy = (slot == group.secondary()) ? (primaryEffectiveH(group) + localPy) : localPy;
-        return FreePaintCanvasSession.clamp(sy, 0, stitchedHeight(group) - 1);
+        return clamp(sy, 0, stitchedHeight(group) - 1);
     }
 
     /** Reads a stitched pixel transparently across {@code primary (SIDE)} and {@code secondary (MID)}. */
@@ -487,12 +379,12 @@ public final class FreePaintRoofCanvasSession {
         SurfaceGroup g = group != null ? group : activeSurface;
         int sz = resolution.size();
         int h1 = primaryEffectiveH(g);
-        int x = FreePaintCanvasSession.clamp(sx, 0, sz - 1);
+        int x = clamp(sx, 0, sz - 1);
         if (sy < h1 || g.secondary() == null) {
-            int y = FreePaintCanvasSession.clamp(sy, 0, sz - 1);
+            int y = clamp(sy, 0, sz - 1);
             return slotPixels.get(g.primary())[y * sz + x];
         }
-        int y2 = FreePaintCanvasSession.clamp(sy - h1, 0, sz - 1);
+        int y2 = clamp(sy - h1, 0, sz - 1);
         return slotPixels.get(g.secondary())[y2 * sz + x];
     }
 
@@ -519,6 +411,13 @@ public final class FreePaintRoofCanvasSession {
 
     public Set<RoofPaintSlot> peekDirtySlots() {
         return dirtySlots.isEmpty() ? Set.of() : Collections.unmodifiableSet(EnumSet.copyOf(dirtySlots));
+    }
+
+    @Override
+    public final boolean consumeTextureChanges() {
+        if (dirtySlots.isEmpty()) return false;
+        dirtySlots.clear();
+        return true;
     }
 
     public Set<RoofPaintSlot> consumeDirtySlots() {
@@ -559,43 +458,7 @@ public final class FreePaintRoofCanvasSession {
     }
 
     public int[] pick2DStitchedPixel(double localX, double localY, Canvas2DRect rect) {
-        if (rect == null || !Double.isFinite(localX) || !Double.isFinite(localY)
-                || rect.cellSize() <= 0 || rect.width() <= 0 || rect.height() <= 0
-                || rect.stitchedW() <= 0 || rect.stitchedH() <= 0) {
-            return null;
-        }
-        if (!(localX >= rect.x() && localX < rect.x() + rect.width()
-                && localY >= rect.y() && localY < rect.y() + rect.height())) {
-            return null;
-        }
-        int px = FreePaintCanvasSession.clamp((int) ((localX - rect.x()) / rect.cellSize()), 0, rect.stitchedW() - 1);
-        int py = FreePaintCanvasSession.clamp((int) ((localY - rect.y()) / rect.cellSize()), 0, rect.stitchedH() - 1);
-        return new int[]{px, py};
-    }
-
-    // ---- Undo / Redo (36-step) ----
-
-    public boolean canUndo() { return !undoStack.isEmpty(); }
-    public boolean canRedo() { return !redoStack.isEmpty(); }
-    public int undoCount() { return undoStack.size(); }
-    public int redoCount() { return redoStack.size(); }
-
-    public boolean undo() {
-        if (undoStack.isEmpty()) return false;
-        endStroke();
-        redoStack.push(captureSnapshot());
-        UndoEntry prev = undoStack.pop();
-        restoreSnapshot(prev);
-        return true;
-    }
-
-    public boolean redo() {
-        if (redoStack.isEmpty()) return false;
-        endStroke();
-        undoStack.push(captureSnapshot());
-        UndoEntry next = redoStack.pop();
-        restoreSnapshot(next);
-        return true;
+        return rect == null ? null : rect.pick(localX, localY);
     }
 
     // ---- Interactive Stitched 2D & 3D Painting ----
@@ -612,7 +475,7 @@ public final class FreePaintRoofCanvasSession {
     public boolean beginStroke(SurfaceGroup group) {
         endStroke();
         if (group == null) return false;
-        if (tool != Tool.BRUSH && tool != Tool.ERASER) {
+        if (tool != ToolKind.BRUSH && tool != ToolKind.ERASER) {
             return false;
         }
         pushUndoSnapshot();
@@ -637,12 +500,12 @@ public final class FreePaintRoofCanvasSession {
         this.activeSurface = group;
         this.externalUndoArmed = false;
 
-        if (tool == Tool.EYEDROPPER) {
+        if (tool == ToolKind.EYEDROPPER) {
             pickColorStitched(group, sx, sy, true);
             endStroke();
             return true;
         }
-        if (tool == Tool.FILL) {
+        if (tool == ToolKind.FILL) {
             return floodFillStitched(group, sx, sy);
         }
 
@@ -650,16 +513,16 @@ public final class FreePaintRoofCanvasSession {
         this.strokeGroup = group;
         this.strokeSlot = (group.isStitched() && sy >= primaryEffectiveH(group))
                 ? group.secondary() : group.primary();
-        int paintArgb = tool == Tool.ERASER ? 0x00000000 : currentColorArgb();
+        int paintArgb = tool == ToolKind.ERASER ? 0x00000000 : currentColorArgb();
 
-        if (tool == Tool.LINE || tool == Tool.RECT) {
+        if (tool == ToolKind.LINE || tool == ToolKind.RECT) {
             this.shapeStartX = sx;
             this.shapeStartY = sy;
             this.shapeHoverX = sx;
             this.shapeHoverY = sy;
             captureShapeBase(group);
             this.strokeActive = true;
-            if (tool == Tool.LINE) {
+            if (tool == ToolKind.LINE) {
                 drawLineStitchedWithSymmetry(group, sx, sy, sx, sy, paintArgb);
             } else {
                 drawRectStitchedWithSymmetry(group, sx, sy, sx, sy, paintArgb);
@@ -667,7 +530,7 @@ public final class FreePaintRoofCanvasSession {
             return true;
         }
 
-        this.strokeActive = (tool == Tool.BRUSH || tool == Tool.ERASER);
+        this.strokeActive = (tool == ToolKind.BRUSH || tool == ToolKind.ERASER);
         stampStitchedWithSymmetry(group, sx, sy, paintArgb);
         this.lastPaintX = sx;
         this.lastPaintY = sy;
@@ -681,9 +544,9 @@ public final class FreePaintRoofCanvasSession {
         int totalH = stitchedHeight(group);
         if (sx < 0 || sx >= sz || sy < 0 || sy >= totalH) return false;
 
-        int paintArgb = tool == Tool.ERASER ? 0x00000000 : currentColorArgb();
+        int paintArgb = tool == ToolKind.ERASER ? 0x00000000 : currentColorArgb();
 
-        if (tool == Tool.LINE || tool == Tool.RECT) {
+        if (tool == ToolKind.LINE || tool == ToolKind.RECT) {
             if (group != strokeGroup) {
                 return false;
             }
@@ -693,7 +556,7 @@ public final class FreePaintRoofCanvasSession {
             this.shapeHoverX = sx;
             this.shapeHoverY = sy;
             restoreShapeBase(group);
-            if (tool == Tool.LINE) {
+            if (tool == ToolKind.LINE) {
                 drawLineStitchedWithSymmetry(group, shapeStartX, shapeStartY, sx, sy, paintArgb);
             } else {
                 drawRectStitchedWithSymmetry(group, shapeStartX, shapeStartY, sx, sy, paintArgb);
@@ -701,7 +564,7 @@ public final class FreePaintRoofCanvasSession {
             return true;
         }
 
-        if (tool != Tool.BRUSH && tool != Tool.ERASER) {
+        if (tool != ToolKind.BRUSH && tool != ToolKind.ERASER) {
             return false;
         }
         if (group != strokeGroup) {
@@ -755,17 +618,11 @@ public final class FreePaintRoofCanvasSession {
         return ok;
     }
 
+    @Override
     public void endStroke() {
-        strokeActive = false;
-        externalUndoArmed = false;
+        super.endStroke();
         strokeGroup = null;
         strokeSlot = null;
-        lastPaintX = -1;
-        lastPaintY = -1;
-        shapeStartX = -1;
-        shapeStartY = -1;
-        shapeHoverX = -1;
-        shapeHoverY = -1;
         shapeBasePrimary = null;
         shapeBaseSecondary = null;
         shapeBasePrimaryCustomized = false;
@@ -780,17 +637,17 @@ public final class FreePaintRoofCanvasSession {
         if (sx < 0 || sx >= sz || sy < 0 || sy >= totalH) return false;
 
         this.activeSurface = group;
-        if (tool == Tool.EYEDROPPER) {
+        if (tool == ToolKind.EYEDROPPER) {
             return pickColorStitched(group, sx, sy, true);
         }
-        if (tool == Tool.FILL) {
+        if (tool == ToolKind.FILL) {
             return floodFillStitched(group, sx, sy);
         }
-        if (tool == Tool.LINE || tool == Tool.RECT) {
-            return commitStitchedShape(group, tool, sx, sy, sx, sy);
+        if (tool == ToolKind.LINE || tool == ToolKind.RECT) {
+            return commitStitchedShape(group, tool(), sx, sy, sx, sy);
         }
 
-        int argb = tool == Tool.ERASER ? 0x00000000 : currentColorArgb();
+        int argb = tool == ToolKind.ERASER ? 0x00000000 : currentColorArgb();
         if (externalUndoArmed && strokeActive) {
             if (strokeGroup != group) {
                 strokeGroup = group;
@@ -911,9 +768,9 @@ public final class FreePaintRoofCanvasSession {
         }
         this.currentColorRgb = c & 0xFFFFFF;
         recordRecentColor(this.currentColorRgb);
-        if (switchToBrush && this.tool != Tool.BRUSH) {
+        if (switchToBrush && this.tool != ToolKind.BRUSH) {
             endStroke();
-            this.tool = Tool.BRUSH;
+            this.tool = ToolKind.BRUSH;
         }
         return true;
     }
@@ -1079,8 +936,7 @@ public final class FreePaintRoofCanvasSession {
             slotPixels.put(slot, ImageCropResampler.resampleNearest(slotPixels.get(slot), oldSz, oldSz, newSz, newSz));
         }
         this.resolution = nextRes;
-        undoStack.clear();
-        redoStack.clear();
+        clearHistory();
         markAllSlotsDirty();
     }
 
@@ -1099,6 +955,7 @@ public final class FreePaintRoofCanvasSession {
      * Encodes ONLY customized roof slots to PNG verbatim to {@code FreePaintRoofScreen.buildEncodedConfig},
      * computing SHA-256 hashes and collecting blobs absent from {@code serverKnowsHash}.
      */
+    @Override
     public ExportedRoof exportConfig(Predicate<String> serverKnowsHash,
                                      BiConsumer<String, byte[]> localBlobSink) throws IOException {
         int sz = resolution.size();
@@ -1126,22 +983,12 @@ public final class FreePaintRoofCanvasSession {
         return new ExportedRoof(cfg, dirtyBlobs);
     }
 
+    @Override
     public ExportedRoof exportForPresetSave(String requestedName, String fallbackDefaultName,
                                             Predicate<String> serverKnowsHash,
                                             BiConsumer<String, byte[]> localBlobSink) throws IOException {
-        String trimmed = requestedName != null ? requestedName.trim() : this.presetName;
-        if (trimmed.isEmpty()) {
-            trimmed = (fallbackDefaultName != null && !fallbackDefaultName.isBlank())
-                    ? fallbackDefaultName.trim() : "roof_preset";
-        }
-        String sanitized = PaintLimits.sanitizePresetName(trimmed);
-        String targetId = (presetId != null && !presetId.isEmpty()
-                && !presetId.endsWith(CrhPanelBinaryCodec.FILE_EXTENSION))
-                ? presetId : UUID.randomUUID().toString();
-        this.presetId = targetId;
-        this.presetName = sanitized;
-        ExportedRoof exported = exportConfig(serverKnowsHash, localBlobSink);
-        return new ExportedRoof(exported.config().withPreset(targetId, sanitized), exported.dirtyPngBlobs());
+        preparePreset(requestedName, fallbackDefaultName, "roof_preset");
+        return exportConfig(serverKnowsHash, localBlobSink);
     }
 
     // ---- .crhpanel Roof & Share-Code Import / Export ----
@@ -1231,8 +1078,7 @@ public final class FreePaintRoofCanvasSession {
             }
         }
 
-        undoStack.clear();
-        redoStack.clear();
+        clearHistory();
         markAllSlotsDirty();
         setStatus("gui.hexie.free_paint_roof.imported", roof.name());
     }
@@ -1276,21 +1122,19 @@ public final class FreePaintRoofCanvasSession {
         return new UndoEntry(snap, custSnap);
     }
 
-    private void restoreSnapshot(UndoEntry entry) {
-        for (Map.Entry<RoofPaintSlot, int[]> e : entry.snapshot().entrySet()) {
-            slotPixels.put(e.getKey(), e.getValue().clone());
-        }
+    @Override
+    protected UndoEntry swapSnapshot(UndoEntry entry) {
+        Map<RoofPaintSlot, int[]> inverse = new EnumMap<>(slotPixels);
+        Set<RoofPaintSlot> previous = EnumSet.copyOf(customizedSlots);
+        slotPixels.putAll(entry.snapshot());
         customizedSlots.clear();
         customizedSlots.addAll(entry.customized());
         markAllSlotsDirty();
+        return new UndoEntry(inverse, previous);
     }
 
     private void pushUndoSnapshot() {
-        if (undoStack.size() >= MAX_UNDO) {
-            undoStack.removeLast();
-        }
-        undoStack.push(captureSnapshot());
-        redoStack.clear();
+        pushUndoEntry(captureSnapshot());
     }
 
     private void captureShapeBase(SurfaceGroup group) {
@@ -1420,15 +1264,6 @@ public final class FreePaintRoofCanvasSession {
         slotPixels.put(slot, dst);
         customizedSlots.add(slot);
         markSlotDirty(slot);
-    }
-
-    private void recordRecentColor(int rgb) {
-        int masked = rgb & 0xFFFFFF;
-        recentColors.remove(masked);
-        recentColors.addFirst(masked);
-        while (recentColors.size() > MAX_RECENT_COLORS) {
-            recentColors.removeLast();
-        }
     }
 
     private void setStatus(String langKey, String arg) {

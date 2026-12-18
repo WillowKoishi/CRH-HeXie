@@ -1,6 +1,5 @@
 package willow.train.hexie.mc.neoforge1211.signage;
 
-import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
@@ -32,7 +31,6 @@ import willow.train.hexie.base.spatial.model.Cell;
 import willow.train.hexie.consist.model.ConsistTopology;
 import willow.train.hexie.consist.sync.CarriageBlockSpace;
 import willow.train.hexie.consist.sync.CarriageInteractionProtocol;
-import willow.train.hexie.consist.sync.SyncMessage;
 import willow.train.hexie.mc.neoforge1211.base.BlockEntityEditMenu;
 import willow.train.hexie.mc.neoforge1211.codec.BlockEntityPayloadCodec;
 import willow.train.hexie.mc.neoforge1211.codec.SignageNbtCodec;
@@ -82,8 +80,6 @@ public final class SignageNetworkHandlers {
     public static synchronized void register() {
         if (registered) return;
         registered = true;
-
-        SignageNbtCodec.registerWithPayloadCodec();
 
         registerC2S(CARRIAGE_TYPE_SIGN_UPDATE, SignageProtocol.CARRIAGE_TYPE_SIGN_CODEC, SignageNetworkHandlers::handleCarriageTypeSign);
         registerC2S(CARRIAGE_NO_SIGN_UPDATE, SignageProtocol.CARRIAGE_NO_SIGN_CODEC, SignageNetworkHandlers::handleCarriageNoSign);
@@ -495,11 +491,7 @@ public final class SignageNetworkHandlers {
         CarriageBlockSpace space = spaceOpt.get();
         long baseRev = space.revision();
         if (!Boolean.TRUE.equals(mutator.apply(space, moving.cell()))) return false;
-        List<SyncMessage.CellChange> changes = space.drainPendingCellChanges();
-        if (!changes.isEmpty()) {
-            NeoForgeConsistRuntimeBridge.broadcastCarriageCellPatch(
-                    moving.carriageId(), baseRev, space.revision(), changes);
-        }
+        NeoForgeConsistRuntimeBridge.broadcastSpaceCellPatch(space, baseRev);
         NeoForgeHexieServerState.markSavedDirty();
         return true;
     }

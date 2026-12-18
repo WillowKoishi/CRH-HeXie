@@ -69,7 +69,7 @@ public class HorizontalBlockBase extends Block implements HexieWrenchable, PartS
 
     @Override
     public BlockState mirror(BlockState state, Mirror mirror) {
-        BlockState rotated = state.rotate(mirror.getRotation(state.getValue(FACING)));
+        BlockState rotated = rotate(state, mirror.getRotation(state.getValue(FACING)));
         return (this instanceof DisplayMountSupport support) ? support.mirrorDisplay(rotated, mirror) : rotated;
     }
 

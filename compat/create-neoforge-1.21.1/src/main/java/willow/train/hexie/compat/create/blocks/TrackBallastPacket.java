@@ -32,7 +32,7 @@ public record TrackBallastPacket(BlockPos origin, BlockPos target, int segment) 
             }
             var level = player.serverLevel();
             var texture = TrackBallast.fillState(player, player.getMainHandItem());
-            if (texture == null || !level.hasChunkAt(origin) || !level.hasChunkAt(target)
+            if (texture == null || !level.isLoaded(origin) || !level.isLoaded(target)
                     || !level.mayInteract(player, origin) || !level.mayInteract(player, target)
                     || !(level.getBlockEntity(origin) instanceof TrackBlockEntity track)) {
                 return;

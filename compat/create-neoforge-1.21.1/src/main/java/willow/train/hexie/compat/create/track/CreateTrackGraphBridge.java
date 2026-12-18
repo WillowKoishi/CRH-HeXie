@@ -14,7 +14,6 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -39,7 +38,7 @@ import willow.train.hexie.track.engine.DirectedEdge;
 import willow.train.hexie.track.engine.Direction;
 import willow.train.hexie.track.engine.EdgeGeometry;
 import willow.train.hexie.track.engine.Id;
-import willow.train.hexie.track.engine.RailwayGraph;
+import willow.train.hexie.track.graph.TrackEdgeUpdates;
 import willow.train.hexie.track.graph.TrackNetwork;
 import willow.train.hexie.track.spi.ExternalTrackSink;
 import willow.train.hexie.track.spi.PortalLink;
@@ -97,27 +96,8 @@ public final class CreateTrackGraphBridge {
             CreateEdgeRef ref,
             EdgeSignature signature) {}
 
-    private static final class SyncedEdge {
-        final long edgeId;
-        long primaryChunk;
-        Set<Long> chunks;
-        EdgeSignature signature;
-        long revision;
-        volatile CreateEdgeRef ref;
-
-        SyncedEdge(long edgeId, long primaryChunk, Set<Long> chunks, EdgeSignature signature,
-                   long revision, CreateEdgeRef ref) {
-            this.edgeId = edgeId;
-            this.primaryChunk = primaryChunk;
-            this.chunks = chunks;
-            this.signature = signature;
-            this.revision = revision;
-            this.ref = ref;
-        }
-    }
-
     private static final AtomicBoolean REGISTERED = new AtomicBoolean(false);
-    private static final Map<String, Map<Long, SyncedEdge>> SYNCED_EDGES_BY_DIM = new ConcurrentHashMap<>();
+    private static final Map<String, Map<Long, DesiredEdge>> SYNCED_EDGES_BY_DIM = new ConcurrentHashMap<>();
     private static final Map<String, Map<Long, CreateNodeRef>> NODES_BY_DIM = new ConcurrentHashMap<>();
     private static final Map<String, Map<Long, PortalLink>> PORTALS_BY_DIM = new ConcurrentHashMap<>();
     private static final Set<String> INITIALIZED_DIMS = ConcurrentHashMap.newKeySet();
@@ -207,12 +187,12 @@ public final class CreateTrackGraphBridge {
         if (!isCreateEdge(hexieEdgeId)) {
             return Optional.empty();
         }
-        Map<Long, SyncedEdge> map = SYNCED_EDGES_BY_DIM.get(normalizeDimension(dimensionId));
+        Map<Long, DesiredEdge> map = SYNCED_EDGES_BY_DIM.get(normalizeDimension(dimensionId));
         if (map == null) {
             return Optional.empty();
         }
-        SyncedEdge synced = map.get(hexieEdgeId);
-        return synced == null ? Optional.empty() : Optional.ofNullable(synced.ref);
+        DesiredEdge synced = map.get(hexieEdgeId);
+        return synced == null ? Optional.empty() : Optional.of(synced.ref());
     }
 
     /** Thread-safe reverse lookup from a Create node pair to its synced HeXie edge ID. */
@@ -222,7 +202,7 @@ public final class CreateTrackGraphBridge {
         }
         String dim = normalizeDimension(dimensionId);
         long id = edgeId(dim, a.getLocation(), b.getLocation());
-        Map<Long, SyncedEdge> map = SYNCED_EDGES_BY_DIM.get(dim);
+        Map<Long, DesiredEdge> map = SYNCED_EDGES_BY_DIM.get(dim);
         if (map == null || !map.containsKey(id)) {
             return Optional.empty();
         }
@@ -308,6 +288,10 @@ public final class CreateTrackGraphBridge {
                 if (n == null) continue;
                 nodeCount++;
                 long nHash = nodeId(loc);
+                var target = RailxCompat.splitTarget(n);
+                if (target != null) {
+                    nHash = mix64(nHash ^ target.getMostSignificantBits() ^ target.getLeastSignificantBits());
+                }
                 Vec3 norm = n.getNormal();
                 if (norm != null) {
                     nHash = mixVec(nHash, norm);
@@ -499,85 +483,30 @@ public final class CreateTrackGraphBridge {
             return;
         }
 
-        Map<Long, SyncedEdge> syncedMap = SYNCED_EDGES_BY_DIM.computeIfAbsent(dim, k -> new ConcurrentHashMap<>());
+        Map<Long, DesiredEdge> synced = SYNCED_EDGES_BY_DIM.computeIfAbsent(dim, k -> new ConcurrentHashMap<>());
+        TrackEdgeUpdates updates = new TrackEdgeUpdates(net.graph());
+        updates.removeMissing(synced.keySet(), desired.keySet(), prunePersistedStale, CreateTrackGraphBridge::isCreateEdge);
 
-        // 1. Collect removals (edges tracked in syncedMap, plus stale persisted Create edges on startup).
-        Map<Long, Set<Long>> removalsByChunk = new LinkedHashMap<>();
-        List<Long> removedEdgeIds = new ArrayList<>();
-        for (Map.Entry<Long, SyncedEdge> entry : syncedMap.entrySet()) {
-            long edgeId = entry.getKey();
-            if (!desired.containsKey(edgeId)) {
-                removedEdgeIds.add(edgeId);
-                if (net.hasEdge(edgeId)) {
-                    Long chunkKey = findOwningChunk(net, edgeId, entry.getValue().primaryChunk, entry.getValue().chunks);
-                    if (chunkKey != null) {
-                        removalsByChunk.computeIfAbsent(chunkKey, k -> new LinkedHashSet<>()).add(edgeId);
-                    }
-                }
-            }
-        }
-        if (prunePersistedStale) {
-            for (long existingId : net.allEdgeIds()) {
-                if (isCreateEdge(existingId) && !desired.containsKey(existingId) && !syncedMap.containsKey(existingId)) {
-                    Long chunkKey = findOwningChunk(net, existingId, null, null);
-                    if (chunkKey != null) {
-                        removalsByChunk.computeIfAbsent(chunkKey, k -> new LinkedHashSet<>()).add(existingId);
-                    }
-                }
-            }
-        }
-        for (Map.Entry<Long, Set<Long>> rem : removalsByChunk.entrySet()) {
-            sink.editChunk(rem.getKey(), List.of(), rem.getValue(), Map.of());
-        }
-        for (long id : removedEdgeIds) {
-            syncedMap.remove(id);
-        }
-
-        // 2. Collect additions & updates grouped by primary chunk.
-        Map<Long, List<RailwayGraph.TrackEdge>> replacementsByChunk = new LinkedHashMap<>();
         for (DesiredEdge want : desired.values()) {
-            long edgeId = want.edgeId();
-            SyncedEdge existing = syncedMap.get(edgeId);
-            if (existing != null && existing.signature.equals(want.signature()) && net.hasEdge(edgeId)) {
-                // Keep live Create graph/node/edge references fresh across splits/merges without rebuilding geometry.
-                existing.ref = want.ref();
-                continue;
-            }
-
-            EdgeGeometry sampled;
-            try {
-                long nextRev = net.hasEdge(edgeId)
-                        ? net.graph().geometry(edgeId).geometryRevision() + 1L
-                        : 1L;
-                sampled = sampleCanonicalEdge(want, nextRev);
-            } catch (RuntimeException ex) {
-                LOGGER.debug("Skipping non-sampleable Create edge {} in {}: {}", edgeId, dim, ex.getMessage());
-                continue;
-            }
-
-            Set<Long> chunks = TrackNetwork.collectEdgeChunks(sampled);
-            long primaryChunk = chunks.iterator().next();
-
-            // On startup after TrackNetworkSavedData restore, adopt matching geometry with zero churn.
-            if (existing == null && net.hasEdge(edgeId)) {
-                EdgeGeometry restored = net.graph().geometry(edgeId);
-                if (sameGeometry(restored, sampled)) {
-                    Long owning = findOwningChunk(net, edgeId, primaryChunk, chunks);
-                    syncedMap.put(edgeId, new SyncedEdge(
-                            edgeId, owning != null ? owning : primaryChunk, chunks, want.signature(),
-                            restored.geometryRevision(), want.ref()));
+            long id = want.edgeId();
+            DesiredEdge previous = synced.get(id);
+            if (previous == null || !previous.signature().equals(want.signature()) || !net.hasEdge(id)) {
+                try {
+                    updates.replaceIfChanged(sampleCanonicalEdge(want));
+                } catch (RuntimeException ex) {
+                    LOGGER.debug("Skipping non-sampleable Create edge {} in {}: {}", id, dim, ex.getMessage());
                     continue;
                 }
             }
-
-            replacementsByChunk.computeIfAbsent(primaryChunk, k -> new ArrayList<>())
-                    .add(new RailwayGraph.TrackEdge(sampled, chunks));
-            syncedMap.put(edgeId, new SyncedEdge(
-                    edgeId, primaryChunk, chunks, want.signature(), sampled.geometryRevision(), want.ref()));
+            // A split or merge can change the live graph references without changing the shape.
+            synced.put(id, want);
         }
-
-        for (Map.Entry<Long, List<RailwayGraph.TrackEdge>> add : replacementsByChunk.entrySet()) {
-            sink.editChunk(add.getKey(), add.getValue(), Set.of(), Map.of());
+        long revision = net.topologyRevision();
+        updates.applyTo(sink);
+        synced.keySet().retainAll(desired.keySet());
+        // A RailX split can change ownership or its partner without changing any sampled rail.
+        if (!desired.isEmpty() && net.topologyRevision() == revision) {
+            net.invalidateConnections();
         }
     }
 
@@ -607,11 +536,11 @@ public final class CreateTrackGraphBridge {
         }
     }
 
-    private static EdgeGeometry sampleCanonicalEdge(DesiredEdge want, long revision) {
+    private static EdgeGeometry sampleCanonicalEdge(DesiredEdge want) {
         CreateEdgeRef ref = want.ref();
         TrackGraph samplingGraph = RailxCompat.connected(Create.RAILWAYS, ref.graph());
         EdgeGeometry geom = CreateTrackGeometry.sampleToEdgeGeometry(
-                want.edgeId(), want.fromNodeId(), want.toNodeId(), revision, samplingGraph, ref.edge());
+                want.edgeId(), want.fromNodeId(), want.toNodeId(), 1L, samplingGraph, ref.edge());
         if (!ref.edgeInverted()) {
             return geom;
         }
@@ -625,7 +554,7 @@ public final class CreateTrackGraphBridge {
             }
             revRolls = rolls;
         }
-        return new EdgeGeometry(want.edgeId(), want.fromNodeId(), want.toNodeId(), revision, revPoints, revRolls);
+        return new EdgeGeometry(want.edgeId(), want.fromNodeId(), want.toNodeId(), geom.geometryRevision(), revPoints, revRolls);
     }
 
     private static EdgeSignature computeSignature(
@@ -706,35 +635,6 @@ public final class CreateTrackGraphBridge {
             acc += h;
         }
         return acc;
-    }
-
-    private static Long findOwningChunk(TrackNetwork net, long edgeId, Long hintPrimary, Set<Long> hintChunks) {
-        if (hintPrimary != null && net.graph().edgesInChunk(hintPrimary).contains(edgeId)) {
-            return hintPrimary;
-        }
-        if (hintChunks != null) {
-            for (long c : hintChunks) {
-                if (net.graph().edgesInChunk(c).contains(edgeId)) {
-                    return c;
-                }
-            }
-        }
-        Optional<EdgeGeometry> geomOpt = net.graph().findGeometry(edgeId);
-        if (geomOpt.isPresent()) {
-            for (long c : TrackNetwork.collectEdgeChunks(geomOpt.get())) {
-                if (net.graph().edgesInChunk(c).contains(edgeId)) {
-                    return c;
-                }
-            }
-        }
-        return null;
-    }
-
-    private static boolean sameGeometry(EdgeGeometry a, EdgeGeometry b) {
-        return a.fromNode() == b.fromNode()
-                && a.toNode() == b.toNode()
-                && a.samples().equals(b.samples())
-                && a.rollRad().equals(b.rollRad());
     }
 
     private static String dimensionIdOf(TrackNodeLocation loc) {

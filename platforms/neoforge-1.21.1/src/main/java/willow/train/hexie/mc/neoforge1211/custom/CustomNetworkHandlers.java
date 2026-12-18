@@ -49,6 +49,7 @@ import willow.train.hexie.custom.asset.AssetTransferQueue.Frame;
 import willow.train.hexie.base.network.PacketDirection;
 import willow.train.hexie.base.network.PacketId;
 import willow.train.hexie.base.space.AttachmentData;
+import willow.train.hexie.base.space.BlockId;
 import willow.train.hexie.base.space.BlockStateData;
 import willow.train.hexie.base.space.payload.ModelWorkbenchCellData;
 import willow.train.hexie.base.space.payload.StickerAttachmentPayload;
@@ -68,6 +69,7 @@ import willow.train.hexie.custom.asset.ImageRecoveryQueue;
 import willow.train.hexie.custom.asset.ImageRecoveryQueue.Image;
 import willow.train.hexie.custom.freeplace.FreePlaceConfig;
 import willow.train.hexie.custom.paint.FreePaintConfigs.OmniConfig;
+import willow.train.hexie.custom.paint.FreePaintConfigs.PaintConfig;
 import willow.train.hexie.custom.paint.FreePaintConfigs.PaintPresetEntry;
 import willow.train.hexie.custom.paint.FreePaintConfigs.PanelConfig;
 import willow.train.hexie.custom.paint.FreePaintConfigs.RoofConfig;
@@ -81,7 +83,6 @@ import willow.train.hexie.custom.protocol.CustomNetOps;
 import willow.train.hexie.custom.protocol.CustomNetOps.AssetChunkDownloadMsg;
 import willow.train.hexie.custom.protocol.CustomNetOps.AssetChunkUploadMsg;
 import willow.train.hexie.custom.protocol.CustomNetOps.AssetRequestMsg;
-import willow.train.hexie.custom.protocol.CustomNetOps.CarriagePaintApplyMsg;
 import willow.train.hexie.custom.protocol.CustomNetOps.CarriagePaintApplyOmniMsg;
 import willow.train.hexie.custom.protocol.CustomNetOps.CarriagePaintApplyPanelMsg;
 import willow.train.hexie.custom.protocol.CustomNetOps.CarriagePaintApplyRoofMsg;
@@ -343,12 +344,18 @@ public final class CustomNetworkHandlers {
         registered = true;
 
         // Group 1: FreePaint world & preset sync
-        registerPaintEdit(CustomNetOps.PAINT_APPLY_PANEL_C2S, CustomNetworkHandlers::handlePaintPanelApply);
-        registerPaintEdit(CustomNetOps.PAINT_APPLY_ROOF_C2S, CustomNetworkHandlers::handlePaintRoofApply);
-        registerPaintEdit(CustomNetOps.PAINT_APPLY_OMNI_C2S, CustomNetworkHandlers::handlePaintOmniApply);
-        registerPaintEdit(CustomNetOps.PAINT_PRESET_SAVE_PANEL_C2S, CustomNetworkHandlers::handlePaintPresetSavePanel);
-        registerPaintEdit(CustomNetOps.PAINT_PRESET_SAVE_ROOF_C2S, CustomNetworkHandlers::handlePaintPresetSaveRoof);
-        registerPaintEdit(CustomNetOps.PAINT_PRESET_SAVE_OMNI_C2S, CustomNetworkHandlers::handlePaintPresetSaveOmni);
+        registerWorldPaint(CustomNetOps.PAINT_APPLY_PANEL_C2S, FreePaintPanelBlockEntity.class,
+                CustomBinaryCodec::decodePaintApplyPanel);
+        registerWorldPaint(CustomNetOps.PAINT_APPLY_ROOF_C2S, FreePaintRoofBlockEntity.class,
+                CustomBinaryCodec::decodePaintApplyRoof);
+        registerWorldPaint(CustomNetOps.PAINT_APPLY_OMNI_C2S, FreePaintOmniBlockEntity.class,
+                CustomBinaryCodec::decodePaintApplyOmni);
+        registerPresetSave(CustomNetOps.PAINT_PRESET_SAVE_PANEL_C2S, CustomNetOps.DEFAULT_PANEL_PRESET_NAME,
+                CustomBinaryCodec::decodePaintPresetSavePanel);
+        registerPresetSave(CustomNetOps.PAINT_PRESET_SAVE_ROOF_C2S, CustomNetOps.DEFAULT_ROOF_PRESET_NAME,
+                CustomBinaryCodec::decodePaintPresetSaveRoof);
+        registerPresetSave(CustomNetOps.PAINT_PRESET_SAVE_OMNI_C2S, CustomNetOps.DEFAULT_OMNI_PRESET_NAME,
+                CustomBinaryCodec::decodePaintPresetSaveOmni);
         registerAfterUploads(CustomNetOps.PAINT_PRESET_DELETE_C2S, CustomNetworkHandlers::handlePaintPresetDelete);
         registerC2S(CustomNetOps.PAINT_EDIT_CHUNK_C2S, CustomNetworkHandlers::handlePaintEditChunk);
         registerC2S(CustomNetOps.PAINT_MANIFEST_REQUEST_C2S, (player, payload) -> {
@@ -375,10 +382,14 @@ public final class CustomNetworkHandlers {
         registerC2S(CustomNetOps.ASSET_REQUEST_C2S, CustomNetworkHandlers::handleAssetRequest);
 
         // Group 5: Moving-carriage custom authoring operations (Dir #6)
-        registerPaintEdit(CustomNetOps.CARRIAGE_PAINT_APPLY_C2S, CustomNetworkHandlers::handleCarriagePaintApply);
-        registerPaintEdit(CustomNetOps.CARRIAGE_PAINT_APPLY_PANEL_C2S, CustomNetworkHandlers::handleCarriagePaintApplyPanel);
-        registerPaintEdit(CustomNetOps.CARRIAGE_PAINT_APPLY_ROOF_C2S, CustomNetworkHandlers::handleCarriagePaintApplyRoof);
-        registerPaintEdit(CustomNetOps.CARRIAGE_PAINT_APPLY_OMNI_C2S, CustomNetworkHandlers::handleCarriagePaintApplyOmni);
+        registerCarriagePaint(CustomNetOps.CARRIAGE_PAINT_APPLY_C2S, CustomBinaryCodec::decodeCarriagePaintApply,
+                CustomArchiveParticipant.FREE_PAINT_PANEL_BLOCK_ID, CustomArchiveParticipant.FREE_PAINT_ROOF_BLOCK_ID);
+        registerCarriagePaint(CustomNetOps.CARRIAGE_PAINT_APPLY_PANEL_C2S, CustomBinaryCodec::decodeCarriagePaintApplyPanel,
+                CustomArchiveParticipant.FREE_PAINT_PANEL_BLOCK_ID);
+        registerCarriagePaint(CustomNetOps.CARRIAGE_PAINT_APPLY_ROOF_C2S, CustomBinaryCodec::decodeCarriagePaintApplyRoof,
+                CustomArchiveParticipant.FREE_PAINT_ROOF_BLOCK_ID);
+        registerCarriagePaint(CustomNetOps.CARRIAGE_PAINT_APPLY_OMNI_C2S, CustomBinaryCodec::decodeCarriagePaintApplyOmni,
+                CustomArchiveParticipant.FREE_PAINT_OMNI_BLOCK_ID);
         registerAfterUploads(CustomNetOps.CARRIAGE_STICKER_UPSERT_C2S, CustomNetworkHandlers::handleCarriageStickerUpsert);
         registerAfterUploads(CustomNetOps.CARRIAGE_STICKER_REMOVE_C2S, CustomNetworkHandlers::handleCarriageStickerRemove);
         registerAfterUploads(CustomNetOps.CARRIAGE_WORKBENCH_APPLY_C2S, CustomNetworkHandlers::handleCarriageWorkbenchApply);
@@ -893,200 +904,81 @@ public final class CustomNetworkHandlers {
         }
     }
 
-    private static void broadcastCarriagePaintPanelSync(ServerLevel level, UUID carriageId, Cell cell, PanelConfig config) {
-        if (level == null || carriageId == null || cell == null) return;
-        byte[] payload = CustomBinaryCodec.encodeCarriagePaintSyncPanel(
-                new CarriagePaintSyncPanelMsg(carriageId, cell, config));
-        for (ServerPlayer sp : level.players()) {
-            HexieCore.network().sendToPlayer(sp.getUUID(), CustomNetOps.CARRIAGE_PAINT_SYNC_PANEL_S2C, payload);
+    private static void broadcastCarriagePaintSync(ServerLevel level, UUID carriageId, Cell cell, PaintConfig config) {
+        switch (config) {
+            case PanelConfig panel -> broadcastPaint(level, CustomNetOps.CARRIAGE_PAINT_SYNC_PANEL_S2C,
+                    CustomBinaryCodec.encodeCarriagePaintSyncPanel(new CarriagePaintSyncPanelMsg(carriageId, cell, panel)));
+            case RoofConfig roof -> broadcastPaint(level, CustomNetOps.CARRIAGE_PAINT_SYNC_ROOF_S2C,
+                    CustomBinaryCodec.encodeCarriagePaintSyncRoof(new CarriagePaintSyncRoofMsg(carriageId, cell, roof)));
+            case OmniConfig omni -> broadcastPaint(level, CustomNetOps.CARRIAGE_PAINT_SYNC_OMNI_S2C,
+                    CustomBinaryCodec.encodeCarriagePaintSyncOmni(new CarriagePaintSyncOmniMsg(carriageId, cell, omni)));
         }
     }
 
-    private static void broadcastCarriagePaintRoofSync(ServerLevel level, UUID carriageId, Cell cell, RoofConfig config) {
-        if (level == null || carriageId == null || cell == null) return;
-        byte[] payload = CustomBinaryCodec.encodeCarriagePaintSyncRoof(
-                new CarriagePaintSyncRoofMsg(carriageId, cell, config));
-        for (ServerPlayer sp : level.players()) {
-            HexieCore.network().sendToPlayer(sp.getUUID(), CustomNetOps.CARRIAGE_PAINT_SYNC_ROOF_S2C, payload);
-        }
-    }
-
-    private static void broadcastCarriagePaintOmniSync(ServerLevel level, UUID carriageId, Cell cell, OmniConfig config) {
-        if (level == null || carriageId == null || cell == null) return;
-        byte[] payload = CustomBinaryCodec.encodeCarriagePaintSyncOmni(
-                new CarriagePaintSyncOmniMsg(carriageId, cell, config));
-        for (ServerPlayer sp : level.players()) {
-            HexieCore.network().sendToPlayer(sp.getUUID(), CustomNetOps.CARRIAGE_PAINT_SYNC_OMNI_S2C, payload);
+    private static void broadcastPaint(ServerLevel level, PacketId id, byte[] payload) {
+        for (ServerPlayer player : level.players()) {
+            HexieCore.network().sendToPlayer(player.getUUID(), id, payload);
         }
     }
 
     // =========================================================================
-    // Server C2S Handlers (Pre-Auth BEFORE Depth-Guarded Binary Decode)
+    // Server C2S handlers. Check the target before decoding nested payloads or image data.
     // =========================================================================
 
-    private static void handlePaintPanelApply(ServerPlayer player, byte[] payload) {
-        if (!canBuild(player)) return;
-        Cell cell = peekSafe(player, "PAINT_APPLY_PANEL_C2S", payload, CustomBinaryCodec::peekCell);
-        if (cell == null || !canEditCell(player, cell, CustomNetOps.REACH_FREE_PAINT_APPLY_SQ)) return;
-        ServerLevel level = player.serverLevel();
-        BlockPos pos = NeoForgeLevelBlockSpace.toBlockPos(cell);
-        if (!(level.getBlockEntity(pos) instanceof FreePaintPanelBlockEntity be)) return;
-        MinecraftServer server = player.getServer();
-        if (server == null) return;
+    private static <C extends PaintConfig> void registerWorldPaint(
+            PacketId id, Class<? extends FreePaintBlockEntity<C>> type,
+            Function<byte[], ? extends CustomNetOps.WorldPaintEdit<C>> decoder) {
+        registerPaintEdit(id, (player, payload) -> {
+            if (!canBuild(player)) return;
+            Cell cell = peekSafe(player, id.path(), payload, CustomBinaryCodec::peekCell);
+            if (cell == null || !canEditCell(player, cell, CustomNetOps.REACH_FREE_PAINT_APPLY_SQ)) return;
+            var entity = player.serverLevel().getBlockEntity(NeoForgeLevelBlockSpace.toBlockPos(cell));
+            if (!type.isInstance(entity)) return;
+            MinecraftServer server = player.getServer();
+            if (server == null) return;
 
-        PaintApplyPanelMsg msg = decodeSafe(player, "PAINT_APPLY_PANEL_C2S", payload, CustomBinaryCodec::decodePaintApplyPanel);
-        if (msg == null) return;
-
-        PreparedPaintBlobs prepared = preparePaintBlobs(server, player, msg.config().allReferencedHashes(), msg.newBlobs());
-        if (prepared == null) return;
-
-        be.setConfig(msg.config());
-        level.sendBlockUpdated(pos, be.getBlockState(), be.getBlockState(), Block.UPDATE_ALL);
-        FreePaintServerStore.syncPolicy().markPlayerKnown(player.getUUID(), msg.config().allReferencedHashes());
-
-        if (!prepared.pushedBlobs().isEmpty()) {
+            var msg = decodeSafe(player, id.path(), payload, decoder);
+            if (msg == null || !cell.equals(msg.pos())) return;
+            Set<String> hashes = msg.config().allReferencedHashes();
+            PreparedPaintBlobs prepared = preparePaintBlobs(server, player, hashes, msg.newBlobs());
+            if (prepared == null) return;
+            // setConfig already notifies clients when the value changes.
+            type.cast(entity).setConfig(msg.config());
+            FreePaintServerStore.syncPolicy().markPlayerKnown(player.getUUID(), hashes);
             broadcastPreparedPaintBlobs(server, player, prepared);
-        }
+        });
     }
 
-    private static void handlePaintRoofApply(ServerPlayer player, byte[] payload) {
-        if (!canBuild(player)) return;
-        Cell cell = peekSafe(player, "PAINT_APPLY_ROOF_C2S", payload, CustomBinaryCodec::peekCell);
-        if (cell == null || !canEditCell(player, cell, CustomNetOps.REACH_FREE_PAINT_APPLY_SQ)) return;
-        ServerLevel level = player.serverLevel();
-        BlockPos pos = NeoForgeLevelBlockSpace.toBlockPos(cell);
-        if (!(level.getBlockEntity(pos) instanceof FreePaintRoofBlockEntity be)) return;
-        MinecraftServer server = player.getServer();
-        if (server == null) return;
+    private static void registerPresetSave(
+            PacketId packet, String defaultName, Function<byte[], ? extends CustomNetOps.PaintPresetSave> decoder) {
+        registerPaintEdit(packet, (player, payload) -> {
+            if (!canBuild(player)) return;
+            MinecraftServer server = player.getServer();
+            if (server == null) return;
+            var msg = decodeSafe(player, packet.path(), payload, decoder);
+            if (msg == null) return;
+            Set<String> hashes = msg.config().allReferencedHashes();
+            PreparedPaintBlobs prepared = preparePaintBlobs(server, player, hashes, msg.newBlobs());
+            if (prepared == null) return;
 
-        PaintApplyRoofMsg msg = decodeSafe(player, "PAINT_APPLY_ROOF_C2S", payload, CustomBinaryCodec::decodePaintApplyRoof);
-        if (msg == null) return;
-
-        PreparedPaintBlobs prepared = preparePaintBlobs(server, player, msg.config().allReferencedHashes(), msg.newBlobs());
-        if (prepared == null) return;
-
-        be.setConfig(msg.config());
-        level.sendBlockUpdated(pos, be.getBlockState(), be.getBlockState(), Block.UPDATE_ALL);
-        FreePaintServerStore.syncPolicy().markPlayerKnown(player.getUUID(), msg.config().allReferencedHashes());
-
-        if (!prepared.pushedBlobs().isEmpty()) {
-            broadcastPreparedPaintBlobs(server, player, prepared);
-        }
-    }
-
-    private static void handlePaintOmniApply(ServerPlayer player, byte[] payload) {
-        if (!canBuild(player)) return;
-        Cell cell = peekSafe(player, "PAINT_APPLY_OMNI_C2S", payload, CustomBinaryCodec::peekCell);
-        if (cell == null || !canEditCell(player, cell, CustomNetOps.REACH_FREE_PAINT_APPLY_SQ)) return;
-        ServerLevel level = player.serverLevel();
-        BlockPos pos = NeoForgeLevelBlockSpace.toBlockPos(cell);
-        if (!(level.getBlockEntity(pos) instanceof FreePaintOmniBlockEntity be)) return;
-        MinecraftServer server = player.getServer();
-        if (server == null) return;
-
-        PaintApplyOmniMsg msg = decodeSafe(player, "PAINT_APPLY_OMNI_C2S", payload, CustomBinaryCodec::decodePaintApplyOmni);
-        if (msg == null) return;
-
-        PreparedPaintBlobs prepared = preparePaintBlobs(server, player, msg.config().allReferencedHashes(), msg.newBlobs());
-        if (prepared == null) return;
-
-        be.setConfig(msg.config());
-        level.sendBlockUpdated(pos, be.getBlockState(), be.getBlockState(), Block.UPDATE_ALL);
-        FreePaintServerStore.syncPolicy().markPlayerKnown(player.getUUID(), msg.config().allReferencedHashes());
-
-        if (!prepared.pushedBlobs().isEmpty()) {
-            broadcastPreparedPaintBlobs(server, player, prepared);
-        }
-    }
-
-    private static void handlePaintPresetSavePanel(ServerPlayer player, byte[] payload) {
-        if (!canBuild(player)) return;
-        MinecraftServer server = player.getServer();
-        if (server == null) return;
-
-        PaintPresetSavePanelMsg msg = decodeSafe(
-                player, "PAINT_PRESET_SAVE_PANEL_C2S", payload, CustomBinaryCodec::decodePaintPresetSavePanel);
-        if (msg == null) return;
-
-        PreparedPaintBlobs prepared = preparePaintBlobs(server, player, msg.config().allReferencedHashes(), msg.newBlobs());
-        if (prepared == null) return;
-
-        String id = msg.presetId().isBlank() ? UUID.randomUUID().toString() : msg.presetId().trim();
-        String name = PaintLimits.sanitizePresetName(msg.presetName());
-        if (name.isEmpty()) name = CustomNetOps.DEFAULT_PANEL_PRESET_NAME;
-        PanelConfig resolved = msg.config().withPreset(id, name);
-        PaintPresetEntry entry = PaintPresetEntry.ofPanel(
-                id, name, resolved, player.getGameProfile().getName(), System.currentTimeMillis());
-
-        long beforeVer = FreePaintServerStore.manifestSnapshot(server).manifestVersion();
-        long ver = FreePaintServerStore.upsertPreset(server, entry);
-        if (ver <= beforeVer) {
-            if (!prepared.pushedBlobs().isEmpty()) {
+            String id = msg.presetId().isBlank() ? UUID.randomUUID().toString() : msg.presetId().trim();
+            String name = PaintLimits.sanitizePresetName(msg.presetName());
+            if (name.isEmpty()) name = defaultName;
+            String author = player.getGameProfile().getName();
+            long now = System.currentTimeMillis();
+            PaintPresetEntry entry = switch (msg.config()) {
+                case PanelConfig panel -> PaintPresetEntry.ofPanel(id, name, panel, author, now);
+                case RoofConfig roof -> PaintPresetEntry.ofRoof(id, name, roof, author, now);
+                case OmniConfig omni -> PaintPresetEntry.ofOmni(id, name, omni, author, now);
+            };
+            long before = FreePaintServerStore.manifestSnapshot(server).manifestVersion();
+            long version = FreePaintServerStore.upsertPreset(server, entry);
+            if (version > before) {
+                resetAndBroadcastPresetSave(server, player, version, entry, hashes, prepared);
+            } else {
                 broadcastPreparedPaintBlobs(server, player, prepared);
             }
-            return;
-        }
-        resetAndBroadcastPresetSave(server, player, ver, entry, resolved.allReferencedHashes(), prepared);
-    }
-
-    private static void handlePaintPresetSaveRoof(ServerPlayer player, byte[] payload) {
-        if (!canBuild(player)) return;
-        MinecraftServer server = player.getServer();
-        if (server == null) return;
-
-        PaintPresetSaveRoofMsg msg = decodeSafe(
-                player, "PAINT_PRESET_SAVE_ROOF_C2S", payload, CustomBinaryCodec::decodePaintPresetSaveRoof);
-        if (msg == null) return;
-
-        PreparedPaintBlobs prepared = preparePaintBlobs(server, player, msg.config().allReferencedHashes(), msg.newBlobs());
-        if (prepared == null) return;
-
-        String id = msg.presetId().isBlank() ? UUID.randomUUID().toString() : msg.presetId().trim();
-        String name = PaintLimits.sanitizePresetName(msg.presetName());
-        if (name.isEmpty()) name = CustomNetOps.DEFAULT_ROOF_PRESET_NAME;
-        RoofConfig resolved = msg.config().withPreset(id, name);
-        PaintPresetEntry entry = PaintPresetEntry.ofRoof(
-                id, name, resolved, player.getGameProfile().getName(), System.currentTimeMillis());
-
-        long beforeVer = FreePaintServerStore.manifestSnapshot(server).manifestVersion();
-        long ver = FreePaintServerStore.upsertPreset(server, entry);
-        if (ver <= beforeVer) {
-            if (!prepared.pushedBlobs().isEmpty()) {
-                broadcastPreparedPaintBlobs(server, player, prepared);
-            }
-            return;
-        }
-        resetAndBroadcastPresetSave(server, player, ver, entry, resolved.allReferencedHashes(), prepared);
-    }
-
-    private static void handlePaintPresetSaveOmni(ServerPlayer player, byte[] payload) {
-        if (!canBuild(player)) return;
-        MinecraftServer server = player.getServer();
-        if (server == null) return;
-
-        PaintPresetSaveOmniMsg msg = decodeSafe(
-                player, "PAINT_PRESET_SAVE_OMNI_C2S", payload, CustomBinaryCodec::decodePaintPresetSaveOmni);
-        if (msg == null) return;
-
-        PreparedPaintBlobs prepared = preparePaintBlobs(server, player, msg.config().allReferencedHashes(), msg.newBlobs());
-        if (prepared == null) return;
-
-        String id = msg.presetId().isBlank() ? UUID.randomUUID().toString() : msg.presetId().trim();
-        String name = PaintLimits.sanitizePresetName(msg.presetName());
-        if (name.isEmpty()) name = CustomNetOps.DEFAULT_OMNI_PRESET_NAME;
-        OmniConfig resolved = msg.config().withPreset(id, name);
-        PaintPresetEntry entry = PaintPresetEntry.ofOmni(
-                id, name, resolved, player.getGameProfile().getName(), System.currentTimeMillis());
-
-        long beforeVer = FreePaintServerStore.manifestSnapshot(server).manifestVersion();
-        long ver = FreePaintServerStore.upsertPreset(server, entry);
-        if (ver <= beforeVer) {
-            if (!prepared.pushedBlobs().isEmpty()) {
-                broadcastPreparedPaintBlobs(server, player, prepared);
-            }
-            return;
-        }
-        resetAndBroadcastPresetSave(server, player, ver, entry, resolved.allReferencedHashes(), prepared);
+        });
     }
 
     private static void handlePaintPresetDelete(ServerPlayer player, byte[] payload) {
@@ -1576,152 +1468,44 @@ public final class CustomNetworkHandlers {
 
     // ---- Group 5: Moving-Carriage Custom Authoring Handlers (Strong-Typed Z0 Payloads, Zero SNBT) ----
 
-    private static void handleCarriagePaintApply(ServerPlayer player, byte[] payload) {
-        if (!canBuild(player)) return;
-        CarriageCellHeader hdr = peekSafe(player, "CARRIAGE_PAINT_APPLY_C2S", payload, CustomBinaryCodec::peekCarriageCell);
-        if (hdr == null) return;
-        CarriageBlockSpace space = resolveEditableCarriage(
-                player, hdr.carriageId(), hdr.localCell(), CustomNetOps.REACH_CARRIAGE_APPLY_SQ);
-        if (space == null) return;
-        BlockStateData prev = space.getBlock(hdr.localCell());
-        if (prev == null || prev.isAir()) return;
-        String path = prev.blockId().path();
-        if (!"free_paint_panel".equals(path) && !"free_paint_roof".equals(path)) return;
+    private static void registerCarriagePaint(
+            PacketId id, Function<byte[], ? extends CustomNetOps.CarriagePaintEdit> decoder, BlockId... targets) {
+        Set<BlockId> allowed = Set.of(targets);
+        registerPaintEdit(id, (player, payload) -> {
+            if (!canBuild(player)) return;
+            CarriageCellHeader hdr = peekSafe(player, id.path(), payload, CustomBinaryCodec::peekCarriageCell);
+            if (hdr == null) return;
+            CarriageBlockSpace space = resolveEditableCarriage(
+                    player, hdr.carriageId(), hdr.localCell(), CustomNetOps.REACH_CARRIAGE_APPLY_SQ);
+            if (space == null) return;
+            BlockStateData prev = space.getBlock(hdr.localCell());
+            if (prev == null || !allowed.contains(prev.blockId())) return;
+            MinecraftServer server = player.getServer();
+            if (server == null) return;
 
-        CarriagePaintApplyMsg msg = decodeSafe(
-                player, "CARRIAGE_PAINT_APPLY_C2S", payload, CustomBinaryCodec::decodeCarriagePaintApply);
-        if (msg == null) return;
+            var msg = decodeSafe(player, id.path(), payload, decoder);
+            if (msg == null || !hdr.carriageId().equals(msg.carriageId()) || !hdr.localCell().equals(msg.localCell())) return;
+            // The original combined opcode can carry either a roof or panel, so verify the decoded kind too.
+            BlockId expected = switch (msg.config()) {
+                case PanelConfig panel -> CustomArchiveParticipant.FREE_PAINT_PANEL_BLOCK_ID;
+                case RoofConfig roof -> CustomArchiveParticipant.FREE_PAINT_ROOF_BLOCK_ID;
+                case OmniConfig omni -> CustomArchiveParticipant.FREE_PAINT_OMNI_BLOCK_ID;
+            };
+            if (!expected.equals(prev.blockId())) return;
+            Set<String> hashes = msg.config().allReferencedHashes();
+            PreparedPaintBlobs prepared = preparePaintBlobs(server, player, hashes, msg.newBlobs());
+            if (prepared == null) return;
+            FreePaintServerStore.upsertCarriageCellHashes(msg.carriageId(), msg.localCell(), hashes);
+            FreePaintServerStore.syncPolicy().markPlayerKnown(player.getUUID(), hashes);
 
-        if (msg.roof()) {
-            if (!"free_paint_roof".equals(path)) return;
-            applyCarriagePaintRoof(player, space, prev, msg.carriageId(), msg.localCell(), msg.roofConfig(), msg.newBlobs());
-        } else {
-            if (!"free_paint_panel".equals(path)) return;
-            applyCarriagePaintPanel(player, space, prev, msg.carriageId(), msg.localCell(), msg.panelConfig(), msg.newBlobs());
-        }
-    }
-
-    private static void handleCarriagePaintApplyPanel(ServerPlayer player, byte[] payload) {
-        if (!canBuild(player)) return;
-        CarriageCellHeader hdr = peekSafe(
-                player, "CARRIAGE_PAINT_APPLY_PANEL_C2S", payload, CustomBinaryCodec::peekCarriageCell);
-        if (hdr == null) return;
-        CarriageBlockSpace space = resolveEditableCarriage(
-                player, hdr.carriageId(), hdr.localCell(), CustomNetOps.REACH_CARRIAGE_APPLY_SQ);
-        if (space == null) return;
-        BlockStateData prev = space.getBlock(hdr.localCell());
-        if (prev == null || prev.isAir() || !"free_paint_panel".equals(prev.blockId().path())) return;
-
-        CarriagePaintApplyPanelMsg msg = decodeSafe(
-                player, "CARRIAGE_PAINT_APPLY_PANEL_C2S", payload, CustomBinaryCodec::decodeCarriagePaintApplyPanel);
-        if (msg == null) return;
-        applyCarriagePaintPanel(player, space, prev, msg.carriageId(), msg.localCell(), msg.config(), msg.newBlobs());
-    }
-
-    private static void handleCarriagePaintApplyRoof(ServerPlayer player, byte[] payload) {
-        if (!canBuild(player)) return;
-        CarriageCellHeader hdr = peekSafe(
-                player, "CARRIAGE_PAINT_APPLY_ROOF_C2S", payload, CustomBinaryCodec::peekCarriageCell);
-        if (hdr == null) return;
-        CarriageBlockSpace space = resolveEditableCarriage(
-                player, hdr.carriageId(), hdr.localCell(), CustomNetOps.REACH_CARRIAGE_APPLY_SQ);
-        if (space == null) return;
-        BlockStateData prev = space.getBlock(hdr.localCell());
-        if (prev == null || prev.isAir() || !"free_paint_roof".equals(prev.blockId().path())) return;
-
-        CarriagePaintApplyRoofMsg msg = decodeSafe(
-                player, "CARRIAGE_PAINT_APPLY_ROOF_C2S", payload, CustomBinaryCodec::decodeCarriagePaintApplyRoof);
-        if (msg == null) return;
-        applyCarriagePaintRoof(player, space, prev, msg.carriageId(), msg.localCell(), msg.config(), msg.newBlobs());
-    }
-
-    private static void handleCarriagePaintApplyOmni(ServerPlayer player, byte[] payload) {
-        if (!canBuild(player)) return;
-        CarriageCellHeader hdr = peekSafe(
-                player, "CARRIAGE_PAINT_APPLY_OMNI_C2S", payload, CustomBinaryCodec::peekCarriageCell);
-        if (hdr == null) return;
-        CarriageBlockSpace space = resolveEditableCarriage(
-                player, hdr.carriageId(), hdr.localCell(), CustomNetOps.REACH_CARRIAGE_APPLY_SQ);
-        if (space == null) return;
-        BlockStateData prev = space.getBlock(hdr.localCell());
-        if (prev == null || prev.isAir() || !"free_paint_omni".equals(prev.blockId().path())) return;
-
-        CarriagePaintApplyOmniMsg msg = decodeSafe(
-                player, "CARRIAGE_PAINT_APPLY_OMNI_C2S", payload, CustomBinaryCodec::decodeCarriagePaintApplyOmni);
-        if (msg == null) return;
-        applyCarriagePaintOmni(player, space, prev, msg.carriageId(), msg.localCell(), msg.config(), msg.newBlobs());
-    }
-
-    private static void applyCarriagePaintOmni(ServerPlayer player, CarriageBlockSpace space, BlockStateData prev,
-                                               UUID carriageId, Cell localCell, OmniConfig config,
-                                               Map<String, byte[]> newBlobs) {
-        MinecraftServer server = player.getServer();
-        if (server == null) return;
-        PreparedPaintBlobs prepared = preparePaintBlobs(server, player, config.allReferencedHashes(), newBlobs);
-        if (prepared == null) return;
-
-        FreePaintServerStore.upsertCarriageCellHashes(carriageId, localCell, config.allReferencedHashes());
-        FreePaintServerStore.syncPolicy().markPlayerKnown(player.getUUID(), config.allReferencedHashes());
-
-        long baseRev = space.revision();
-        space.setBlock(localCell, prev.withPayload(CustomBinaryCodec.toOmniCellData(config)));
-        var changes = space.drainPendingCellChanges();
-        if (!changes.isEmpty()) {
-            NeoForgeConsistRuntimeBridge.broadcastCarriageCellPatch(space.spaceId(), baseRev, space.revision(), changes);
-            broadcastCarriagePaintOmniSync(player.serverLevel(), carriageId, localCell, config);
-            NeoForgeHexieServerState.markSavedDirty();
-        }
-        if (!prepared.pushedBlobs().isEmpty()) {
+            long baseRev = space.revision();
+            if (space.setBlock(msg.localCell(), prev.withPayload(msg.config().toCellData()))) {
+                NeoForgeConsistRuntimeBridge.broadcastSpaceCellPatch(space, baseRev);
+                broadcastCarriagePaintSync(player.serverLevel(), msg.carriageId(), msg.localCell(), msg.config());
+                NeoForgeHexieServerState.markSavedDirty();
+            }
             broadcastPreparedPaintBlobs(server, player, prepared);
-        }
-    }
-
-    private static void applyCarriagePaintPanel(ServerPlayer player, CarriageBlockSpace space, BlockStateData prev,
-                                                UUID carriageId, Cell localCell, PanelConfig config,
-                                                Map<String, byte[]> newBlobs) {
-        MinecraftServer server = player.getServer();
-        if (server == null) return;
-        PreparedPaintBlobs prepared = preparePaintBlobs(server, player, config.allReferencedHashes(), newBlobs);
-        if (prepared == null) return;
-
-        FreePaintServerStore.upsertCarriageCellHashes(carriageId, localCell, config.allReferencedHashes());
-        FreePaintServerStore.syncPolicy().markPlayerKnown(player.getUUID(), config.allReferencedHashes());
-
-        long baseRev = space.revision();
-        space.setBlock(localCell, prev.withPayload(CustomBinaryCodec.toPanelCellData(config)));
-        var changes = space.drainPendingCellChanges();
-        if (!changes.isEmpty()) {
-            NeoForgeConsistRuntimeBridge.broadcastCarriageCellPatch(space.spaceId(), baseRev, space.revision(), changes);
-            broadcastCarriagePaintPanelSync(player.serverLevel(), carriageId, localCell, config);
-            NeoForgeHexieServerState.markSavedDirty();
-        }
-        if (!prepared.pushedBlobs().isEmpty()) {
-            broadcastPreparedPaintBlobs(server, player, prepared);
-        }
-    }
-
-    private static void applyCarriagePaintRoof(ServerPlayer player, CarriageBlockSpace space, BlockStateData prev,
-                                               UUID carriageId, Cell localCell, RoofConfig config,
-                                               Map<String, byte[]> newBlobs) {
-        MinecraftServer server = player.getServer();
-        if (server == null) return;
-        PreparedPaintBlobs prepared = preparePaintBlobs(server, player, config.allReferencedHashes(), newBlobs);
-        if (prepared == null) return;
-
-        FreePaintServerStore.upsertCarriageCellHashes(carriageId, localCell, config.allReferencedHashes());
-        FreePaintServerStore.syncPolicy().markPlayerKnown(player.getUUID(), config.allReferencedHashes());
-
-        long baseRev = space.revision();
-        space.setBlock(localCell, prev.withPayload(CustomBinaryCodec.toRoofCellData(config)));
-        var changes = space.drainPendingCellChanges();
-        if (!changes.isEmpty()) {
-            NeoForgeConsistRuntimeBridge.broadcastCarriageCellPatch(space.spaceId(), baseRev, space.revision(), changes);
-            broadcastCarriagePaintRoofSync(player.serverLevel(), carriageId, localCell, config);
-            NeoForgeHexieServerState.markSavedDirty();
-        }
-        if (!prepared.pushedBlobs().isEmpty()) {
-            broadcastPreparedPaintBlobs(server, player, prepared);
-        }
+        });
     }
 
     private static void handleCarriageStickerUpsert(ServerPlayer player, byte[] payload) {
@@ -1833,7 +1617,7 @@ public final class CustomNetworkHandlers {
                 player, hdr.carriageId(), hdr.localCell(), CustomNetOps.REACH_WORKBENCH_APPLY_SQ);
         if (space == null) return;
         BlockStateData prev = space.getBlock(hdr.localCell());
-        if (prev == null || prev.isAir() || !"model_workbench".equals(prev.blockId().path())) return;
+        if (prev == null || prev.isAir() || !CustomArchiveParticipant.MODEL_WORKBENCH_BLOCK_ID.equals(prev.blockId())) return;
 
         CarriageWorkbenchApplyMsg msg = decodeSafe(
                 player, "CARRIAGE_WORKBENCH_APPLY_C2S", payload, CustomBinaryCodec::decodeCarriageWorkbenchApply);
@@ -1853,10 +1637,8 @@ public final class CustomNetworkHandlers {
         FreePaintServerStore.upsertCarriageCellHashes(msg.carriageId(), msg.localCell(), allHashes);
 
         long baseRev = space.revision();
-        space.setBlock(msg.localCell(), prev.withPayload(nextCell));
-        var changes = space.drainPendingCellChanges();
-        if (!changes.isEmpty()) {
-            NeoForgeConsistRuntimeBridge.broadcastCarriageCellPatch(space.spaceId(), baseRev, space.revision(), changes);
+        if (space.setBlock(msg.localCell(), prev.withPayload(nextCell))) {
+            NeoForgeConsistRuntimeBridge.broadcastSpaceCellPatch(space, baseRev);
             NeoForgeHexieServerState.markSavedDirty();
         }
     }

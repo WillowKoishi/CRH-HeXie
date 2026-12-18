@@ -1,0 +1,162 @@
+package dev.hexie.renderer.mc;
+
+import dev.hexie.renderer.GroupPose;
+import dev.hexie.renderer.InstanceStyle;
+import dev.hexie.renderer.Pose;
+import dev.hexie.renderer.PresentationFrame;
+import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
+import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
+import java.util.*;
+
+/**
+ * One of the render thread's two frame buffers. Retain attachment order while the
+ * graph is stable. Consumers that know last frame's row must still validate its ID.
+ */
+public final class WorldPoseTable extends AbstractMap<Long, Pose> {
+    private final Long2IntOpenHashMap rows = new Long2IntOpenHashMap();
+    private List<GroupPose> inputs = List.of();
+    private float partial;
+    private int[] parent = new int[0], order = new int[0];
+    private byte[] visited = new byte[0];
+    private Pose[] world = new Pose[0];
+    private InstanceStyle[] styles = new InstanceStyle[0];
+    private Map<Long, InstanceStyle> overrides = Map.of();
+
+    WorldPoseTable() {
+        rows.defaultReturnValue(-1);
+    }
+
+    public int row(long id, int hint) {
+        return hint >= 0 && hint < inputs.size() && inputs.get(hint).groupId() == id ? hint : rows.get(id);
+    }
+
+    public Pose poseAt(int row) {
+        return row < 0 ? null : world[row];
+    }
+
+    public InstanceStyle styleAt(int row) {
+        return row < 0 ? null : styles[row];
+    }
+
+    Map<Long, InstanceStyle> overrides() {
+        return overrides;
+    }
+
+    @Override public int size() { return inputs.size(); }
+
+    @Override public Pose get(Object key) {
+        return key instanceof Long id ? poseAt(rows.get(id.longValue())) : null;
+    }
+
+    @Override public boolean containsKey(Object key) { return get(key) != null; }
+
+    @Override public Set<Entry<Long, Pose>> entrySet() {
+        return new AbstractSet<>() {
+            @Override public int size() { return inputs.size(); }
+
+            @Override public Iterator<Entry<Long, Pose>> iterator() {
+                return new Iterator<>() {
+                    int i;
+                    @Override public boolean hasNext() { return i < inputs.size(); }
+                    @Override public Entry<Long, Pose> next() {
+                        if (!hasNext()) throw new NoSuchElementException();
+                        return Map.entry(inputs.get(i).groupId(), world[i++]);
+                    }
+                };
+            }
+        };
+    }
+
+    private static boolean sameLink(GroupPose a, GroupPose b) {
+        return a == b || (a.groupId() == b.groupId() && a.attachParentId() == b.attachParentId());
+    }
+
+    private void rebuild(List<GroupPose> poses) {
+        int n = poses.size();
+        // A bad graph must not leave an apparently valid layout in this buffer.
+        inputs = List.of();
+        rows.clear();
+        if (order.length < n || order.length > 4L * n + 256) {
+            int capacity = n + (n >> 3);
+            parent = new int[capacity];
+            order = new int[capacity];
+            world = new Pose[capacity];
+            styles = new InstanceStyle[capacity];
+            visited = new byte[capacity];
+            rows.trim();
+            rows.ensureCapacity(capacity);
+        } else {
+            Arrays.fill(visited, 0, n, (byte) 0);
+            Arrays.fill(world, n, world.length, null);
+            Arrays.fill(styles, n, styles.length, null);
+        }
+        for (int i = 0; i < n; i++) {
+            long id = poses.get(i).groupId();
+            if (id == GroupPose.ROOT || rows.put(id, i) >= 0) throw new IllegalArgumentException("invalid group");
+        }
+        for (int i = 0; i < n; i++) {
+            long id = poses.get(i).attachParentId();
+            parent[i] = id == GroupPose.ROOT ? -1 : rows.get(id);
+            if (parent[i] < 0 && id != GroupPose.ROOT) throw new IllegalArgumentException("missing parent");
+        }
+        // Walk each unsolved chain once. Emit its parents first even for reversed input.
+        int used = 0;
+        for (int i = 0; i < n; i++) {
+            int j = i, first = used;
+            while (j >= 0 && visited[j] == 0) {
+                visited[j] = 1;
+                order[used++] = j;
+                j = parent[j];
+            }
+            if (j >= 0 && visited[j] == 1) throw new IllegalArgumentException("attachment cycle");
+            for (int a = first, b = used - 1; a < b; a++, b--) {
+                int tmp = order[a];
+                order[a] = order[b];
+                order[b] = tmp;
+            }
+            for (int a = first; a < used; a++) visited[order[a]] = 2;
+        }
+    }
+
+    void resolve(PresentationFrame frame, WorldPoseTable previous) {
+        List<GroupPose> next = frame.poses();
+        int n = next.size();
+        boolean sameGraph = inputs.size() == n;
+        boolean sameStyle = previous != null && previous.size() == n;
+        for (int i = 0; i < n && (sameGraph || sameStyle); i++) {
+            GroupPose p = next.get(i);
+            if (sameGraph) sameGraph = sameLink(p, inputs.get(i));
+            if (sameStyle) {
+                GroupPose old = previous.inputs.get(i);
+                sameStyle = sameLink(p, old) && (p.style() == old.style() || p.style().equals(old.style()));
+            }
+        }
+        if (!sameGraph || rows.size() != n) rebuild(next);
+        partial = frame.partialTick();
+        Long2ObjectOpenHashMap<InstanceStyle> changed = null;
+        for (int j = 0; j < n; j++) {
+            int i = order[j], up = parent[i];
+            GroupPose p = next.get(i);
+            Pose base = up < 0 ? Pose.IDENTITY : world[up];
+            GroupPose old = previous == null || i >= previous.size() ? null : previous.inputs.get(i);
+            boolean reusable = old != null && sameLink(p, old) && p.evaluatedOrCurr() == old.evaluatedOrCurr()
+                    && (p.prevForInterp().isEmpty() ? old.prevForInterp().isEmpty()
+                            : partial == previous.partial && p.prevForInterp() == old.prevForInterp())
+                    && (up < 0 || previous.world[previous.parent[i]] == base);
+            world[i] = reusable ? previous.world[i] : base.compose(p.localAt(partial));
+            if (sameStyle) {
+                styles[i] = previous.styles[i];
+            } else {
+                InstanceStyle inherited = up < 0 ? null : styles[up];
+                InstanceStyle style = inherited == null ? p.style() : inherited.compose(p.style());
+                styles[i] = style.isDefault() ? null : style;
+                if (styles[i] != null) {
+                    if (changed == null) changed = new Long2ObjectOpenHashMap<>();
+                    changed.put(p.groupId(), style);
+                }
+            }
+        }
+        overrides = sameStyle ? previous.overrides : (changed == null ? Map.of() : changed);
+        inputs = next;
+    }
+}

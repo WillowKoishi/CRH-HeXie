@@ -2,16 +2,11 @@ package willow.train.hexie.custom.paint;
 
 import java.io.IOException;
 import java.nio.file.Path;
-import java.util.ArrayDeque;
 import java.util.Arrays;
 import java.util.Collections;
-import java.util.Deque;
 import java.util.EnumMap;
-import java.util.EnumSet;
 import java.util.LinkedHashMap;
-import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.UUID;
 import java.util.function.BiConsumer;
 import java.util.function.Function;
@@ -45,28 +40,18 @@ import willow.train.hexie.custom.paint.PaintTypes.PaintSideMode;
  *       {@link CrhPanelLibraryService}.</li>
  * </ul>
  */
-public final class FreePaintCanvasSession {
+public final class FreePaintCanvasSession extends FacePaintCanvas<PanelConfig, PaintSideMode> {
+    /** Existing editor API. All three editors use the same tool names and translations. */
     public enum Tool {
-        BRUSH("gui.hexie.free_paint.tool_brush"),
-        ERASER("gui.hexie.free_paint.tool_eraser"),
-        FILL("gui.hexie.free_paint.tool_fill"),
-        LINE("gui.hexie.free_paint.tool_line"),
-        RECT("gui.hexie.free_paint.tool_rect"),
-        EYEDROPPER("gui.hexie.free_paint.tool_pick");
+        BRUSH, ERASER, FILL, LINE, RECT, EYEDROPPER;
 
-        private final String langKey;
+        private final ToolKind kind = ToolKind.valueOf(name());
 
-        Tool(String langKey) {
-            this.langKey = langKey;
-        }
-
-        public String langKey() {
-            return langKey;
-        }
+        public String langKey() { return kind.langKey(); }
     }
 
     /** Exported content-addressed panel configuration plus PNG blobs not yet known to the server. */
-    public record ExportedPanel(PanelConfig config, Map<String, byte[]> dirtyPngBlobs) {
+    public record ExportedPanel(PanelConfig config, Map<String, byte[]> dirtyPngBlobs) implements Export<PanelConfig> {
         public ExportedPanel {
             config = config != null ? config : PanelConfig.DEFAULT;
             dirtyPngBlobs = dirtyPngBlobs == null
@@ -76,83 +61,33 @@ public final class FreePaintCanvasSession {
     }
 
     /** Computed 2D flat-canvas rectangle inside a viewport stage box. */
-    public record Canvas2DRect(int x, int y, int width, int height, int cellSize, int effW, int effH) {}
+    public record Canvas2DRect(int x, int y, int width, int height, int cellSize, int effW, int effH) implements PixelGrid {
+        public int columns() { return effW; }
+        public int rows() { return effH; }
+    }
 
     /** Pure-Java status hint emitted by session state transitions (e.g. read-only back, side auto-enable). */
-    public record StatusHint(String langKey, String arg) {}
+    public record StatusHint(String langKey, String arg) implements Hint {}
 
-    private record UndoEntry(
-            PaintFace activeFace,
-            PaintSideMode sideMode,
-            Map<PaintFace, int[]> changedBuffers,
-            Set<PaintFace> customizedSnapshot
-    ) {}
+    @Override
+    protected PaintSideMode currentMode() {
+        return sideMode;
+    }
 
-    public static final int MAX_UNDO = 48;
-    public static final int MIN_BRUSH_SIZE = 1;
-    public static final int MAX_BRUSH_SIZE = 4;
-    public static final int MAX_RECENT_COLORS = 12;
-    public static final int DEFAULT_COLOR_RGB = 0x1E5631;
-    public static final String DEFAULT_MOD_VERSION = "1.1.4";
+    @Override
+    protected void restoreMode(PaintSideMode mode) {
+        sideMode = mode;
+    }
 
     private static final PaintFace[] SIDE_FACES = {
             PaintFace.TOP, PaintFace.BOTTOM, PaintFace.LEFT, PaintFace.RIGHT
     };
 
-    private static final int[] RAILWAY_SWATCHES = {
-            0x1E5631, // 25G 绿皮车绿
-            0xE6C229, // 25G 黄腰带
-            0xB82424, // 25G 红皮红
-            0x1D4E89, // 25K/25T 蓝
-            0xECEAE2, // 动车白
-            0xD6D2C4, // 25G 内壁米白
-            0xC83E2B, // 复兴号红腰带
-            0x2B303A, // 车窗深灰
-            0x6E7887, // 金属银灰
-            0x1A1D22, // 纯黑
-            0xFFFFFF, // 纯白
-            0x2C8C99  // CRH 青蓝
-    };
-
-    private PaintResolution resolution = PaintResolution.RES_16;
     private PaintBackMode backMode = PaintBackMode.INDEPENDENT;
     private PaintSideMode sideMode = PaintSideMode.AUTO_EDGE;
     private float thickness = PaintLimits.DEFAULT_THICKNESS;
     private float depthOffset = PaintLimits.DEFAULT_DEPTH_OFFSET;
-    private int edgeColorRgb = PaintLimits.DEFAULT_EDGE_COLOR;
-    private String presetId = "";
-    private String presetName = "";
 
-    private final Map<PaintFace, int[]> facePixels = new EnumMap<>(PaintFace.class);
-    private final Set<PaintFace> customizedFaces = EnumSet.noneOf(PaintFace.class);
-    private final Set<PaintFace> dirtyFaces = EnumSet.allOf(PaintFace.class);
-
-    private PaintFace activeFace = PaintFace.FRONT;
-    private Tool tool = Tool.BRUSH;
-    private int currentColorRgb = DEFAULT_COLOR_RGB;
-    private int brushSize = 1;
-    private boolean mirrorH = false;
-    private boolean mirrorV = false;
-    private boolean view2DMode = false;
-    private boolean showGrid = true;
-
-    private final Deque<Integer> recentColors = new ArrayDeque<>();
-    private final Deque<UndoEntry> undoStack = new ArrayDeque<>();
-    private final Deque<UndoEntry> redoStack = new ArrayDeque<>();
-
-    // Interactive 2D/3D stroke tracking
-    private boolean strokeActive = false;
-    private boolean externalUndoArmed = false;
-    private PaintFace strokeFace = null;
-    private int lastPaintX = -1;
-    private int lastPaintY = -1;
-    private int shapeStartX = -1;
-    private int shapeStartY = -1;
-    private int shapeHoverX = -1;
-    private int shapeHoverY = -1;
-    private int[] shapeBaseSnapshot = null;
-
-    private long revision = 1L;
     private StatusHint pendingStatus = null;
 
     public FreePaintCanvasSession() {
@@ -164,21 +99,6 @@ public final class FreePaintCanvasSession {
     }
 
     // ---- Swatches ----
-
-    public static int swatchCount() {
-        return RAILWAY_SWATCHES.length;
-    }
-
-    public static int swatchRgb(int index) {
-        if (index < 0 || index >= RAILWAY_SWATCHES.length) {
-            return DEFAULT_COLOR_RGB;
-        }
-        return RAILWAY_SWATCHES[index];
-    }
-
-    public static int[] railwaySwatches() {
-        return RAILWAY_SWATCHES.clone();
-    }
 
     // ---- Workspace Load & Reset ----
 
@@ -230,12 +150,12 @@ public final class FreePaintCanvasSession {
         }
 
         endStroke();
-        undoStack.clear();
-        redoStack.clear();
+        clearHistory();
         markAllFacesDirty();
     }
 
     /** Loads a server-synced flat-panel preset entry into this workspace. */
+    @Override
     public boolean loadPreset(PaintPresetEntry preset, Function<String, byte[]> blobLookup) {
         if (preset == null || !preset.isFlatPanel()) {
             return false;
@@ -247,48 +167,32 @@ public final class FreePaintCanvasSession {
 
     // ---- State Getters & Setters ----
 
-    public PaintResolution resolution() { return resolution; }
-    public int resolutionSize() { return resolution.size(); }
     public PaintBackMode backMode() { return backMode; }
     public PaintSideMode sideMode() { return sideMode; }
     public float thickness() { return thickness; }
     public float depthOffset() { return depthOffset; }
-    public int edgeColorRgb() { return edgeColorRgb; }
-    public String presetId() { return presetId; }
-    public String presetName() { return presetName; }
-    public PaintFace activeFace() { return activeFace; }
-    public Tool tool() { return tool; }
-    public int currentColorRgb() { return currentColorRgb; }
-    public int currentColorArgb() { return 0xFF000000 | currentColorRgb; }
-    public int brushSize() { return brushSize; }
-    public boolean mirrorH() { return mirrorH; }
-    public boolean mirrorV() { return mirrorV; }
-    public boolean isView2DMode() { return view2DMode; }
-    public boolean isShowGrid() { return showGrid; }
-    public boolean isStrokeActive() { return strokeActive; }
-    public PaintFace strokeFace() { return strokeFace; }
-    public long revision() { return revision; }
+    public Tool tool() { return Tool.valueOf(tool.name()); }
 
+    @Override
     public int effectiveWidth(PaintFace face) {
         PaintFace f = face != null ? face : activeFace;
         return f.effectiveWidth(resolution.size(), thickness);
     }
 
+    @Override
     public int effectiveHeight(PaintFace face) {
         PaintFace f = face != null ? face : activeFace;
         return f.effectiveHeight(resolution.size(), thickness);
     }
 
-    public boolean isFaceCustomized(PaintFace face) {
-        return face != null && customizedFaces.contains(face);
-    }
-
-    public Set<PaintFace> customizedFaces() {
-        return Collections.unmodifiableSet(EnumSet.copyOf(customizedFaces));
-    }
-
+    @Override
     public boolean isFaceReadOnly(PaintFace face) {
         return face == PaintFace.BACK && backMode != PaintBackMode.INDEPENDENT;
+    }
+
+    @Override
+    protected boolean isGeneratedFace(PaintFace face) {
+        return face.isSide() && sideMode == PaintSideMode.AUTO_EDGE;
     }
 
     /** Storage slot backing {@code face} (in {@code UNIFIED_SIDE} mode all 4 sides share {@code TOP}). */
@@ -300,85 +204,8 @@ public final class FreePaintCanvasSession {
         return f;
     }
 
-    public void setActiveFace(PaintFace face) {
-        if (face != null) {
-            this.activeFace = face;
-        }
-    }
-
     public void setTool(Tool tool) {
-        if (tool != null && tool != this.tool) {
-            endStroke();
-            this.tool = tool;
-        }
-    }
-
-    public void setCurrentColorRgb(int rgb) {
-        this.currentColorRgb = rgb & 0xFFFFFF;
-        recordRecentColor(this.currentColorRgb);
-    }
-
-    public void setCurrentColorArgb(int argb) {
-        setCurrentColorRgb(argb & 0xFFFFFF);
-    }
-
-    /** Selects one of the 12 railway swatches and switches out of {@link Tool#ERASER} to {@link Tool#BRUSH}. */
-    public void selectSwatch(int index) {
-        if (index < 0 || index >= RAILWAY_SWATCHES.length) return;
-        this.currentColorRgb = RAILWAY_SWATCHES[index];
-        recordRecentColor(this.currentColorRgb);
-        if (this.tool == Tool.ERASER) {
-            endStroke();
-            this.tool = Tool.BRUSH;
-        }
-    }
-
-    public List<Integer> recentColors() {
-        return List.copyOf(recentColors);
-    }
-
-    public void setBrushSize(int size) {
-        this.brushSize = clamp(size, MIN_BRUSH_SIZE, MAX_BRUSH_SIZE);
-    }
-
-    public void setMirrorH(boolean mirrorH) {
-        this.mirrorH = mirrorH;
-    }
-
-    public void toggleMirrorH() {
-        this.mirrorH = !this.mirrorH;
-    }
-
-    public void setMirrorV(boolean mirrorV) {
-        this.mirrorV = mirrorV;
-    }
-
-    public void toggleMirrorV() {
-        this.mirrorV = !this.mirrorV;
-    }
-
-    public void setView2DMode(boolean view2DMode) {
-        this.view2DMode = view2DMode;
-    }
-
-    public void toggleView2DMode() {
-        this.view2DMode = !this.view2DMode;
-    }
-
-    public void setShowGrid(boolean showGrid) {
-        this.showGrid = showGrid;
-    }
-
-    public void toggleShowGrid() {
-        this.showGrid = !this.showGrid;
-    }
-
-    public void setPresetId(String presetId) {
-        this.presetId = presetId != null ? presetId.trim() : "";
-    }
-
-    public void setPresetName(String presetName) {
-        this.presetName = PaintLimits.sanitizePresetName(presetName);
+        if (tool != null) selectTool(tool.kind);
     }
 
     public void setEdgeColorRgb(int rgb) {
@@ -446,6 +273,7 @@ public final class FreePaintCanvasSession {
         return pendingStatus;
     }
 
+    @Override
     public StatusHint consumeStatus() {
         StatusHint out = pendingStatus;
         pendingStatus = null;
@@ -454,17 +282,12 @@ public final class FreePaintCanvasSession {
 
     // ---- Pixel Access & Dirty Tracking ----
 
-    /** Returns a defensive copy of the raw stored ARGB pixels for {@code face}. */
-    public int[] rawFacePixels(PaintFace face) {
-        PaintFace f = face != null ? face : PaintFace.FRONT;
-        return facePixels.get(f).clone();
-    }
-
     /**
      * Returns the effective display ARGB pixels for {@code face}, applying {@link PaintBackMode}
      * ({@code MIRROR_FRONT}, {@code DEFAULT_25G_BACK}) and {@link PaintSideMode} ({@code AUTO_EDGE},
      * {@code UNIFIED_SIDE}) identically to original {@code FreePaintScreen.displayPixelsFor}.
      */
+    @Override
     public int[] displayPixelsFor(PaintFace face) {
         PaintFace f = face != null ? face : PaintFace.FRONT;
         int sz = resolution.size();
@@ -496,22 +319,6 @@ public final class FreePaintCanvasSession {
         return facePixels.get(PaintFace.FRONT).clone();
     }
 
-    public Set<PaintFace> peekDirtyFaces() {
-        return dirtyFaces.isEmpty() ? Set.of() : Collections.unmodifiableSet(EnumSet.copyOf(dirtyFaces));
-    }
-
-    public Set<PaintFace> consumeDirtyFaces() {
-        if (dirtyFaces.isEmpty()) return Set.of();
-        Set<PaintFace> out = EnumSet.copyOf(dirtyFaces);
-        dirtyFaces.clear();
-        return out;
-    }
-
-    public void markAllFacesDirty() {
-        dirtyFaces.addAll(Arrays.asList(PaintFace.values()));
-        revision++;
-    }
-
     // ---- 2D Flat Canvas Layout & Hit-Test ----
 
     /** Computes the canonical 2D canvas rectangle matching original {@code FreePaintScreen} proportions. */
@@ -534,65 +341,7 @@ public final class FreePaintCanvasSession {
 
     /** Picks a clamped 2D pixel coordinate {@code {px, py}} inside {@code rect}, or {@code null} if outside. */
     public int[] pick2DPixel(double localX, double localY, Canvas2DRect rect) {
-        if (rect == null || !Double.isFinite(localX) || !Double.isFinite(localY)
-                || rect.cellSize() <= 0 || rect.width() <= 0 || rect.height() <= 0
-                || rect.effW() <= 0 || rect.effH() <= 0) {
-            return null;
-        }
-        if (!(localX >= rect.x() && localX < rect.x() + rect.width()
-                && localY >= rect.y() && localY < rect.y() + rect.height())) {
-            return null;
-        }
-        int px = clamp((int) ((localX - rect.x()) / rect.cellSize()), 0, rect.effW() - 1);
-        int py = clamp((int) ((localY - rect.y()) / rect.cellSize()), 0, rect.effH() - 1);
-        return new int[]{px, py};
-    }
-
-    // ---- Undo / Redo (48-step) ----
-
-    public boolean canUndo() { return !undoStack.isEmpty(); }
-    public boolean canRedo() { return !redoStack.isEmpty(); }
-    public int undoCount() { return undoStack.size(); }
-    public int redoCount() { return redoStack.size(); }
-
-    public boolean undo() {
-        if (undoStack.isEmpty()) return false;
-        endStroke();
-        UndoEntry entry = undoStack.pop();
-        Map<PaintFace, int[]> redoBuffers = new EnumMap<>(PaintFace.class);
-        for (PaintFace f : entry.changedBuffers().keySet()) {
-            redoBuffers.put(f, facePixels.get(f).clone());
-        }
-        redoStack.push(new UndoEntry(activeFace, sideMode, redoBuffers, copyCustomized()));
-        for (Map.Entry<PaintFace, int[]> e : entry.changedBuffers().entrySet()) {
-            facePixels.put(e.getKey(), e.getValue().clone());
-        }
-        customizedFaces.clear();
-        customizedFaces.addAll(entry.customizedSnapshot());
-        sideMode = entry.sideMode();
-        activeFace = entry.activeFace();
-        markAllFacesDirty();
-        return true;
-    }
-
-    public boolean redo() {
-        if (redoStack.isEmpty()) return false;
-        endStroke();
-        UndoEntry entry = redoStack.pop();
-        Map<PaintFace, int[]> undoBuffers = new EnumMap<>(PaintFace.class);
-        for (PaintFace f : entry.changedBuffers().keySet()) {
-            undoBuffers.put(f, facePixels.get(f).clone());
-        }
-        undoStack.push(new UndoEntry(activeFace, sideMode, undoBuffers, copyCustomized()));
-        for (Map.Entry<PaintFace, int[]> e : entry.changedBuffers().entrySet()) {
-            facePixels.put(e.getKey(), e.getValue().clone());
-        }
-        customizedFaces.clear();
-        customizedFaces.addAll(entry.customizedSnapshot());
-        sideMode = entry.sideMode();
-        activeFace = entry.activeFace();
-        markAllFacesDirty();
-        return true;
+        return rect == null ? null : rect.pick(localX, localY);
     }
 
     // ---- Interactive 2D / 3D Painting & Tools ----
@@ -608,7 +357,7 @@ public final class FreePaintCanvasSession {
     public boolean beginStroke(PaintFace face) {
         endStroke();
         if (face == null) return false;
-        if (tool != Tool.BRUSH && tool != Tool.ERASER) {
+        if (tool != ToolKind.BRUSH && tool != ToolKind.ERASER) {
             return false;
         }
         if (!prepareAndPushUndo(face)) {
@@ -623,120 +372,6 @@ public final class FreePaintCanvasSession {
     }
 
     /**
-     * Begins an interactive 2D or 3D paint stroke at {@code (face, px, py)}, handling all 6 tools
-     * including live {@code LINE}/{@code RECT} preview snapshots, {@code FILL}, and {@code EYEDROPPER}.
-     */
-    public boolean beginStroke(PaintFace face, int px, int py) {
-        endStroke();
-        if (face == null) return false;
-        int sz = resolution.size();
-        int effW = face.effectiveWidth(sz, thickness);
-        int effH = face.effectiveHeight(sz, thickness);
-        if (px < 0 || py < 0 || px >= effW || py >= effH) return false;
-
-        if (tool == Tool.EYEDROPPER) {
-            activeFace = face;
-            pickColor(face, px, py, true);
-            endStroke();
-            return true;
-        }
-        if (tool == Tool.FILL) {
-            return floodFill(face, px, py);
-        }
-        if (!prepareAndPushUndo(face)) {
-            return false;
-        }
-        PaintFace slot = storageFace(face);
-        strokeFace = face;
-        lastPaintX = px;
-        lastPaintY = py;
-        externalUndoArmed = false;
-
-        if (tool == Tool.LINE || tool == Tool.RECT) {
-            shapeBaseSnapshot = facePixels.get(slot).clone();
-            shapeStartX = px;
-            shapeStartY = py;
-            shapeHoverX = px;
-            shapeHoverY = py;
-            strokeActive = true;
-            if (tool == Tool.LINE) {
-                applyLinePreview(face, px, py, px, py);
-            } else {
-                applyRectPreview(face, px, py, px, py);
-            }
-        } else {
-            strokeActive = (tool == Tool.BRUSH || tool == Tool.ERASER);
-            applyDabNoUndo(face, px, py, tool == Tool.ERASER ? 0x00000000 : currentColorArgb());
-        }
-        return true;
-    }
-
-    /**
-     * Continues an interactive 2D or 3D stroke drag. Supports Bresenham interpolation on the same face,
-     * seamless 3D cross-face brush/eraser transitions onto adjacent faces, and live {@code LINE}/{@code RECT}
-     * shape previews locked to {@link #strokeFace()}.
-     */
-    public boolean continueStroke(PaintFace face, int px, int py) {
-        if (!strokeActive || face == null) return false;
-        int sz = resolution.size();
-        int effW = face.effectiveWidth(sz, thickness);
-        int effH = face.effectiveHeight(sz, thickness);
-        if (px < 0 || py < 0 || px >= effW || py >= effH) return false;
-
-        if (tool == Tool.LINE || tool == Tool.RECT) {
-            if (face == strokeFace && (px != shapeHoverX || py != shapeHoverY)) {
-                shapeHoverX = px;
-                shapeHoverY = py;
-                if (tool == Tool.LINE) {
-                    applyLinePreview(strokeFace, shapeStartX, shapeStartY, px, py);
-                } else {
-                    applyRectPreview(strokeFace, shapeStartX, shapeStartY, px, py);
-                }
-                return true;
-            }
-            return false;
-        }
-
-        if (tool != Tool.BRUSH && tool != Tool.ERASER) {
-            return false;
-        }
-        int argb = tool == Tool.ERASER ? 0x00000000 : currentColorArgb();
-        if (face == strokeFace) {
-            if (lastPaintX >= 0 && lastPaintY >= 0) {
-                paintInterpolatedStrokeNoUndo(face, lastPaintX, lastPaintY, px, py, argb);
-            } else {
-                applyDabNoUndo(face, px, py, argb);
-            }
-            lastPaintX = px;
-            lastPaintY = py;
-            return true;
-        }
-        // Crossed onto another face during a 3D direct-paint drag
-        if (!prepareAndPushUndo(face)) {
-            return false;
-        }
-        strokeFace = face;
-        lastPaintX = px;
-        lastPaintY = py;
-        applyDabNoUndo(face, px, py, argb);
-        return true;
-    }
-
-    /** Ends the active interactive stroke and releases temporary shape snapshots. */
-    public void endStroke() {
-        strokeActive = false;
-        externalUndoArmed = false;
-        strokeFace = null;
-        lastPaintX = -1;
-        lastPaintY = -1;
-        shapeStartX = -1;
-        shapeStartY = -1;
-        shapeHoverX = -1;
-        shapeHoverY = -1;
-        shapeBaseSnapshot = null;
-    }
-
-    /**
      * Applies the current tool at {@code (face, px, py)}. If {@link #beginStroke()} was called first
      * on the same face, coalesces into that undo step; otherwise pushes an undo snapshot automatically.
      */
@@ -747,18 +382,18 @@ public final class FreePaintCanvasSession {
         int effH = face.effectiveHeight(sz, thickness);
         if (px < 0 || py < 0 || px >= effW || py >= effH) return false;
 
-        if (tool == Tool.EYEDROPPER) {
+        if (tool == ToolKind.EYEDROPPER) {
             activeFace = face;
             return pickColor(face, px, py, true);
         }
-        if (tool == Tool.FILL) {
+        if (tool == ToolKind.FILL) {
             return floodFill(face, px, py);
         }
-        if (tool == Tool.LINE || tool == Tool.RECT) {
-            return commitShape(face, tool, px, py, px, py);
+        if (tool == ToolKind.LINE || tool == ToolKind.RECT) {
+            return commitShape(face, tool(), px, py, px, py);
         }
 
-        int argb = tool == Tool.ERASER ? 0x00000000 : currentColorArgb();
+        int argb = tool == ToolKind.ERASER ? 0x00000000 : currentColorArgb();
         if (externalUndoArmed && strokeActive && strokeFace == face) {
             if (lastPaintX >= 0 && lastPaintY >= 0) {
                 paintInterpolatedStrokeNoUndo(face, lastPaintX, lastPaintY, px, py, argb);
@@ -820,146 +455,16 @@ public final class FreePaintCanvasSession {
         return true;
     }
 
-    /** 4-connected BFS flood fill clamped strictly to {@code face}'s effective dimensions {@code effW x effH}. */
-    public boolean floodFill(PaintFace face, int px, int py) {
-        endStroke();
-        if (face == null) return false;
-        int sz = resolution.size();
-        int effW = face.effectiveWidth(sz, thickness);
-        int effH = face.effectiveHeight(sz, thickness);
-        if (px < 0 || py < 0 || px >= effW || py >= effH) return false;
-
-        int replacement = currentColorArgb();
-        if (isFaceReadOnly(face)) {
-            setStatus("gui.hexie.free_paint.back_readonly", "");
-            return false;
-        }
-        // Check no-op before mutating sideMode or undo stack when face is already editable
-        if (!(face.isSide() && sideMode == PaintSideMode.AUTO_EDGE)) {
-            int[] current = facePixels.get(storageFace(face));
-            if (current[py * sz + px] == replacement) {
-                activeFace = face;
-                return false;
-            }
-        }
-        if (!prepareAndPushUndo(face)) {
-            return false;
-        }
-        PaintFace slot = storageFace(face);
-        int[] pixels = facePixels.get(slot);
-        floodFillPixels(pixels, sz, effW, effH, px, py, replacement);
-        customizedFaces.add(slot);
-        markAffectedFacesDirty(face);
-        return true;
-    }
-
     /** Samples an opaque color from {@code displayPixelsFor(face)} without changing the active tool. */
     public boolean pickColor(PaintFace face, int px, int py) {
         return pickColor(face, px, py, false);
     }
 
-    public boolean pickColor(PaintFace face, int px, int py, boolean switchToBrush) {
-        if (face == null) return false;
-        int sz = resolution.size();
-        int effW = face.effectiveWidth(sz, thickness);
-        int effH = face.effectiveHeight(sz, thickness);
-        if (px < 0 || py < 0 || px >= effW || py >= effH) return false;
-
-        int sampled = displayPixelsFor(face)[py * sz + px];
-        if (((sampled >>> 24) & 0xFF) == 0) {
-            return false;
-        }
-        this.currentColorRgb = sampled & 0xFFFFFF;
-        recordRecentColor(this.currentColorRgb);
-        if (switchToBrush && this.tool != Tool.BRUSH) {
-            endStroke();
-            this.tool = Tool.BRUSH;
-        }
-        return true;
-    }
-
     // ---- Transforms, Clear/Reset, Wrap Sides & Resolution ----
-
-    public boolean flipHorizontal() {
-        endStroke();
-        if (!prepareAndPushUndo(activeFace)) return false;
-        int sz = resolution.size();
-        int effW = activeFace.effectiveWidth(sz, thickness);
-        int effH = activeFace.effectiveHeight(sz, thickness);
-        PaintFace slot = storageFace(activeFace);
-        int[] src = facePixels.get(slot);
-        int[] dst = src.clone();
-        for (int y = 0; y < effH; y++) {
-            for (int x = 0; x < effW; x++) {
-                dst[y * sz + x] = src[y * sz + (effW - 1 - x)];
-            }
-        }
-        facePixels.put(slot, dst);
-        customizedFaces.add(slot);
-        markAffectedFacesDirty(activeFace);
-        return true;
-    }
-
-    public boolean flipVertical() {
-        endStroke();
-        if (!prepareAndPushUndo(activeFace)) return false;
-        int sz = resolution.size();
-        int effW = activeFace.effectiveWidth(sz, thickness);
-        int effH = activeFace.effectiveHeight(sz, thickness);
-        PaintFace slot = storageFace(activeFace);
-        int[] src = facePixels.get(slot);
-        int[] dst = src.clone();
-        for (int y = 0; y < effH; y++) {
-            for (int x = 0; x < effW; x++) {
-                dst[y * sz + x] = src[(effH - 1 - y) * sz + x];
-            }
-        }
-        facePixels.put(slot, dst);
-        customizedFaces.add(slot);
-        markAffectedFacesDirty(activeFace);
-        return true;
-    }
-
-    /** Rotates the active face storage buffer 90° clockwise verbatim to {@code FreePaintScreen.rotate90}. */
-    public boolean rotate90CW() {
-        endStroke();
-        if (!prepareAndPushUndo(activeFace)) return false;
-        int sz = resolution.size();
-        PaintFace slot = storageFace(activeFace);
-        int[] src = facePixels.get(slot);
-        int[] dst = new int[sz * sz];
-        for (int y = 0; y < sz; y++) {
-            for (int x = 0; x < sz; x++) {
-                dst[x * sz + (sz - 1 - y)] = src[y * sz + x];
-            }
-        }
-        facePixels.put(slot, dst);
-        customizedFaces.add(slot);
-        markAffectedFacesDirty(activeFace);
-        return true;
-    }
 
     /** Alias for {@link #rotate90CW()}. */
     public boolean rotate90() {
         return rotate90CW();
-    }
-
-    /** Clears the active face's effective region to fully transparent ({@code 0x00000000}). */
-    public boolean clearFace() {
-        endStroke();
-        if (!prepareAndPushUndo(activeFace)) return false;
-        int sz = resolution.size();
-        int effW = activeFace.effectiveWidth(sz, thickness);
-        int effH = activeFace.effectiveHeight(sz, thickness);
-        PaintFace slot = storageFace(activeFace);
-        int[] dst = facePixels.get(slot).clone();
-        for (int y = 0; y < effH; y++) {
-            Arrays.fill(dst, y * sz, y * sz + effW, 0x00000000);
-        }
-        facePixels.put(slot, dst);
-        customizedFaces.add(slot);
-        markAffectedFacesDirty(activeFace);
-        return true;
     }
 
     /** Resets the active face to its procedural 25G default (or front-sampled edge solid for sides). */
@@ -992,7 +497,7 @@ public final class FreePaintCanvasSession {
         for (PaintFace side : SIDE_FACES) {
             prevSides.put(side, facePixels.get(side).clone());
         }
-        pushUndoEntry(new UndoEntry(activeFace, sideMode, prevSides, copyCustomized()));
+        pushUndoEntry(new UndoEntry<>(activeFace, sideMode, prevSides, copyCustomized()));
 
         sideMode = PaintSideMode.INDEPENDENT_SIDES;
         int sz = resolution.size();
@@ -1021,77 +526,6 @@ public final class FreePaintCanvasSession {
         setStatus("gui.hexie.free_paint.wrapped_sides", "");
     }
 
-    /** Applies a square {@code sz x sz} extracted texture onto {@link #activeFace()}. */
-    public boolean applyExtractedTexture(int[] argbPixels) {
-        return applyExtractedTexture(activeFace, argbPixels);
-    }
-
-    public boolean applyExtractedTexture(PaintFace targetFace, int[] argbPixels) {
-        endStroke();
-        if (targetFace == null || argbPixels == null) return false;
-        int sz = resolution.size();
-        if (argbPixels.length != sz * sz) return false;
-        if (!prepareAndPushUndo(targetFace)) return false;
-        PaintFace slot = storageFace(targetFace);
-        facePixels.put(slot, argbPixels.clone());
-        customizedFaces.add(slot);
-        markAffectedFacesDirty(targetFace);
-        setStatus("gui.hexie.free_paint.extracted_ok", "");
-        return true;
-    }
-
-    /** Applies an {@link ImageCropResampler.CropResult} onto {@link #activeFace()}. */
-    public boolean applyImportedCrop(ImageCropResampler.CropResult crop) {
-        return applyImportedCrop(activeFace, crop);
-    }
-
-    public boolean applyImportedCrop(PaintFace targetFace, ImageCropResampler.CropResult crop) {
-        endStroke();
-        if (targetFace == null || crop == null || crop.argbPixels() == null
-                || crop.width() <= 0 || crop.height() <= 0
-                || crop.argbPixels().length < (long) crop.width() * crop.height()) {
-            return false;
-        }
-        if (!prepareAndPushUndo(targetFace)) return false;
-        int sz = resolution.size();
-        int effW = targetFace.effectiveWidth(sz, thickness);
-        int effH = targetFace.effectiveHeight(sz, thickness);
-        int maxW = Math.min(effW, crop.width());
-        int maxH = Math.min(effH, crop.height());
-        PaintFace slot = storageFace(targetFace);
-        int[] dst = facePixels.get(slot).clone();
-        int[] srcPixels = crop.argbPixels();
-        for (int py = 0; py < maxH; py++) {
-            for (int px = 0; px < maxW; px++) {
-                int src = srcPixels[py * crop.width() + px];
-                int idx = py * sz + px;
-                dst[idx] = crop.compositeAlpha()
-                        ? ImageCropResampler.compositeOverOpaqueArgb(dst[idx], src)
-                        : src;
-            }
-        }
-        facePixels.put(slot, dst);
-        customizedFaces.add(slot);
-        markAffectedFacesDirty(targetFace);
-        setStatus("gui.hexie.free_paint.imported_ok", "");
-        return true;
-    }
-
-    /** Cleanly nearest-neighbor resamples all 6 face buffers between {@code 16x16} and {@code 32x32}. */
-    public void changeResolution(PaintResolution nextRes) {
-        if (nextRes == null || nextRes == this.resolution) return;
-        endStroke();
-        int oldSize = this.resolution.size();
-        int newSize = nextRes.size();
-        for (PaintFace f : PaintFace.values()) {
-            facePixels.put(f, ImageCropResampler.resampleNearest(facePixels.get(f), oldSize, oldSize, newSize, newSize));
-        }
-        this.resolution = nextRes;
-        undoStack.clear();
-        redoStack.clear();
-        markAllFacesDirty();
-    }
-
     /** Alias for {@link #changeResolution(PaintResolution)}. */
     public void switchResolution(PaintResolution nextRes) {
         changeResolution(nextRes);
@@ -1110,6 +544,7 @@ public final class FreePaintCanvasSession {
      * {@code TOP} iff {@code UNIFIED_SIDE} or ({@code INDEPENDENT_SIDES && customized});
      * {@code BOTTOM/LEFT/RIGHT} iff {@code INDEPENDENT_SIDES && customized}.
      */
+    @Override
     public ExportedPanel exportConfig(Predicate<String> serverKnowsHash,
                                       BiConsumer<String, byte[]> localBlobSink) throws IOException {
         int sz = resolution.size();
@@ -1160,22 +595,12 @@ public final class FreePaintCanvasSession {
     }
 
     /** Prepares an {@link ExportedPanel} with assigned preset UUID and sanitized preset name. */
+    @Override
     public ExportedPanel exportForPresetSave(String requestedName, String fallbackDefaultName,
                                              Predicate<String> serverKnowsHash,
                                              BiConsumer<String, byte[]> localBlobSink) throws IOException {
-        String trimmed = requestedName != null ? requestedName.trim() : this.presetName;
-        if (trimmed.isEmpty()) {
-            trimmed = (fallbackDefaultName != null && !fallbackDefaultName.isBlank())
-                    ? fallbackDefaultName.trim() : "panel_preset";
-        }
-        String sanitized = PaintLimits.sanitizePresetName(trimmed);
-        String targetId = (presetId != null && !presetId.isEmpty()
-                && !presetId.endsWith(CrhPanelBinaryCodec.FILE_EXTENSION))
-                ? presetId : UUID.randomUUID().toString();
-        this.presetId = targetId;
-        this.presetName = sanitized;
-        ExportedPanel exported = exportConfig(serverKnowsHash, localBlobSink);
-        return new ExportedPanel(exported.config().withPreset(targetId, sanitized), exported.dirtyPngBlobs());
+        preparePreset(requestedName, fallbackDefaultName, "panel_preset");
+        return exportConfig(serverKnowsHash, localBlobSink);
     }
 
     // ---- .crhpanel & Share-Code Import / Export ----
@@ -1310,8 +735,7 @@ public final class FreePaintCanvasSession {
             }
         }
 
-        undoStack.clear();
-        redoStack.clear();
+        clearHistory();
         markAllFacesDirty();
         setStatus("gui.hexie.free_paint.share_imported_ok", data.name());
     }
@@ -1348,17 +772,18 @@ public final class FreePaintCanvasSession {
      * Checks writability, auto-promotes {@code AUTO_EDGE -> INDEPENDENT_SIDES} when painting a side face,
      * and records a lossless undo entry capturing pre-promotion state if promotion occurred.
      */
-    private boolean prepareAndPushUndo(PaintFace face) {
-        if (face == PaintFace.BACK && backMode != PaintBackMode.INDEPENDENT) {
+    @Override
+    protected boolean prepareAndPushUndo(PaintFace face) {
+        if (isFaceReadOnly(face)) {
             setStatus("gui.hexie.free_paint.back_readonly", "");
             return false;
         }
-        if (face.isSide() && sideMode == PaintSideMode.AUTO_EDGE) {
+        if (isGeneratedFace(face)) {
             Map<PaintFace, int[]> prevSides = new EnumMap<>(PaintFace.class);
             for (PaintFace s : SIDE_FACES) {
                 prevSides.put(s, facePixels.get(s).clone());
             }
-            pushUndoEntry(new UndoEntry(activeFace, PaintSideMode.AUTO_EDGE, prevSides, copyCustomized()));
+            pushUndoEntry(new UndoEntry<>(activeFace, PaintSideMode.AUTO_EDGE, prevSides, copyCustomized()));
 
             int sz = resolution.size();
             int sampled = 0xFF000000 | PaintImageCodec.sampleEdgeColorRgb(sz, facePixels.get(PaintFace.FRONT));
@@ -1373,27 +798,11 @@ public final class FreePaintCanvasSession {
             setStatus("gui.hexie.free_paint.side_auto_enabled", "");
             return true;
         }
-        PaintFace slot = storageFace(face);
-        Map<PaintFace, int[]> prev = new EnumMap<>(PaintFace.class);
-        prev.put(slot, facePixels.get(slot).clone());
-        pushUndoEntry(new UndoEntry(activeFace, sideMode, prev, copyCustomized()));
-        activeFace = face;
-        return true;
+        return super.prepareAndPushUndo(face);
     }
 
-    private void pushUndoEntry(UndoEntry entry) {
-        if (undoStack.size() >= MAX_UNDO) {
-            undoStack.removeLast();
-        }
-        undoStack.push(entry);
-        redoStack.clear();
-    }
-
-    private Set<PaintFace> copyCustomized() {
-        return customizedFaces.isEmpty() ? EnumSet.noneOf(PaintFace.class) : EnumSet.copyOf(customizedFaces);
-    }
-
-    private void markAffectedFacesDirty(PaintFace editedFace) {
+    @Override
+    protected void markAffectedFacesDirty(PaintFace editedFace) {
         if (editedFace == PaintFace.FRONT) {
             dirtyFaces.add(PaintFace.FRONT);
             if (backMode == PaintBackMode.MIRROR_FRONT) {
@@ -1418,195 +827,9 @@ public final class FreePaintCanvasSession {
         revision++;
     }
 
-    private void applyDabNoUndo(PaintFace face, int px, int py, int argb) {
-        int sz = resolution.size();
-        int effW = face.effectiveWidth(sz, thickness);
-        int effH = face.effectiveHeight(sz, thickness);
-        PaintFace slot = storageFace(face);
-        int[] pixels = facePixels.get(slot);
-        stampWithSymmetry(pixels, sz, effW, effH, px, py, argb);
-        customizedFaces.add(slot);
-        markAffectedFacesDirty(face);
-    }
-
-    private void paintInterpolatedStrokeNoUndo(PaintFace face, int x0, int y0, int x1, int y1, int argb) {
-        int sz = resolution.size();
-        int effW = face.effectiveWidth(sz, thickness);
-        int effH = face.effectiveHeight(sz, thickness);
-        PaintFace slot = storageFace(face);
-        int[] pixels = facePixels.get(slot);
-        drawLineWithSymmetry(pixels, sz, effW, effH, x0, y0, x1, y1, argb);
-        customizedFaces.add(slot);
-        markAffectedFacesDirty(face);
-    }
-
-    private void applyLinePreview(PaintFace face, int x0, int y0, int x1, int y1) {
-        if (shapeBaseSnapshot == null) return;
-        int sz = resolution.size();
-        int effW = face.effectiveWidth(sz, thickness);
-        int effH = face.effectiveHeight(sz, thickness);
-        int[] dst = shapeBaseSnapshot.clone();
-        drawLineWithSymmetry(dst, sz, effW, effH, x0, y0, x1, y1, currentColorArgb());
-        PaintFace slot = storageFace(face);
-        facePixels.put(slot, dst);
-        customizedFaces.add(slot);
-        markAffectedFacesDirty(face);
-    }
-
-    private void applyRectPreview(PaintFace face, int x0, int y0, int x1, int y1) {
-        if (shapeBaseSnapshot == null) return;
-        int sz = resolution.size();
-        int effW = face.effectiveWidth(sz, thickness);
-        int effH = face.effectiveHeight(sz, thickness);
-        int[] dst = shapeBaseSnapshot.clone();
-        drawRectWithSymmetry(dst, sz, effW, effH, x0, y0, x1, y1, currentColorArgb());
-        PaintFace slot = storageFace(face);
-        facePixels.put(slot, dst);
-        customizedFaces.add(slot);
-        markAffectedFacesDirty(face);
-    }
-
-    private void stampWithSymmetry(int[] pixels, int stride, int effW, int effH, int cx, int cy, int argb) {
-        stampBrush(pixels, stride, effW, effH, cx, cy, argb);
-        if (mirrorH) {
-            stampBrush(pixels, stride, effW, effH, effW - 1 - cx, cy, argb);
-        }
-        if (mirrorV) {
-            stampBrush(pixels, stride, effW, effH, cx, effH - 1 - cy, argb);
-        }
-        if (mirrorH && mirrorV) {
-            stampBrush(pixels, stride, effW, effH, effW - 1 - cx, effH - 1 - cy, argb);
-        }
-    }
-
-    private void stampBrush(int[] pixels, int stride, int effW, int effH, int cx, int cy, int argb) {
-        if (brushSize <= 1) {
-            if (cx >= 0 && cy >= 0 && cx < effW && cy < effH) {
-                pixels[cy * stride + cx] = argb;
-            }
-            return;
-        }
-        int start = -(brushSize - 1) / 2;
-        int end = start + brushSize - 1;
-        for (int dy = start; dy <= end; dy++) {
-            int y = cy + dy;
-            if (y < 0 || y >= effH) continue;
-            for (int dx = start; dx <= end; dx++) {
-                int x = cx + dx;
-                if (x >= 0 && x < effW) {
-                    pixels[y * stride + x] = argb;
-                }
-            }
-        }
-    }
-
-    private void drawLineWithSymmetry(int[] dst, int stride, int effW, int effH,
-                                      int x0, int y0, int x1, int y1, int argb) {
-        int dx = Math.abs(x1 - x0);
-        int dy = Math.abs(y1 - y0);
-        int sx = x0 < x1 ? 1 : -1;
-        int sy = y0 < y1 ? 1 : -1;
-        int err = dx - dy;
-        int cx = x0;
-        int cy = y0;
-        while (true) {
-            stampWithSymmetry(dst, stride, effW, effH, cx, cy, argb);
-            if (cx == x1 && cy == y1) break;
-            int e2 = 2 * err;
-            if (e2 > -dy) {
-                err -= dy;
-                cx += sx;
-            }
-            if (e2 < dx) {
-                err += dx;
-                cy += sy;
-            }
-        }
-    }
-
-    private void drawRectWithSymmetry(int[] dst, int stride, int effW, int effH,
-                                      int x0, int y0, int x1, int y1, int argb) {
-        fillRect(dst, stride, effW, effH, x0, y0, x1, y1, argb);
-        if (mirrorH) {
-            fillRect(dst, stride, effW, effH, effW - 1 - x0, y0, effW - 1 - x1, y1, argb);
-        }
-        if (mirrorV) {
-            fillRect(dst, stride, effW, effH, x0, effH - 1 - y0, x1, effH - 1 - y1, argb);
-        }
-        if (mirrorH && mirrorV) {
-            fillRect(dst, stride, effW, effH, effW - 1 - x0, effH - 1 - y0, effW - 1 - x1, effH - 1 - y1, argb);
-        }
-    }
-
-    private static void fillRect(int[] dst, int stride, int effW, int effH,
-                                 int x0, int y0, int x1, int y1, int argb) {
-        int minX = Math.max(0, Math.min(x0, x1));
-        int maxX = Math.min(effW - 1, Math.max(x0, x1));
-        int minY = Math.max(0, Math.min(y0, y1));
-        int maxY = Math.min(effH - 1, Math.max(y0, y1));
-        for (int y = minY; y <= maxY; y++) {
-            for (int x = minX; x <= maxX; x++) {
-                dst[y * stride + x] = argb;
-            }
-        }
-    }
-
-    private static void floodFillPixels(int[] px, int stride, int effW, int effH,
-                                        int sx, int sy, int replacement) {
-        int target = px[sy * stride + sx];
-        if (target == replacement) return;
-        boolean[] visited = new boolean[stride * stride];
-        Deque<Integer> q = new ArrayDeque<>();
-        int startIdx = sy * stride + sx;
-        visited[startIdx] = true;
-        q.add(startIdx);
-        while (!q.isEmpty()) {
-            int idx = q.poll();
-            if (px[idx] != target) continue;
-            px[idx] = replacement;
-            int x = idx % stride;
-            int y = idx / stride;
-            if (x > 0 && !visited[idx - 1] && px[idx - 1] == target) {
-                visited[idx - 1] = true;
-                q.add(idx - 1);
-            }
-            if (x + 1 < effW && !visited[idx + 1] && px[idx + 1] == target) {
-                visited[idx + 1] = true;
-                q.add(idx + 1);
-            }
-            if (y > 0 && !visited[idx - stride] && px[idx - stride] == target) {
-                visited[idx - stride] = true;
-                q.add(idx - stride);
-            }
-            if (y + 1 < effH && !visited[idx + stride] && px[idx + stride] == target) {
-                visited[idx + stride] = true;
-                q.add(idx + stride);
-            }
-        }
-    }
-
-    private void recordRecentColor(int rgb) {
-        int masked = rgb & 0xFFFFFF;
-        recentColors.remove(masked);
-        recentColors.addFirst(masked);
-        while (recentColors.size() > MAX_RECENT_COLORS) {
-            recentColors.removeLast();
-        }
-    }
-
-    private void setStatus(String langKey, String arg) {
+    @Override
+    protected void setStatus(String langKey, String arg) {
         this.pendingStatus = new StatusHint(langKey, arg != null ? arg : "");
-    }
-
-    private static String encodeFaceBlob(int sz, int[] pixels, Map<String, byte[]> out,
-                                         BiConsumer<String, byte[]> localBlobSink) throws IOException {
-        byte[] png = PaintImageCodec.encodeArgbToPng(sz, pixels);
-        String hash = PaintLimits.sha256Hex(png);
-        if (localBlobSink != null) {
-            localBlobSink.accept(hash, png);
-        }
-        out.putIfAbsent(hash, png);
-        return hash;
     }
 
     static int[] decodeCachedPixels(String hash, int targetSize, Function<String, byte[]> blobLookup) {
@@ -1635,7 +858,4 @@ public final class FreePaintCanvasSession {
         return PaintLimits.quantizeTenth(Math.max(PaintLimits.MIN_DEPTH_OFFSET, Math.min(maxAllowed, offset)));
     }
 
-    static int clamp(int value, int min, int max) {
-        return Math.max(min, Math.min(max, value));
-    }
 }

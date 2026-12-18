@@ -50,6 +50,43 @@ public record PlaneFrame(Vec origin, Vec u, Vec v, Vec w) {
 
     public record UV(double u, double v) {}
 
+    /** Conservative rejection against a window or decal's footprint. Never clip along depth here. */
+    record Footprint(PlaneFrame frame, double minU, double maxU, double minV, double maxV) {
+        // A linear projection reaches its extrema at opposite corners, including tilted bases.
+        boolean disjoint(dev.hexie.renderer.Bounds box) {
+            return outside(box.low(), box.high(), frame.u(), minU, maxU)
+                    || outside(box.low(), box.high(), frame.v(), minV, maxV);
+        }
+
+        private boolean outside(Vec low, Vec high, Vec axis, double lo, double hi) {
+            Vec o = frame.origin();
+            double x0 = ((axis.x() < 0 ? high.x() : low.x()) - o.x()) * axis.x();
+            double y0 = ((axis.y() < 0 ? high.y() : low.y()) - o.y()) * axis.y();
+            double z0 = ((axis.z() < 0 ? high.z() : low.z()) - o.z()) * axis.z();
+            if (x0 + y0 + z0 > hi) return true;
+            double x1 = ((axis.x() < 0 ? low.x() : high.x()) - o.x()) * axis.x();
+            double y1 = ((axis.y() < 0 ? low.y() : high.y()) - o.y()) * axis.y();
+            double z1 = ((axis.z() < 0 ? low.z() : high.z()) - o.z()) * axis.z();
+            return x1 + y1 + z1 < lo;
+        }
+
+        boolean disjoint(CompiledMesh.Tri tri) {
+            Vec a = tri.a().pos(), b = tri.b().pos(), c = tri.c().pos();
+            return outside(a, b, c, frame.u(), minU, maxU) || outside(a, b, c, frame.v(), minV, maxV);
+        }
+
+        private boolean outside(Vec a, Vec b, Vec c, Vec axis, double lo, double hi) {
+            double d = project(a, axis);
+            return d < lo && project(b, axis) < lo && project(c, axis) < lo
+                    || d > hi && project(b, axis) > hi && project(c, axis) > hi;
+        }
+
+        private double project(Vec p, Vec axis) {
+            Vec o = frame.origin();
+            return (p.x() - o.x()) * axis.x() + (p.y() - o.y()) * axis.y() + (p.z() - o.z()) * axis.z();
+        }
+    }
+
     /** Edge clearances in 1/16 block units when placing on a 1x1 block face. */
     public record GridMargins(int leftPx, int rightPx, int topPx, int bottomPx, int snapU, int snapV) {}
 

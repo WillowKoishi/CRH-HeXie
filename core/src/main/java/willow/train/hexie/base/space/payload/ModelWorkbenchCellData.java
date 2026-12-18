@@ -28,9 +28,11 @@ public record ModelWorkbenchCellData(
         int version,
         boolean doorOpen,
         List<Cell> spawnedColliderOffsets
-) implements CellPayload {
+) implements CellPayload, WorkbenchScene<ModelWorkbenchCellData.CollisionBox> {
 
+    /** Old scenes stay on the earliest version that carries all their fields. */
     public static final int CURRENT_VERSION = 1;
+    public static final int LATEST_WIRE_VERSION = 5;
     public static final int MAX_ROOTS = 128;
     public static final int MAX_SPAWNED_COLLIDERS = 4_096;
 
@@ -44,16 +46,7 @@ public record ModelWorkbenchCellData(
             int limit = Math.min(roots.size(), MAX_ROOTS);
             roots = List.copyOf(roots.subList(0, limit));
         }
-        version = version <= 0 ? CURRENT_VERSION : version;
-        if (hasAnyV5Features(roots, 0)) {
-            version = Math.max(version, 5);
-        } else if (hasAnyRenderLayers(roots, 0)) {
-            version = Math.max(version, 4);
-        } else if (hasAnyDoorPresets(roots, 0)) {
-            version = Math.max(version, 3);
-        } else if (hasAnyDoorInteractBoxes(roots, 0)) {
-            version = Math.max(version, 2);
-        }
+        version = requiredVersion(roots, 0, Math.max(CURRENT_VERSION, version));
         if (spawnedColliderOffsets == null || spawnedColliderOffsets.isEmpty()) {
             spawnedColliderOffsets = List.of();
         } else {
@@ -86,13 +79,6 @@ public record ModelWorkbenchCellData(
         return new ModelWorkbenchCellData(roots, version, doorOpen, nextOffsets);
     }
 
-    public boolean hasDoorRoots() {
-        for (WorkbenchNode r : roots) {
-            if (r.nodeType() == NodeType.DOOR) return true;
-        }
-        return false;
-    }
-
     public boolean hasCouplerRoots() {
         for (WorkbenchNode r : roots) {
             if (r.nodeType() == NodeType.COUPLER) return true;
@@ -104,32 +90,6 @@ public record ModelWorkbenchCellData(
         List<WorkbenchNode> out = new ArrayList<>();
         for (WorkbenchNode r : roots) {
             if (r.nodeType() == NodeType.COUPLER) out.add(r);
-        }
-        return out;
-    }
-
-    public int doorDurationTicks() {
-        int max = 20;
-        boolean found = false;
-        for (WorkbenchNode r : roots) {
-            if (r.nodeType() == NodeType.DOOR) {
-                if (!found) {
-                    max = r.doorDurationTicks();
-                    found = true;
-                } else {
-                    max = Math.max(max, r.doorDurationTicks());
-                }
-            }
-        }
-        return max;
-    }
-
-    public List<CollisionBox> staticCollisionBoxes() {
-        List<CollisionBox> out = new ArrayList<>();
-        for (WorkbenchNode r : roots) {
-            if (r.nodeType() != NodeType.DOOR) {
-                r.collectEnabledCollisionBoxes(out, 0);
-            }
         }
         return out;
     }
@@ -154,76 +114,6 @@ public record ModelWorkbenchCellData(
             }
         }
         return out;
-    }
-
-    public List<CollisionBox> doorCollisionBoxes() {
-        List<CollisionBox> out = new ArrayList<>();
-        for (WorkbenchNode r : roots) {
-            if (r.nodeType() == NodeType.DOOR) {
-                r.collectEnabledCollisionBoxes(out, 0);
-            }
-        }
-        return out;
-    }
-
-    /** Returns enabled door collision boxes transformed by each {@link NodeType#DOOR} root's animation at {@code doorProgress}. */
-    public List<CollisionBox> doorCollisionBoxes(float doorProgress) {
-        List<CollisionBox> out = new ArrayList<>();
-        for (WorkbenchNode r : roots) {
-            if (r.nodeType() == NodeType.DOOR) {
-                out.addAll(r.transformedCollisionBoxes(doorProgress));
-            }
-        }
-        return out;
-    }
-
-    /** Active collision boxes at continuous door animation progress {@code 0..1}: static boxes + moved door boxes. */
-    public List<CollisionBox> activeCollisionBoxes(float doorProgress) {
-        List<CollisionBox> out = new ArrayList<>();
-        for (WorkbenchNode r : roots) {
-            if (r.nodeType() == NodeType.DOOR) {
-                out.addAll(r.transformedCollisionBoxes(doorProgress));
-            } else {
-                r.collectEnabledCollisionBoxes(out, 0);
-            }
-        }
-        return out;
-    }
-
-    /** Active collision boxes ({@code isDoorOpen ? 1.0f : 0.0f} so open doors move to their open pose). */
-    public List<CollisionBox> activeCollisionBoxes(boolean isDoorOpen) {
-        return activeCollisionBoxes(isDoorOpen ? 1.0f : 0.0f);
-    }
-
-    public List<CollisionBox> allCollisionBoxesIncludingDoors() {
-        List<CollisionBox> out = new ArrayList<>();
-        for (WorkbenchNode r : roots) {
-            r.collectEnabledCollisionBoxes(out, 0);
-        }
-        return out;
-    }
-
-    /**
-     * Unified door interaction boxes: returns all enabled {@link CollisionBox}es configured on
-     * {@link NodeType#DOOR} root groups (serving both physical collision and ray-pick door interaction).
-     */
-    public List<CollisionBox> doorInteractBoxes() {
-        return doorCollisionBoxes();
-    }
-
-    /** Unified door interaction boxes at continuous door animation progress {@code 0..1}. */
-    public List<CollisionBox> doorInteractBoxes(float doorProgress) {
-        return doorCollisionBoxes(doorProgress);
-    }
-
-    /** Returns {@code true} if any {@link NodeType#DOOR} root group (or its sub-groups) has at least one enabled collision/interact box. */
-    public boolean hasManualDoorInteractBoxes() {
-        for (WorkbenchNode r : roots) {
-            if (r.nodeType() == NodeType.DOOR && r.hasAnyEnabledCollisionBox(0)) {
-                return true;
-            }
-        }
-        return false;
     }
 
     @Override
@@ -266,42 +156,24 @@ public record ModelWorkbenchCellData(
         return TAG_MODEL_WORKBENCH;
     }
 
-    private static boolean hasAnyDoorInteractBoxes(List<WorkbenchNode> nodes, int depth) {
-        if (nodes == null || nodes.isEmpty() || depth > WorkbenchNode.MAX_DEPTH) return false;
-        for (WorkbenchNode n : nodes) {
-            if (!n.doorInteractBoxes().isEmpty()) return true;
-            if (hasAnyDoorInteractBoxes(n.children(), depth + 1)) return true;
-        }
-        return false;
-    }
+    /** Determine the wire format once, while freezing the scene, without downgrading newer inputs. */
+    private static int requiredVersion(List<WorkbenchNode> nodes, int depth, int version) {
+        if (version >= LATEST_WIRE_VERSION || depth > WorkbenchNode.MAX_DEPTH) return version;
+        for (WorkbenchNode node : nodes) {
+            if (node.nodeType() == NodeType.COUPLER || node.lampSpec().isEnabled()
+                    || Math.abs(node.glassOpacity() - WorkbenchNode.DEFAULT_GLASS_OPACITY) > 1e-4f) {
+                return 5;
+            }
+            if (node.renderLayer() != RenderLayer.AUTO) version = Math.max(version, 4);
+            else if (node.doorPreset() != null) version = Math.max(version, 3);
+            else if (!node.doorInteractBoxes().isEmpty()) version = Math.max(version, 2);
 
-    private static boolean hasAnyDoorPresets(List<WorkbenchNode> nodes, int depth) {
-        if (nodes == null || nodes.isEmpty() || depth > WorkbenchNode.MAX_DEPTH) return false;
-        for (WorkbenchNode n : nodes) {
-            if (n.doorPreset() != null) return true;
-            if (hasAnyDoorPresets(n.children(), depth + 1)) return true;
+            if (!node.children().isEmpty()) {
+                version = requiredVersion(node.children(), depth + 1, version);
+                if (version >= LATEST_WIRE_VERSION) break;
+            }
         }
-        return false;
-    }
-
-    private static boolean hasAnyRenderLayers(List<WorkbenchNode> nodes, int depth) {
-        if (nodes == null || nodes.isEmpty() || depth > WorkbenchNode.MAX_DEPTH) return false;
-        for (WorkbenchNode n : nodes) {
-            if (n.renderLayer() != RenderLayer.AUTO) return true;
-            if (hasAnyRenderLayers(n.children(), depth + 1)) return true;
-        }
-        return false;
-    }
-
-    private static boolean hasAnyV5Features(List<WorkbenchNode> nodes, int depth) {
-        if (nodes == null || nodes.isEmpty() || depth > WorkbenchNode.MAX_DEPTH) return false;
-        for (WorkbenchNode n : nodes) {
-            if (n.nodeType() == NodeType.COUPLER) return true;
-            if (n.lampSpec() != null && n.lampSpec().isEnabled()) return true;
-            if (Math.abs(n.glassOpacity() - WorkbenchNode.DEFAULT_GLASS_OPACITY) > 1e-4f) return true;
-            if (hasAnyV5Features(n.children(), depth + 1)) return true;
-        }
-        return false;
+        return version;
     }
 
     /** Face rendering pass tag for workbench nodes/groups (propagates to descendants unless overridden). */
@@ -707,25 +579,21 @@ public record ModelWorkbenchCellData(
             float minX, float minY, float minZ,
             float maxX, float maxY, float maxZ,
             boolean enabled
-    ) {
-        public static final float MIN_COORD = -12.0f;
-        public static final float MAX_COORD = 13.0f;
-        public static final float MIN_SIZE = 0.03125f;
+    ) implements WorkbenchBox<CollisionBox> {
+        public static final float MIN_COORD = WorkbenchBox.MIN_COORD;
+        public static final float MAX_COORD = WorkbenchBox.MAX_COORD;
+        public static final float MIN_SIZE = WorkbenchBox.MIN_SIZE;
 
         public CollisionBox {
             id = (id == null || id.isBlank()) ? shortId() : id;
             name = (name == null || name.isBlank()) ? "碰撞箱" : name;
-            float x0 = clampCoord(Math.min(minX, maxX));
-            float y0 = clampCoord(Math.min(minY, maxY));
-            float z0 = clampCoord(Math.min(minZ, maxZ));
-            float x1 = clampCoord(Math.max(minX, maxX));
-            float y1 = clampCoord(Math.max(minY, maxY));
-            float z1 = clampCoord(Math.max(minZ, maxZ));
-            if (x1 - x0 < MIN_SIZE) x1 = Math.min(MAX_COORD, x0 + MIN_SIZE);
-            if (y1 - y0 < MIN_SIZE) y1 = Math.min(MAX_COORD, y0 + MIN_SIZE);
-            if (z1 - z0 < MIN_SIZE) z1 = Math.min(MAX_COORD, z0 + MIN_SIZE);
-            minX = x0; minY = y0; minZ = z0;
-            maxX = x1; maxY = y1; maxZ = z1;
+            var bounds = WorkbenchBox.normalized(minX, minY, minZ, maxX, maxY, maxZ);
+            minX = bounds.minX();
+            minY = bounds.minY();
+            minZ = bounds.minZ();
+            maxX = bounds.maxX();
+            maxY = bounds.maxY();
+            maxZ = bounds.maxZ();
         }
 
         public AABB toAabb() {
@@ -771,32 +639,12 @@ public record ModelWorkbenchCellData(
          * (which operates in anchor-center space {@code (x - 0.5, y, z - 0.5)}) and returns the tight
          * axis-aligned {@link CollisionBox} back in anchor-corner space.
          */
+        @Override
         public CollisionBox transformedByRootAnim(Mat4 animMat) {
             if (animMat == null || animMat == Mat4.IDENTITY) return this;
-            float nx0 = Float.POSITIVE_INFINITY, ny0 = Float.POSITIVE_INFINITY, nz0 = Float.POSITIVE_INFINITY;
-            float nx1 = Float.NEGATIVE_INFINITY, ny1 = Float.NEGATIVE_INFINITY, nz1 = Float.NEGATIVE_INFINITY;
-            for (int ix = 0; ix < 2; ix++) {
-                double cx = (ix == 0 ? minX : maxX) - 0.5;
-                for (int iy = 0; iy < 2; iy++) {
-                    double cy = (iy == 0 ? minY : maxY);
-                    for (int iz = 0; iz < 2; iz++) {
-                        double cz = (iz == 0 ? minZ : maxZ) - 0.5;
-                        Vec tv = animMat.transformPosition(new Vec(cx, cy, cz));
-                        float wx = (float) (tv.x() + 0.5);
-                        float wy = (float) tv.y();
-                        float wz = (float) (tv.z() + 0.5);
-                        if (wx < nx0) nx0 = wx; if (wx > nx1) nx1 = wx;
-                        if (wy < ny0) ny0 = wy; if (wy > ny1) ny1 = wy;
-                        if (wz < nz0) nz0 = wz; if (wz > nz1) nz1 = wz;
-                    }
-                }
-            }
-            if (!Float.isFinite(nx0)) return this;
-            return new CollisionBox(id, name, nx0, ny0, nz0, nx1, ny1, nz1, enabled);
-        }
-
-        private static float clampCoord(float v) {
-            return PayloadUtil.clampFinite(v, MIN_COORD, MAX_COORD, 0f);
+            var b = transformedBounds(animMat);
+            if (!Float.isFinite(b.minX())) return this;
+            return new CollisionBox(id, name, b.minX(), b.minY(), b.minZ(), b.maxX(), b.maxY(), b.maxZ(), enabled);
         }
 
         private static String shortId() {
@@ -898,14 +746,14 @@ public record ModelWorkbenchCellData(
             CouplerSpec couplerSpec,
             LampSpec lampSpec,
             float glassOpacity
-    ) {
+    ) implements WorkbenchScene.Part<CollisionBox> {
         public static final String BUILTIN_CUBE_HASH = "builtin:cube";
         public static final float MAX_POS = 32.0f;
         public static final float MAX_SCALE = 32.0f;
-        public static final int MAX_DEPTH = 12;
+        public static final int MAX_DEPTH = WorkbenchScene.MAX_DEPTH;
         public static final int MAX_CHILDREN = 256;
         public static final int MAX_KEYFRAMES = 64;
-        public static final int MAX_COLLISION_BOXES = 64;
+        public static final int MAX_COLLISION_BOXES = WorkbenchBox.MAX_BOXES;
         public static final float MIN_GLASS_OPACITY = 0.05f;
         public static final float MAX_GLASS_OPACITY = 1.0f;
         public static final float DEFAULT_GLASS_OPACITY = 0.60f;
@@ -993,9 +841,9 @@ public record ModelWorkbenchCellData(
             sourceFormat = sourceFormat == null ? "" : sourceFormat;
             children = children == null ? List.of() : List.copyOf(children);
             nodeType = nodeType == null ? NodeType.STATIC : nodeType;
-            doorDurationTicks = MathClamp.clamp(doorDurationTicks <= 0 ? 20 : doorDurationTicks, 2, 200);
+            doorDurationTicks = WorkbenchScene.normalizeDoorTicks(doorDurationTicks);
             doorKeyframes = doorKeyframes == null ? List.of() : List.copyOf(doorKeyframes);
-            collisionBoxes = mergeLegacyDoorBoxes(nodeType, collisionBoxes, doorInteractBoxes);
+            collisionBoxes = WorkbenchBox.merge(collisionBoxes, nodeType == NodeType.DOOR ? doorInteractBoxes : null);
             doorInteractBoxes = List.of();
             doorPreset = nodeType == NodeType.DOOR ? doorPreset : null;
             renderLayer = renderLayer != null ? renderLayer : RenderLayer.AUTO;
@@ -1006,41 +854,9 @@ public record ModelWorkbenchCellData(
             glassOpacity = PayloadUtil.clampFinite(glassOpacity, MIN_GLASS_OPACITY, MAX_GLASS_OPACITY, DEFAULT_GLASS_OPACITY);
         }
 
-        private static List<CollisionBox> mergeLegacyDoorBoxes(
-                NodeType type, List<CollisionBox> baseBoxes, List<CollisionBox> legacyInteractBoxes) {
-            List<CollisionBox> merged = new ArrayList<>();
-            if (baseBoxes != null) {
-                for (CollisionBox cb : baseBoxes) {
-                    if (cb != null && merged.size() < MAX_COLLISION_BOXES) {
-                        merged.add(cb);
-                    }
-                }
-            }
-            if (type == NodeType.DOOR && legacyInteractBoxes != null && !legacyInteractBoxes.isEmpty()) {
-                for (CollisionBox legacy : legacyInteractBoxes) {
-                    if (legacy == null || merged.size() >= MAX_COLLISION_BOXES) continue;
-                    boolean duplicate = false;
-                    for (CollisionBox existing : merged) {
-                        if (existing.id().equals(legacy.id()) || sameBounds(existing, legacy)) {
-                            duplicate = true;
-                            break;
-                        }
-                    }
-                    if (!duplicate) {
-                        merged.add(legacy);
-                    }
-                }
-            }
-            return merged.isEmpty() ? List.of() : List.copyOf(merged);
-        }
-
-        private static boolean sameBounds(CollisionBox a, CollisionBox b) {
-            return Math.abs(a.minX() - b.minX()) <= 1e-4f
-                    && Math.abs(a.minY() - b.minY()) <= 1e-4f
-                    && Math.abs(a.minZ() - b.minZ()) <= 1e-4f
-                    && Math.abs(a.maxX() - b.maxX()) <= 1e-4f
-                    && Math.abs(a.maxY() - b.maxY()) <= 1e-4f
-                    && Math.abs(a.maxZ() - b.maxZ()) <= 1e-4f;
+        @Override
+        public boolean isDoor() {
+            return nodeType == NodeType.DOOR;
         }
 
         /**
@@ -1137,27 +953,6 @@ public record ModelWorkbenchCellData(
             return anyChanged ? out : nodes;
         }
 
-        public void collectEnabledCollisionBoxes(List<CollisionBox> out, int depth) {
-            if (depth > MAX_DEPTH) return;
-            for (CollisionBox cb : collisionBoxes) {
-                if (cb.enabled()) out.add(cb);
-            }
-            for (WorkbenchNode child : children) {
-                child.collectEnabledCollisionBoxes(out, depth + 1);
-            }
-        }
-
-        public boolean hasAnyEnabledCollisionBox(int depth) {
-            if (depth > MAX_DEPTH) return false;
-            for (CollisionBox cb : collisionBoxes) {
-                if (cb.enabled()) return true;
-            }
-            for (WorkbenchNode child : children) {
-                if (child.hasAnyEnabledCollisionBox(depth + 1)) return true;
-            }
-            return false;
-        }
-
         public void collectAssetHashes(Set<AssetHash> out) {
             if (!meshHash.isEmpty() && !meshHash.startsWith("builtin:") && AssetHash.isValidHex(meshHash)) {
                 out.add(new AssetHash(meshHash));
@@ -1171,6 +966,7 @@ public record ModelWorkbenchCellData(
         }
 
         /** Root door animation transform matching {@code WorkbenchModels.Node.doorAnimationMatrix} verbatim. */
+        @Override
         public Mat4 doorAnimationMatrix(float progress) {
             if (nodeType != NodeType.DOOR || doorKeyframes.isEmpty()) return Mat4.IDENTITY;
             DoorKeyframe kf = DoorKeyframe.sample(doorKeyframes, progress);
@@ -1183,23 +979,6 @@ public record ModelWorkbenchCellData(
             if (kf.rotX() != 0f) m = m.mul(Mat4.rotationX(Math.toRadians(kf.rotX())));
             if (pivX != 0f || pivY != 0f || pivZ != 0f) m = m.mul(Mat4.translation(-pivX, -pivY, -pivZ));
             return m;
-        }
-
-        /**
-         * Returns enabled collision boxes for this node and all descendant sub-groups, transformed by
-         * {@link #doorAnimationMatrix(float)} when {@code nodeType == NodeType.DOOR}.
-         */
-        public List<CollisionBox> transformedCollisionBoxes(float doorProgress) {
-            List<CollisionBox> raw = new ArrayList<>();
-            collectEnabledCollisionBoxes(raw, 0);
-            if (raw.isEmpty()) return List.of();
-            Mat4 anim = nodeType == NodeType.DOOR ? doorAnimationMatrix(doorProgress) : Mat4.IDENTITY;
-            if (anim == Mat4.IDENTITY) return raw;
-            List<CollisionBox> out = new ArrayList<>(raw.size());
-            for (CollisionBox cb : raw) {
-                out.add(cb.transformedByRootAnim(anim));
-            }
-            return out;
         }
 
         private static float clampScale(float v) {

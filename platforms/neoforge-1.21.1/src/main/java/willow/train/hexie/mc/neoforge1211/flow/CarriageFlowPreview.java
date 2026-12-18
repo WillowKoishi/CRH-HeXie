@@ -2,6 +2,7 @@ package willow.train.hexie.mc.neoforge1211.flow;
 
 import com.mojang.blaze3d.platform.NativeImage;
 import com.mojang.blaze3d.vertex.*;
+import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -25,6 +26,7 @@ import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 import net.minecraft.world.phys.shapes.Shapes;
 import net.minecraft.world.phys.shapes.VoxelShape;
+import net.neoforged.neoforge.client.model.data.ModelData;
 import org.jetbrains.annotations.Nullable;
 import org.joml.Matrix4f;
 import org.joml.Vector3f;
@@ -64,49 +66,123 @@ public final class CarriageFlowPreview implements AutoCloseable {
             BlockPos origin,
             AABB worldBounds,
             VoxelShape outline,
-            double[] vertices
+            PickGeometry geometry
     ) {}
 
     private final CarriageFlowAssets.Model model;
     private final CarriagePreviewWorld world;
-    private final Map<BlockPos, CarriageFlowAssets.Cell> cellByPos = new HashMap<>();
-    private final List<MeshPickTarget> meshPickTargets = new ArrayList<>();
+    private final Map<BlockPos, CarriageFlowAssets.Cell> cellByPos;
+    private final List<MeshPickTarget> meshPickTargets;
     private final CarriageFlowRenderLayer shell;
     private final CarriageFlowRenderLayer interior;
-    private final CarriageFlowRenderLayer rails;
+    private RailStrip rails;
 
     public CarriageFlowPreview(CarriageFlowAssets.Model model) {
         this(model, new PickGeometryPool());
     }
 
     CarriageFlowPreview(CarriageFlowAssets.Model model, PickGeometryPool geometry) {
-        this.model = model;
-        Minecraft mc = Minecraft.getInstance();
-        world = new CarriagePreviewWorld(mc.level, model.height());
-        for (var cell : model.cells()) {
-            world.setBlock(cell.pos(), cell.state(), 0);
-            cellByPos.put(cell.pos().immutable(), cell);
+        this(new Bake(model, geometry, null).finish());
+    }
+
+    private CarriageFlowPreview(Bake bake) {
+        model = bake.model;
+        world = bake.world;
+        cellByPos = bake.cellByPos;
+        meshPickTargets = bake.meshPickTargets;
+        interior = bake.interior;
+        shell = bake.shell;
+        rails = bake.rails;
+        bake.transferred = true;
+    }
+
+    /** Only a completed bake can become a preview. All block, renderer and GL calls stay
+     * on the client thread. A cancelled build owns its native memory until close(). */
+    static final class Bake implements AutoCloseable {
+        private final CarriageFlowAssets.Model model;
+        private final PickGeometryPool geometry;
+        private final CarriagePreviewWorld world;
+        private final Map<BlockPos, CarriageFlowAssets.Cell> cellByPos = new HashMap<>();
+        private final List<MeshPickTarget> meshPickTargets = new ArrayList<>();
+        private final BiConsumer<CarriageFlowAssets.Cell, ProceduralMeshSpec> picks;
+        private int blocks, entities;
+        private BodyBake layer;
+        private CarriageFlowRenderLayer interior, shell;
+        private RailStrip rails;
+        private boolean transferred;
+
+        private final CarriageFlowRenderLayer.Staging staging;
+
+        Bake(CarriageFlowAssets.Model model, PickGeometryPool geometry, @Nullable CarriageFlowRenderLayer.Staging staging) {
+            this.staging = staging;
+            this.model = model;
+            this.geometry = geometry;
+            world = new CarriagePreviewWorld(Minecraft.getInstance().level, model.height());
+            picks = (cell, mesh) -> {
+                if (!mesh.triangles().isEmpty()) {
+                    recordMeshPickTarget(meshPickTargets, cell, geometry.get(mesh.triangles()));
+                }
+            };
         }
-        for (var cell : model.cells()) if (cell.state().getBlock() instanceof EntityBlock factory) {
-            BlockEntity entity = factory.newBlockEntity(cell.pos(), cell.state());
-            if (entity != null) {
-                entity.setLevel(world);
-                if (cell.data() != null) entity.loadWithComponents(cell.data().copy(), world.registryAccess());
-                world.setBlockEntity(entity);
+
+        boolean advance(long deadline) {
+            List<CarriageFlowAssets.Cell> cells = model.cells();
+            while (blocks < cells.size()) {
+                var cell = cells.get(blocks++);
+                world.setBlock(cell.pos(), cell.state(), 0);
+                if ((blocks & 15) == 0 && System.nanoTime() >= deadline) return false;
+            }
+            while (entities < cells.size()) {
+                var cell = cells.get(entities++);
+                if (cell.state().getBlock() instanceof EntityBlock factory) {
+                    BlockEntity entity = factory.newBlockEntity(cell.pos(), cell.state());
+                    if (entity != null) {
+                        entity.setLevel(world);
+                        if (cell.data() != null) entity.loadWithComponents(cell.data().copy(), world.registryAccess());
+                        world.setBlockEntity(entity);
+                    }
+                    if (System.nanoTime() >= deadline) return false;
+                }
+            }
+            while (shell == null) {
+                boolean exterior = interior != null;
+                if (layer == null) layer = new BodyBake(world, cells,
+                        exterior ? List.of() : CrhBlueprintFlowAdapter.attachedBogeysFor(model.id()),
+                        exterior, model.track(), picks, staging);
+                if (!layer.advance(deadline)) return false;
+                if (exterior) shell = layer.buffers.upload();
+                else interior = layer.buffers.upload();
+                layer.close();
+                layer = null;
+                if (System.nanoTime() >= deadline) return false;
+            }
+            if (rails == null) rails = geometry.acquireRails(model.track(), model.trackModel());
+            return true;
+        }
+
+        private Bake finish() {
+            try {
+                advance(Long.MAX_VALUE);
+                return this;
+            } catch (RuntimeException | Error e) {
+                close();
+                throw e;
             }
         }
-        BiConsumer<CarriageFlowAssets.Cell, ProceduralMeshSpec> picks =
-                (cell, mesh) -> recordMeshPickTarget(cell, geometry.get(mesh.triangles()));
-        interior = bake(false, picks);
-        CarriageFlowRenderLayer exterior;
-        try { exterior = bake(true, picks); }
-        catch (RuntimeException e) { if (interior != null) interior.close(); throw e; }
-        shell = exterior;
-        try { rails = bakeTrackLayer(model.track(), model.trackModel()); }
-        catch (RuntimeException e) {
+
+        CarriageFlowPreview take() {
+            if (transferred || rails == null) throw new IllegalStateException("Incomplete preview");
+            return new CarriageFlowPreview(this);
+        }
+
+        @Override public void close() {
+            if (transferred) return;
+            transferred = true;
+            if (layer != null) layer.close();
+            if (rails != null) rails.release();
             if (shell != null) shell.close();
             if (interior != null) interior.close();
-            throw e;
+            world.clear();
         }
     }
 
@@ -120,7 +196,7 @@ public final class CarriageFlowPreview implements AutoCloseable {
                     CarriageFlowModels.draw(trackModel, track, pose, buffers);
                 } else {
                     Minecraft.getInstance().getBlockRenderer().renderSingleBlock(track, pose, buffers,
-                            LightTexture.FULL_BRIGHT, OverlayTexture.NO_OVERLAY);
+                            LightTexture.FULL_BRIGHT, OverlayTexture.NO_OVERLAY, ModelData.EMPTY, null);
                 }
                 pose.popPose();
             }
@@ -130,31 +206,50 @@ public final class CarriageFlowPreview implements AutoCloseable {
     public void renderRails(Matrix4f trackOrigin, int copies) {
         CarriageFlowRenderLayer.composite(1, () -> {
             for (int i = -copies; i <= copies; i++)
-                rails.drawNative(new Matrix4f(trackOrigin).translate(0, 0, i * 128));
+                rails.layer.drawNative(new Matrix4f(trackOrigin).translate(0, 0, i * 128));
         });
-    }
-
-    private CarriageFlowRenderLayer bake(boolean exterior, BiConsumer<CarriageFlowAssets.Cell, ProceduralMeshSpec> picks) {
-        return bakeBodyLayer(world, model.cells(), exterior ? List.of() : CrhBlueprintFlowAdapter.attachedBogeysFor(model.id()),
-                exterior, model.track(), picks);
     }
 
     /** The supplied cells and bogey anchors use the same coordinates as the populated preview world. */
     public static CarriageFlowRenderLayer bakeBodyLayer(
             CarriagePreviewWorld world, List<CarriageFlowAssets.Cell> cells,
             List<BogeyAttachmentPayload> attachedBogeys, boolean exterior) {
-        return bakeBodyLayer(world, cells, attachedBogeys, exterior, Blocks.RAIL.defaultBlockState(), null);
+        try (var bake = new BodyBake(world, cells, attachedBogeys, exterior, Blocks.RAIL.defaultBlockState(), null, null)) {
+            bake.advance(Long.MAX_VALUE);
+            return bake.buffers.upload();
+        }
     }
 
-    private static CarriageFlowRenderLayer bakeBodyLayer(
-            CarriagePreviewWorld world, List<CarriageFlowAssets.Cell> cells,
-            List<BogeyAttachmentPayload> attachedBogeys, boolean exterior,
-            BlockState fallbackTrack, @Nullable BiConsumer<CarriageFlowAssets.Cell, ProceduralMeshSpec> pickTargets) {
-        Minecraft mc = Minecraft.getInstance();
-        return CarriageFlowRenderLayer.capture(buffers -> {
-            PoseStack pose = new PoseStack();
-            Map<Cell, BlockStateData> animated = new LinkedHashMap<>();
-            for (var cell : cells) {
+    private static final class BodyBake implements AutoCloseable {
+        private final CarriagePreviewWorld world;
+        private final List<CarriageFlowAssets.Cell> cells;
+        private final List<BogeyAttachmentPayload> attachments;
+        private final boolean exterior;
+        private final BlockState fallbackTrack;
+        private final BiConsumer<CarriageFlowAssets.Cell, ProceduralMeshSpec> pickTargets;
+        private final CarriageFlowRenderLayer.Capture buffers;
+        private final PoseStack pose = new PoseStack();
+        private final Map<Cell, BlockStateData> animated = new LinkedHashMap<>();
+        private int index, bogey;
+        private boolean renderedAnimated;
+
+        BodyBake(CarriagePreviewWorld world, List<CarriageFlowAssets.Cell> cells,
+                List<BogeyAttachmentPayload> attachments, boolean exterior,
+                BlockState fallbackTrack, @Nullable BiConsumer<CarriageFlowAssets.Cell, ProceduralMeshSpec> pickTargets,
+                @Nullable CarriageFlowRenderLayer.Staging staging) {
+            buffers = new CarriageFlowRenderLayer.Capture(staging);
+            this.world = world;
+            this.cells = cells;
+            this.attachments = attachments;
+            this.exterior = exterior;
+            this.fallbackTrack = fallbackTrack;
+            this.pickTargets = pickTargets;
+        }
+
+        boolean advance(long deadline) {
+            Minecraft mc = Minecraft.getInstance();
+            while (index < cells.size()) {
+                var cell = cells.get(index++);
                 if (cell.shell() != exterior) continue;
                 pose.pushPose();
                 pose.translate(cell.pos().getX(), cell.pos().getY(), cell.pos().getZ());
@@ -185,24 +280,34 @@ public final class CarriageFlowPreview implements AutoCloseable {
                 } else if (entity != null) renderEntity(entity, pose, buffers);
                 else if (cell.state().getRenderShape() == net.minecraft.world.level.block.RenderShape.ENTITYBLOCK_ANIMATED)
                     mc.getBlockRenderer().renderSingleBlock(cell.state(), pose, buffers,
-                            LightTexture.FULL_BRIGHT, OverlayTexture.NO_OVERLAY);
+                            LightTexture.FULL_BRIGHT, OverlayTexture.NO_OVERLAY, ModelData.EMPTY, null);
                 pose.popPose();
+                if (System.nanoTime() >= deadline) return false;
             }
-            CarriageFlowModels.renderAnimatedParts(animated, world.getGameTime(), pose, buffers);
-            if (!exterior) {
-                for (BogeyAttachmentPayload bp : attachedBogeys) {
-                    BlockPos anchorPos = new BlockPos(bp.anchorCell().x(), bp.anchorCell().y(), bp.anchorCell().z());
-                    BlockState anchor = world.getBlockState(anchorPos);
-                    if (CarriageFlowModels.isRealBogey(anchor, world.getBlockEntity(anchorPos))) {
-                        continue;
-                    }
-                    pose.pushPose();
-                    pose.translate(anchorPos.getX(), anchorPos.getY(), anchorPos.getZ());
-                    CarriageFlowModels.renderAttachedBogey(bp, anchor.isAir() ? fallbackTrack : anchor, pose, buffers);
-                    pose.popPose();
+            if (!renderedAnimated) {
+                CarriageFlowModels.renderAnimatedParts(animated, world.getGameTime(), pose, buffers);
+                renderedAnimated = true;
+                if (System.nanoTime() >= deadline) return false;
+            }
+            while (!exterior && bogey < attachments.size()) {
+                var bp = attachments.get(bogey++);
+                BlockPos anchorPos = new BlockPos(bp.anchorCell().x(), bp.anchorCell().y(), bp.anchorCell().z());
+                BlockState anchor = world.getBlockState(anchorPos);
+                if (CarriageFlowModels.isRealBogey(anchor, world.getBlockEntity(anchorPos))) {
+                    continue;
                 }
+                pose.pushPose();
+                pose.translate(anchorPos.getX(), anchorPos.getY(), anchorPos.getZ());
+                CarriageFlowModels.renderAttachedBogey(bp, anchor.isAir() ? fallbackTrack : anchor, pose, buffers);
+                pose.popPose();
+                if (System.nanoTime() >= deadline) return false;
             }
-        });
+            return true;
+        }
+
+        @Override public void close() {
+            buffers.close();
+        }
     }
 
     private static boolean renderCustomProceduralBlockEntity(
@@ -274,20 +379,66 @@ public final class CarriageFlowPreview implements AutoCloseable {
         return false;
     }
 
-    /** Shared only during one batch of preview bakes. Targets retain the coordinates, never the render meshes. */
+    /** Rail geometry is shared across live previews. The last owner frees its GPU buffers. */
+    // A batch of previews uses the same 128 track segments. Leases can close in any order
+    // as creative tabs and the blueprint LRU drop their individual carriages.
+    private record RailKey(BlockState state, @Nullable ModelResourceLocation model) {}
+    private static final class RailStrip {
+        final CarriageFlowRenderLayer layer;
+        final PickGeometryPool owner;
+        final RailKey key;
+        int users;
+
+        RailStrip(PickGeometryPool owner, RailKey key) {
+            this.owner = owner;
+            this.key = key;
+            layer = bakeTrackLayer(key.state(), key.model());
+        }
+
+        void release() {
+            if (--users == 0) {
+                owner.rails.remove(key, this);
+                layer.close();
+            }
+        }
+    }
+
     static final class PickGeometryPool {
+        private final Map<RailKey, RailStrip> rails = new HashMap<>();
+
+        private RailStrip acquireRails(BlockState state, @Nullable ModelResourceLocation model) {
+            var key = new RailKey(state, model);
+            RailStrip strip = rails.get(key);
+            if (strip == null) {
+                strip = new RailStrip(this, key);
+                rails.put(key, strip);
+            }
+            strip.users++;
+            return strip;
+        }
+
         private record Key(int count, double ax, double ay, double az, double cx, double cy, double cz) {}
-        private final Map<Key, PickGeometry> bySample = new HashMap<>();
+        // Real pick targets keep the arrays alive. The lookup itself must not keep models
+        // in memory when the last preview is evicted.
+        private final LinkedHashMap<Key, WeakReference<PickGeometry>> bySample =
+                new LinkedHashMap<>(64, .75f, true);
+
+        void clear() {
+            rails.clear();
+            bySample.clear();
+        }
 
         PickGeometry get(List<ProceduralMeshSpec.Tri> triangles) {
             var first = triangles.getFirst();
             var last = triangles.getLast();
             var key = new Key(triangles.size(), first.ax(), first.ay(), first.az(), last.cx(), last.cy(), last.cz());
-            PickGeometry candidate = bySample.get(key);
+            var ref = bySample.get(key);
+            PickGeometry candidate = ref == null ? null : ref.get();
             // A sample only selects a candidate. A different pose or a partially loaded mesh must never alias it.
             if (candidate != null && candidate.matches(triangles)) return candidate;
             PickGeometry geometry = packPickGeometry(triangles);
-            bySample.put(key, geometry);
+            bySample.put(key, new WeakReference<>(geometry));
+            if (bySample.size() > 512) bySample.pollFirstEntry();
             return geometry;
         }
     }
@@ -324,12 +475,13 @@ public final class CarriageFlowPreview implements AutoCloseable {
                 Math.max(maxX, minX + 1e-3), Math.max(maxY, minY + 1e-3), Math.max(maxZ, minZ + 1e-3)), vertices);
     }
 
-    private void recordMeshPickTarget(CarriageFlowAssets.Cell cell, PickGeometry geometry) {
+    private static void recordMeshPickTarget(List<MeshPickTarget> meshPickTargets,
+            CarriageFlowAssets.Cell cell, PickGeometry geometry) {
         if (!Double.isFinite(geometry.bounds().minX)) return;
         BlockPos origin = cell.pos().immutable();
         AABB worldBounds = geometry.bounds().move(origin);
         meshPickTargets.add(new MeshPickTarget(
-                cell, origin, worldBounds, Shapes.create(worldBounds), geometry.vertices()));
+                cell, origin, worldBounds, Shapes.create(worldBounds), geometry));
     }
 
     private static void emitProceduralMesh(ProceduralMeshSpec mesh, PoseStack pose, MultiBufferSource buffers) {
@@ -577,10 +729,8 @@ public final class CarriageFlowPreview implements AutoCloseable {
     }
 
     public void render(Matrix4f transform, float opacity, float shellVisibility) {
-        CarriageFlowRenderLayer.composite(opacity, () -> {
-            interior.drawNative(transform);
-        });
-        if (shellVisibility > .001f) {
+        if (!interior.isEmpty()) CarriageFlowRenderLayer.composite(opacity, () -> interior.drawNative(transform));
+        if (shellVisibility > .001f && !shell.isEmpty()) {
             Matrix4f lifted = new Matrix4f(transform).translate(0, (1 - shellVisibility) * 4, 0);
             CarriageFlowRenderLayer.composite(opacity * shellVisibility, () -> {
                 shell.drawNative(lifted);
@@ -625,7 +775,7 @@ public final class CarriageFlowPreview implements AutoCloseable {
             double oy = target.origin().getY();
             double oz = target.origin().getZ();
             double bestT = Double.POSITIVE_INFINITY;
-            double[] v = target.vertices();
+            double[] v = target.geometry().vertices();
             for (int i = 0; i < v.length; i += 9) {
                 double t = intersectRayTriangle(
                         start, rayDir,
@@ -651,6 +801,9 @@ public final class CarriageFlowPreview implements AutoCloseable {
                 && world.getBlockEntity(cell.pos()) instanceof ModelWorkbenchColliderBlockEntity proxy) {
             BlockPos anchor = proxy.anchorPos();
             if (anchor != null) {
+                if (cellByPos.isEmpty()) {
+                    for (var candidate : model.cells()) cellByPos.put(candidate.pos().immutable(), candidate);
+                }
                 CarriageFlowAssets.Cell anchorCell = cellByPos.get(anchor);
                 if (anchorCell != null) {
                     return anchorCell;
@@ -698,7 +851,10 @@ public final class CarriageFlowPreview implements AutoCloseable {
     @Override public void close() {
         if (shell != null) shell.close();
         if (interior != null) interior.close();
-        if (rails != null) rails.close();
+        if (rails != null) {
+            rails.release();
+            rails = null;
+        }
         meshPickTargets.clear();
         cellByPos.clear();
         world.clear();

@@ -7,7 +7,6 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -17,18 +16,15 @@ import willow.train.hexie.base.archive.ArchiveParticipant;
 import willow.train.hexie.base.asset.AssetHash;
 import willow.train.hexie.base.asset.AssetKind;
 import willow.train.hexie.base.asset.ContentAssetStore;
-import willow.train.hexie.base.math.Point3;
 import willow.train.hexie.base.space.AttachmentData;
 import willow.train.hexie.base.space.BlockSpace;
 import willow.train.hexie.base.space.BlockSpace.TouchingAttachment;
 import willow.train.hexie.base.space.BlockSpace.WriteMode;
 import willow.train.hexie.base.space.BlockSpaceOps;
 import willow.train.hexie.base.space.BlockStateData;
-import willow.train.hexie.base.space.payload.BogeyAttachmentPayload;
 import willow.train.hexie.base.space.payload.BogeyCellData;
 import willow.train.hexie.base.space.payload.CouplerCellData;
 import willow.train.hexie.base.space.payload.HeadCellData;
-import willow.train.hexie.base.space.payload.ModelWorkbenchCellData;
 import willow.train.hexie.base.spatial.model.Cell;
 import willow.train.hexie.base.spatial.model.Face;
 import willow.train.hexie.base.spatial.model.Vec;
@@ -36,21 +32,13 @@ import willow.train.hexie.builder.archive.CrhArchive;
 import willow.train.hexie.builder.archive.CrhArchiveCodec;
 import willow.train.hexie.builder.archive.MissingBlockMigration;
 import willow.train.hexie.builder.carrier.StorageMediaRef;
-import willow.train.hexie.carbody.CouplerAdapterRules;
-import willow.train.hexie.carbody.geometry.HeadLayoutMath;
-import willow.train.hexie.consist.model.CouplingFacing;
-import willow.train.hexie.consist.model.CouplingKind;
 import willow.train.hexie.consist.model.TrainName;
 import willow.train.hexie.render.ActionGroupFrame;
 import willow.train.hexie.render.GizmoOverlaySubmission;
 import willow.train.hexie.render.RenderPose;
 import willow.train.hexie.running.bogey.BogeyArchiveParticipant;
 import willow.train.hexie.running.bogey.BogeyTuning;
-import willow.train.hexie.running.bogey.BuiltinBogeyModel;
-import willow.train.hexie.running.bogey.BuiltinBogeyProfile;
-import willow.train.hexie.running.coupler.CouplerCatalog;
 import willow.train.hexie.running.coupler.CouplerRegistry;
-import willow.train.hexie.running.coupler.CouplerType;
 
 /**
  * Z6 Carriage Assembly Bench (造车台) pure-Java domain state machine.
@@ -113,7 +101,7 @@ public final class CarriageAssemblyBench {
     private record SavedOutsideAttachment(Cell originalWorldAnchor, AttachmentData originalAttachment) {}
 
     private final Cell benchPos;
-    private final Face benchFacing;
+    private Face benchFacing;
     private int floorHeight = DEFAULT_FLOOR_HEIGHT;
     private boolean floorHeightExplicitlySet = false;
     private int widthX = DEFAULT_WIDTH_X;
@@ -128,11 +116,15 @@ public final class CarriageAssemblyBench {
     private SlotState slotState = SlotState.EMPTY;
     private StorageMediaRef insertedFloppy;
     private List<Cell> lastConflicts = List.of();
-    private List<CrhArchive.BogeySnapshot> configuredBogeys = List.of();
-    private List<CrhArchive.CouplerSnapshot> configuredCouplers = List.of();
+    private CrhArchive.RunningGear configuredGear = CrhArchive.RunningGear.EMPTY;
 
     public CarriageAssemblyBench(Cell benchPos, Face benchFacing) {
         this.benchPos = Objects.requireNonNull(benchPos, "benchPos");
+        setBenchFacing(benchFacing);
+    }
+
+    /** Bounds, offsets and fallback gear are bench-local and rotate with the bench. */
+    public void setBenchFacing(Face benchFacing) {
         Objects.requireNonNull(benchFacing, "benchFacing");
         if (benchFacing == Face.UP || benchFacing == Face.DOWN) {
             throw new IllegalArgumentException("Assembly Bench facing must be horizontal: " + benchFacing);
@@ -221,14 +213,18 @@ public final class CarriageAssemblyBench {
         return new Cell(Math.max(c0.x(), c1.x()), Math.max(c0.y(), c1.y()), Math.max(c0.z(), c1.z()));
     }
 
+    public boolean hasExplicitFloorHeight() { return floorHeightExplicitlySet; }
+
     public void setFloorHeight(int floorHeight) {
+        restoreFloorHeight(floorHeight, floorHeightExplicitlySet || this.floorHeight != floorHeight);
+    }
+
+    public void restoreFloorHeight(int floorHeight, boolean explicit) {
         if (floorHeight < MIN_FLOOR_HEIGHT || floorHeight > MAX_FLOOR_HEIGHT) {
             throw new IllegalArgumentException("floorHeight outside [" + MIN_FLOOR_HEIGHT + ", " + MAX_FLOOR_HEIGHT + "]");
         }
-        if (this.floorHeight != floorHeight) {
-            this.floorHeightExplicitlySet = true;
-        }
         this.floorHeight = floorHeight;
+        this.floorHeightExplicitlySet = explicit;
     }
 
     public void setCaptureBounds(int widthX, int heightY, int lengthZ) {
@@ -305,12 +301,18 @@ public final class CarriageAssemblyBench {
         this.offsetZ = offsetZ;
     }
 
+    public CrhArchive.RunningGear configuredGear() { return configuredGear; }
+
+    public void setConfiguredGear(CrhArchive.RunningGear gear) {
+        configuredGear = Objects.requireNonNull(gear, "gear");
+    }
+
     public void setConfiguredBogeys(List<CrhArchive.BogeySnapshot> bogeys) {
-        this.configuredBogeys = List.copyOf(Objects.requireNonNull(bogeys, "bogeys"));
+        configuredGear = new CrhArchive.RunningGear(bogeys, configuredGear.couplers());
     }
 
     public void setConfiguredCouplers(List<CrhArchive.CouplerSnapshot> couplers) {
-        this.configuredCouplers = List.copyOf(Objects.requireNonNull(couplers, "couplers"));
+        configuredGear = new CrhArchive.RunningGear(configuredGear.bogeys(), couplers);
     }
 
     /** Clears recorded pre-expand conflicts and transitions {@link SlotState#CONFLICT_BLOCKED} back to {@link SlotState#EMPTY}. */
@@ -382,8 +384,7 @@ public final class CarriageAssemblyBench {
         this.insertedFloppy = floppy;
         this.slotState = SlotState.LOADED_EDITING;
         this.lastConflicts = List.of();
-        this.configuredBogeys = List.of();
-        this.configuredCouplers = List.of();
+        this.configuredGear = CrhArchive.RunningGear.EMPTY;
         return new ExpandResult(true, List.of(), "Empty floppy inserted; build inside capture frame");
     }
 
@@ -537,7 +538,7 @@ public final class CarriageAssemblyBench {
         Map<Cell, BlockStateData> targetWorldBlocks = new LinkedHashMap<>(car.blocks().size());
         for (Map.Entry<Cell, BlockStateData> entry : car.blocks().entrySet()) {
             Cell worldCell = BlockStateRotator.toWorldCell(origin, entry.getKey(), rotSteps);
-            BlockStateData rotatedState = normalizeAssembledProperty(
+            BlockStateData rotatedState = RunningGearScanner.withAssembled(
                     BlockStateRotator.expandFromCanonicalNorth(entry.getValue(), benchFacing), false);
             targetWorldBlocks.put(worldCell, rotatedState);
         }
@@ -721,28 +722,16 @@ public final class CarriageAssemblyBench {
                 Math.min(MAX_LENGTH_Z, Math.max(lengthZ, neededL)));
 
         int carFloorHeight = car.floorHeight();
-        Map<Cell, List<BogeyAttachmentPayload>> carAttachedBogeys = new LinkedHashMap<>();
         ArchiveParticipant.SectionData carBogeySec = car.participantSections().get(BogeyArchiveParticipant.SECTION_ID);
-        if (carBogeySec != null && !carBogeySec.attachments().isEmpty()) {
-            for (Map.Entry<Cell, List<AttachmentData>> e : carBogeySec.attachments().entrySet()) {
-                for (AttachmentData att : e.getValue()) {
-                    if (att != null && att.payload() instanceof BogeyAttachmentPayload bp) {
-                        carAttachedBogeys.computeIfAbsent(e.getKey(), ignored -> new ArrayList<>(1)).add(bp);
-                    }
-                }
-            }
-        }
-        List<CrhArchive.BogeySnapshot> scannedCarBogeys = new ArrayList<>();
-        List<CrhArchive.CouplerSnapshot> scannedCarCouplers = new ArrayList<>();
-        RunningGearScanResult scannedCarGear = scanRunningGear(
-                car.blocks(), carAttachedBogeys, carFloorHeight, false, null, scannedCarBogeys, scannedCarCouplers);
-        int inferredFromBogeys = scannedCarGear.effectiveFloorHeight();
-        this.floorHeight = carFloorHeight;
-        this.floorHeightExplicitlySet = (inferredFromBogeys != carFloorHeight);
+        var gear = RunningGearScanner.fromBench(car.blocks(),
+                carBogeySec == null ? Map.of() : carBogeySec.attachments(), 0, null);
+        int inferredFromBogeys = gear.floorHeightOr(carFloorHeight);
+        restoreFloorHeight(carFloorHeight, inferredFromBogeys != carFloorHeight);
         this.carriageTitle = archive.title();
         this.trainName = archive.trainName();
-        this.configuredBogeys = scannedCarBogeys.isEmpty() ? car.bogeys() : List.of();
-        this.configuredCouplers = scannedCarCouplers.isEmpty() ? car.couplers() : List.of();
+        this.configuredGear = new CrhArchive.RunningGear(
+                gear.bogeys().isEmpty() ? car.bogeys() : List.of(),
+                gear.couplers().isEmpty() ? car.couplers() : List.of());
         this.insertedFloppy = StorageMediaRef.fromArchive(floppy.mediaKind(), floppy.archiveHash(), archive);
         this.slotState = SlotState.LOADED_EDITING;
         this.lastConflicts = List.of();
@@ -813,7 +802,7 @@ public final class CarriageAssemblyBench {
                     if (!state.isAir()) {
                         worldSnapshot.put(worldCell, state);
                         capturedWorldCells.add(worldCell);
-                        canonicalBlocks.put(localCanonical, normalizeAssembledProperty(
+                        canonicalBlocks.put(localCanonical, RunningGearScanner.withAssembled(
                                 BlockStateRotator.packToCanonicalNorth(state, benchFacing), true));
                         relativeCells.add(localCanonical);
                     }
@@ -845,8 +834,7 @@ public final class CarriageAssemblyBench {
             this.insertedFloppy = null;
             this.slotState = SlotState.EMPTY;
             this.lastConflicts = List.of();
-            this.configuredBogeys = List.of();
-            this.configuredCouplers = List.of();
+            this.configuredGear = CrhArchive.RunningGear.EMPTY;
             return new ExtractResult(true, StorageMediaRef.empty(StorageMediaRef.MediaKind.FLOPPY), null,
                     "Ejected empty Harmony Floppy");
         }
@@ -903,43 +891,21 @@ public final class CarriageAssemblyBench {
             Map<AssetHash, CrhArchive.EmbeddedAsset> embedded =
                     CrhArchiveCodec.collectEmbeddedAssets(referencedHashes, assetStore);
 
-            // 3. Scan actual bogey & coupler blocks + arbitrary-block BogeyAttachmentPayloads via strong-typed payloads
-            Map<Cell, List<BogeyAttachmentPayload>> canonicalAttachedBogeys = new LinkedHashMap<>();
+            // Participant data is already canonical. Otherwise rotate the captured attachments.
             ArchiveParticipant.SectionData bogeySec = sections.get(BogeyArchiveParticipant.SECTION_ID);
-            if (bogeySec != null && !bogeySec.attachments().isEmpty()) {
-                for (Map.Entry<Cell, List<AttachmentData>> e : bogeySec.attachments().entrySet()) {
-                    for (AttachmentData att : e.getValue()) {
-                        if (att != null && att.payload() instanceof BogeyAttachmentPayload bp) {
-                            canonicalAttachedBogeys.computeIfAbsent(e.getKey(), ignored -> new ArrayList<>(1)).add(bp);
-                        }
-                    }
-                }
-            } else {
-                int packSteps = (4 - (rotSteps & 3)) & 3;
-                for (Map.Entry<Cell, List<AttachmentData>> e : canonicalCapturedAttachments.entrySet()) {
-                    for (AttachmentData att : e.getValue()) {
-                        if (att != null && att.payload() instanceof BogeyAttachmentPayload bp) {
-                            canonicalAttachedBogeys.computeIfAbsent(e.getKey(), ignored -> new ArrayList<>(1))
-                                    .add(bp.rotateCW(packSteps, e.getKey()));
-                        }
-                    }
-                }
-            }
-            List<CrhArchive.BogeySnapshot> scannedBogeys = new ArrayList<>();
-            List<CrhArchive.CouplerSnapshot> scannedCouplers = new ArrayList<>();
-            RunningGearScanResult scanResult = scanRunningGear(
-                    canonicalBlocks, canonicalAttachedBogeys, floorHeight, floorHeightExplicitlySet, couplerRegistry, scannedBogeys, scannedCouplers);
+            boolean canonical = bogeySec != null && !bogeySec.attachments().isEmpty();
+            var scanResult = RunningGearScanner.fromBench(canonicalBlocks,
+                    canonical ? bogeySec.attachments() : canonicalCapturedAttachments,
+                    canonical ? 0 : BlockStateRotator.inverseSteps(rotSteps), couplerRegistry);
             if (!scanResult.tunedHeightsConsistent()) {
                 return new ExtractResult(false, null, null,
                         "Inconsistent bogey floor heights inside capture area; all bogeys must share the same floor height");
             }
-            int effectiveFloorHeight = scanResult.effectiveFloorHeight();
-            List<CrhArchive.BogeySnapshot> finalBogeys = scannedBogeys.isEmpty()
-                    ? configuredBogeys
-                    : List.copyOf(scannedBogeys);
-            List<CrhArchive.CouplerSnapshot> finalCouplers = scannedCouplers.isEmpty()
-                    ? configuredCouplers
-                    : List.copyOf(scannedCouplers);
+            int effectiveFloorHeight = floorHeightExplicitlySet ? floorHeight : scanResult.floorHeightOr(floorHeight);
+            List<CrhArchive.BogeySnapshot> finalBogeys =
+                    scanResult.bogeys().isEmpty() ? configuredGear.bogeys() : scanResult.bogeys();
+            List<CrhArchive.CouplerSnapshot> finalCouplers =
+                    scanResult.couplers().isEmpty() ? configuredGear.couplers() : scanResult.couplers();
 
             // 4. Build self-contained .crh v3.1 archive (NO glue/dimension/origin/old UUIDs!) and verify decode BEFORE clearing!
             double halfLen = lengthZ * 0.5;
@@ -985,8 +951,7 @@ public final class CarriageAssemblyBench {
             this.insertedFloppy = null;
             this.slotState = SlotState.EMPTY;
             this.lastConflicts = List.of();
-            this.configuredBogeys = List.of();
-            this.configuredCouplers = List.of();
+            this.configuredGear = CrhArchive.RunningGear.EMPTY;
             return new ExtractResult(true, populatedFloppy, archive, "Packed carriage into Harmony Floppy");
         } catch (Throwable failure) {
             if (retainedArchiveHash != null) {
@@ -1114,388 +1079,5 @@ public final class CarriageAssemblyBench {
                 }
             }
         }
-    }
-
-    /** Exact 16 built-in standalone bogey blocks (zero retired/Simurail phantom entries). */
-    private static final Map<String, BuiltinBogeyModel> BOGEY_BLOCK_DEFAULTS = Map.ofEntries(
-            Map.entry("hx_standard_bogey", BuiltinBogeyModel.CW2),
-            Map.entry("pk209p_bogey", BuiltinBogeyModel.PK209P),
-            Map.entry("pk209p_no_motor_bogey", BuiltinBogeyModel.PK209P_NO_MOTOR),
-            Map.entry("pk209p_backward_bogey", BuiltinBogeyModel.PK209P_BACKWARD),
-            Map.entry("sw220k_bogey", BuiltinBogeyModel.SW220K),
-            Map.entry("sw220k_backward_bogey", BuiltinBogeyModel.SW220K_BACKWARD),
-            Map.entry("sw160_bogey", BuiltinBogeyModel.SW160),
-            Map.entry("df11g_bogey", BuiltinBogeyModel.DF11G),
-            Map.entry("df11g_backward_bogey", BuiltinBogeyModel.DF11G_BACKWARD),
-            Map.entry("ss7d_front_bogey", BuiltinBogeyModel.SS7D_FRONT),
-            Map.entry("qj_bogey", BuiltinBogeyModel.QJ),
-            Map.entry("qj_backward_bogey", BuiltinBogeyModel.QJ_BACKWARD),
-            Map.entry("dt206_bogey", BuiltinBogeyModel.DT206),
-            Map.entry("sktb200_bogey", BuiltinBogeyModel.SKTB200),
-            Map.entry("crh1a_motor_bogey", BuiltinBogeyModel.CRH1A_MOTOR),
-            Map.entry("crh1a_trailer_bogey", BuiltinBogeyModel.CRH1A_TRAILER)
-    );
-
-    /** Canonical built-in coupler &amp; end-face defaults using canonical {@code "hexie:knuckle"} (zero retired entries). */
-    private static final Map<String, String> COUPLER_BLOCK_DEFAULTS = Map.of(
-            "general_janney_coupler", CouplerCellData.CANONICAL_KNUCKLE_MODEL,
-            "scharfenberg_coupler", CouplerAdapterRules.SCHARFENBERG_MODEL,
-            "crh1a_head", CouplerAdapterRules.SCHARFENBERG_MODEL,
-            "crh2a_auto_coupler", CouplerAdapterRules.AUTO_MODEL,
-            "crh2a_endface", CouplerAdapterRules.CRH2_SEMIAUTO_MODEL,
-            "crh1a_endface", CouplerAdapterRules.CRH1A_SEMIPERMANENT_MODEL,
-            "carriage25g_endface_dc600", CouplerCellData.CANONICAL_KNUCKLE_MODEL,
-            "ss7d_head", CouplerCellData.CANONICAL_KNUCKLE_MODEL
-    );
-
-    private record RunningGearScanResult(int effectiveFloorHeight, boolean tunedHeightsConsistent) {}
-
-    private static RunningGearScanResult scanRunningGear(
-            Map<Cell, BlockStateData> canonicalBlocks,
-            Map<Cell, List<BogeyAttachmentPayload>> canonicalAttachedBogeys,
-            int benchFloorHeight,
-            boolean floorHeightExplicitlySet,
-            CouplerRegistry couplerRegistry,
-            List<CrhArchive.BogeySnapshot> outBogeys,
-            List<CrhArchive.CouplerSnapshot> outCouplers) {
-        Integer scannedTunedFloorHeight = null;
-        boolean tunedHeightsConsistent = true;
-        Set<Cell> seenBogeyMountCells = new HashSet<>();
-
-        // Pass 0: Arbitrary-block BogeyAttachmentPayloads created by BogeyToolItem (host block itself is the floor)
-        if (canonicalAttachedBogeys != null) {
-            for (Map.Entry<Cell, List<BogeyAttachmentPayload>> entry : canonicalAttachedBogeys.entrySet()) {
-                Cell cell = entry.getKey();
-                for (BogeyAttachmentPayload attached : entry.getValue()) {
-                    if (attached == null || !seenBogeyMountCells.add(cell)) continue;
-                    BogeyCellData bogeyData = attached.bogey();
-                    String modelId = bogeyData.bogeyTypeId().isBlank()
-                            ? BuiltinBogeyModel.CW2.id().toString()
-                            : bogeyData.bogeyTypeId();
-                    int h = BogeyTuning.clampHeight(bogeyData.floorHeight());
-                    if (scannedTunedFloorHeight == null) {
-                        scannedTunedFloorHeight = h;
-                    } else if (scannedTunedFloorHeight != h) {
-                        tunedHeightsConsistent = false;
-                    }
-                    int longTicks = BogeyTuning.clampLongitudinal(bogeyData.longitudinal());
-                    boolean reversed = bogeyData.reversed();
-                    BuiltinBogeyProfile profile = resolveProfile(modelId, BuiltinBogeyProfile.CW2);
-                    Point3 disp = BogeyTuning.longitudinalDisplacement(attached.xAxis(), longTicks);
-                    Point3 bodyPoint = new Point3(
-                            cell.x() + 0.5 + disp.x(),
-                            cell.y() + 0.5,
-                            cell.z() + 0.5 + disp.z());
-                    outBogeys.add(new CrhArchive.BogeySnapshot(
-                            modelId,
-                            -bodyPoint.z(),
-                            profile.mountType(),
-                            bodyPoint,
-                            profile.lateralLimit(),
-                            reversed));
-                }
-            }
-        }
-
-        // Pass 1: Standalone bogey blocks (all 16 built-ins OR any block carrying strong-typed BogeyCellData)
-        // scanned before integrated head bogeys so standalone mounts claim their cells deterministically.
-        for (Map.Entry<Cell, BlockStateData> entry : canonicalBlocks.entrySet()) {
-            Cell cell = entry.getKey();
-            BlockStateData state = entry.getValue();
-            if (state == null || state.isAir()) {
-                continue;
-            }
-            boolean isHexie = state.blockId().isHexie();
-            String path = state.blockId().path();
-
-            BuiltinBogeyModel bogeyDefault = isHexie ? BOGEY_BLOCK_DEFAULTS.get(path) : null;
-            Optional<BogeyCellData> bogeyPayloadOpt = state.payloadAs(BogeyCellData.class);
-            if (bogeyDefault != null || bogeyPayloadOpt.isPresent()) {
-                BogeyCellData bogeyData = bogeyPayloadOpt.orElse(null);
-                if (seenBogeyMountCells.add(cell)) {
-                    String modelId = resolveBogeyModelId(bogeyData, bogeyDefault);
-                    int h = bogeyData != null
-                            ? BogeyTuning.clampHeight(bogeyData.floorHeight())
-                            : BogeyTuning.defaultFloorHeightFor(modelId);
-                    if (scannedTunedFloorHeight == null) {
-                        scannedTunedFloorHeight = h;
-                    } else if (scannedTunedFloorHeight != h) {
-                        tunedHeightsConsistent = false;
-                    }
-                    int longTicks = bogeyData != null ? BogeyTuning.clampLongitudinal(bogeyData.longitudinal()) : 0;
-                    boolean reversed = bogeyData != null && bogeyData.reversed();
-                    BuiltinBogeyProfile profile = resolveProfile(
-                            modelId, bogeyDefault != null ? bogeyDefault.profile() : BuiltinBogeyProfile.CW2);
-                    boolean xAxis = "x".equals(state.propertyOrDefault("axis", "z"));
-                    Point3 disp = BogeyTuning.longitudinalDisplacement(xAxis, longTicks);
-                    // Canonical unshifted block-center coordinates (cell + 0.5 + canonical displacement; floorOffset NOT baked in)
-                    Point3 bodyPoint = new Point3(
-                            cell.x() + 0.5 + disp.x(),
-                            cell.y() + 0.5,
-                            cell.z() + 0.5 + disp.z());
-                    outBogeys.add(new CrhArchive.BogeySnapshot(
-                            modelId,
-                            -bodyPoint.z(),
-                            profile.mountType(),
-                            bodyPoint,
-                            profile.lateralLimit(),
-                            reversed
-                    ));
-                }
-            }
-        }
-
-        // Pass 2: CRH2A integrated head bogeys & couplers (zero SNBT / zero regex)
-        for (Map.Entry<Cell, BlockStateData> entry : canonicalBlocks.entrySet()) {
-            Cell cell = entry.getKey();
-            BlockStateData state = entry.getValue();
-            if (state == null || state.isAir()) {
-                continue;
-            }
-            boolean isHexie = state.blockId().isHexie();
-            String path = state.blockId().path();
-
-            // Skip cells already handled as standalone bogeys
-            if ((isHexie && BOGEY_BLOCK_DEFAULTS.containsKey(path)) || state.payloadAs(BogeyCellData.class).isPresent()) {
-                continue;
-            }
-
-            // CRH2A integrated head bogey: reads strong-typed HeadCellData.Crh2Head#bogeyEnabled() directly;
-            // places mount at HeadLayoutMath.offset45(CRH2A_BOGEY_PART, headFacing) using already-canonicalized bogey().
-            if (isHexie && "crh2a_head".equals(path)) {
-                Optional<HeadCellData.Crh2Head> headOpt = state.payloadAs(HeadCellData.Crh2Head.class);
-                if (headOpt.isPresent() && headOpt.get().bogeyEnabled()) {
-                    HeadCellData.Crh2Head hp = headOpt.get();
-                    BogeyCellData headBogey = hp.bogey();
-                    Face headFacing = HeadLayoutMath.normalizeHorizontal(
-                            BlockStateData.parseHorizontalFace(state.properties().get("facing")));
-                    Cell mountCell = BlockStateRotator.crh2aHeadBogeyCell(cell, headFacing);
-                    if (isValidCrh2aHeadBogeyFloor(canonicalBlocks, mountCell, headFacing)
-                            && seenBogeyMountCells.add(mountCell)) {
-                        int h = BogeyTuning.clampHeight(headBogey.floorHeight());
-                        if (scannedTunedFloorHeight == null) {
-                            scannedTunedFloorHeight = h;
-                        } else if (scannedTunedFloorHeight != h) {
-                            tunedHeightsConsistent = false;
-                        }
-                        String modelId = resolveBogeyModelId(headBogey, BuiltinBogeyModel.DT206);
-                        int longTicks = BogeyTuning.clampLongitudinal(headBogey.longitudinal());
-                        boolean reversed = headBogey.reversed();
-                        BuiltinBogeyProfile profile = resolveProfile(modelId, BuiltinBogeyProfile.DT206);
-                        boolean xAxis = BogeyTuning.isXAxis(headFacing);
-                        Point3 disp = BogeyTuning.longitudinalDisplacement(xAxis, longTicks);
-                        Point3 bodyPoint = new Point3(
-                                mountCell.x() + 0.5 + disp.x(),
-                                mountCell.y() + 0.5,
-                                mountCell.z() + 0.5 + disp.z());
-                        outBogeys.add(new CrhArchive.BogeySnapshot(
-                                modelId,
-                                -bodyPoint.z(),
-                                profile.mountType(),
-                                bodyPoint,
-                                profile.lateralLimit(),
-                                reversed
-                        ));
-                    }
-                }
-            }
-
-            // Coupler scan: ModelWorkbench coupler roots -> CouplerRegistry -> CouplerCatalog -> canonical defaults -> fallback
-            if (isHexie && "model_workbench".equals(path)) {
-                Optional<ModelWorkbenchCellData> wbOpt = state.payloadAs(ModelWorkbenchCellData.class);
-                if (wbOpt.isPresent() && wbOpt.get().hasCouplerRoots()) {
-                    Point3 center = new Point3(cell.x() + 0.5, cell.y() + 0.5, cell.z() + 0.5);
-                    for (ModelWorkbenchCellData.WorkbenchNode root : wbOpt.get().couplerRoots()) {
-                        if (!root.visible()) continue;
-                        ModelWorkbenchCellData.CouplerSpec cs = root.couplerSpec() != null
-                                ? root.couplerSpec() : ModelWorkbenchCellData.CouplerSpec.DEFAULT;
-                        CouplingFacing facing = BlockStateRotator.toCouplingFacing(cs.effectiveFacing());
-                        Point3 unrotPivot = unrotateByFacing(facing, cs.pivotX(), cs.pivotY() - 0.5, cs.pivotZ());
-                        outCouplers.add(new CrhArchive.CouplerSnapshot(
-                                facing,
-                                center,
-                                unrotPivot.x(),
-                                unrotPivot.z(),
-                                CouplingKind.RIGID,
-                                cs.maxExtension(),
-                                CouplerCellData.canonicalizeCouplerModel(cs.couplerModelId())
-                        ));
-                    }
-                    continue;
-                }
-            }
-
-            if (couplerRegistry != null) {
-                Optional<CouplerType> regCoupler = couplerRegistry.findType(state.blockId());
-                if (regCoupler.isPresent()) {
-                    CouplerType ct = regCoupler.get();
-                    CouplingFacing facing = parseCouplingFacing(state.properties().get("facing"), cell.z() <= 0);
-                    outCouplers.add(new CrhArchive.CouplerSnapshot(
-                            facing,
-                            new Point3(cell.x() + 0.5, cell.y() + 0.5, cell.z() + 0.5),
-                            ct.axis().x(),
-                            ct.axis().z(),
-                            ct.kind(),
-                            ct.maxExtension(),
-                            CouplerCellData.canonicalizeCouplerModel(ct.model())
-                    ));
-                    continue;
-                }
-            }
-
-            Optional<CouplerCatalog.ResolvedDefinition> datapackCoupler = Optional.empty();
-            try {
-                datapackCoupler = CouplerCatalog.instance().resolve(state);
-            } catch (IllegalArgumentException ignored) {
-                // Missing facing property on a matched datapack block falls back cleanly to built-in defaults.
-            }
-            if (datapackCoupler.isPresent()) {
-                CouplerCatalog.ResolvedDefinition def = datapackCoupler.get();
-                CouplingFacing facing = BlockStateRotator.toCouplingFacing(def.direction());
-                outCouplers.add(new CrhArchive.CouplerSnapshot(
-                        facing,
-                        new Point3(cell.x() + 0.5, cell.y() + 0.5, cell.z() + 0.5),
-                        def.axis().x(),
-                        def.axis().z(),
-                        CouplingKind.RIGID,
-                        def.maxExtension(),
-                        CouplerCellData.canonicalizeCouplerModel(def.model())
-                ));
-                continue;
-            }
-
-            String defaultCoupler = isHexie ? COUPLER_BLOCK_DEFAULTS.get(path) : null;
-            if (defaultCoupler != null) {
-                CouplingFacing facing = parseCouplingFacing(state.properties().get("facing"), cell.z() <= 0);
-                // Matches original H:\hexie couplers: block-center coordinates (cell + 0.5), CouplingKind.RIGID
-                outCouplers.add(new CrhArchive.CouplerSnapshot(
-                        facing,
-                        new Point3(cell.x() + 0.5, cell.y() + 0.5, cell.z() + 0.5),
-                        0.0,
-                        0.0,
-                        CouplingKind.RIGID,
-                        0.0,
-                        CouplerCellData.canonicalizeCouplerModel(defaultCoupler)
-                ));
-            } else if (path.contains("coupler") || state.payloadAs(CouplerCellData.class).isPresent()) {
-                CouplingFacing facing = parseCouplingFacing(state.properties().get("facing"), cell.z() <= 0);
-                outCouplers.add(new CrhArchive.CouplerSnapshot(
-                        facing,
-                        new Point3(cell.x() + 0.5, cell.y() + 0.5, cell.z() + 0.5),
-                        0.0,
-                        0.0,
-                        CouplingKind.RIGID,
-                        0.0,
-                        CouplerCellData.CANONICAL_KNUCKLE_MODEL
-                ));
-            }
-        }
-
-        int effectiveFloorHeight = (!floorHeightExplicitlySet && tunedHeightsConsistent && scannedTunedFloorHeight != null)
-                ? scannedTunedFloorHeight
-                : benchFloorHeight;
-        return new RunningGearScanResult(effectiveFloorHeight, tunedHeightsConsistent);
-    }
-
-    private static Point3 unrotateByFacing(CouplingFacing facing, double x, double y, double z) {
-        return switch (facing) {
-            case NORTH -> new Point3(x, y, z);
-            case EAST -> new Point3(z, y, -x);
-            case SOUTH -> new Point3(-x, y, -z);
-            case WEST -> new Point3(-z, y, x);
-        };
-    }
-
-    private static boolean isValidCrh2aHeadBogeyFloor(
-            Map<Cell, BlockStateData> canonicalBlocks, Cell mountCell, Face headFacing) {
-        BlockStateData mountState = canonicalBlocks.get(mountCell);
-        if (mountState == null || mountState.isAir()) {
-            return false;
-        }
-        if (!mountState.blockId().isHexie() || !"crh2a_head_floor".equals(mountState.blockId().path())) {
-            return false;
-        }
-        if (!"17".equals(mountState.properties().get("part"))) {
-            return false;
-        }
-        String mountFacingRaw = mountState.properties().get("facing");
-        if (mountFacingRaw == null) {
-            return false;
-        }
-        Face mountFacing = HeadLayoutMath.normalizeHorizontal(
-                BlockStateData.parseHorizontalFace(mountFacingRaw));
-        return mountFacing == headFacing;
-    }
-
-    private static String resolveBogeyModelId(BogeyCellData bogeyData, BuiltinBogeyModel blockDefault) {
-        String rawId = bogeyData != null ? bogeyData.bogeyTypeId() : "";
-        if (rawId != null && !rawId.isBlank()) {
-            String trimmed = rawId.trim();
-            if (blockDefault == null || !isBogeyStyleFamilyId(trimmed, blockDefault)) {
-                return trimmed;
-            }
-        }
-        return blockDefault != null ? blockDefault.id().toString() : BuiltinBogeyModel.CW2.id().toString();
-    }
-
-    private static boolean isBogeyStyleFamilyId(String candidate, BuiltinBogeyModel blockDefault) {
-        if (candidate.equals(blockDefault.style().toString()) || candidate.equals(blockDefault.style().path())) {
-            return true;
-        }
-        return "hexie:crhbogey".equals(candidate)
-                || "crhbogey".equals(candidate)
-                || "hexie:hxstandardbogey".equals(candidate)
-                || "hxstandardbogey".equals(candidate)
-                || "hexie:loco".equals(candidate)
-                || "loco".equals(candidate)
-                || "hexie:steambogey".equals(candidate)
-                || "steambogey".equals(candidate)
-                || "hexie:df11gbogey".equals(candidate)
-                || "df11gbogey".equals(candidate);
-    }
-
-    private static BuiltinBogeyProfile resolveProfile(String modelId, BuiltinBogeyProfile fallback) {
-        if (modelId != null) {
-            for (BuiltinBogeyModel m : BuiltinBogeyModel.values()) {
-                if (m.id().toString().equals(modelId) || m.id().path().equals(modelId)) {
-                    return m.profile();
-                }
-            }
-        }
-        return fallback != null ? fallback : BuiltinBogeyProfile.CW2;
-    }
-
-    private static CouplingFacing parseCouplingFacing(String raw, boolean preferNorth) {
-        if (raw != null) {
-            switch (raw.toLowerCase(Locale.ROOT)) {
-                case "north" -> { return CouplingFacing.NORTH; }
-                case "south" -> { return CouplingFacing.SOUTH; }
-                case "east" -> { return CouplingFacing.EAST; }
-                case "west" -> { return CouplingFacing.WEST; }
-            }
-        }
-        return preferNorth ? CouplingFacing.NORTH : CouplingFacing.SOUTH;
-    }
-
-    private static BlockStateData normalizeAssembledProperty(BlockStateData state, boolean assembled) {
-        if (state == null || state.isAir() || !hasAssembledProperty(state)) {
-            return state;
-        }
-        String value = Boolean.toString(assembled);
-        return value.equals(state.properties().get("assembled")) ? state : state.withProperty("assembled", value);
-    }
-
-    private static boolean hasAssembledProperty(BlockStateData state) {
-        if (state.properties().containsKey("assembled")) {
-            return true;
-        }
-        if (!state.blockId().isHexie()) {
-            return false;
-        }
-        return switch (state.blockId().path()) {
-            case "crh2a_endface", "crh1a_endface", "carriage25g_endface_dc600",
-                    "general_janney_coupler", "scharfenberg_coupler", "crh2a_auto_coupler" -> true;
-            default -> false;
-        };
     }
 }

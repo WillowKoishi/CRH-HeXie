@@ -108,7 +108,7 @@ public final class Crh2aHeadBlocks {
     /** Resolves a CRH2A head root, {@link HeadFloor45Block}, or {@code HEAD_MOUNTED} bogey at {@code part == 17}. */
     public static BlockPos owner(BlockGetter world, BlockPos pos) {
         if (world == null || pos == null) return null;
-        if (world instanceof Level level && !level.hasChunkAt(pos)) return null;
+        if (world instanceof Level level && !level.isLoaded(pos)) return null;
         return owner(world, pos, world.getBlockState(pos));
     }
 
@@ -126,7 +126,7 @@ public final class Crh2aHeadBlocks {
             Direction facing = state.getValue(HeadFloor45Block.FACING);
             BlockPos root = pos.subtract(PackHeadCollisionGeometry.offset45(
                     state.getValue(HeadFloor45Block.PART), facing));
-            if (world instanceof Level level && !level.hasChunkAt(root)) return null;
+            if (world instanceof Level level && !level.isLoaded(root)) return null;
             BlockState rootState = world.getBlockState(root);
             return rootState.getBlock() instanceof Crh2aHeadBlock
                     && rootState.getValue(Crh2aHeadBlock.FACING) == facing ? root : null;
@@ -134,7 +134,7 @@ public final class Crh2aHeadBlocks {
         if (isHeadMountedBogey(state)) {
             for (Direction dir : Direction.Plane.HORIZONTAL) {
                 BlockPos neighbour = pos.relative(dir);
-                if (world instanceof Level level && !level.hasChunkAt(neighbour)) continue;
+                if (world instanceof Level level && !level.isLoaded(neighbour)) continue;
                 BlockState part = world.getBlockState(neighbour);
                 if (!(part.getBlock() instanceof HeadFloor45Block)) continue;
                 BlockPos root = owner(world, neighbour, part);
@@ -157,7 +157,7 @@ public final class Crh2aHeadBlocks {
 
     /** Ensures newly placed CRH2A heads start with no integrated default bogey enabled (physical heads enable theirs). */
     public static void placedHeadBogey(Level level, BlockPos root) {
-        if (!(level instanceof ServerLevel) || !level.hasChunkAt(root)) return;
+        if (!(level instanceof ServerLevel) || !level.isLoaded(root)) return;
         BlockState rootState = level.getBlockState(root);
         if (!(rootState.getBlock() instanceof Crh2aHeadBlock headBlock)
                 || !(level.getBlockEntity(root) instanceof Crh2aHeadBlockEntity head)
@@ -174,7 +174,7 @@ public final class Crh2aHeadBlocks {
     }
 
     public static void refreshHeadBogey(Level level, BlockPos root, boolean preserveMovingState) {
-        if (!(level instanceof ServerLevel) || !level.hasChunkAt(root)) return;
+        if (!(level instanceof ServerLevel) || !level.isLoaded(root)) return;
         BlockState rootState = level.getBlockState(root);
         if (!(rootState.getBlock() instanceof Crh2aHeadBlock headBlock)
                 || !(level.getBlockEntity(root) instanceof Crh2aHeadBlockEntity head)
@@ -183,7 +183,7 @@ public final class Crh2aHeadBlocks {
         }
         Direction facing = rootState.getValue(Crh2aHeadBlock.FACING);
         BlockPos mount = bogeyMount(root, facing);
-        if (!level.hasChunkAt(mount)) return;
+        if (!level.isLoaded(mount)) return;
         BlockState floor = level.getBlockState(mount);
         boolean installed = floor.getBlock() instanceof HeadFloor45Block
                 && floor.getValue(HeadFloor45Block.PART) == HeadLayoutMath.CRH2A_BOGEY_PART
@@ -380,7 +380,7 @@ public final class Crh2aHeadBlocks {
             Map<BlockPos, BlockState> cells = partCells(level, pos, state);
             for (Map.Entry<BlockPos, BlockState> cell : cells.entrySet()) {
                 BlockPos at = cell.getKey();
-                if (!level.hasChunkAt(at)) return;
+                if (!level.isLoaded(at)) return;
                 if (!ownsCell(level, pos, state, at, cell.getValue())) {
                     PartInstallation.install(level, cells, ignored -> false, ignored -> true,
                             () -> refreshHeadBogey(level, pos));
@@ -437,7 +437,7 @@ public final class Crh2aHeadBlocks {
             for (int i = 0; i < PARTS; i++) {
                 if (i == ROOT_PART) continue;
                 BlockPos at = root.offset(offset(i, facing));
-                if (at.equals(removedPos) || !level.hasChunkAt(at)) continue;
+                if (at.equals(removedPos) || !level.isLoaded(at)) continue;
                 if (level instanceof ServerLevel sl) {
                     BogeyAttachmentStore.remove(sl, at);
                 }

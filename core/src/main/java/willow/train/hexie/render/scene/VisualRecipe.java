@@ -7,11 +7,8 @@ import willow.train.hexie.render.InstanceParams;
 import willow.train.hexie.render.ModelPartRef;
 import willow.train.hexie.render.RenderPose;
 
-/**
- * Unified pure-Java visual recipe produced by world blocks, moving parts, carriages, cutouts,
- * and signage. Separates scene-instance identity ({@code nodeId}) from content identity
- * ({@code modelRefs / materialSlots}) and marks transient drag previews explicitly.
- */
+/** Legacy visual description retained for callers of the structural scene API. */
+@Deprecated
 public record VisualRecipe(
         long nodeId,
         long parentNodeId,

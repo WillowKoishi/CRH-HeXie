@@ -72,7 +72,7 @@ public class SideMirrorBlockBase extends HorizontalBlockBase {
     @Override
     public BlockState mirror(BlockState state, Mirror mirror) {
         if (mirror == Mirror.NONE) return state;
-        BlockState cycled = state.rotate(mirror.getRotation(state.getValue(FACING))).cycle(HINGE);
+        BlockState cycled = rotate(state, mirror.getRotation(state.getValue(FACING))).cycle(HINGE);
         return (this instanceof DisplayMountSupport support) ? support.mirrorDisplay(cycled, mirror) : cycled;
     }
 }

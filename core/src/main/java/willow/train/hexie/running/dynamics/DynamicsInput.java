@@ -22,7 +22,8 @@ public record DynamicsInput(UUID trainId,
                             RouteBinding routeBinding,
                             List<RegionPatch> recentTrackPatches,
                             List<TrainCollisionHull> otherTrains,
-                            boolean doorsReadyOverride) {
+                            boolean doorsReadyOverride,
+                            boolean disconnectedTrack) {
     public DynamicsInput {
         Objects.requireNonNull(trainId, "trainId");
         Objects.requireNonNull(runtime, "runtime");
@@ -35,6 +36,15 @@ public record DynamicsInput(UUID trainId,
         if (!Double.isFinite(dtSeconds) || dtSeconds <= 0 || dtSeconds > 60) {
             throw new IllegalArgumentException("dtSeconds must be in (0, 60]");
         }
+    }
+
+    public DynamicsInput(UUID trainId, long tickIndex, double dtSeconds, VehicleRuntime runtime,
+                         Map<UUID, TrainCommand> commandsByCarriage, Set<UUID> heldCarriages,
+                         Set<UUID> pausedCarriages, DerailState currentDerailState, RouteBinding routeBinding,
+                         List<RegionPatch> recentTrackPatches, List<TrainCollisionHull> otherTrains,
+                         boolean doorsReadyOverride) {
+        this(trainId, tickIndex, dtSeconds, runtime, commandsByCarriage, heldCarriages, pausedCarriages,
+                currentDerailState, routeBinding, recentTrackPatches, otherTrains, doorsReadyOverride, false);
     }
 
     public DynamicsInput(UUID trainId, long tickIndex, double dtSeconds, VehicleRuntime runtime,

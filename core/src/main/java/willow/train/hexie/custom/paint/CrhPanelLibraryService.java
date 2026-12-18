@@ -1,8 +1,10 @@
 package willow.train.hexie.custom.paint;
 
 import java.io.IOException;
+import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
@@ -177,47 +179,14 @@ public final class CrhPanelLibraryService {
      * {@code .crhpanel} files in {@code dir}, without creating the directory if it does not exist.
      */
     public String computeDirectorySignature(Path dir) {
-        if (dir == null || !Files.isDirectory(dir)) {
-            return "";
-        }
-        StringBuilder sb = new StringBuilder();
-        try (Stream<Path> stream = Files.list(dir)) {
-            stream.filter(Files::isRegularFile)
-                    .filter(CrhPanelLibraryService::hasCrhPanelExtension)
-                    .sorted(Comparator.comparing(p -> p.getFileName().toString()))
-                    .forEach(p -> {
-                        try {
-                            sb.append(p.getFileName()).append(':')
-                                    .append(Files.size(p)).append(':')
-                                    .append(Files.getLastModifiedTime(p).toMillis()).append(';');
-                        } catch (IOException ex) {
-                            LOG.log(Level.FINE, "Failed to stat .crhpanel file " + p.getFileName(), ex);
-                            sb.append(p.getFileName()).append(":err;");
-                        }
-                    });
-        } catch (IOException ex) {
-            LOG.log(Level.FINE, "Failed to list CRHpanel directory " + dir, ex);
-            return "";
-        }
-        return sb.toString();
+        if (dir == null || !Files.isDirectory(dir)) return "";
+        DirectoryListing listing = listDirectory(dir);
+        return listing == null ? "" : listing.signature();
     }
 
-    /**
-     * Scans {@code dir} once for both flat-panel and roof {@code .crhpanel} files using signature + per-file
-     * mtime/size caching so unchanged files are never re-read or re-decoded.
-     */
-    public LibraryScanSnapshot scanLibrarySnapshot(Path dir) {
-        if (dir == null) {
-            return LibraryScanSnapshot.EMPTY;
-        }
-        Path ensured;
-        try {
-            ensured = ensureDirectory(dir).toAbsolutePath().normalize();
-        } catch (IOException ex) {
-            LOG.log(Level.FINE, "Failed to ensure CRHpanel directory " + dir, ex);
-            return LibraryScanSnapshot.EMPTY;
-        }
+    private record DirectoryListing(String signature, List<FileStat> files) {}
 
+    private static DirectoryListing listDirectory(Path ensured) {
         List<FileStat> stats = new ArrayList<>();
         StringBuilder sigBuilder = new StringBuilder();
         try (Stream<Path> stream = Files.list(ensured)) {
@@ -243,10 +212,32 @@ public final class CrhPanelLibraryService {
             }
         } catch (IOException ex) {
             LOG.log(Level.FINE, "Failed to list CRHpanel directory " + ensured, ex);
+            return null;
+        }
+
+        return new DirectoryListing(sigBuilder.toString(), stats);
+    }
+
+    /**
+     * Scans {@code dir} once for both flat-panel and roof {@code .crhpanel} files using signature + per-file
+     * mtime/size caching so unchanged files are never re-read or re-decoded.
+     */
+    public LibraryScanSnapshot scanLibrarySnapshot(Path dir) {
+        if (dir == null) {
+            return LibraryScanSnapshot.EMPTY;
+        }
+        Path ensured;
+        try {
+            ensured = ensureDirectory(dir).toAbsolutePath().normalize();
+        } catch (IOException ex) {
+            LOG.log(Level.FINE, "Failed to ensure CRHpanel directory " + dir, ex);
             return LibraryScanSnapshot.EMPTY;
         }
 
-        String signature = sigBuilder.toString();
+        DirectoryListing listing = listDirectory(ensured);
+        if (listing == null) return LibraryScanSnapshot.EMPTY;
+        List<FileStat> stats = listing.files();
+        String signature = listing.signature();
         Map<Path, CachedFile> previousFiles;
         synchronized (cacheLock) {
             CachedDirectory existing = dirCaches.get(ensured);
@@ -263,14 +254,8 @@ public final class CrhPanelLibraryService {
 
         for (FileStat st : stats) {
             CachedFile cached = previousFiles.get(st.path());
-            if (cached != null && cached.size() == st.size() && cached.mtimeMs() == st.mtimeMs()) {
-                nextFiles.put(st.path(), cached);
-                if (cached.panel() != null) panels.add(cached.panel());
-                if (cached.roof() != null) roofs.add(cached.roof());
-                if (cached.omni() != null) omnis.add(cached.omni());
-                continue;
-            }
-            CachedFile decoded = decodeEntryFile(st);
+            CachedFile decoded = cached != null && cached.size() == st.size() && cached.mtimeMs() == st.mtimeMs()
+                    ? cached : decodeEntryFile(st);
             nextFiles.put(st.path(), decoded);
             if (decoded.panel() != null) panels.add(decoded.panel());
             if (decoded.roof() != null) roofs.add(decoded.roof());
@@ -308,12 +293,7 @@ public final class CrhPanelLibraryService {
      */
     public SaveOutcome savePanelToLibrary(Path dir, CrhPanelBinaryCodec.PanelData data,
                                           String requestedName) throws IOException {
-        Path ensured = ensureDirectory(dir).toAbsolutePath().normalize();
-        CrhPanelBinaryCodec.EncodeResult encoded = CrhPanelBinaryCodec.encode(data);
-        Path target = resolveUniqueTarget(ensured, requestedName);
-        Files.write(target, encoded.bytes());
-        invalidateCache(ensured);
-        return new SaveOutcome(target, encoded.bytes().length, encoded.chosenCodecs());
+        return save(dir, requestedName, CrhPanelBinaryCodec.encode(data));
     }
 
     /**
@@ -322,22 +302,12 @@ public final class CrhPanelLibraryService {
      */
     public SaveOutcome saveRoofToLibrary(Path dir, CrhPanelBinaryCodec.RoofData data,
                                          String requestedName) throws IOException {
-        Path ensured = ensureDirectory(dir).toAbsolutePath().normalize();
-        CrhPanelBinaryCodec.EncodeResult encoded = CrhPanelBinaryCodec.encodeRoof(data);
-        Path target = resolveUniqueTarget(ensured, requestedName);
-        Files.write(target, encoded.bytes());
-        invalidateCache(ensured);
-        return new SaveOutcome(target, encoded.bytes().length, encoded.chosenCodecs());
+        return save(dir, requestedName, CrhPanelBinaryCodec.encodeRoof(data));
     }
 
     public SaveOutcome saveOmniToLibrary(Path dir, CrhPanelBinaryCodec.OmniData data,
                                          String requestedName) throws IOException {
-        Path ensured = ensureDirectory(dir).toAbsolutePath().normalize();
-        CrhPanelBinaryCodec.EncodeResult encoded = CrhPanelBinaryCodec.encodeOmni(data);
-        Path target = resolveUniqueTarget(ensured, requestedName);
-        Files.write(target, encoded.bytes());
-        invalidateCache(ensured);
-        return new SaveOutcome(target, encoded.bytes().length, encoded.chosenCodecs());
+        return save(dir, requestedName, CrhPanelBinaryCodec.encodeOmni(data));
     }
 
     public CrhPanelBinaryCodec.DecodeResult loadPanelFromFile(Path file) throws IOException {
@@ -595,10 +565,7 @@ public final class CrhPanelLibraryService {
 
     private static CachedFile decodeEntryFile(FileStat st) {
         try {
-            byte[] raw = Files.readAllBytes(st.path());
-            if (raw.length == 0 || raw.length > CrhPanelBinaryCodec.MAX_FILE_BYTES) {
-                return new CachedFile(st.size(), st.mtimeMs(), null, null, null);
-            }
+            byte[] raw = readBoundedFileBytes(st.path());
             CrhPanelType type = CrhPanelBinaryCodec.peekPanelType(raw);
             if (type.isFlatPanel()) {
                 CrhPanelBinaryCodec.DecodeResult dec = CrhPanelBinaryCodec.decode(raw);
@@ -618,7 +585,7 @@ public final class CrhPanelLibraryService {
                         st.path(), st.fileName(), st.size(), st.mtimeMs(), dec.omni(), dec.codecs());
                 return new CachedFile(st.size(), st.mtimeMs(), null, null, entry);
             }
-        } catch (Throwable ex) {
+        } catch (IOException | RuntimeException ex) {
             LOG.log(Level.FINE, "Skipping unreadable or incompatible .crhpanel file " + st.fileName(), ex);
         }
         return new CachedFile(st.size(), st.mtimeMs(), null, null, null);
@@ -632,24 +599,33 @@ public final class CrhPanelLibraryService {
         if (size <= 0 || size > CrhPanelBinaryCodec.MAX_FILE_BYTES) {
             throw new IOException("File size out of bounds (" + size + " B)");
         }
-        return Files.readAllBytes(file);
+        try (var stream = Files.newInputStream(file)) {
+            byte[] bytes = stream.readNBytes(CrhPanelBinaryCodec.MAX_FILE_BYTES + 1);
+            if (bytes.length == 0 || bytes.length > CrhPanelBinaryCodec.MAX_FILE_BYTES) {
+                throw new IOException("File changed size while reading");
+            }
+            return bytes;
+        }
     }
 
-    private static Path resolveUniqueTarget(Path normDir, String requestedName) throws IOException {
+    private SaveOutcome save(Path dir, String requestedName, CrhPanelBinaryCodec.EncodeResult encoded)
+            throws IOException {
+        Path root = ensureDirectory(dir).toAbsolutePath().normalize();
         String base = sanitizeFileName(requestedName);
-        Path target = normDir.resolve(base + FILE_EXTENSION).normalize();
-        if (!target.startsWith(normDir)) {
-            throw new IOException("Resolved target path escaped library directory");
-        }
-        int suffix = 2;
-        while (Files.exists(target) && suffix < MAX_COLLISION_SUFFIX) {
-            target = normDir.resolve(base + "_" + suffix + FILE_EXTENSION).normalize();
-            if (!target.startsWith(normDir)) {
-                throw new IOException("Resolved target path escaped library directory");
+        for (int suffix = 1; suffix <= MAX_COLLISION_SUFFIX; suffix++) {
+            String name = suffix == 1 ? base : base + "_" + suffix;
+            Path target = root.resolve(name + FILE_EXTENSION).normalize();
+            if (!root.equals(target.getParent())) throw new IOException("Invalid library file name");
+            // Reserving and creating the name must be one operation across all editors and processes.
+            try {
+                Files.write(target, encoded.bytes(), StandardOpenOption.CREATE_NEW);
+            } catch (FileAlreadyExistsException collision) {
+                continue;
             }
-            suffix++;
+            invalidateCache(root);
+            return new SaveOutcome(target, encoded.bytes().length, encoded.chosenCodecs());
         }
-        return target;
+        throw new IOException("No free file name for " + base + FILE_EXTENSION);
     }
 
     private static boolean hasCrhPanelExtension(Path path) {

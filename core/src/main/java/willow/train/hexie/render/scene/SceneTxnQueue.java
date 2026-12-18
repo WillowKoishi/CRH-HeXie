@@ -4,21 +4,11 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.function.Consumer;
 
-/**
- * Lock-free incremental scene transaction &amp; pose stream bus bridging {@code :core} emitters
- * to the platform render consumer without full-scene per-frame rebuilds.
- */
+/** Latest pose batch per source, consumed by the renderer for the current frame. */
 public final class SceneTxnQueue {
-    private static final ConcurrentLinkedQueue<SceneTxn> PENDING_TXNS = new ConcurrentLinkedQueue<>();
     private static final ConcurrentHashMap<String, PoseBatch> LATEST_POSE_BATCHES = new ConcurrentHashMap<>();
 
     private SceneTxnQueue() {}
-
-    public static void submitTransaction(SceneTxn txn) {
-        if (txn != null && !txn.operations().isEmpty()) {
-            PENDING_TXNS.add(txn);
-        }
-    }
 
     public static void submitPoseBatch(PoseBatch batch) {
         if (batch != null) {
@@ -30,16 +20,9 @@ public final class SceneTxnQueue {
         return sourceId == null ? null : LATEST_POSE_BATCHES.get(sourceId);
     }
 
-    public static void drainTransactions(Consumer<SceneTxn> consumer) {
-        SceneTxn txn;
-        while ((txn = PENDING_TXNS.poll()) != null) {
-            consumer.accept(txn);
-        }
-    }
-
     public static void forEachPoseBatch(Consumer<PoseBatch> consumer) {
         for (PoseBatch batch : LATEST_POSE_BATCHES.values()) {
-            if (batch != null && batch.count() > 0) {
+            if (batch.count() > 0) {
                 consumer.accept(batch);
             }
         }
@@ -52,7 +35,25 @@ public final class SceneTxnQueue {
     }
 
     public static void clearAll() {
-        PENDING_TXNS.clear();
         LATEST_POSE_BATCHES.clear();
+        LegacyTransactions.PENDING.clear();
+    }
+
+    // Structural edits now arrive in RenderSubmission. Keep the old FIFO for paired external callers.
+    private static final class LegacyTransactions {
+        static final ConcurrentLinkedQueue<SceneTxn> PENDING = new ConcurrentLinkedQueue<>();
+    }
+
+    /** @deprecated The built-in renderer only consumes pose batches from this queue. */
+    @Deprecated
+    public static void submitTransaction(SceneTxn txn) {
+        if (txn != null && !txn.operations().isEmpty()) LegacyTransactions.PENDING.add(txn);
+    }
+
+    /** @deprecated Compatibility with explicit consumers of {@link #submitTransaction(SceneTxn)}. */
+    @Deprecated
+    public static void drainTransactions(Consumer<SceneTxn> consumer) {
+        SceneTxn txn;
+        while ((txn = LegacyTransactions.PENDING.poll()) != null) consumer.accept(txn);
     }
 }

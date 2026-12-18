@@ -141,8 +141,19 @@ final class MeshPack implements AutoCloseable {
         return append(new Key(kind, h1, h2), raw, null);
     }
 
-    void link(int kind, long h1, long h2, Entry verified) throws IOException {
-        append(new Key(kind, h1, h2), null, verified);
+    Entry link(int kind, long h1, long h2, Entry verified) throws IOException {
+        return append(new Key(kind, h1, h2), null, verified);
+    }
+
+    synchronized Entry matchingPayload(byte[] raw) throws IOException {
+        if (!opened) open();
+        if (closed || !writable) return null;
+        return matchingPayload(raw, checksum(raw, 0, raw.length));
+    }
+
+    private Entry matchingPayload(byte[] raw, int crc) throws IOException {
+        Entry candidate = payloads.get(new Payload(raw.length, crc));
+        return candidate != null && sameBytes(candidate, raw) ? candidate : null;
     }
 
     private synchronized Entry append(Key key, byte[] raw, Entry verified) throws IOException {
@@ -167,8 +178,8 @@ final class MeshPack implements AutoCloseable {
 
     private Entry storePayload(byte[] raw) throws IOException {
         int crc = checksum(raw, 0, raw.length);
-        Entry candidate = payloads.get(new Payload(raw.length, crc));
-        if (candidate != null && sameBytes(candidate, raw)) return candidate;
+        Entry candidate = matchingPayload(raw, crc);
+        if (candidate != null) return candidate;
         long offset = data.size();
         writeFully(data, ByteBuffer.wrap(raw), offset);
         return new Entry(offset, raw.length, crc);

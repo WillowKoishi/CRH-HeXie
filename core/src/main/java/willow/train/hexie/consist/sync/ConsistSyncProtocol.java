@@ -1,13 +1,18 @@
 package willow.train.hexie.consist.sync;
 
-import java.io.ByteArrayInputStream;
-import java.io.ByteArrayOutputStream;
+import static willow.train.hexie.base.network.PacketIO.readCell;
+import static willow.train.hexie.base.network.PacketIO.readString;
+import static willow.train.hexie.base.network.PacketIO.readUuid;
+import static willow.train.hexie.base.network.PacketIO.requireBounded;
+import static willow.train.hexie.base.network.PacketIO.requireEncodeCount;
+import static willow.train.hexie.base.network.PacketIO.writeCell;
+import static willow.train.hexie.base.network.PacketIO.writeString;
+import static willow.train.hexie.base.network.PacketIO.writeUuid;
+
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.EOFException;
 import java.io.IOException;
-import java.io.UncheckedIOException;
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -20,9 +25,8 @@ import java.util.UUID;
 import willow.train.hexie.base.math.Point3;
 import willow.train.hexie.base.network.PacketCodec;
 import willow.train.hexie.base.network.PacketId;
-import willow.train.hexie.base.space.BlockId;
+import willow.train.hexie.base.network.StreamPacketCodec;
 import willow.train.hexie.base.space.BlockStateData;
-import willow.train.hexie.base.space.payload.CellPayload;
 import willow.train.hexie.base.space.payload.CellPayloadBinaryCodec;
 import willow.train.hexie.base.spatial.model.Cell;
 import willow.train.hexie.consist.sync.SyncMessage.Body;
@@ -57,9 +61,11 @@ public final class ConsistSyncProtocol {
     public static final int MAX_REMOVED_TRAINS = 4_096;
     public static final int MAX_BODY_BYTES = 16 * 1024 * 1024;
     public static final int MAX_PATCH_CHANGES = 65_536;
-    public static final int MAX_PROPERTIES = 256;
+    public static final int MAX_PROPERTIES = BodyCells.MAX_PROPERTIES_PER_CELL;
     public static final int MAX_ID_BYTES = 256;
     public static final int MAX_PROPERTY_BYTES = 256;
+    private static final BodyCells.BlockStateLimits PATCH_LIMITS =
+            new BodyCells.BlockStateLimits(MAX_ID_BYTES, MAX_PROPERTY_BYTES);
     public static final int MAX_REGION_EDGES = 65_536;
     public static final int MAX_REGION_BOUNDARY_PORTS = 65_536;
     public static final int MAX_EDGE_SAMPLES = 16_384;
@@ -153,350 +159,346 @@ public final class ConsistSyncProtocol {
         }
     }
 
-    public static final PacketCodec<Interest> INTEREST_CODEC = new PacketCodec<>() {
-        @Override public byte[] encode(Interest msg) {
-            Objects.requireNonNull(msg, "msg");
-            return writeBytes(out -> {
-                writeUuid(out, msg.carriageId());
-                out.writeLong(msg.interestSeq());
-                out.writeBoolean(msg.tracking());
-            });
+    public static final PacketCodec<Interest> INTEREST_CODEC = new StreamPacketCodec<>("consist sync packet") {
+        @Override
+        protected void write(DataOutputStream out, Interest msg) throws IOException {
+            writeUuid(out, msg.carriageId());
+            out.writeLong(msg.interestSeq());
+            out.writeBoolean(msg.tracking());
         }
-        @Override public Interest decode(byte[] bytes) {
-            return readBytes(bytes, in -> new Interest(readUuid(in), in.readLong(), in.readBoolean()));
+
+        @Override
+        protected Interest read(DataInputStream in) throws IOException {
+            return new Interest(readUuid(in), in.readLong(), in.readBoolean());
         }
     };
 
-    public static final PacketCodec<Composition> COMPOSITION_CODEC = new PacketCodec<>() {
-        @Override public byte[] encode(Composition msg) {
-            Objects.requireNonNull(msg, "msg");
+    public static final PacketCodec<Composition> COMPOSITION_CODEC = new StreamPacketCodec<>("consist sync packet") {
+        @Override
+        protected void write(DataOutputStream out, Composition msg) throws IOException {
             requireEncodeCount(msg.changed().size(), MAX_TRAINS, "changedCount");
             requireEncodeCount(msg.removed().size(), MAX_REMOVED_TRAINS, "removedCount");
-            return writeBytes(out -> {
-                out.writeLong(msg.compositionRevision());
-                out.writeInt(msg.changed().size());
-                for (TrainComposition tc : msg.changed()) {
-                    writeUuid(out, tc.trainId());
-                    int n = tc.orderedCarriages().size();
-                    requireEncodeCount(n, MAX_CARRIAGES_PER_TRAIN, "carriageCount");
-                    out.writeInt(n);
-                    for (int i = 0; i < n; i++) {
-                        writeUuid(out, tc.orderedCarriages().get(i));
-                        out.writeBoolean(tc.reversed().get(i));
-                        out.writeLong(tc.contentRevisions().get(i));
-                    }
+            out.writeLong(msg.compositionRevision());
+            out.writeInt(msg.changed().size());
+            for (TrainComposition tc : msg.changed()) {
+                writeUuid(out, tc.trainId());
+                int n = tc.orderedCarriages().size();
+                requireEncodeCount(n, MAX_CARRIAGES_PER_TRAIN, "carriageCount");
+                out.writeInt(n);
+                for (int i = 0; i < n; i++) {
+                    writeUuid(out, tc.orderedCarriages().get(i));
+                    out.writeBoolean(tc.reversed().get(i));
+                    out.writeLong(tc.contentRevisions().get(i));
                 }
-                out.writeInt(msg.removed().size());
-                for (UUID id : msg.removed()) writeUuid(out, id);
-            });
+            }
+            out.writeInt(msg.removed().size());
+            for (UUID id : msg.removed()) writeUuid(out, id);
         }
-        @Override public Composition decode(byte[] bytes) {
-            return readBytes(bytes, in -> {
-                long rev = in.readLong();
-                int changedCount = requireBounded(in.readInt(), MAX_TRAINS, "changedCount");
-                List<TrainComposition> changed = new ArrayList<>(Math.min(changedCount, 64));
-                for (int i = 0; i < changedCount; i++) {
-                    UUID trainId = readUuid(in);
-                    int n = requireBounded(in.readInt(), MAX_CARRIAGES_PER_TRAIN, "carriageCount");
-                    List<UUID> cars = new ArrayList<>(Math.min(n, 32));
-                    List<Boolean> reversed = new ArrayList<>(Math.min(n, 32));
-                    List<Long> revs = new ArrayList<>(Math.min(n, 32));
-                    for (int j = 0; j < n; j++) {
-                        cars.add(readUuid(in));
-                        reversed.add(in.readBoolean());
-                        revs.add(in.readLong());
-                    }
-                    changed.add(new TrainComposition(trainId, cars, reversed, revs));
+
+        @Override
+        protected Composition read(DataInputStream in) throws IOException {
+            long rev = in.readLong();
+            int changedCount = requireBounded(in.readInt(), MAX_TRAINS, "changedCount");
+            List<TrainComposition> changed = new ArrayList<>(Math.min(changedCount, 64));
+            for (int i = 0; i < changedCount; i++) {
+                UUID trainId = readUuid(in);
+                int n = requireBounded(in.readInt(), MAX_CARRIAGES_PER_TRAIN, "carriageCount");
+                List<UUID> cars = new ArrayList<>(Math.min(n, 32));
+                List<Boolean> reversed = new ArrayList<>(Math.min(n, 32));
+                List<Long> revs = new ArrayList<>(Math.min(n, 32));
+                for (int j = 0; j < n; j++) {
+                    cars.add(readUuid(in));
+                    reversed.add(in.readBoolean());
+                    revs.add(in.readLong());
                 }
-                int removedCount = requireBounded(in.readInt(), MAX_REMOVED_TRAINS, "removedCount");
-                List<UUID> removed = new ArrayList<>(Math.min(removedCount, 64));
-                for (int i = 0; i < removedCount; i++) removed.add(readUuid(in));
-                return new Composition(rev, changed, removed);
-            });
+                changed.add(new TrainComposition(trainId, cars, reversed, revs));
+            }
+            int removedCount = requireBounded(in.readInt(), MAX_REMOVED_TRAINS, "removedCount");
+            List<UUID> removed = new ArrayList<>(Math.min(removedCount, 64));
+            for (int i = 0; i < removedCount; i++) removed.add(readUuid(in));
+            return new Composition(rev, changed, removed);
         }
     };
 
-    public static final PacketCodec<GetBody> GET_BODY_CODEC = new PacketCodec<>() {
-        @Override public byte[] encode(GetBody msg) {
-            Objects.requireNonNull(msg, "msg");
-            return writeBytes(out -> {
-                writeUuid(out, msg.carriageId());
-                out.writeLong(msg.interestSeq());
-                out.writeLong(msg.haveContentRevision());
-            });
+    public static final PacketCodec<GetBody> GET_BODY_CODEC = new StreamPacketCodec<>("consist sync packet") {
+        @Override
+        protected void write(DataOutputStream out, GetBody msg) throws IOException {
+            writeUuid(out, msg.carriageId());
+            out.writeLong(msg.interestSeq());
+            out.writeLong(msg.haveContentRevision());
         }
-        @Override public GetBody decode(byte[] bytes) {
-            return readBytes(bytes, in -> new GetBody(readUuid(in), in.readLong(), in.readLong()));
+
+        @Override
+        protected GetBody read(DataInputStream in) throws IOException {
+            return new GetBody(readUuid(in), in.readLong(), in.readLong());
         }
     };
 
-    public static final PacketCodec<Body> BODY_CODEC = new PacketCodec<>() {
-        @Override public byte[] encode(Body msg) {
-            Objects.requireNonNull(msg, "msg");
+    public static final PacketCodec<Body> BODY_CODEC = new StreamPacketCodec<>("consist sync packet") {
+        @Override
+        protected void write(DataOutputStream out, Body msg) throws IOException {
             byte[] cells = msg.cells();
             requireEncodeCount(cells.length, MAX_BODY_BYTES, "bodyCellBytes");
-            return writeBytes(out -> {
-                writeUuid(out, msg.carriageId());
-                out.writeLong(msg.interestSeq());
-                out.writeLong(msg.contentRevision());
-                out.writeInt(cells.length);
-                out.write(cells);
-            });
+            writeUuid(out, msg.carriageId());
+            out.writeLong(msg.interestSeq());
+            out.writeLong(msg.contentRevision());
+            out.writeInt(cells.length);
+            out.write(cells);
         }
-        @Override public Body decode(byte[] bytes) {
-            return readBytes(bytes, in -> {
-                UUID id = readUuid(in);
-                long seq = in.readLong();
-                long rev = in.readLong();
-                int len = in.readInt();
-                if (len < 0 || len > MAX_BODY_BYTES || len > in.available()) {
-                    throw new EOFException("Invalid cell byte length: " + len);
-                }
-                byte[] cellBytes = new byte[len];
-                in.readFully(cellBytes);
-                return new Body(id, seq, rev, cellBytes);
-            });
+
+        @Override
+        protected Body read(DataInputStream in) throws IOException {
+            UUID id = readUuid(in);
+            long seq = in.readLong();
+            long rev = in.readLong();
+            int len = in.readInt();
+            if (len < 0 || len > MAX_BODY_BYTES || len > in.available()) {
+                throw new EOFException("Invalid cell byte length: " + len);
+            }
+            byte[] cellBytes = new byte[len];
+            in.readFully(cellBytes);
+            return new Body(id, seq, rev, cellBytes);
         }
     };
 
-    public static final PacketCodec<CellPatch> CELL_PATCH_CODEC = new PacketCodec<>() {
-        @Override public byte[] encode(CellPatch msg) {
-            Objects.requireNonNull(msg, "msg");
+    static boolean fitsCellPatch(List<CellChange> changes) {
+        if (changes.size() > MAX_PATCH_CHANGES) return false;
+        for (CellChange change : changes) {
+            if (change.block().isPresent() && !PATCH_LIMITS.fits(change.block().get())) return false;
+        }
+        return true;
+    }
+
+    public static final PacketCodec<CellPatch> CELL_PATCH_CODEC = new StreamPacketCodec<>("consist sync packet") {
+        @Override
+        protected void write(DataOutputStream out, CellPatch msg) throws IOException {
             requireEncodeCount(msg.changes().size(), MAX_PATCH_CHANGES, "changeCount");
-            return writeBytes(out -> {
-                out.writeByte(FORMAT_V2);
-                writeUuid(out, msg.carriageId());
-                out.writeLong(msg.interestSeq());
-                out.writeLong(msg.baseRevision());
-                out.writeLong(msg.newRevision());
-                out.writeInt(msg.changes().size());
-                for (CellChange c : msg.changes()) {
-                    out.writeInt(c.cell().x());
-                    out.writeInt(c.cell().y());
-                    out.writeInt(c.cell().z());
-                    out.writeBoolean(c.block().isPresent());
-                    if (c.block().isPresent()) {
-                        writeBlockState(out, c.block().get());
-                    }
+            out.writeByte(FORMAT_V2);
+            writeUuid(out, msg.carriageId());
+            out.writeLong(msg.interestSeq());
+            out.writeLong(msg.baseRevision());
+            out.writeLong(msg.newRevision());
+            out.writeInt(msg.changes().size());
+            for (CellChange c : msg.changes()) {
+                writeCell(out, c.cell());
+                out.writeBoolean(c.block().isPresent());
+                if (c.block().isPresent()) {
+                    BodyCells.writeBlockState(out, c.block().get(), PATCH_LIMITS);
                 }
-            });
+            }
         }
-        @Override public CellPatch decode(byte[] bytes) {
-            return readBytes(bytes, in -> {
-                int version = in.readUnsignedByte();
-                if (version != FORMAT_V2) {
-                    throw new IOException("Unsupported CellPatch format version: " + version);
+
+        @Override
+        protected CellPatch read(DataInputStream in) throws IOException {
+            int version = in.readUnsignedByte();
+            if (version != FORMAT_V2) {
+                throw new IOException("Unsupported CellPatch format version: " + version);
+            }
+            UUID id = readUuid(in);
+            long seq = in.readLong();
+            long base = in.readLong();
+            long next = in.readLong();
+            if (next <= base) {
+                throw new IOException("CellPatch content revision must advance: " + base + " -> " + next);
+            }
+            int count = requireBounded(in.readInt(), MAX_PATCH_CHANGES, "changeCount");
+            List<CellChange> changes = new ArrayList<>(Math.min(count, 64));
+            for (int i = 0; i < count; i++) {
+                Cell cell = readCell(in);
+                Optional<BlockStateData> block = in.readBoolean()
+                        ? Optional.of(BodyCells.readBlockState(in, PATCH_LIMITS))
+                        : Optional.empty();
+                changes.add(new CellChange(cell, block));
+            }
+            return new CellPatch(id, seq, base, next, changes);
+        }
+    };
+
+    public static final PacketCodec<RegionKey> GET_REGION_CODEC = new StreamPacketCodec<>("consist sync packet") {
+        @Override
+        protected void write(DataOutputStream out, RegionKey msg) throws IOException {
+            writeRegionKey(out, msg);
+        }
+
+        @Override
+        protected RegionKey read(DataInputStream in) throws IOException {
+            return readRegionKey(in);
+        }
+    };
+
+    public static final PacketCodec<RegionMsg> REGION_CODEC = new StreamPacketCodec<>("consist sync packet") {
+        @Override
+        protected void write(DataOutputStream out, RegionMsg msg) throws IOException {
+            out.writeByte(FORMAT_V2);
+            if (msg instanceof RegionMsg.Snapshot s) {
+                out.writeByte(s.references().isEmpty() ? 0 : 3);
+                RegionPage page = s.page().page();
+                out.writeBoolean(s.subscribe());
+                writeRegionKey(out, page.key());
+                out.writeLong(page.regionRevision());
+                requireEncodeCount(page.edgeIds().size(), MAX_REGION_EDGES, "edgeIdCount");
+                out.writeInt(page.edgeIds().size());
+                for (long edgeId : page.edgeIds()) out.writeLong(edgeId);
+                writeBoundaryPortList(out, page.boundary());
+                writeEdgeMap(out, s.page().edges());
+                if (!s.references().isEmpty()) writeReferences(out, s.references());
+            } else if (msg instanceof RegionMsg.Delta d) {
+                out.writeByte(d.references().isEmpty() ? 1 : 4);
+                RegionPatch p = d.patch();
+                writeRegionKey(out, p.key());
+                out.writeLong(p.baseRevision());
+                out.writeLong(p.newRevision());
+                writeEdgeMap(out, p.changed());
+                requireEncodeCount(p.removed().size(), MAX_REGION_EDGES, "removedEdgeCount");
+                out.writeInt(p.removed().size());
+                for (long removedId : p.removed()) out.writeLong(removedId);
+                out.writeBoolean(p.boundary().isPresent());
+                if (p.boundary().isPresent()) {
+                    writeBoundaryPortList(out, p.boundary().get());
                 }
-                UUID id = readUuid(in);
-                long seq = in.readLong();
-                long base = in.readLong();
-                long next = in.readLong();
-                if (next <= base) {
-                    throw new IOException("CellPatch content revision must advance: " + base + " -> " + next);
+                if (!d.references().isEmpty()) writeReferences(out, d.references());
+            } else if (msg instanceof RegionMsg.Fragment f) {
+                out.writeByte(5);
+                writeRegionKey(out, f.key());
+                out.writeInt(f.offset());
+                out.writeBoolean(f.last());
+                out.write(f.data());
+            } else if (msg instanceof RegionMsg.Leave l) {
+                out.writeByte(2);
+                writeRegionKey(out, l.key());
+            } else {
+                throw new IOException("Unsupported RegionMsg type: " + msg.getClass().getName());
+            }
+        }
+
+        @Override
+        protected RegionMsg read(DataInputStream in) throws IOException {
+            int version = in.readUnsignedByte();
+            if (version != FORMAT_V2) {
+                throw new IOException("Unsupported RegionMsg format version: " + version);
+            }
+            int tag = in.readUnsignedByte();
+            return switch (tag) {
+                case 0, 3 -> {
+                    boolean subscribe = in.readBoolean();
+                    RegionKey key = readRegionKey(in);
+                    long regionRev = in.readLong();
+                    int edgeIdCount = requireBounded(in.readInt(), MAX_REGION_EDGES, "edgeIdCount");
+                    List<Long> edgeIds = new ArrayList<>(Math.min(edgeIdCount, 64));
+                    for (int i = 0; i < edgeIdCount; i++) edgeIds.add(in.readLong());
+                    List<BoundaryPort> boundary = readBoundaryPortList(in);
+                    Map<Long, EdgeGeometry> edges = readEdgeMap(in);
+                    RegionPage page = new RegionPage(key, regionRev, edgeIds, boundary);
+                    yield new RegionMsg.Snapshot(new RegionSnapshot(page, edges), subscribe,
+                            tag == 3 ? readReferences(in, edges.size()) : Map.of());
                 }
-                int count = requireBounded(in.readInt(), MAX_PATCH_CHANGES, "changeCount");
-                List<CellChange> changes = new ArrayList<>(Math.min(count, 64));
-                for (int i = 0; i < count; i++) {
-                    Cell cell = new Cell(in.readInt(), in.readInt(), in.readInt());
-                    Optional<BlockStateData> block = in.readBoolean()
-                            ? Optional.of(readBlockState(in))
+                case 1, 4 -> {
+                    RegionKey key = readRegionKey(in);
+                    long baseRev = in.readLong();
+                    long newRev = in.readLong();
+                    if (newRev <= baseRev) {
+                        throw new IOException("RegionPatch revision must advance: " + baseRev + " -> " + newRev);
+                    }
+                    Map<Long, EdgeGeometry> changed = readEdgeMap(in);
+                    int removedCount = requireBounded(in.readInt(), MAX_REGION_EDGES, "removedEdgeCount");
+                    Set<Long> removed = new LinkedHashSet<>(Math.min(removedCount, 64));
+                    for (int i = 0; i < removedCount; i++) removed.add(in.readLong());
+                    Optional<List<BoundaryPort>> boundary = in.readBoolean()
+                            ? Optional.of(readBoundaryPortList(in))
                             : Optional.empty();
-                    changes.add(new CellChange(cell, block));
+                    yield new RegionMsg.Delta(new RegionPatch(key, baseRev, newRev, changed, removed, boundary),
+                            tag == 4 ? readReferences(in, changed.size()) : Map.of());
                 }
-                return new CellPatch(id, seq, base, next, changes);
-            });
+                case 2 -> new RegionMsg.Leave(readRegionKey(in));
+                case 5 -> new RegionMsg.Fragment(readRegionKey(in), in.readInt(), in.readBoolean(), in.readAllBytes());
+                default -> throw new IOException("Unknown RegionMsg tag: " + tag);
+            };
         }
     };
 
-    public static final PacketCodec<RegionKey> GET_REGION_CODEC = new PacketCodec<>() {
-        @Override public byte[] encode(RegionKey msg) {
-            Objects.requireNonNull(msg, "msg");
-            return writeBytes(out -> writeRegionKey(out, msg));
+    public static final PacketCodec<L1MapSubscribeMsg> L1_MAP_SUBSCRIBE_CODEC = new StreamPacketCodec<>("consist sync packet") {
+        @Override
+        protected void write(DataOutputStream out, L1MapSubscribeMsg msg) throws IOException {
+            out.writeByte(FORMAT_V2);
+            out.writeBoolean(msg.subscribe());
+            writeString(out, msg.dimensionId(), MAX_ID_BYTES);
         }
-        @Override public RegionKey decode(byte[] bytes) {
-            return readBytes(bytes, ConsistSyncProtocol::readRegionKey);
+
+        @Override
+        protected L1MapSubscribeMsg read(DataInputStream in) throws IOException {
+            int version = in.readUnsignedByte();
+            if (version != FORMAT_V2) {
+                throw new IOException("Unsupported L1MapSubscribeMsg format version: " + version);
+            }
+            boolean subscribe = in.readBoolean();
+            String dimensionId = readString(in, MAX_ID_BYTES);
+            return new L1MapSubscribeMsg(subscribe, dimensionId);
         }
     };
 
-    public static final PacketCodec<RegionMsg> REGION_CODEC = new PacketCodec<>() {
-        @Override public byte[] encode(RegionMsg msg) {
-            Objects.requireNonNull(msg, "msg");
-            return writeBytes(out -> {
-                out.writeByte(FORMAT_V2);
-                if (msg instanceof RegionMsg.Snapshot s) {
-                    out.writeByte(s.references().isEmpty() ? 0 : 3);
-                    RegionPage page = s.page().page();
-                    out.writeBoolean(s.subscribe());
-                    writeRegionKey(out, page.key());
-                    out.writeLong(page.regionRevision());
-                    requireEncodeCount(page.edgeIds().size(), MAX_REGION_EDGES, "edgeIdCount");
-                    out.writeInt(page.edgeIds().size());
-                    for (long edgeId : page.edgeIds()) out.writeLong(edgeId);
-                    writeBoundaryPortList(out, page.boundary());
-                    writeEdgeMap(out, s.page().edges());
-                    if (!s.references().isEmpty()) writeReferences(out, s.references());
-                } else if (msg instanceof RegionMsg.Delta d) {
-                    out.writeByte(d.references().isEmpty() ? 1 : 4);
-                    RegionPatch p = d.patch();
-                    writeRegionKey(out, p.key());
-                    out.writeLong(p.baseRevision());
-                    out.writeLong(p.newRevision());
-                    writeEdgeMap(out, p.changed());
-                    requireEncodeCount(p.removed().size(), MAX_REGION_EDGES, "removedEdgeCount");
-                    out.writeInt(p.removed().size());
-                    for (long removedId : p.removed()) out.writeLong(removedId);
-                    out.writeBoolean(p.boundary().isPresent());
-                    if (p.boundary().isPresent()) {
-                        writeBoundaryPortList(out, p.boundary().get());
-                    }
-                    if (!d.references().isEmpty()) writeReferences(out, d.references());
-                } else if (msg instanceof RegionMsg.Fragment f) {
-                    out.writeByte(5);
-                    writeRegionKey(out, f.key());
-                    out.writeInt(f.offset());
-                    out.writeBoolean(f.last());
-                    out.write(f.data());
-                } else if (msg instanceof RegionMsg.Leave l) {
-                    out.writeByte(2);
-                    writeRegionKey(out, l.key());
-                } else {
-                    throw new IOException("Unsupported RegionMsg type: " + msg.getClass().getName());
-                }
-            });
-        }
-        @Override public RegionMsg decode(byte[] bytes) {
-            return readBytes(bytes, in -> {
-                int version = in.readUnsignedByte();
-                if (version != FORMAT_V2) {
-                    throw new IOException("Unsupported RegionMsg format version: " + version);
-                }
-                int tag = in.readUnsignedByte();
-                return switch (tag) {
-                    case 0, 3 -> {
-                        boolean subscribe = in.readBoolean();
-                        RegionKey key = readRegionKey(in);
-                        long regionRev = in.readLong();
-                        int edgeIdCount = requireBounded(in.readInt(), MAX_REGION_EDGES, "edgeIdCount");
-                        List<Long> edgeIds = new ArrayList<>(Math.min(edgeIdCount, 64));
-                        for (int i = 0; i < edgeIdCount; i++) edgeIds.add(in.readLong());
-                        List<BoundaryPort> boundary = readBoundaryPortList(in);
-                        Map<Long, EdgeGeometry> edges = readEdgeMap(in);
-                        RegionPage page = new RegionPage(key, regionRev, edgeIds, boundary);
-                        yield new RegionMsg.Snapshot(new RegionSnapshot(page, edges), subscribe,
-                                tag == 3 ? readReferences(in, edges.size()) : Map.of());
-                    }
-                    case 1, 4 -> {
-                        RegionKey key = readRegionKey(in);
-                        long baseRev = in.readLong();
-                        long newRev = in.readLong();
-                        if (newRev <= baseRev) {
-                            throw new IOException("RegionPatch revision must advance: " + baseRev + " -> " + newRev);
-                        }
-                        Map<Long, EdgeGeometry> changed = readEdgeMap(in);
-                        int removedCount = requireBounded(in.readInt(), MAX_REGION_EDGES, "removedEdgeCount");
-                        Set<Long> removed = new LinkedHashSet<>(Math.min(removedCount, 64));
-                        for (int i = 0; i < removedCount; i++) removed.add(in.readLong());
-                        Optional<List<BoundaryPort>> boundary = in.readBoolean()
-                                ? Optional.of(readBoundaryPortList(in))
-                                : Optional.empty();
-                        yield new RegionMsg.Delta(new RegionPatch(key, baseRev, newRev, changed, removed, boundary),
-                                tag == 4 ? readReferences(in, changed.size()) : Map.of());
-                    }
-                    case 2 -> new RegionMsg.Leave(readRegionKey(in));
-                    case 5 -> new RegionMsg.Fragment(readRegionKey(in), in.readInt(), in.readBoolean(), in.readAllBytes());
-                    default -> throw new IOException("Unknown RegionMsg tag: " + tag);
-                };
-            });
-        }
-    };
-
-    public static final PacketCodec<L1MapSubscribeMsg> L1_MAP_SUBSCRIBE_CODEC = new PacketCodec<>() {
-        @Override public byte[] encode(L1MapSubscribeMsg msg) {
-            Objects.requireNonNull(msg, "msg");
-            return writeBytes(out -> {
-                out.writeByte(FORMAT_V2);
-                out.writeBoolean(msg.subscribe());
-                writeString(out, msg.dimensionId(), MAX_ID_BYTES);
-            });
-        }
-        @Override public L1MapSubscribeMsg decode(byte[] bytes) {
-            return readBytes(bytes, in -> {
-                int version = in.readUnsignedByte();
-                if (version != FORMAT_V2) {
-                    throw new IOException("Unsupported L1MapSubscribeMsg format version: " + version);
-                }
-                boolean subscribe = in.readBoolean();
-                String dimensionId = readString(in, MAX_ID_BYTES);
-                return new L1MapSubscribeMsg(subscribe, dimensionId);
-            });
-        }
-    };
-
-    public static final PacketCodec<L1MapSnapshotMsg> L1_MAP_SNAPSHOT_CODEC = new PacketCodec<>() {
-        @Override public byte[] encode(L1MapSnapshotMsg msg) {
-            Objects.requireNonNull(msg, "msg");
+    public static final PacketCodec<L1MapSnapshotMsg> L1_MAP_SNAPSHOT_CODEC = new StreamPacketCodec<>("consist sync packet") {
+        @Override
+        protected void write(DataOutputStream out, L1MapSnapshotMsg msg) throws IOException {
             requireEncodeCount(msg.edges().size(), MAX_L1_EDGES, "l1EdgeCount");
             requireEncodeCount(msg.stations().size(), MAX_L1_STATIONS, "l1StationCount");
             requireEncodeCount(msg.trains().size(), MAX_L1_TRAINS, "l1TrainCount");
-            return writeBytes(out -> {
-                out.writeByte(FORMAT_V2);
-                writeString(out, msg.dimensionId(), MAX_ID_BYTES);
-                out.writeLong(msg.topologyRevision());
+            out.writeByte(FORMAT_V2);
+            writeString(out, msg.dimensionId(), MAX_ID_BYTES);
+            out.writeLong(msg.topologyRevision());
 
-                out.writeInt(msg.edges().size());
-                for (TrackNetwork.L1EdgeSummary edge : msg.edges()) {
-                    writeL1EdgeSummary(out, edge);
-                }
+            out.writeInt(msg.edges().size());
+            for (TrackNetwork.L1EdgeSummary edge : msg.edges()) {
+                writeL1EdgeSummary(out, edge);
+            }
 
-                out.writeInt(msg.stations().size());
-                for (StationDirectoryFeed.StationAnchor station : msg.stations()) {
-                    writeStationAnchor(out, station);
-                }
+            out.writeInt(msg.stations().size());
+            for (StationDirectoryFeed.StationAnchor station : msg.stations()) {
+                writeStationAnchor(out, station);
+            }
 
-                out.writeInt(msg.trains().size());
-                for (L1TrainBlip train : msg.trains()) {
-                    writeUuid(out, train.trainId());
-                    writePoint3(out, train.headPos());
-                    out.writeDouble(train.speedMps());
-                    out.writeBoolean(train.derailed());
-                }
-            });
+            out.writeInt(msg.trains().size());
+            for (L1TrainBlip train : msg.trains()) {
+                writeUuid(out, train.trainId());
+                writePoint3(out, train.headPos());
+                out.writeDouble(train.speedMps());
+                out.writeBoolean(train.derailed());
+            }
         }
-        @Override public L1MapSnapshotMsg decode(byte[] bytes) {
-            return readBytes(bytes, in -> {
-                int version = in.readUnsignedByte();
-                if (version != FORMAT_V2) {
-                    throw new IOException("Unsupported L1MapSnapshotMsg format version: " + version);
-                }
-                String dimensionId = readString(in, MAX_ID_BYTES);
-                long topologyRev = in.readLong();
 
-                int edgeCount = requireBounded(in.readInt(), MAX_L1_EDGES, "l1EdgeCount");
-                List<TrackNetwork.L1EdgeSummary> edges = new ArrayList<>(Math.min(edgeCount, 64));
-                for (int i = 0; i < edgeCount; i++) {
-                    edges.add(readL1EdgeSummary(in));
-                }
+        @Override
+        protected L1MapSnapshotMsg read(DataInputStream in) throws IOException {
+            int version = in.readUnsignedByte();
+            if (version != FORMAT_V2) {
+                throw new IOException("Unsupported L1MapSnapshotMsg format version: " + version);
+            }
+            String dimensionId = readString(in, MAX_ID_BYTES);
+            long topologyRev = in.readLong();
 
-                int stationCount = requireBounded(in.readInt(), MAX_L1_STATIONS, "l1StationCount");
-                List<StationDirectoryFeed.StationAnchor> stations = new ArrayList<>(Math.min(stationCount, 64));
-                for (int i = 0; i < stationCount; i++) {
-                    stations.add(readStationAnchor(in));
-                }
+            int edgeCount = requireBounded(in.readInt(), MAX_L1_EDGES, "l1EdgeCount");
+            List<TrackNetwork.L1EdgeSummary> edges = new ArrayList<>(Math.min(edgeCount, 64));
+            for (int i = 0; i < edgeCount; i++) {
+                edges.add(readL1EdgeSummary(in));
+            }
 
-                int trainCount = requireBounded(in.readInt(), MAX_L1_TRAINS, "l1TrainCount");
-                List<L1TrainBlip> trains = new ArrayList<>(Math.min(trainCount, 64));
-                for (int i = 0; i < trainCount; i++) {
-                    UUID trainId = readUuid(in);
-                    Point3 headPos = readPoint3(in);
-                    double speedMps = in.readDouble();
-                    if (!Double.isFinite(speedMps)) {
-                        throw new IOException("Non-finite L1TrainBlip speedMps: " + speedMps);
-                    }
-                    boolean derailed = in.readBoolean();
-                    trains.add(new L1TrainBlip(trainId, headPos, speedMps, derailed));
+            int stationCount = requireBounded(in.readInt(), MAX_L1_STATIONS, "l1StationCount");
+            List<StationDirectoryFeed.StationAnchor> stations = new ArrayList<>(Math.min(stationCount, 64));
+            for (int i = 0; i < stationCount; i++) {
+                stations.add(readStationAnchor(in));
+            }
+
+            int trainCount = requireBounded(in.readInt(), MAX_L1_TRAINS, "l1TrainCount");
+            List<L1TrainBlip> trains = new ArrayList<>(Math.min(trainCount, 64));
+            for (int i = 0; i < trainCount; i++) {
+                UUID trainId = readUuid(in);
+                Point3 headPos = readPoint3(in);
+                double speedMps = in.readDouble();
+                if (!Double.isFinite(speedMps)) {
+                    throw new IOException("Non-finite L1TrainBlip speedMps: " + speedMps);
                 }
-                return new L1MapSnapshotMsg(dimensionId, topologyRev, edges, stations, trains);
-            });
+                boolean derailed = in.readBoolean();
+                trains.add(new L1TrainBlip(trainId, headPos, speedMps, derailed));
+            }
+            return new L1MapSnapshotMsg(dimensionId, topologyRev, edges, stations, trains);
         }
     };
 
@@ -782,101 +784,5 @@ public final class ConsistSyncProtocol {
             throw new IOException("Non-finite Point3: (" + x + ", " + y + ", " + z + ")");
         }
         return new Point3(x, y, z);
-    }
-
-    private static void writeBlockState(DataOutputStream out, BlockStateData b) throws IOException {
-        writeString(out, b.blockId().namespace(), MAX_ID_BYTES);
-        writeString(out, b.blockId().path(), MAX_ID_BYTES);
-        int propSize = b.properties().size();
-        if (propSize > MAX_PROPERTIES) {
-            throw new IOException("Property count exceeds max " + MAX_PROPERTIES + ": " + propSize);
-        }
-        out.writeInt(propSize);
-        for (var p : b.properties().entrySet()) {
-            writeString(out, p.getKey(), MAX_PROPERTY_BYTES);
-            writeString(out, p.getValue(), MAX_PROPERTY_BYTES);
-        }
-        CellPayloadBinaryCodec.writeOptional(out, b.payload());
-    }
-
-    private static BlockStateData readBlockState(DataInputStream in) throws IOException {
-        BlockId blockId = new BlockId(readString(in, MAX_ID_BYTES), readString(in, MAX_ID_BYTES));
-        int propCount = requireBounded(in.readInt(), MAX_PROPERTIES, "propCount");
-        Map<String, String> props = new LinkedHashMap<>(Math.min(propCount, 16));
-        for (int j = 0; j < propCount; j++) {
-            props.put(readString(in, MAX_PROPERTY_BYTES), readString(in, MAX_PROPERTY_BYTES));
-        }
-        Optional<CellPayload> payload = CellPayloadBinaryCodec.readOptional(in);
-        return new BlockStateData(blockId, props, payload);
-    }
-
-    @FunctionalInterface private interface Writer { void write(DataOutputStream out) throws IOException; }
-    @FunctionalInterface private interface Reader<T> { T read(DataInputStream in) throws IOException; }
-
-    private static byte[] writeBytes(Writer writer) {
-        var baos = new ByteArrayOutputStream();
-        try (var out = new DataOutputStream(baos)) {
-            writer.write(out);
-        } catch (IOException e) {
-            throw new UncheckedIOException(e);
-        }
-        return baos.toByteArray();
-    }
-
-    private static <T> T readBytes(byte[] bytes, Reader<T> reader) {
-        if (bytes == null) {
-            throw new IllegalArgumentException("Null consist sync packet");
-        }
-        try (var in = new DataInputStream(new ByteArrayInputStream(bytes))) {
-            T value = reader.read(in);
-            if (in.read() != -1) throw new IOException("Trailing sync payload bytes");
-            return value;
-        } catch (IOException | IllegalArgumentException e) {
-            throw new IllegalArgumentException("Invalid consist sync packet", e);
-        }
-    }
-
-    private static void writeUuid(DataOutputStream out, UUID id) throws IOException {
-        out.writeLong(id.getMostSignificantBits());
-        out.writeLong(id.getLeastSignificantBits());
-    }
-
-    private static UUID readUuid(DataInputStream in) throws IOException {
-        return new UUID(in.readLong(), in.readLong());
-    }
-
-    private static void writeString(DataOutputStream out, String text, int maxBytes) throws IOException {
-        byte[] b = Objects.requireNonNull(text, "text").getBytes(StandardCharsets.UTF_8);
-        if (b.length > maxBytes) {
-            throw new IOException("UTF-8 string exceeds max length " + maxBytes + ": " + b.length);
-        }
-        out.writeInt(b.length);
-        if (b.length > 0) {
-            out.write(b);
-        }
-    }
-
-    private static String readString(DataInputStream in, int maxBytes) throws IOException {
-        int len = in.readInt();
-        if (len < 0 || len > maxBytes || len > in.available()) {
-            throw new EOFException("Invalid string length (max=" + maxBytes + "): " + len);
-        }
-        if (len == 0) return "";
-        byte[] buf = new byte[len];
-        in.readFully(buf);
-        return new String(buf, StandardCharsets.UTF_8);
-    }
-
-    private static int requireBounded(int count, int max, String label) throws IOException {
-        if (count < 0 || count > max) {
-            throw new IOException(label + " out of bounds (max=" + max + "): " + count);
-        }
-        return count;
-    }
-
-    private static void requireEncodeCount(int count, int max, String label) {
-        if (count < 0 || count > max) {
-            throw new IllegalArgumentException(label + " out of bounds (max=" + max + "): " + count);
-        }
     }
 }

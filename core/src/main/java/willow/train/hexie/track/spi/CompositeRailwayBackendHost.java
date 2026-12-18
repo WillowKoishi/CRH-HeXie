@@ -146,6 +146,12 @@ public final class CompositeRailwayBackendHost {
         }
 
         @Override
+        public boolean isConnected(long nodeId, DirectedEdge incoming, DirectedEdge outgoing) {
+            TurnoutBackend owner = resolve(nodeId);
+            return owner == null || owner.isConnected(nodeId, incoming, outgoing);
+        }
+
+        @Override
         public boolean isTurnAllowed(long nodeId, DirectedEdge incoming, DirectedEdge outgoing) {
             TurnoutBackend owner = resolve(nodeId);
             if (owner != null) return owner.isTurnAllowed(nodeId, incoming, outgoing);

@@ -52,7 +52,7 @@ public final class Crh1DoorRepair {
 
     /** Healthy doors never receive a repair tick; neighbour changes retry a previously blocked layout. */
     public static void schedule(ServerLevel world, BlockPos root) {
-        if (PartInstallation.mutating() || !world.hasChunkAt(root)) {
+        if (PartInstallation.mutating() || !world.isLoaded(root) || world.isOutsideBuildHeight(root.above())) {
             return;
         }
         BlockState state = world.getBlockState(root);
@@ -63,7 +63,7 @@ public final class Crh1DoorRepair {
         BlockPos right = root.relative(state.getValue(DoorBlock.FACING).getClockWise());
         Block memberBlock = Crh1aPackRegistries.CRH1A_PSG_DOOR_MEMBER.get();
         for (BlockPos pos : new BlockPos[]{right, right.above()}) {
-            if (!world.hasChunkAt(pos)) {
+            if (!world.isLoaded(pos)) {
                 world.scheduleTick(root, door, 20);
                 return;
             }
@@ -77,7 +77,7 @@ public final class Crh1DoorRepair {
 
     /** Validate both destinations before atomically restoring only the second column. */
     public static Result repair(ServerLevel world, BlockPos root) {
-        if (PartInstallation.mutating() || !world.hasChunkAt(root)) {
+        if (PartInstallation.mutating() || !world.isLoaded(root)) {
             return Result.DEFERRED;
         }
         BlockState state = world.getBlockState(root);
@@ -97,7 +97,7 @@ public final class Crh1DoorRepair {
                 continue;
             }
             BlockPos pos = entry.getKey();
-            if (!world.hasChunkAt(pos)) {
+            if (!world.isLoaded(pos)) {
                 return Result.DEFERRED;
             }
             BlockState current = world.getBlockState(pos);
@@ -116,7 +116,7 @@ public final class Crh1DoorRepair {
             if (!current.is(memberBlock)) {
                 return Result.BLOCKED;
             }
-            if (!world.hasChunkAt(PartMemberBlock.owner(pos, current))) {
+            if (PartMemberBlock.waitingForOwner(world, pos, current)) {
                 return Result.DEFERRED;
             }
             if (PartStructures.resolve(world, pos, current) != null) {

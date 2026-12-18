@@ -167,7 +167,7 @@ public final class FacingAndHingeBlocks {
             if (mirror == Mirror.NONE) {
                 return state;
             }
-            BlockState cycled = state.rotate(mirror.getRotation(state.getValue(FACING))).cycle(HINGE);
+            BlockState cycled = rotate(state, mirror.getRotation(state.getValue(FACING))).cycle(HINGE);
             return (this instanceof DisplayMountSupport support) ? support.mirrorDisplay(cycled, mirror) : cycled;
         }
     }

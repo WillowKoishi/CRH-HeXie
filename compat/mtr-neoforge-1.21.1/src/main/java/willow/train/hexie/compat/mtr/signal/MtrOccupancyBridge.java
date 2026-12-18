@@ -1,6 +1,5 @@
 package willow.train.hexie.compat.mtr.signal;
 
-import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -29,7 +28,6 @@ import willow.train.hexie.running.feedback.ConsistMotionStep;
 import willow.train.hexie.running.feedback.TrainMotionFeedbackSink;
 import willow.train.hexie.running.runtime.TrainSimulationWorld;
 import willow.train.hexie.track.engine.DirectedEdge;
-import willow.train.hexie.track.engine.Direction;
 import willow.train.hexie.track.engine.Id;
 import willow.train.hexie.track.graph.TrackRoute;
 import willow.train.hexie.track.spi.BackendCapabilities;
@@ -136,7 +134,7 @@ public final class MtrOccupancyBridge {
      * {@code selfMtrVehicleId} (including MTR native trains, redstone-forced {@code 0L} blocks, and other HeXie trains).
      */
     public static boolean isRailBlockedByOther(RailSnapshot rail, long selfMtrVehicleId) {
-        if (rail == null || rail.signalColors().length == 0 || rail.blockedColorToVehicleId().isEmpty()) {
+        if (rail == null || !rail.hasSignals() || rail.blockedColorToVehicleId().isEmpty()) {
             return false;
         }
         for (Long occupyingVehicleId : rail.blockedColorToVehicleId().values()) {

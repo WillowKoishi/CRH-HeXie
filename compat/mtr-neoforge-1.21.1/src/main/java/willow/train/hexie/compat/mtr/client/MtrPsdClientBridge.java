@@ -139,7 +139,7 @@ public final class MtrPsdClientBridge {
             for (int oz = -HORIZONTAL_SCAN_RADIUS; oz <= HORIZONTAL_SCAN_RADIUS; oz++) {
                 for (int oy = VERTICAL_SCAN_MIN; oy <= VERTICAL_SCAN_MAX; oy++) {
                     cursor.set(cx + ox, cy + oy, cz + oz);
-                    if (!level.hasChunkAt(cursor)) continue;
+                    if (!level.isLoaded(cursor)) continue;
                     BlockState state = level.getBlockState(cursor);
                     if (!(state.getBlock() instanceof BlockPSDAPGDoorBase)) continue;
                     if (!state.getValue(BlockPSDAPGDoorBase.UNLOCKED)) continue;

@@ -51,7 +51,7 @@ public interface RendererBackend {
     record Section(StructureRevision revision, List<Triangle> triangles, List<Submesh> submeshes,
                    CompiledMesh compiled, List<SharedInstance> sharedInstances) {
         public Section {
-            triangles = List.copyOf(triangles);
+            if (!(triangles instanceof CompiledMesh.TriangleView)) triangles = List.copyOf(triangles);
             submeshes = List.copyOf(submeshes);
             sharedInstances = sharedInstances == null ? List.of() : List.copyOf(sharedInstances);
         }

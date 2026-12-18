@@ -16,13 +16,16 @@ final class LightVolumeOverlap {
             dst.put(to, src, from, nz * plane);
             return;
         }
-        for (int z = 0; z < nz; z++, from += plane, to += plane) {
-            if (dx == 0) {
-                dst.put(to, src, from, ny * row);
-            } else {
-                for (int y = 0; y < ny; y++) {
-                    dst.put(to + y * row, src, from + y * row, 2 * nx);
-                }
+        // Absolute ByteBuffer.put handles an overlapping row. Visit rows in memmove
+        // order too, so a shift toward higher addresses never overwrites unread rows.
+        int rows = dx == 0 ? 1 : ny;
+        int length = dx == 0 ? ny * row : 2 * nx;
+        boolean backwards = to > from;
+        for (int z = 0; z < nz; z++) {
+            int base = (backwards ? nz - 1 - z : z) * plane;
+            for (int y = 0; y < rows; y++) {
+                int offset = base + (backwards ? rows - 1 - y : y) * row;
+                dst.put(to + offset, src, from + offset, length);
             }
         }
     }

@@ -16,7 +16,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import willow.train.hexie.mc.neoforge1211.traincontrol.HudFontFaces.Face;
 
-/** Verbatim port of original {@code H:\hexie} {@code HudFonts}: optional TrueType/OpenType HUD faces with MC font fallback. */
+/** Optional TrueType/OpenType HUD faces with Minecraft font fallback. */
 public final class HudFonts extends SimplePreparableReloadListener<HudFonts.FontFiles> {
     static final Logger LOGGER = LoggerFactory.getLogger(HudFonts.class);
     private static final HudFonts INSTANCE = new HudFonts();
@@ -29,6 +29,7 @@ public final class HudFonts extends SimplePreparableReloadListener<HudFonts.Font
     private static final float CJK_SIZE = 9f, CJK_TRACKING = .10f, CJK_Y_OFFSET = .75f;
     private static final float HEITI_SIZE = 9f, HEITI_TRACKING = .08f, HEITI_Y_OFFSET = .5f;
 
+    private long revision;
     private Face latin;
     private Face cjk;
     private Face heiti;
@@ -63,6 +64,7 @@ public final class HudFonts extends SimplePreparableReloadListener<HudFonts.Font
 
     @Override
     protected void apply(FontFiles files, ResourceManager resources, ProfilerFiller profiler) {
+        revision++;
         if (latin != null) latin.close();
         if (cjk != null) cjk.close();
         if (heiti != null) heiti.close();
@@ -76,6 +78,9 @@ public final class HudFonts extends SimplePreparableReloadListener<HudFonts.Font
             }
         }
     }
+
+    /** Old text runs reference closed font sets after a resource reload. */
+    public static long revision() { return INSTANCE.revision; }
 
     public static final class Text {
         private final List<Run> runs;
@@ -100,9 +105,19 @@ public final class HudFonts extends SimplePreparableReloadListener<HudFonts.Font
     private record Run(Font font, String text, float width, float yOffset) {}
 
     public static Text layout(Font fallback, String text) {
-        if (text.isEmpty()) return new Text(List.of(), 0);
-        if (text.indexOf('\u00a7') >= 0 || fallback.isBidirectional())
+        return layoutRuns(fallback, text, false);
+    }
+
+    public static Text layoutHeiti(Font fallback, String text) {
+        return layoutRuns(fallback, text, true);
+    }
+
+    private static Text layoutRuns(Font fallback, String text, boolean useHeiti) {
+        if (text == null || text.isEmpty()) return new Text(List.of(), 0);
+        Face heiti = INSTANCE.heiti;
+        if ((useHeiti && heiti == null) || text.indexOf('\u00a7') >= 0 || fallback.isBidirectional()) {
             return single(fallback, text);
+        }
 
         List<Run> runs = new ArrayList<>();
         float width = 0;
@@ -111,7 +126,9 @@ public final class HudFonts extends SimplePreparableReloadListener<HudFonts.Font
         boolean first = true;
         for (int offset = 0; offset < text.length();) {
             int codePoint = text.codePointAt(offset);
-            Face selected = INSTANCE.select(codePoint);
+            Face selected = useHeiti
+                    ? (heiti.request(codePoint) ? heiti : null)
+                    : INSTANCE.select(codePoint);
             if (!first && selected != previous) {
                 width += addRun(runs, fallback, previous, text.substring(start, offset));
                 start = offset;
@@ -153,32 +170,6 @@ public final class HudFonts extends SimplePreparableReloadListener<HudFonts.Font
     public static void primeHeiti(int codePoint) {
         Face face = INSTANCE.heiti;
         if (face != null) face.request(codePoint);
-    }
-
-    public static Text layoutHeiti(Font fallback, String text) {
-        if (text == null || text.isEmpty()) return new Text(List.of(), 0);
-        Face face = INSTANCE.heiti;
-        if (face == null || text.indexOf('\u00a7') >= 0 || fallback.isBidirectional()) {
-            return single(fallback, text);
-        }
-        List<Run> runs = new ArrayList<>();
-        float width = 0;
-        Face previous = null;
-        int start = 0;
-        boolean first = true;
-        for (int offset = 0; offset < text.length();) {
-            int codePoint = text.codePointAt(offset);
-            Face selected = face.request(codePoint) ? face : null;
-            if (!first && selected != previous) {
-                width += addRun(runs, fallback, previous, text.substring(start, offset));
-                start = offset;
-            }
-            previous = selected;
-            first = false;
-            offset += Character.charCount(codePoint);
-        }
-        width += addRun(runs, fallback, previous, text.substring(start));
-        return new Text(List.copyOf(runs), width);
     }
 
     public static String trimHeiti(Font fallback, String text, int maxWidth) {

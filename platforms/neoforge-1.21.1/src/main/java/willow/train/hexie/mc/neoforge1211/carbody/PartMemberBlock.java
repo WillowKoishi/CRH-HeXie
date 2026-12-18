@@ -126,8 +126,14 @@ public class PartMemberBlock extends Block implements HexieWrenchable {
         super.onRemove(state, level, pos, next, moving);
     }
 
+    /** An owner outside the build height can never load. Do not reschedule orphan cleanup for it. */
+    public static boolean waitingForOwner(Level level, BlockPos pos, BlockState state) {
+        BlockPos root = owner(pos, state);
+        return !level.isOutsideBuildHeight(root) && !level.isLoaded(root);
+    }
+
     public static boolean checkOwner(ServerLevel level, BlockPos pos, BlockState state) {
-        if (!level.hasChunkAt(owner(pos, state))) return false;
+        if (waitingForOwner(level, pos, state)) return false;
         if (PartStructures.resolve(level, pos, state) == null && level.getBlockState(pos).equals(state)) {
             level.removeBlock(pos, false);
         }

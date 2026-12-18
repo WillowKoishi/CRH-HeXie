@@ -106,7 +106,7 @@ public final class StickerServerStore {
     public static void upsert(ServerLevel level, StickerEntry entry) {
         if (level == null || entry == null) return;
         BlockPos anchor = NeoForgeLevelBlockSpace.toBlockPos(entry.anchorCell());
-        if (!level.hasChunkAt(anchor)) return;
+        if (!level.isLoaded(anchor)) return;
         LevelChunk chunk = level.getChunkAt(anchor);
         ChunkStickerData data = chunk.getData(StickerAttachments.CHUNK_STICKERS.get());
         Optional<StickerEntry> prevOpt = data.put(entry);
@@ -121,7 +121,7 @@ public final class StickerServerStore {
 
     public static boolean removeExact(ServerLevel level, BlockPos anchorPos, Direction facing) {
         if (level == null || anchorPos == null || facing == null) return false;
-        if (!level.hasChunkAt(anchorPos)) return false;
+        if (!level.isLoaded(anchorPos)) return false;
         LevelChunk chunk = level.getChunkAt(anchorPos);
         if (!chunk.hasData(StickerAttachments.CHUNK_STICKERS.get())) return false;
         ChunkStickerData data = chunk.getData(StickerAttachments.CHUNK_STICKERS.get());
@@ -135,7 +135,7 @@ public final class StickerServerStore {
 
     public static boolean removeById(ServerLevel level, BlockPos anchorPos, UUID stickerId) {
         if (level == null || anchorPos == null || stickerId == null) return false;
-        if (!level.hasChunkAt(anchorPos)) return false;
+        if (!level.isLoaded(anchorPos)) return false;
         LevelChunk chunk = level.getChunkAt(anchorPos);
         if (!chunk.hasData(StickerAttachments.CHUNK_STICKERS.get())) return false;
         ChunkStickerData data = chunk.getData(StickerAttachments.CHUNK_STICKERS.get());

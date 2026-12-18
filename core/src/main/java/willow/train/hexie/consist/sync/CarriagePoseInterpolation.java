@@ -47,6 +47,7 @@ public final class CarriagePoseInterpolation<T> {
     // Already-resampled client windows use the frame fraction directly. They
     // must never rewrite the train's server-time cursor.
     private boolean direct;
+    private Window<T> directStart, directEnd;
     private boolean confirmedStop;
     private boolean buffered;
 
@@ -192,6 +193,7 @@ public final class CarriagePoseInterpolation<T> {
         if (direct) {
             samples.add(rendered.get(rendered.size() - 1));
             direct = false;
+            directStart = directEnd = null;
         }
         var next = new Sample<T>(sampleTick, position, velocity, rotation, payload);
         if (samples.isEmpty()) {
@@ -236,6 +238,7 @@ public final class CarriagePoseInterpolation<T> {
         rendered = List.of(next);
         idleRebase = Long.MIN_VALUE;
         direct = false;
+        directStart = directEnd = null;
         confirmedStop = false;
         buffered = false;
     }
@@ -247,6 +250,9 @@ public final class CarriagePoseInterpolation<T> {
         samples.clear();
         rendered = from.tick() < to.tick() ? List.of(from, to) : List.of(to);
         direct = true;
+        // Many child transforms read both endpoints of the same playback interval.
+        directEnd = new Window<>(rendered.get(0), to, 1.0f);
+        directStart = rendered.size() == 2 ? new Window<>(from, to, 0.0f) : directEnd;
         confirmedStop = false;
         buffered = false;
         idleRebase = Long.MIN_VALUE;
@@ -276,7 +282,9 @@ public final class CarriagePoseInterpolation<T> {
     }
 
     public Window<T> window(float partialTick) {
-        if (direct && rendered.size() == 2) {
+        if (direct) {
+            if (rendered.size() == 1 || partialTick >= 1) return directEnd;
+            if (partialTick <= 0) return directStart;
             return new Window<>(rendered.get(0), rendered.get(1), MathClamp.clamp(partialTick, 0.0f, 1.0f));
         }
         double time = timeline.previousCursor

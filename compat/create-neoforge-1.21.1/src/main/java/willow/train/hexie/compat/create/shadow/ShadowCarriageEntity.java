@@ -8,6 +8,7 @@ import com.simibubi.create.content.contraptions.actors.trainControls.ControlsBlo
 import com.simibubi.create.content.contraptions.actors.trainControls.ControlsServerHandler;
 import com.simibubi.create.content.contraptions.Contraption;
 import com.simibubi.create.content.contraptions.behaviour.MovementContext;
+import com.simibubi.create.content.contraptions.minecart.TrainCargoManager;
 import com.simibubi.create.content.trains.entity.CarriageBogey;
 import com.simibubi.create.content.trains.entity.Carriage;
 import com.simibubi.create.content.trains.entity.CarriageContraption;
@@ -141,32 +142,34 @@ public final class ShadowCarriageEntity extends CarriageContraptionEntity
         }
         this.validForRender = true;
         this.firstPositionUpdate = false;
-        if (level().isClientSide() && this.trainId != null && c != null) {
-            if (localAssembly) {
-                if (getCarriage() == null) {
-                    // No railway packet exists for a local assembly. Its inventory came with the entity.
-                    var bogey = new CarriageBogey(AllBlocks.SMALL_BOGEY.get(), false, new CompoundTag());
-                    Carriage carriage = new Carriage(bogey, null, 0);
-                    carriage.storage = null;
-                    new Train(trainId, null, null, List.of(carriage), List.of(), true, 0);
-                    setCarriage(carriage);
-                    carriage.getDimensional(level()).entity = new WeakReference<>(this);
-                    CeeCompat.bindCarriage(c, carriage);
-                }
-                return;
-            }
-            Train train = Create.RAILWAYS.sided(level()).trains.get(this.trainId);
-            if (train != null && this.carriageIndex >= 0 && this.carriageIndex < train.carriages.size()) {
-                Carriage found = train.carriages.get(this.carriageIndex);
-                if (found != null && getCarriage() != found) {
-                    if (getCarriage() != null && found.storage == null) found.storage = getCarriage().storage;
-                    setCarriage(found);
-                    var dce = found.getDimensional(level());
-                    dce.entity = new WeakReference<>(this);
-                    CeeCompat.bindCarriage(c, found);
-                }
-            }
+        if (!level().isClientSide() || trainId == null || !(c instanceof CarriageContraption cc)) return;
+
+        Carriage carriage;
+        if (localAssembly) {
+            if (getCarriage() != null) return;
+            // No railway packet exists for a local assembly.
+            var bogey = new CarriageBogey(AllBlocks.SMALL_BOGEY.get(), false, new CompoundTag());
+            carriage = new Carriage(bogey, null, 0);
+            new Train(trainId, null, null, List.of(carriage), List.of(), true, 0);
+        } else {
+            Train train = Create.RAILWAYS.sided(level()).trains.get(trainId);
+            if (train == null || carriageIndex < 0 || carriageIndex >= train.carriages.size()) return;
+            carriage = train.carriages.get(carriageIndex);
+            if (carriage == null) return;
         }
+
+        // Create can bind the carriage through synced entity data before it binds the storage proxy.
+        var storage = cc.getStorage();
+        if (getCarriage() == carriage && storage == carriage.storage) return;
+
+        // AddTrainPacket creates an uninitialized cargo manager. Null lets Create take the spawn
+        // inventory on first bind. On subsequent train updates keep the live, synchronized proxy.
+        carriage.storage = storage instanceof TrainCargoManager cargo ? cargo : null;
+        setCarriage(carriage);
+        // Create reads the contraption's own storage directly for client-side inventory clicks.
+        cc.returnStorageForDisassembly(carriage.storage);
+        carriage.getDimensional(level()).entity = new WeakReference<>(this);
+        CeeCompat.bindCarriage(cc, carriage);
     }
 
     @Override
@@ -579,29 +582,76 @@ public final class ShadowCarriageEntity extends CarriageContraptionEntity
         if (ready) lastActorRevision = body.contentRevision();
     }
 
-    private Quat rotationAt(float partialTicks) {
-        if (!level().isClientSide()) return currServerPose == null ? null : currServerPose.rotation();
-        RenderPose pose = hexieCarriageId()
-                .flatMap(id -> NeoForgeConsistClientBridge.interpolatedRenderPose(id, partialTicks)).orElse(null);
+    // The same immutable car pose is queried by many actors. Keep both endpoints so alternating
+    // previous/current samples do not evict one another. Always ask playback for the live sample.
+    private ClientBasis previousBasis, currentBasis, frameBasis;
+
+    private record ClientBasis(RenderPose pose, Quat rotation) {
+        ClientBasis(RenderPose pose) {
+            this(pose, new Quat(pose.rotation().x(), pose.rotation().y(),
+                    pose.rotation().z(), pose.rotation().w()).normalized());
+        }
+
+        // Quat.rotate with an already normalized rotation, preserving its arithmetic order.
+        Vec3 transform(Vec3 v, boolean inverse, boolean point) {
+            Vec p = pose.translation();
+            double x = v.x, y = v.y, z = v.z;
+            if (point && inverse) {
+                x -= p.x();
+                y -= p.y();
+                z -= p.z();
+            }
+            double a = inverse ? -rotation.x() : rotation.x();
+            double b = inverse ? -rotation.y() : rotation.y();
+            double c = inverse ? -rotation.z() : rotation.z();
+            double tx = (b * z - c * y) * 2;
+            double ty = (c * x - a * z) * 2;
+            double tz = (a * y - b * x) * 2;
+            x = x + tx * rotation.w() + (b * tz - c * ty);
+            y = y + ty * rotation.w() + (c * tx - a * tz);
+            z = z + tz * rotation.w() + (a * ty - b * tx);
+            if (point && !inverse) return new Vec3(p.x() + x, p.y() + y, p.z() + z);
+            return new Vec3(x, y, z);
+        }
+    }
+
+    private ClientBasis clientBasis(float fraction) {
+        UUID id = hexieCarriageId().orElse(null);
+        if (id == null) return null;
+        RenderPose pose = NeoForgeConsistClientBridge.interpolatedRenderPose(id, fraction).orElse(null);
         if (pose == null) return null;
-        var q = pose.rotation();
-        return new Quat(q.x(), q.y(), q.z(), q.w());
+        ClientBasis basis = fraction == 0 ? previousBasis : fraction == 1 ? currentBasis : frameBasis;
+        if (basis != null && basis.pose() == pose) return basis;
+        basis = new ClientBasis(pose);
+        if (fraction == 0) previousBasis = basis;
+        else if (fraction == 1) currentBasis = basis;
+        else frameBasis = basis;
+        return basis;
     }
 
     @Override
     public Vec3 applyRotation(Vec3 direction, float partialTicks) {
-        Quat q = rotationAt(partialTicks);
-        if (q == null) return super.applyRotation(direction, partialTicks);
-        Vec world = q.rotate(new Vec(direction.x, direction.y, direction.z));
-        return new Vec3(world.x(), world.y(), world.z());
+        if (level().isClientSide()) {
+            ClientBasis basis = clientBasis(partialTicks);
+            if (basis != null) return basis.transform(direction, false, false);
+        } else if (currServerPose != null) {
+            Vec world = currServerPose.rotation().rotate(new Vec(direction.x, direction.y, direction.z));
+            return new Vec3(world.x(), world.y(), world.z());
+        }
+        return super.applyRotation(direction, partialTicks);
     }
 
     @Override
     public Vec3 reverseRotation(Vec3 direction, float partialTicks) {
-        Quat q = rotationAt(partialTicks);
-        if (q == null) return super.reverseRotation(direction, partialTicks);
-        Vec local = new Quat(-q.x(), -q.y(), -q.z(), q.w()).rotate(new Vec(direction.x, direction.y, direction.z));
-        return new Vec3(local.x(), local.y(), local.z());
+        if (level().isClientSide()) {
+            ClientBasis basis = clientBasis(partialTicks);
+            if (basis != null) return basis.transform(direction, true, false);
+        } else if (currServerPose != null) {
+            Quat q = currServerPose.rotation();
+            Vec local = new Quat(-q.x(), -q.y(), -q.z(), q.w()).rotate(new Vec(direction.x, direction.y, direction.z));
+            return new Vec3(local.x(), local.y(), local.z());
+        }
+        return super.reverseRotation(direction, partialTicks);
     }
 
     @Override
@@ -612,15 +662,8 @@ public final class ShadowCarriageEntity extends CarriageContraptionEntity
     @Override
     public Vec3 toGlobalVector(Vec3 localVec, float partialTicks, boolean prevAnchor) {
         if (level().isClientSide()) {
-            float samplePt = prevAnchor ? 0.0f : partialTicks;
-            Optional<RenderPose> rpOpt = hexieCarriageId()
-                    .flatMap(id -> NeoForgeConsistClientBridge.interpolatedRenderPose(id, samplePt));
-            if (rpOpt.isPresent()) {
-                RenderPose rp = rpOpt.get();
-                Quat q = new Quat(rp.rotation().x(), rp.rotation().y(), rp.rotation().z(), rp.rotation().w());
-                Vec w = rp.translation().add(q.rotate(new Vec(localVec.x, localVec.y, localVec.z)));
-                return new Vec3(w.x(), w.y(), w.z());
-            }
+            ClientBasis basis = clientBasis(prevAnchor ? 0.0f : partialTicks);
+            if (basis != null) return basis.transform(localVec, false, true);
         } else {
             Pose p = prevAnchor
                     ? (prevServerPose != null ? prevServerPose : currServerPose)
@@ -641,15 +684,8 @@ public final class ShadowCarriageEntity extends CarriageContraptionEntity
     @Override
     public Vec3 toLocalVector(Vec3 globalVec, float partialTicks, boolean prevAnchor) {
         if (level().isClientSide()) {
-            float samplePt = prevAnchor ? 0.0f : partialTicks;
-            Optional<RenderPose> rpOpt = hexieCarriageId()
-                    .flatMap(id -> NeoForgeConsistClientBridge.interpolatedRenderPose(id, samplePt));
-            if (rpOpt.isPresent()) {
-                RenderPose rp = rpOpt.get();
-                Quat inv = new Quat(-rp.rotation().x(), -rp.rotation().y(), -rp.rotation().z(), rp.rotation().w());
-                Vec local = inv.rotate(new Vec(globalVec.x, globalVec.y, globalVec.z).subtract(rp.translation()));
-                return new Vec3(local.x(), local.y(), local.z());
-            }
+            ClientBasis basis = clientBasis(prevAnchor ? 0.0f : partialTicks);
+            if (basis != null) return basis.transform(globalVec, true, true);
         } else {
             Pose p = prevAnchor
                     ? (prevServerPose != null ? prevServerPose : currServerPose)

@@ -168,7 +168,7 @@ public final class Crh1aAndSs7dHeadBlocks {
         protected void tick(BlockState state, ServerLevel level, BlockPos pos, RandomSource random) {
             Map<BlockPos, BlockState> cells = partCells(level, pos, state);
             for (Map.Entry<BlockPos, BlockState> cell : cells.entrySet()) {
-                if (!level.hasChunkAt(cell.getKey())) return;
+                if (!level.isLoaded(cell.getKey())) return;
                 if (!level.getBlockState(cell.getKey()).equals(cell.getValue())) {
                     PartInstallation.install(level, cells, ignored -> false, ignored -> true);
                     break;
@@ -654,7 +654,7 @@ public final class Crh1aAndSs7dHeadBlocks {
                         worldPosition.getX() + probe.x,
                         worldPosition.getY() + probe.y,
                         worldPosition.getZ() + probe.z);
-                wipers.tick(level.getGameTime(), () -> level.hasChunkAt(windshield) && level.isRainingAt(windshield));
+                wipers.tick(level.getGameTime(), () -> level.isLoaded(windshield) && level.isRainingAt(windshield));
             }
         }
 

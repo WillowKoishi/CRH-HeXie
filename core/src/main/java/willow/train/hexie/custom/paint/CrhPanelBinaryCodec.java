@@ -9,6 +9,7 @@ import java.util.Base64;
 import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Function;
 import java.util.zip.CRC32;
 import willow.train.hexie.custom.paint.PaintTypes.CrhPanelType;
 import willow.train.hexie.custom.paint.PaintTypes.OmniFaceMode;
@@ -20,10 +21,7 @@ import willow.train.hexie.custom.paint.PaintTypes.PaintResolution;
 import willow.train.hexie.custom.paint.PaintTypes.PaintSideMode;
 import willow.train.hexie.custom.paint.PaintTypes.RoofPaintSlot;
 
-/**
- * Verbatim pure-Java binary container codec for {@code .crhpanel} files and {@code CRHP1:<Base64URL>}
- * clipboard share codes supporting BOTH flat panels ({@code FLAT_PANEL}) and 9-slot roofs ({@code ROOF_PANEL}).
- */
+/** Versioned .crhpanel files and clipboard codes for flat panels, roofs and omni blocks. */
 public final class CrhPanelBinaryCodec {
     public static final String FILE_EXTENSION = ".crhpanel";
     public static final String SHARE_CODE_PREFIX = "CRHP1:";
@@ -62,6 +60,22 @@ public final class CrhPanelBinaryCodec {
         public CrhPanelType panelType() { return panelType; }
     }
 
+    public sealed interface Design permits PanelData, RoofData, OmniData {
+        CrhPanelType panelType();
+        PaintResolution resolution();
+        int edgeColorRgb();
+        String name();
+        String author();
+        long createdAtMs();
+        String modVersion();
+    }
+
+    private static <K extends Enum<K>> Map<K, int[]> copyPixels(Class<K> type, Map<K, int[]> pixels) {
+        Map<K, int[]> copy = new EnumMap<>(type);
+        if (pixels != null) copy.putAll(pixels);
+        return copy;
+    }
+
     public record PanelData(
             CrhPanelType panelType,
             PaintResolution resolution,
@@ -75,7 +89,7 @@ public final class CrhPanelBinaryCodec {
             String author,
             long createdAtMs,
             String modVersion
-    ) {
+    ) implements Design {
         public PanelData {
             panelType = panelType != null ? panelType : CrhPanelType.FLAT_PANEL;
             resolution = resolution != null ? resolution : PaintResolution.RES_16;
@@ -84,10 +98,15 @@ public final class CrhPanelBinaryCodec {
             backMode = backMode != null ? backMode : PaintBackMode.INDEPENDENT;
             sideMode = sideMode != null ? sideMode : PaintSideMode.AUTO_EDGE;
             edgeColorRgb &= 0xFFFFFF;
-            facePixels = facePixels != null ? new EnumMap<>(facePixels) : new EnumMap<>(PaintFace.class);
+            facePixels = copyPixels(PaintFace.class, facePixels);
             name = PaintLimits.sanitizePresetName(name);
             author = author != null ? author.trim() : "";
             modVersion = modVersion != null ? modVersion.trim() : "";
+        }
+
+        public PanelData withName(String name) {
+            return new PanelData(panelType, resolution, thickness, depthOffset, backMode, sideMode,
+                    edgeColorRgb, facePixels, name, author, createdAtMs, modVersion);
         }
     }
 
@@ -104,7 +123,7 @@ public final class CrhPanelBinaryCodec {
             String author,
             long createdAtMs,
             String modVersion
-    ) {
+    ) implements Design {
         public RoofData {
             panelType = panelType != null ? panelType : CrhPanelType.ROOF_PANEL;
             resolution = resolution != null ? resolution : PaintResolution.RES_16;
@@ -112,7 +131,7 @@ public final class CrhPanelBinaryCodec {
             verticalOffset = FreePaintConfigs.RoofConfig.clampVerticalOffset(verticalOffset);
             gutterColorRgb &= 0xFFFFFF;
             edgeColorRgb &= 0xFFFFFF;
-            slotPixels = slotPixels != null ? new EnumMap<>(slotPixels) : new EnumMap<>(RoofPaintSlot.class);
+            slotPixels = copyPixels(RoofPaintSlot.class, slotPixels);
             name = PaintLimits.sanitizePresetName(name);
             author = author != null ? author.trim() : "";
             modVersion = modVersion != null ? modVersion.trim() : "";
@@ -137,7 +156,7 @@ public final class CrhPanelBinaryCodec {
             String author,
             long createdAtMs,
             String modVersion
-    ) {
+    ) implements Design {
         public OmniData {
             panelType = panelType != null ? panelType : CrhPanelType.OMNI_BLOCK;
             resolution = resolution != null ? resolution : PaintResolution.RES_16;
@@ -150,7 +169,7 @@ public final class CrhPanelBinaryCodec {
             uvMode = uvMode != null ? uvMode : OmniUvMode.PIXEL_LOCK;
             faceMode = faceMode != null ? faceMode : OmniFaceMode.INDEPENDENT_6;
             edgeColorRgb &= 0xFFFFFF;
-            facePixels = facePixels != null ? new EnumMap<>(facePixels) : new EnumMap<>(PaintFace.class);
+            facePixels = copyPixels(PaintFace.class, facePixels);
             name = PaintLimits.sanitizePresetName(name);
             author = author != null ? author.trim() : "";
             modVersion = modVersion != null ? modVersion.trim() : "";
@@ -167,71 +186,41 @@ public final class CrhPanelBinaryCodec {
     public static EncodeResult encode(PanelData panel) throws IOException {
         if (panel == null) throw new IllegalArgumentException("panel is null");
         if (!panel.panelType().isFlatPanel()) throw new UnsupportedPanelTypeException(panel.panelType());
-        int res = panel.resolution().size(), expectedPixels = res * res;
-        List<int[]> uniquePixels = new ArrayList<>();
-        int faceMask = 0;
-        List<Integer> mappedTexIndices = new ArrayList<>();
-        for (PaintFace face : PaintFace.values()) {
-            if (!shouldStoreFace(panel, face)) continue;
-            int[] px = panel.facePixels().get(face);
-            if (px == null || px.length != expectedPixels) continue;
-            int poolIdx = findMatchingTexture(uniquePixels, px);
-            if (poolIdx < 0) {
-                poolIdx = uniquePixels.size();
-                uniquePixels.add(px);
-            }
-            faceMask |= (1 << face.ordinal());
-            mappedTexIndices.add(poolIdx);
-        }
-        return finishContainer(panel.panelType(), encodeFlatGeom(panel), faceMask, mappedTexIndices,
-                uniquePixels, res, panel.name(), panel.author(), panel.createdAtMs(), panel.modVersion());
+        return encodeContainer(panel, panel.panelType(), encodeFlatGeom(panel), PaintFace.values(),
+                face -> shouldStoreFace(panel, face) ? panel.facePixels().get(face) : null);
     }
 
     public static EncodeResult encodeRoof(RoofData roof) throws IOException {
         if (roof == null) throw new IllegalArgumentException("roof is null");
-        int res = roof.resolution().size(), expectedPixels = res * res;
-        List<int[]> uniquePixels = new ArrayList<>();
-        int slotMask = 0;
-        List<Integer> mappedTexIndices = new ArrayList<>();
-        for (RoofPaintSlot slot : RoofPaintSlot.values()) {
-            int[] px = roof.slotPixels().get(slot);
-            if (px == null || px.length != expectedPixels) continue;
-            int poolIdx = findMatchingTexture(uniquePixels, px);
-            if (poolIdx < 0) {
-                poolIdx = uniquePixels.size();
-                uniquePixels.add(px);
-            }
-            slotMask |= (1 << slot.ordinal());
-            mappedTexIndices.add(poolIdx);
-        }
-        return finishContainer(CrhPanelType.ROOF_PANEL, encodeRoofGeom(roof), slotMask, mappedTexIndices,
-                uniquePixels, res, roof.name(), roof.author(), roof.createdAtMs(), roof.modVersion());
+        return encodeContainer(roof, CrhPanelType.ROOF_PANEL, encodeRoofGeom(roof), RoofPaintSlot.values(),
+                roof.slotPixels()::get);
     }
 
     public static EncodeResult encodeOmni(OmniData omni) throws IOException {
         if (omni == null) throw new IllegalArgumentException("omni is null");
-        int res = omni.resolution().size(), expectedPixels = res * res;
-        List<int[]> uniquePixels = new ArrayList<>();
-        int faceMask = 0;
-        List<Integer> mappedTexIndices = new ArrayList<>();
-        for (PaintFace face : PaintFace.values()) {
-            int[] px = omni.facePixels().get(face);
-            if (px == null || px.length != expectedPixels) continue;
-            int poolIdx = findMatchingTexture(uniquePixels, px);
-            if (poolIdx < 0) {
-                poolIdx = uniquePixels.size();
-                uniquePixels.add(px);
-            }
-            faceMask |= (1 << face.ordinal());
-            mappedTexIndices.add(poolIdx);
-        }
-        return finishContainer(CrhPanelType.OMNI_BLOCK, encodeOmniGeom(omni), faceMask, mappedTexIndices,
-                uniquePixels, res, omni.name(), omni.author(), omni.createdAtMs(), omni.modVersion());
+        return encodeContainer(omni, CrhPanelType.OMNI_BLOCK, encodeOmniGeom(omni), PaintFace.values(),
+                omni.facePixels()::get);
     }
 
-    private static EncodeResult finishContainer(CrhPanelType type, byte[] geomChunk, int mask, List<Integer> indices,
-                                                List<int[]> uniquePixels, int res, String name, String author,
-                                                long createdAtMs, String modVersion) throws IOException {
+    private static <K extends Enum<K>> EncodeResult encodeContainer(
+            Design design, CrhPanelType type, byte[] geomChunk, K[] slots, Function<K, int[]> getPixels)
+            throws IOException {
+        int res = design.resolution().size();
+        List<int[]> uniquePixels = new ArrayList<>();
+        List<Integer> indices = new ArrayList<>();
+        int mask = 0;
+        for (K slot : slots) {
+            int[] pixels = getPixels.apply(slot);
+            if (pixels == null || pixels.length != res * res) continue;
+            int index = findMatchingTexture(uniquePixels, pixels);
+            if (index < 0) {
+                index = uniquePixels.size();
+                uniquePixels.add(pixels);
+            }
+            mask |= 1 << slot.ordinal();
+            indices.add(index);
+        }
+
         List<PanelTexturePacker.PackedTexture> packedList = new ArrayList<>(uniquePixels.size());
         List<PanelTexturePacker.Codec> chosenCodecs = new ArrayList<>(uniquePixels.size());
         for (int[] px : uniquePixels) {
@@ -248,7 +237,7 @@ public final class CrhPanelBinaryCodec {
         writeChunk(fileOut, CHUNK_GEOM, geomChunk);
         writeChunk(fileOut, CHUNK_FMAP, encodeFmap(mask, indices));
         writeChunk(fileOut, CHUNK_TEXS, encodeTexPool(packedList, res, res));
-        byte[] meta = encodeMetaFields(name, author, createdAtMs, modVersion);
+        byte[] meta = encodeMetaFields(design.name(), design.author(), design.createdAtMs(), design.modVersion());
         if (meta.length > 0) writeChunk(fileOut, CHUNK_META, meta);
         fileOut.write(CHUNK_END);
 
@@ -256,8 +245,7 @@ public final class CrhPanelBinaryCodec {
         CRC32 crc = new CRC32();
         crc.update(body);
         long crcVal = crc.getValue();
-        byte[] full = new byte[body.length + 4];
-        System.arraycopy(body, 0, full, 0, body.length);
+        byte[] full = Arrays.copyOf(body, body.length + 4);
         full[body.length] = (byte) ((crcVal >>> 24) & 0xFF);
         full[body.length + 1] = (byte) ((crcVal >>> 16) & 0xFF);
         full[body.length + 2] = (byte) ((crcVal >>> 8) & 0xFF);
@@ -267,181 +255,98 @@ public final class CrhPanelBinaryCodec {
     }
 
     public static DecodeResult decode(byte[] raw) throws IOException {
-        int streamEnd = verifyHeaderAndCrc(raw);
-        Cursor cur = new Cursor(raw, 8, streamEnd);
-        CrhPanelType panelType = null;
-        FlatGeom geom = null;
-        FmapData fmap = null;
-        byte[] texsPayload = null;
-        MetaData meta = new MetaData("", "", 0L, "");
-        boolean sawEnd = false;
-        while (cur.hasRemaining()) {
-            int chunkId = cur.readU8();
-            if (chunkId == CHUNK_END) { sawEnd = true; break; }
-            int payloadLen = cur.readVarInt();
-            if (payloadLen < 0 || payloadLen > cur.remaining()) throw new IOException("Chunk payload out of bounds");
-            int start = cur.pos;
-            cur.pos += payloadLen;
-            switch (chunkId) {
-                case CHUNK_PTYP -> panelType = decodePtyp(new Cursor(raw, start, start + payloadLen));
-                case CHUNK_GEOM -> {
-                    if (panelType == null) throw new IOException("GEOM before PTYP");
-                    if (!panelType.isFlatPanel()) throw new UnsupportedPanelTypeException(panelType);
-                    geom = decodeFlatGeom(new Cursor(raw, start, start + payloadLen));
-                }
-                case CHUNK_FMAP -> fmap = decodeFmap(new Cursor(raw, start, start + payloadLen));
-                case CHUNK_TEXS -> texsPayload = Arrays.copyOfRange(raw, start, start + payloadLen);
-                case CHUNK_META -> meta = decodeMeta(new Cursor(raw, start, start + payloadLen));
-                default -> { if ((chunkId & 0x80) == 0) throw new IOException("Unsupported critical chunk 0x" + Integer.toHexString(chunkId)); }
-            }
-        }
-        if (!sawEnd || panelType == null || geom == null) throw new IOException("Incomplete .crhpanel container");
-        if (!panelType.isFlatPanel()) throw new UnsupportedPanelTypeException(panelType);
-
-        List<int[]> decodedPool = new ArrayList<>();
-        List<PanelTexturePacker.Codec> codecs = new ArrayList<>();
-        if (texsPayload != null) {
-            int s = geom.resolution.size();
-            decodeTexPool(new Cursor(texsPayload, 0, texsPayload.length), s, s, decodedPool, codecs);
-        }
-        Map<PaintFace, int[]> faceMap = new EnumMap<>(PaintFace.class);
-        if (fmap != null) {
-            int idxCursor = 0;
-            for (PaintFace face : PaintFace.values()) {
-                if ((fmap.slotMask & (1 << face.ordinal())) != 0) {
-                    if (idxCursor >= fmap.texIndices.size()) {
-                        throw new IOException("FMAP index list shorter than slotMask");
-                    }
-                    int poolIdx = fmap.texIndices.get(idxCursor++);
-                    if (poolIdx < 0 || poolIdx >= decodedPool.size()) {
-                        throw new IOException("FMAP texture index out of range: " + poolIdx);
-                    }
-                    faceMap.put(face, decodedPool.get(poolIdx).clone());
-                }
-            }
-        }
-        return new DecodeResult(new PanelData(panelType, geom.resolution, geom.thickness, geom.depthOffset,
-                geom.backMode, geom.sideMode, geom.edgeColorRgb, faceMap,
-                meta.name, meta.author, meta.createdAtMs, meta.modVersion), codecs, raw.length);
+        var file = decodeContainer(raw, CrhPanelType.FLAT_PANEL, CrhPanelBinaryCodec::decodeFlatGeom);
+        FlatGeom geom = file.geometry;
+        MetaData meta = file.meta;
+        return new DecodeResult(new PanelData(file.type, geom.resolution, geom.thickness, geom.depthOffset,
+                geom.backMode, geom.sideMode, geom.edgeColorRgb, file.pixels(PaintFace.class),
+                meta.name, meta.author, meta.createdAtMs, meta.modVersion), file.codecs, raw.length);
     }
 
     public static RoofDecodeResult decodeRoof(byte[] raw) throws IOException {
-        int streamEnd = verifyHeaderAndCrc(raw);
-        Cursor cur = new Cursor(raw, 8, streamEnd);
-        CrhPanelType panelType = null;
-        RoofGeom geom = null;
-        FmapData fmap = null;
-        byte[] texsPayload = null;
-        MetaData meta = new MetaData("", "", 0L, "");
-        boolean sawEnd = false;
-        while (cur.hasRemaining()) {
-            int chunkId = cur.readU8();
-            if (chunkId == CHUNK_END) { sawEnd = true; break; }
-            int payloadLen = cur.readVarInt();
-            if (payloadLen < 0 || payloadLen > cur.remaining()) throw new IOException("Chunk payload out of bounds");
-            int start = cur.pos;
-            cur.pos += payloadLen;
-            switch (chunkId) {
-                case CHUNK_PTYP -> panelType = decodePtyp(new Cursor(raw, start, start + payloadLen));
-                case CHUNK_GEOM -> {
-                    if (panelType == null) throw new IOException("GEOM before PTYP");
-                    if (!panelType.isRoofPanel()) throw new UnsupportedPanelTypeException(panelType);
-                    geom = decodeRoofGeom(new Cursor(raw, start, start + payloadLen));
-                }
-                case CHUNK_FMAP -> fmap = decodeFmap(new Cursor(raw, start, start + payloadLen));
-                case CHUNK_TEXS -> texsPayload = Arrays.copyOfRange(raw, start, start + payloadLen);
-                case CHUNK_META -> meta = decodeMeta(new Cursor(raw, start, start + payloadLen));
-                default -> { if ((chunkId & 0x80) == 0) throw new IOException("Unsupported critical chunk 0x" + Integer.toHexString(chunkId)); }
-            }
-        }
-        if (!sawEnd || panelType == null || geom == null) throw new IOException("Incomplete .crhpanel roof container");
-        if (!panelType.isRoofPanel()) throw new UnsupportedPanelTypeException(panelType);
-
-        List<int[]> decodedPool = new ArrayList<>();
-        List<PanelTexturePacker.Codec> codecs = new ArrayList<>();
-        if (texsPayload != null) {
-            int s = geom.resolution.size();
-            decodeTexPool(new Cursor(texsPayload, 0, texsPayload.length), s, s, decodedPool, codecs);
-        }
-        Map<RoofPaintSlot, int[]> slotMap = new EnumMap<>(RoofPaintSlot.class);
-        if (fmap != null) {
-            int idxCursor = 0;
-            for (RoofPaintSlot slot : RoofPaintSlot.values()) {
-                if ((fmap.slotMask & (1 << slot.ordinal())) != 0) {
-                    if (idxCursor >= fmap.texIndices.size()) {
-                        throw new IOException("FMAP index list shorter than slotMask");
-                    }
-                    int poolIdx = fmap.texIndices.get(idxCursor++);
-                    if (poolIdx < 0 || poolIdx >= decodedPool.size()) {
-                        throw new IOException("FMAP texture index out of range: " + poolIdx);
-                    }
-                    slotMap.put(slot, decodedPool.get(poolIdx).clone());
-                }
-            }
-        }
-        return new RoofDecodeResult(new RoofData(panelType, geom.resolution, geom.wallHeight, geom.verticalOffset,
-                geom.gutterEnabled, geom.gutterColorRgb, geom.edgeColorRgb, slotMap,
-                meta.name, meta.author, meta.createdAtMs, meta.modVersion), codecs, raw.length);
+        var file = decodeContainer(raw, CrhPanelType.ROOF_PANEL, CrhPanelBinaryCodec::decodeRoofGeom);
+        RoofGeom geom = file.geometry;
+        MetaData meta = file.meta;
+        return new RoofDecodeResult(new RoofData(file.type, geom.resolution, geom.wallHeight, geom.verticalOffset,
+                geom.gutterEnabled, geom.gutterColorRgb, geom.edgeColorRgb, file.pixels(RoofPaintSlot.class),
+                meta.name, meta.author, meta.createdAtMs, meta.modVersion), file.codecs, raw.length);
     }
 
     public static OmniDecodeResult decodeOmni(byte[] raw) throws IOException {
-        int streamEnd = verifyHeaderAndCrc(raw);
-        Cursor cur = new Cursor(raw, 8, streamEnd);
-        CrhPanelType panelType = null;
-        OmniGeom geom = null;
-        FmapData fmap = null;
-        byte[] texsPayload = null;
-        MetaData meta = new MetaData("", "", 0L, "");
-        boolean sawEnd = false;
-        while (cur.hasRemaining()) {
-            int chunkId = cur.readU8();
-            if (chunkId == CHUNK_END) { sawEnd = true; break; }
-            int payloadLen = cur.readVarInt();
-            if (payloadLen < 0 || payloadLen > cur.remaining()) throw new IOException("Chunk payload out of bounds");
-            int start = cur.pos;
-            cur.pos += payloadLen;
-            switch (chunkId) {
-                case CHUNK_PTYP -> panelType = decodePtyp(new Cursor(raw, start, start + payloadLen));
-                case CHUNK_GEOM -> {
-                    if (panelType == null) throw new IOException("GEOM before PTYP");
-                    if (!panelType.isOmniBlock()) throw new UnsupportedPanelTypeException(panelType);
-                    geom = decodeOmniGeom(new Cursor(raw, start, start + payloadLen));
-                }
-                case CHUNK_FMAP -> fmap = decodeFmap(new Cursor(raw, start, start + payloadLen));
-                case CHUNK_TEXS -> texsPayload = Arrays.copyOfRange(raw, start, start + payloadLen);
-                case CHUNK_META -> meta = decodeMeta(new Cursor(raw, start, start + payloadLen));
-                default -> { if ((chunkId & 0x80) == 0) throw new IOException("Unsupported critical chunk 0x" + Integer.toHexString(chunkId)); }
-            }
-        }
-        if (!sawEnd || panelType == null || geom == null) throw new IOException("Incomplete .crhpanel omni container");
-        if (!panelType.isOmniBlock()) throw new UnsupportedPanelTypeException(panelType);
-
-        List<int[]> decodedPool = new ArrayList<>();
-        List<PanelTexturePacker.Codec> codecs = new ArrayList<>();
-        if (texsPayload != null) {
-            int s = geom.resolution.size();
-            decodeTexPool(new Cursor(texsPayload, 0, texsPayload.length), s, s, decodedPool, codecs);
-        }
-        Map<PaintFace, int[]> faceMap = new EnumMap<>(PaintFace.class);
-        if (fmap != null) {
-            int idxCursor = 0;
-            for (PaintFace face : PaintFace.values()) {
-                if ((fmap.slotMask & (1 << face.ordinal())) != 0) {
-                    if (idxCursor >= fmap.texIndices.size()) {
-                        throw new IOException("FMAP index list shorter than slotMask");
-                    }
-                    int poolIdx = fmap.texIndices.get(idxCursor++);
-                    if (poolIdx < 0 || poolIdx >= decodedPool.size()) {
-                        throw new IOException("FMAP texture index out of range: " + poolIdx);
-                    }
-                    faceMap.put(face, decodedPool.get(poolIdx).clone());
-                }
-            }
-        }
-        return new OmniDecodeResult(new OmniData(panelType, geom.resolution,
+        var file = decodeContainer(raw, CrhPanelType.OMNI_BLOCK, CrhPanelBinaryCodec::decodeOmniGeom);
+        OmniGeom geom = file.geometry;
+        MetaData meta = file.meta;
+        return new OmniDecodeResult(new OmniData(file.type, geom.resolution,
                 geom.sizeX, geom.sizeY, geom.sizeZ, geom.offsetX, geom.offsetY, geom.offsetZ,
-                geom.uvMode, geom.faceMode, geom.noCollision, geom.edgeColorRgb, faceMap,
-                meta.name, meta.author, meta.createdAtMs, meta.modVersion), codecs, raw.length);
+                geom.uvMode, geom.faceMode, geom.noCollision, geom.edgeColorRgb, file.pixels(PaintFace.class),
+                meta.name, meta.author, meta.createdAtMs, meta.modVersion), file.codecs, raw.length);
+    }
+
+    private interface Geometry {
+        PaintResolution resolution();
+    }
+
+    @FunctionalInterface
+    private interface GeometryReader<G extends Geometry> {
+        G read(Cursor chunk) throws IOException;
+    }
+
+    private record Container<G extends Geometry>(CrhPanelType type, G geometry, MetaData meta, FmapData mapping,
+                                                  List<int[]> pool, List<PanelTexturePacker.Codec> codecs) {
+        <K extends Enum<K>> Map<K, int[]> pixels(Class<K> slotType) throws IOException {
+            Map<K, int[]> result = new EnumMap<>(slotType);
+            if (mapping == null) return result;
+            int cursor = 0;
+            for (K slot : slotType.getEnumConstants()) {
+                if ((mapping.slotMask & (1 << slot.ordinal())) == 0) continue;
+                if (cursor >= mapping.texIndices.size()) throw new IOException("FMAP index list shorter than slotMask");
+                int index = mapping.texIndices.get(cursor++);
+                if (index < 0 || index >= pool.size()) throw new IOException("FMAP texture index out of range: " + index);
+                // A single packed texture may back several independently editable faces.
+                result.put(slot, pool.get(index).clone());
+            }
+            return result;
+        }
+    }
+
+    private static <G extends Geometry> Container<G> decodeContainer(
+            byte[] raw, CrhPanelType expected, GeometryReader<G> readGeometry) throws IOException {
+        Cursor cur = new Cursor(raw, 8, verifyHeaderAndCrc(raw));
+        CrhPanelType type = null;
+        G geometry = null;
+        FmapData mapping = null;
+        Cursor textures = null;
+        MetaData meta = new MetaData("", "", 0L, "");
+        while (cur.hasRemaining()) {
+            int id = cur.readU8();
+            if (id == CHUNK_END) {
+                if (type == null || geometry == null) break;
+                if (type.typeId() != expected.typeId()) throw new UnsupportedPanelTypeException(type);
+                List<int[]> pool = new ArrayList<>();
+                List<PanelTexturePacker.Codec> codecs = new ArrayList<>();
+                if (textures != null) {
+                    int size = geometry.resolution().size();
+                    decodeTexPool(textures, size, size, pool, codecs);
+                }
+                return new Container<>(type, geometry, meta, mapping, pool, codecs);
+            }
+            Cursor chunk = cur.readChunk();
+            switch (id) {
+                case CHUNK_PTYP -> type = decodePtyp(chunk);
+                case CHUNK_GEOM -> {
+                    if (type == null) throw new IOException("GEOM before PTYP");
+                    if (type.typeId() != expected.typeId()) throw new UnsupportedPanelTypeException(type);
+                    geometry = readGeometry.read(chunk);
+                }
+                case CHUNK_FMAP -> mapping = decodeFmap(chunk);
+                case CHUNK_TEXS -> textures = chunk;
+                case CHUNK_META -> meta = decodeMeta(chunk);
+                default -> {
+                    if ((id & 0x80) == 0) throw new IOException("Unsupported critical chunk 0x" + Integer.toHexString(id));
+                }
+            }
+        }
+        throw new IOException("Incomplete .crhpanel container");
     }
 
     /**
@@ -449,18 +354,12 @@ public final class CrhPanelBinaryCodec {
      * a {@code .crhpanel} payload without decoding textures.
      */
     public static CrhPanelType peekPanelType(byte[] raw) throws IOException {
-        int streamEnd = verifyHeaderAndCrc(raw);
-        Cursor cur = new Cursor(raw, 8, streamEnd);
+        Cursor cur = new Cursor(raw, 8, verifyHeaderAndCrc(raw));
         while (cur.hasRemaining()) {
-            int chunkId = cur.readU8();
-            if (chunkId == CHUNK_END) break;
-            int payloadLen = cur.readVarInt();
-            if (payloadLen < 0 || payloadLen > cur.remaining()) throw new IOException("Chunk payload out of bounds");
-            int start = cur.pos;
-            cur.pos += payloadLen;
-            if (chunkId == CHUNK_PTYP) {
-                return decodePtyp(new Cursor(raw, start, start + payloadLen));
-            }
+            int id = cur.readU8();
+            if (id == CHUNK_END) break;
+            Cursor chunk = cur.readChunk();
+            if (id == CHUNK_PTYP) return decodePtyp(chunk);
         }
         throw new IOException("Missing required PTYP chunk");
     }
@@ -486,6 +385,9 @@ public final class CrhPanelBinaryCodec {
         String cleaned = rawText.replaceAll("\\s+", "");
         if (cleaned.startsWith(SHARE_CODE_PREFIX) || cleaned.startsWith("crhp1:")) {
             cleaned = cleaned.substring(SHARE_CODE_PREFIX.length());
+        }
+        if (cleaned.length() > 4 * ((MAX_FILE_BYTES + 2) / 3)) {
+            throw new IOException("Share code exceeds .crhpanel size limit");
         }
         try {
             return Base64.getUrlDecoder().decode(cleaned);
@@ -553,7 +455,7 @@ public final class CrhPanelBinaryCodec {
     }
 
     private record FlatGeom(PaintResolution resolution, float thickness, float depthOffset,
-                            PaintBackMode backMode, PaintSideMode sideMode, int edgeColorRgb) {}
+                            PaintBackMode backMode, PaintSideMode sideMode, int edgeColorRgb) implements Geometry {}
 
     private static byte[] encodeFlatGeom(PanelData panel) {
         int resBits = panel.resolution() == PaintResolution.RES_32 ? 1 : 0;
@@ -607,7 +509,7 @@ public final class CrhPanelBinaryCodec {
     }
 
     private record RoofGeom(PaintResolution resolution, float wallHeight, float verticalOffset,
-                            boolean gutterEnabled, int gutterColorRgb, int edgeColorRgb) {}
+                            boolean gutterEnabled, int gutterColorRgb, int edgeColorRgb) implements Geometry {}
 
     private static byte[] encodeRoofGeom(RoofData roof) {
         int pf = (roof.resolution() == PaintResolution.RES_32 ? 1 : 0) | (roof.gutterEnabled() ? 0x04 : 0);
@@ -648,7 +550,7 @@ public final class CrhPanelBinaryCodec {
 
     private record OmniGeom(PaintResolution resolution, float sizeX, float sizeY, float sizeZ,
                             float offsetX, float offsetY, float offsetZ,
-                            OmniUvMode uvMode, OmniFaceMode faceMode, boolean noCollision, int edgeColorRgb) {}
+                            OmniUvMode uvMode, OmniFaceMode faceMode, boolean noCollision, int edgeColorRgb) implements Geometry {}
 
     private static byte[] encodeOmniGeom(OmniData omni) {
         int resBits = omni.resolution() == PaintResolution.RES_32 ? 1 : 0;
@@ -867,6 +769,14 @@ public final class CrhPanelBinaryCodec {
                 shift += 7;
             }
             throw new IOException("Malformed VarInt");
+        }
+
+        Cursor readChunk() throws IOException {
+            int length = readVarInt();
+            if (length < 0 || length > remaining()) throw new IOException("Chunk payload out of bounds");
+            int start = pos;
+            pos += length;
+            return new Cursor(buf, start, pos);
         }
 
         byte[] readBytes(int len) throws IOException {

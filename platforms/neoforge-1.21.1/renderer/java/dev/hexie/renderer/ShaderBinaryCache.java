@@ -110,6 +110,18 @@ public final class ShaderBinaryCache {
      * and persists the compiled binary into {@link #cacheDir()} on cache miss without overwriting existing files.
      */
     public static int linkStages(String name, int[] stageTypes, String[] stageSources, boolean throwOnError) {
+        return linkStages(name, stageTypes, stageSources, throwOnError, true);
+    }
+
+    /** Link a program kept live by its owner. No binary readback, disk I/O or second link. */
+    public static int linkResidentVertexFragment(String name, String vertexSrc, String fragmentSrc) {
+        return linkStages(name,
+                new int[]{GL20.GL_VERTEX_SHADER, GL20.GL_FRAGMENT_SHADER},
+                new String[]{vertexSrc, fragmentSrc}, false, false);
+    }
+
+    private static int linkStages(String name, int[] stageTypes, String[] stageSources,
+                                  boolean throwOnError, boolean cacheBinary) {
         if (stageTypes == null || stageSources == null || stageTypes.length == 0 || stageTypes.length != stageSources.length) {
             if (throwOnError) throw new IllegalArgumentException("Invalid shader stages for " + name);
             return 0;
@@ -133,7 +145,7 @@ public final class ShaderBinaryCache {
             }
         }
 
-        boolean supportsBinary = info.binarySupported;
+        boolean supportsBinary = cacheBinary && info.binarySupported;
         long sourceHash = 0L;
         String cacheHash = null;
         Path cacheFile = null;

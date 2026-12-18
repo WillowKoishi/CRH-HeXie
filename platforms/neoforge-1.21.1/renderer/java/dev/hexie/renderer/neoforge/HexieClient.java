@@ -16,6 +16,8 @@ import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Path;
 import net.minecraft.client.*;
+import net.minecraft.client.renderer.DimensionSpecialEffects;
+import net.minecraft.client.renderer.LevelRenderer;
 import net.minecraft.commands.*;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.packs.resources.ResourceManagerReloadListener;
@@ -24,6 +26,7 @@ import net.neoforged.fml.ModList;
 import net.neoforged.fml.loading.FMLPaths;
 import net.neoforged.neoforge.client.event.*;
 import net.neoforged.neoforge.common.NeoForge;
+import net.neoforged.neoforge.event.level.ChunkEvent;
 import org.joml.Matrix4f;
 import org.lwjgl.opengl.GL;
 import static dev.hexie.renderer.mc.ClientRenderState.*;
@@ -38,6 +41,8 @@ public final class HexieClient {
     private final boolean iris = ModList.get().isLoaded("iris"),
             sodium = ModList.get().isLoaded("sodium"),
             veil = ModList.get().isLoaded("veil");
+    private volatile boolean indexedMeshes = sodium || iris;
+    private boolean fullGeometry;
     private net.minecraft.client.multiplayer.ClientLevel level;
     private long frame;
 
@@ -60,15 +65,73 @@ public final class HexieClient {
         return c != null ? c.cutoutController : null;
     }
 
+    /** Only replace vanilla clouds in the main view when the full sky pass can draw. */
+    public static boolean ownsCloudLayer(LevelRenderer renderer) {
+        if (instance == null || instance.level == null || ClientRenderState.demo == null
+                || engine().route().tier() != RenderSettings.Tier.FULL || !ForwardLight.isActive()) return false;
+        var mc = Minecraft.getInstance();
+        return renderer == mc.levelRenderer && instance.level == mc.level
+                && mc.level.effects().getClass() == DimensionSpecialEffects.OverworldEffects.class
+                && HexiePostProcess.canDrawClouds(mc, engine().settings());
+    }
+
+    /** Background model builders read the capabilities determined on the render thread. */
+    public static boolean usesIndexedMeshes() {
+        HexieClient client = instance;
+        return client == null || client.indexedMeshes;
+    }
+
+    /** Model baking runs with a current GL context. Background builders only read the result. */
+    public static void beginModelBake() {
+        HexieClient client = instance;
+        if (client == null) return;
+        var caps = GL.getCapabilities();
+        client.fullGeometry = client.sodium && caps.OpenGL45 && !Minecraft.ON_OSX;
+        client.indexedMeshes = client.fullGeometry || (client.iris && caps.OpenGL43);
+        StandardGeometry.beginModelBake(client.fullGeometry, client.iris);
+    }
+
+    /** Resolve nested draw records on the resource worker. Class literals and getNestMembers
+     * do not initialize GL resources or run the classes' static initializers. */
+    public static void prepareRenderTypes() {
+        for (Class<?> type : new Class<?>[] {HexieClient.class, RendererBackend.class, Pose.class,
+                dev.hexie.renderer.Bounds.class, dev.hexie.renderer.StructureRevision.class,
+                dev.hexie.renderer.VectorSurfaceSpec.class, VectorSurfaceManager.class,
+                StandardGeometry.class, GeometryBounds.class, TextureUploadState.class, PrototypeRenderer.class,
+                PanelGlassRenderType.class, PooledMeshArena.class, BlockModelLayers.class,
+                HexieRenderEngine.class, dev.hexie.renderer.ImageSource.class, dev.hexie.renderer.PixelImageSource.class,
+                dev.hexie.renderer.parse.CompiledMesh.class, SignTextTextures.class, SignFontProfiles.class,
+                dev.hexie.renderer.neoforge.text.SignTextRasterizer.class}) {
+            type.getNestMembers();
+        }
+        HexieClient client = instance;
+        if (client != null && client.sodium) {
+            FullInstancedGeometry.class.getNestMembers();
+            StaticBucketBounds.class.getNestMembers();
+            WorldLightVolume.class.getNestMembers();
+            WorldCasters.class.getNestMembers();
+            GpuShadowMap.class.getNestMembers();
+            ForwardLight.class.getNestMembers();
+            ClientRenderState.class.getNestMembers();
+        }
+    }
+
     /** Compile shader programs without enumerating historical model files. */
     public static void precompileShaders() {
         Runnable glPrewarm = () -> {
+            if (instance != null && instance.fullGeometry) {
+                StandardGeometry.prewarmForwardProgram();
+                instance.backend.prepareSunPrograms();
+            } else if (instance != null && !instance.iris) {
+                StandardGeometry.prepareVanillaIndices(1);
+            }
             if (!ShaderBinaryCache.isBinaryCacheSupported()) return;
-            StandardGeometry.prewarmForwardProgram();
-            FullInstancedGeometry.prewarm();
-            IrisInstancedGeometry.prewarm();
-            GpuShadowMap.prewarmPrograms();
-            HexiePostProcess.prewarmPrograms();
+            if (instance != null && instance.fullGeometry) {
+                FullInstancedGeometry.prewarm();
+                GpuShadowMap.prewarmPrograms();
+                HexiePostProcess.prewarmPrograms();
+            }
+            if (instance != null && instance.iris) IrisInstancedGeometry.prewarm();
             Viewport3DRenderer.prewarm();
             GizmoOverlayRenderer.prewarm();
         };
@@ -107,6 +170,17 @@ public final class HexieClient {
         events.addListener(this::tick);
         events.addListener(this::commands);
         events.addListener(this::onLoggingOut);
+        // When the view center jumps, vanilla can replace a storage slot without
+        // sending an unload event for its previous chunk. Invalidate on arrival too.
+        events.addListener(ChunkEvent.Unload.class, this::invalidateChunkLight);
+        events.addListener(ChunkEvent.Load.class, this::invalidateChunkLight);
+    }
+
+    private void invalidateChunkLight(ChunkEvent event) {
+        if (event.getLevel() instanceof net.minecraft.client.multiplayer.ClientLevel world && world == level) {
+            var pos = event.getChunk().getPos();
+            ClientRenderState.forgetChunkLight(pos.x, pos.z, world.getMinSection(), world.getMaxSection());
+        }
     }
 
     private void reload(RegisterClientReloadListenersEvent event) {
@@ -117,9 +191,11 @@ public final class HexieClient {
             HexiePostProcess.dispose();
             Viewport3DRenderer.dispose();
             GizmoOverlayRenderer.dispose();
-            vectorSurfaces.clearResourceCache();
             vectorSurfaces.invalidateUploaded();
             if (iris) IrisFrames.invalidate();
+            precompileShaders();
+            StandardGeometry.finishModelBake(fullGeometry);
+            if (fullGeometry) StandardGeometry.pumpGpuPrewarm(1_500_000L);
         });
     }
 
@@ -141,6 +217,7 @@ public final class HexieClient {
      * sign text atlas pages. NEVER clears persistent shader/model/cutout disk caches.
      */
     private void clearTransientOnDisconnect() {
+        AttachedText.clear();
         HexieRenderEngine eng = ClientRenderState.demo != null ? engine() : null;
         vectorSurfaces.clear(eng);
         cutoutController.clear();
@@ -195,6 +272,7 @@ public final class HexieClient {
         };
         terrainBatches = shipBatches = wrapperMismatches = 0;
         long presStart = System.nanoTime();
+        AttachedText.beginFrame();
         presentAll(frame, event.getPartialTick().getGameTimeDeltaPartialTick(false));
         timings.presentNs += System.nanoTime() - presStart;
         if (engine().hasPendingImageUpdates()) StandardGeometry.pumpImageUpdates();
@@ -202,7 +280,14 @@ public final class HexieClient {
             StandardGeometry.pumpGpuPrewarm(1_500_000L);
         }
         var snap = engine().snapshot();
+        if (snap == null || snap.sections().isEmpty()) {
+            StandardGeometry.releaseEmptyScene();
+            backend.volume.clearGroupBounds();
+        }
         if (level != null && (snap == null || (snap.sections().isEmpty() && snap.frame().lights().isEmpty()))) {
+            if (tier == RenderSettings.Tier.FULL && backend.volume.grid() == null && mc.player != null) {
+                backend.volume.prepareInitial(level, new Vec(mc.player.getX(), mc.player.getEyeY(), mc.player.getZ()));
+            }
             backend.prepareWorldIfIdle(level, engine().settings());
         }
     }
@@ -214,7 +299,8 @@ public final class HexieClient {
         var s = event.getStage();
         boolean fullActive = engine().route().tier() == RenderSettings.Tier.FULL && ForwardLight.isActive();
         if (s == RenderLevelStageEvent.Stage.AFTER_BLOCK_ENTITIES) {
-            if (fullActive && engine().settings().get(RenderSettings.Field.REFLECTION_QUALITY) >= 2) {
+            AttachedText.draw(event);
+            if (fullActive) {
                 HexiePostProcess.captureOpaqueSnapshot(event.getCamera(), event.getModelViewMatrix(),
                         event.getProjectionMatrix(), engine().settings());
             }

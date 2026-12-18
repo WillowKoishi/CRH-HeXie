@@ -1,5 +1,8 @@
 package willow.train.hexie.custom.protocol;
 
+import static willow.train.hexie.base.network.PacketIO.readUuid;
+import static willow.train.hexie.base.network.PacketIO.writeUuid;
+
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.DataInput;
@@ -11,7 +14,6 @@ import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.EnumMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -36,7 +38,6 @@ import willow.train.hexie.base.space.payload.FreePlaceCellData;
 import willow.train.hexie.base.space.payload.ModelWorkbenchCellData;
 import willow.train.hexie.base.space.payload.StickerAttachmentPayload;
 import willow.train.hexie.base.space.payload.WorkbenchColliderCellData;
-import willow.train.hexie.base.spatial.model.AABB;
 import willow.train.hexie.base.spatial.model.Cell;
 import willow.train.hexie.base.spatial.model.Face;
 import willow.train.hexie.custom.freeplace.FreePlaceConfig;
@@ -44,10 +45,6 @@ import willow.train.hexie.custom.paint.FreePaintConfigs.OmniConfig;
 import willow.train.hexie.custom.paint.FreePaintConfigs.PaintPresetEntry;
 import willow.train.hexie.custom.paint.FreePaintConfigs.PanelConfig;
 import willow.train.hexie.custom.paint.FreePaintConfigs.RoofConfig;
-import willow.train.hexie.custom.paint.PaintTypes.PaintBackMode;
-import willow.train.hexie.custom.paint.PaintTypes.PaintResolution;
-import willow.train.hexie.custom.paint.PaintTypes.PaintSideMode;
-import willow.train.hexie.custom.paint.PaintTypes.RoofPaintSlot;
 import willow.train.hexie.custom.protocol.CustomNetOps.AssetChunkDownloadMsg;
 import willow.train.hexie.custom.protocol.CustomNetOps.AssetChunkUploadMsg;
 import willow.train.hexie.custom.protocol.CustomNetOps.AssetRequestMsg;
@@ -87,20 +84,15 @@ import willow.train.hexie.custom.protocol.CustomNetOps.StickerImageUploadMsg;
 import willow.train.hexie.custom.protocol.CustomNetOps.StickerRemoveMsg;
 import willow.train.hexie.custom.protocol.CustomNetOps.StickerUpsertMsg;
 import willow.train.hexie.custom.protocol.CustomNetOps.WorkbenchApplyMsg;
-import willow.train.hexie.custom.sticker.StickerData.DecalParams;
 import willow.train.hexie.custom.sticker.StickerData.StickerEntry;
 import willow.train.hexie.custom.sticker.StickerData.StickerMode;
-import willow.train.hexie.custom.sticker.StickerData.WindowParams;
 import willow.train.hexie.custom.workbench.WorkbenchModels;
-import willow.train.hexie.custom.workbench.WorkbenchModels.CollisionBox;
-import willow.train.hexie.custom.workbench.WorkbenchModels.Keyframe;
 import willow.train.hexie.custom.workbench.WorkbenchModels.Node;
-import willow.train.hexie.custom.workbench.WorkbenchModels.NodeType;
 import willow.train.hexie.custom.workbench.WorkbenchModels.SceneConfig;
 
 /**
  * Pure-Java deterministic big-endian {@link DataInput}/{@link DataOutput} binary codec for all
- * 4 HeXie Custom Authoring Systems (FreePaint Panel+Roof, FreePlace, FreeSticker, ModelWorkbench),
+ * 4 HeXie Custom Authoring Systems (FreePaint Panel+Roof+Omni, FreePlace, FreeSticker, ModelWorkbench),
  * replacing all internal SNBT string serialization and delegating canonical cell/attachment layouts
  * to Z0 {@link CellPayloadBinaryCodec} with zero MC/NeoForge/JOML/LWJGL/Gson dependencies.
  *
@@ -132,13 +124,8 @@ public final class CustomBinaryCodec {
     private static final int MAX_PREALLOC_SMALL = 64;
     private static final int MAX_PREALLOC_MEDIUM = 256;
 
-    // Exact UTF-8 byte caps matching Z0 CellPayloadBinaryCodec & original H:\hexie FriendlyByteBuf limits
+    // UTF-8 byte limits for packet fields outside the shared cell layouts.
     private static final int UTF_HASH_BYTES = 80;
-    private static final int UTF_NODE_HASH_BYTES = 128;
-    private static final int UTF_SOURCE_FORMAT_BYTES = 64;
-    private static final int UTF_NODE_ID_BYTES = 192;
-    private static final int UTF_NODE_NAME_BYTES = 1024;
-    private static final int UTF_COLLIDER_NAME_BYTES = 512;
     private static final int UTF_SHORT_TEXT_BYTES = 256;
     private static final int UTF_STICKER_HASH_BYTES = 512;
 
@@ -272,59 +259,19 @@ public final class CustomBinaryCodec {
     // -------------------------------------------------------------------------
 
     public static FreePaintPanelCellData toPanelCellData(PanelConfig cfg) {
-        PanelConfig c = cfg != null ? cfg : PanelConfig.DEFAULT;
-        return new FreePaintPanelCellData(
-                c.frontHash(), c.backHash(),
-                toZ0Resolution(c.resolution()),
-                toZ0BackMode(c.backMode()),
-                toZ0SideMode(c.sideMode()),
-                c.topHash(), c.bottomHash(), c.leftHash(), c.rightHash(),
-                c.thickness(), c.depthOffset(), c.edgeColorRgb(),
-                c.presetId(), c.presetName());
+        return (cfg != null ? cfg : PanelConfig.DEFAULT).toCellData();
     }
 
     public static PanelConfig fromPanelCellData(FreePaintPanelCellData cell) {
-        FreePaintPanelCellData c = cell != null ? cell : FreePaintPanelCellData.DEFAULT;
-        return new PanelConfig(
-                c.frontHash(), c.backHash(),
-                fromZ0Resolution(c.resolution()),
-                fromZ0BackMode(c.backMode()),
-                fromZ0SideMode(c.sideMode()),
-                c.topHash(), c.bottomHash(), c.leftHash(), c.rightHash(),
-                c.thickness(), c.depthOffset(), c.edgeColorRgb(),
-                c.presetId(), c.presetName());
+        return PanelConfig.fromCellData(cell);
     }
 
     public static FreePaintRoofCellData toRoofCellData(RoofConfig cfg) {
-        RoofConfig c = cfg != null ? cfg : RoofConfig.DEFAULT;
-        EnumMap<FreePaintRoofCellData.RoofSlot, String> slots = new EnumMap<>(FreePaintRoofCellData.RoofSlot.class);
-        for (RoofPaintSlot slot : RoofPaintSlot.values()) {
-            String h = c.hash(slot);
-            if (!h.isEmpty()) {
-                slots.put(toZ0RoofSlot(slot), h);
-            }
-        }
-        return new FreePaintRoofCellData(
-                slots, toZ0Resolution(c.resolution()),
-                c.wallHeight(), c.verticalOffset(),
-                c.gutterEnabled(), c.gutterColorRgb(), c.edgeColorRgb(),
-                c.presetId(), c.presetName());
+        return (cfg != null ? cfg : RoofConfig.DEFAULT).toCellData();
     }
 
     public static RoofConfig fromRoofCellData(FreePaintRoofCellData cell) {
-        FreePaintRoofCellData c = cell != null ? cell : FreePaintRoofCellData.DEFAULT;
-        EnumMap<RoofPaintSlot, String> slots = new EnumMap<>(RoofPaintSlot.class);
-        for (FreePaintRoofCellData.RoofSlot slot : FreePaintRoofCellData.RoofSlot.values()) {
-            String h = c.hash(slot);
-            if (!h.isEmpty()) {
-                slots.put(fromZ0RoofSlot(slot), h);
-            }
-        }
-        return new RoofConfig(
-                slots, fromZ0Resolution(c.resolution()),
-                c.wallHeight(), c.verticalOffset(),
-                c.gutterEnabled(), c.gutterColorRgb(), c.edgeColorRgb(),
-                c.presetId(), c.presetName());
+        return RoofConfig.fromCellData(cell);
     }
 
     public static FreePaintOmniCellData toOmniCellData(OmniConfig cfg) {
@@ -336,216 +283,40 @@ public final class CustomBinaryCodec {
     }
 
     public static FreePlaceCellData toFreePlaceCellData(FreePlaceConfig cfg) {
-        FreePlaceConfig c = cfg != null ? cfg : FreePlaceConfig.DEFAULT;
-        return new FreePlaceCellData(
-                c.modelId(), c.yaw(), c.pitch(), c.roll(),
-                c.offsetX(), c.offsetY(), c.offsetZ());
+        return (cfg != null ? cfg : FreePlaceConfig.DEFAULT).toCellData();
     }
 
     public static FreePlaceConfig fromFreePlaceCellData(FreePlaceCellData cell) {
-        FreePlaceCellData c = cell != null ? cell : FreePlaceCellData.DEFAULT;
-        return new FreePlaceConfig(
-                c.modelId(), c.yaw(), c.pitch(), c.roll(),
-                c.offsetX(), c.offsetY(), c.offsetZ());
+        return FreePlaceConfig.fromCellData(cell);
     }
 
     public static StickerAttachmentPayload toStickerAttachment(StickerEntry entry) {
-        Objects.requireNonNull(entry, "entry");
-        WindowParams w = entry.window();
-        DecalParams d = entry.decal();
-        return new StickerAttachmentPayload(
-                entry.id(),
-                entry.mode() == StickerMode.DECAL
-                        ? StickerAttachmentPayload.Kind.DECAL
-                        : StickerAttachmentPayload.Kind.WINDOW,
-                entry.facing(),
-                entry.anchorCell(),
-                new StickerAttachmentPayload.WindowParams(
-                        w.frameColorRgb(), w.glassColorRgb(), w.glassAlpha(),
-                        w.frameThickness(), w.cornerRadius(),
-                        w.width(), w.height(), w.offsetU(), w.offsetV()),
-                new StickerAttachmentPayload.DecalParams(
-                        d.imageHash(), d.width(), d.height(), d.rotationDegrees(),
-                        d.offsetU(), d.offsetV()),
-                entry.revision());
+        return Objects.requireNonNull(entry, "entry").toAttachmentPayload();
     }
 
     public static StickerEntry fromStickerAttachment(StickerAttachmentPayload att) {
-        Objects.requireNonNull(att, "att");
-        StickerAttachmentPayload.WindowParams w = att.window();
-        StickerAttachmentPayload.DecalParams d = att.decal();
-        return new StickerEntry(
-                att.id(),
-                att.anchorCell(),
-                att.faceDir(),
-                att.kind() == StickerAttachmentPayload.Kind.DECAL ? StickerMode.DECAL : StickerMode.WINDOW,
-                new WindowParams(
-                        w.frameColorRgb(), w.glassColorRgb(), w.glassAlpha(),
-                        w.frameThickness(), w.cornerRadius(),
-                        w.width(), w.height(), w.offsetU(), w.offsetV()),
-                new DecalParams(
-                        d.imageHash(), d.width(), d.height(), d.rotationDegrees(),
-                        d.offsetU(), d.offsetV()),
-                att.revision());
+        return StickerEntry.fromAttachmentPayload(att);
     }
 
     public static ModelWorkbenchCellData toWorkbenchCellData(SceneConfig cfg) {
-        return toWorkbenchCellData(cfg, false, List.of());
+        return WorkbenchModels.toCellData(cfg, false);
     }
 
     public static ModelWorkbenchCellData toWorkbenchCellData(
             SceneConfig cfg, boolean doorOpen, List<Cell> spawnedColliderOffsets) {
-        SceneConfig c = cfg != null ? cfg : SceneConfig.EMPTY;
-        int limit = Math.min(c.roots().size(), ModelWorkbenchCellData.MAX_ROOTS);
-        List<ModelWorkbenchCellData.WorkbenchNode> roots = limit == 0 ? List.of() : new ArrayList<>(limit);
-        for (int i = 0; i < limit; i++) {
-            roots.add(toWorkbenchNode(c.roots().get(i), 0));
-        }
-        return new ModelWorkbenchCellData(
-                roots, c.version(), doorOpen,
-                spawnedColliderOffsets == null ? List.of() : spawnedColliderOffsets);
+        return WorkbenchModels.toCellData(cfg, doorOpen, spawnedColliderOffsets);
     }
 
     public static SceneConfig fromWorkbenchCellData(ModelWorkbenchCellData cell) {
-        ModelWorkbenchCellData c = cell != null ? cell : ModelWorkbenchCellData.EMPTY;
-        int limit = Math.min(c.roots().size(), SceneConfig.MAX_ROOTS);
-        List<Node> roots = limit == 0 ? List.of() : new ArrayList<>(limit);
-        for (int i = 0; i < limit; i++) {
-            roots.add(fromWorkbenchNode(c.roots().get(i), 0));
-        }
-        return new SceneConfig(roots, c.version() <= 5 ? SceneConfig.CURRENT_VERSION : c.version());
+        return WorkbenchModels.fromCellData(cell, true);
     }
 
     public static ModelWorkbenchCellData.WorkbenchNode toWorkbenchNode(Node node) {
-        return toWorkbenchNode(Objects.requireNonNull(node, "node"), 0);
+        return WorkbenchModels.toCellNode(node);
     }
 
     public static Node fromWorkbenchNode(ModelWorkbenchCellData.WorkbenchNode node) {
-        return fromWorkbenchNode(Objects.requireNonNull(node, "node"), 0);
-    }
-
-    private static ModelWorkbenchCellData.WorkbenchNode toWorkbenchNode(Node n, int depth) {
-        if (depth < 0 || depth > Node.MAX_DEPTH) {
-            throw new IllegalArgumentException("Workbench tree exceeds max depth " + Node.MAX_DEPTH);
-        }
-        int kfLim = Math.min(n.doorKeyframes().size(), CustomNetOps.MAX_WORKBENCH_KEYFRAMES);
-        List<ModelWorkbenchCellData.DoorKeyframe> kfs = kfLim == 0 ? List.of() : new ArrayList<>(kfLim);
-        for (int i = 0; i < kfLim; i++) {
-            Keyframe kf = n.doorKeyframes().get(i);
-            kfs.add(new ModelWorkbenchCellData.DoorKeyframe(
-                    kf.time(), kf.posX(), kf.posY(), kf.posZ(), kf.rotX(), kf.rotY(), kf.rotZ()));
-        }
-        int cbLim = Math.min(n.collisionBoxes().size(), CustomNetOps.MAX_WORKBENCH_COLLISION_BOXES);
-        List<ModelWorkbenchCellData.CollisionBox> cbs = cbLim == 0 ? List.of() : new ArrayList<>(cbLim);
-        for (int i = 0; i < cbLim; i++) {
-            CollisionBox cb = n.collisionBoxes().get(i);
-            cbs.add(new ModelWorkbenchCellData.CollisionBox(
-                    cb.id(), cb.name(),
-                    cb.minX(), cb.minY(), cb.minZ(),
-                    cb.maxX(), cb.maxY(), cb.maxZ(), cb.enabled()));
-        }
-        int dibLim = Math.min(n.doorInteractBoxes().size(), CustomNetOps.MAX_WORKBENCH_COLLISION_BOXES);
-        List<ModelWorkbenchCellData.CollisionBox> dibs = dibLim == 0 ? List.of() : new ArrayList<>(dibLim);
-        for (int i = 0; i < dibLim; i++) {
-            CollisionBox cb = n.doorInteractBoxes().get(i);
-            dibs.add(new ModelWorkbenchCellData.CollisionBox(
-                    cb.id(), cb.name(),
-                    cb.minX(), cb.minY(), cb.minZ(),
-                    cb.maxX(), cb.maxY(), cb.maxZ(), cb.enabled()));
-        }
-        List<ModelWorkbenchCellData.WorkbenchNode> children;
-        if (depth < Node.MAX_DEPTH && !n.children().isEmpty()) {
-            int chLim = Math.min(n.children().size(), Node.MAX_CHILDREN);
-            children = new ArrayList<>(chLim);
-            for (int i = 0; i < chLim; i++) {
-                children.add(toWorkbenchNode(n.children().get(i), depth + 1));
-            }
-        } else {
-            children = List.of();
-        }
-        ModelWorkbenchCellData.NodeType cellNodeType = toZ0NodeType(n.nodeType());
-        ModelWorkbenchCellData.DoorPreset cellPreset =
-                (cellNodeType == ModelWorkbenchCellData.NodeType.DOOR && n.doorPreset() != null)
-                        ? toZ0DoorPreset(n.doorPreset())
-                        : null;
-        ModelWorkbenchCellData.CouplerSpec cellCoupler =
-                (cellNodeType == ModelWorkbenchCellData.NodeType.COUPLER && n.couplerSpec() != null)
-                        ? toZ0CouplerSpec(n.couplerSpec())
-                        : null;
-        return new ModelWorkbenchCellData.WorkbenchNode(
-                n.id(), n.name(), n.group(), n.visible(), n.locked(),
-                n.posX(), n.posY(), n.posZ(),
-                n.rotX(), n.rotY(), n.rotZ(),
-                n.scaleX(), n.scaleY(), n.scaleZ(),
-                n.pivotX(), n.pivotY(), n.pivotZ(),
-                n.meshHash(), n.textureHash(), n.sourceFormat(),
-                children,
-                cellNodeType,
-                n.doorDurationTicks(), kfs, cbs, dibs, cellPreset, toZ0RenderLayer(n.renderLayer()),
-                cellCoupler, toZ0LampSpec(n.lampSpec()), n.glassOpacity());
-    }
-
-    private static Node fromWorkbenchNode(ModelWorkbenchCellData.WorkbenchNode n, int depth) {
-        if (depth < 0 || depth > Node.MAX_DEPTH) {
-            throw new IllegalArgumentException("Workbench tree exceeds max depth " + Node.MAX_DEPTH);
-        }
-        if (depth >= Node.MAX_DEPTH && !n.children().isEmpty()) {
-            throw new IllegalArgumentException("Workbench tree exceeds max depth " + Node.MAX_DEPTH);
-        }
-        int kfLim = Math.min(n.doorKeyframes().size(), CustomNetOps.MAX_WORKBENCH_KEYFRAMES);
-        List<Keyframe> kfs = kfLim == 0 ? List.of() : new ArrayList<>(kfLim);
-        for (int i = 0; i < kfLim; i++) {
-            ModelWorkbenchCellData.DoorKeyframe kf = n.doorKeyframes().get(i);
-            kfs.add(new Keyframe(kf.time(), kf.posX(), kf.posY(), kf.posZ(), kf.rotX(), kf.rotY(), kf.rotZ()));
-        }
-        int cbLim = Math.min(n.collisionBoxes().size(), CustomNetOps.MAX_WORKBENCH_COLLISION_BOXES);
-        List<CollisionBox> cbs = cbLim == 0 ? List.of() : new ArrayList<>(cbLim);
-        for (int i = 0; i < cbLim; i++) {
-            ModelWorkbenchCellData.CollisionBox cb = n.collisionBoxes().get(i);
-            cbs.add(new CollisionBox(
-                    cb.id(), cb.name(),
-                    cb.minX(), cb.minY(), cb.minZ(),
-                    cb.maxX(), cb.maxY(), cb.maxZ(), cb.enabled()));
-        }
-        int dibLim = Math.min(n.doorInteractBoxes().size(), CustomNetOps.MAX_WORKBENCH_COLLISION_BOXES);
-        List<CollisionBox> dibs = dibLim == 0 ? List.of() : new ArrayList<>(dibLim);
-        for (int i = 0; i < dibLim; i++) {
-            ModelWorkbenchCellData.CollisionBox cb = n.doorInteractBoxes().get(i);
-            dibs.add(new CollisionBox(
-                    cb.id(), cb.name(),
-                    cb.minX(), cb.minY(), cb.minZ(),
-                    cb.maxX(), cb.maxY(), cb.maxZ(), cb.enabled()));
-        }
-        List<Node> children;
-        if (!n.children().isEmpty()) {
-            int chLim = Math.min(n.children().size(), Node.MAX_CHILDREN);
-            children = new ArrayList<>(chLim);
-            for (int i = 0; i < chLim; i++) {
-                children.add(fromWorkbenchNode(n.children().get(i), depth + 1));
-            }
-        } else {
-            children = List.of();
-        }
-        NodeType nodeType = fromZ0NodeType(n.nodeType());
-        WorkbenchModels.DoorPreset doorPreset =
-                (nodeType == NodeType.DOOR && n.doorPreset() != null)
-                        ? fromZ0DoorPreset(n.doorPreset())
-                        : null;
-        WorkbenchModels.CouplerSpec couplerSpec =
-                (nodeType == NodeType.COUPLER && n.couplerSpec() != null)
-                        ? fromZ0CouplerSpec(n.couplerSpec())
-                        : null;
-        return new Node(
-                n.id(), n.name(), n.group(), n.visible(), n.locked(),
-                n.posX(), n.posY(), n.posZ(),
-                n.rotX(), n.rotY(), n.rotZ(),
-                n.scaleX(), n.scaleY(), n.scaleZ(),
-                n.pivotX(), n.pivotY(), n.pivotZ(),
-                n.meshHash(), n.textureHash(), n.sourceFormat(),
-                children,
-                nodeType,
-                n.doorDurationTicks(), kfs, cbs, dibs, WorkbenchModels.AnchorTag.NONE, doorPreset,
-                fromZ0RenderLayer(n.renderLayer()), couplerSpec, fromZ0LampSpec(n.lampSpec()), n.glassOpacity());
+        return WorkbenchModels.fromCellNode(node, true);
     }
 
     // -------------------------------------------------------------------------
@@ -585,7 +356,7 @@ public final class CustomBinaryCodec {
     public static FreePaintPanelCellData readPanelCell(DataInput in) throws IOException {
         Objects.requireNonNull(in, "in");
         expectVersion(in);
-        return readPanelCellBody(in);
+        return CellPayloadBinaryCodec.readExpected(in, CellPayload.TAG_FREE_PAINT_PANEL, FreePaintPanelCellData.class);
     }
 
     public static byte[] encodeRoof(RoofConfig cfg) {
@@ -621,7 +392,7 @@ public final class CustomBinaryCodec {
     public static FreePaintRoofCellData readRoofCell(DataInput in) throws IOException {
         Objects.requireNonNull(in, "in");
         expectVersion(in);
-        return readRoofCellBody(in);
+        return CellPayloadBinaryCodec.readExpected(in, CellPayload.TAG_FREE_PAINT_ROOF, FreePaintRoofCellData.class);
     }
 
     public static byte[] encodeOmni(OmniConfig cfg) {
@@ -657,7 +428,7 @@ public final class CustomBinaryCodec {
     public static FreePaintOmniCellData readOmniCell(DataInput in) throws IOException {
         Objects.requireNonNull(in, "in");
         expectVersion(in);
-        return readOmniCellBody(in);
+        return CellPayloadBinaryCodec.readExpected(in, CellPayload.TAG_FREE_PAINT_OMNI, FreePaintOmniCellData.class);
     }
 
     public static byte[] encodePreset(PaintPresetEntry entry) {
@@ -691,23 +462,26 @@ public final class CustomBinaryCodec {
     public static PaintPresetEntry readPreset(DataInput in) throws IOException {
         Objects.requireNonNull(in, "in");
         expectVersion(in);
-        expectTag(in, TAG_PAINT_PRESET, "PaintPresetEntry");
+        CellPayloadBinaryCodec.expectTag(in, TAG_PAINT_PRESET, "PaintPresetEntry");
         String id = readUtf(in, UTF_SHORT_TEXT_BYTES, CustomNetOps.MAX_PRESET_ID_LENGTH, "presetId");
         String name = readUtf(in, UTF_SHORT_TEXT_BYTES, CustomNetOps.MAX_PRESET_NAME_LENGTH, "presetName");
         int kind = in.readUnsignedByte();
         if (kind == 2) {
-            OmniConfig oc = fromOmniCellData(readOmniCellBody(in));
+            OmniConfig oc = fromOmniCellData(
+                    CellPayloadBinaryCodec.readExpected(in, CellPayload.TAG_FREE_PAINT_OMNI, FreePaintOmniCellData.class));
             String author = readUtf(in, UTF_SHORT_TEXT_BYTES, CustomNetOps.MAX_AUTHOR_NAME_LENGTH, "authorName");
             long ts = in.readLong();
             return PaintPresetEntry.ofOmni(id, name, oc, author, ts);
         }
         if (kind == 1) {
-            RoofConfig rc = fromRoofCellData(readRoofCellBody(in));
+            RoofConfig rc = fromRoofCellData(
+                    CellPayloadBinaryCodec.readExpected(in, CellPayload.TAG_FREE_PAINT_ROOF, FreePaintRoofCellData.class));
             String author = readUtf(in, UTF_SHORT_TEXT_BYTES, CustomNetOps.MAX_AUTHOR_NAME_LENGTH, "authorName");
             long ts = in.readLong();
             return PaintPresetEntry.ofRoof(id, name, rc, author, ts);
         }
-        PanelConfig pc = fromPanelCellData(readPanelCellBody(in));
+        PanelConfig pc = fromPanelCellData(
+                CellPayloadBinaryCodec.readExpected(in, CellPayload.TAG_FREE_PAINT_PANEL, FreePaintPanelCellData.class));
         String author = readUtf(in, UTF_SHORT_TEXT_BYTES, CustomNetOps.MAX_AUTHOR_NAME_LENGTH, "authorName");
         long ts = in.readLong();
         return PaintPresetEntry.ofPanel(id, name, pc, author, ts);
@@ -746,7 +520,7 @@ public final class CustomBinaryCodec {
     public static FreePlaceCellData readFreePlaceCell(DataInput in) throws IOException {
         Objects.requireNonNull(in, "in");
         expectVersion(in);
-        return readFreePlaceCellBody(in);
+        return CellPayloadBinaryCodec.readExpected(in, CellPayload.TAG_FREE_PLACE, FreePlaceCellData.class);
     }
 
     public static byte[] encodeSticker(StickerEntry entry) {
@@ -783,7 +557,7 @@ public final class CustomBinaryCodec {
     public static StickerAttachmentPayload readStickerAttachment(DataInput in) throws IOException {
         Objects.requireNonNull(in, "in");
         expectVersion(in);
-        return readStickerAttachmentBody(in);
+        return CellPayloadBinaryCodec.readExpectedSticker(in);
     }
 
     /** Safety cap on uncompressed binary workbench size when decoding GZIP-packed NBT payloads (16 MiB). */
@@ -892,7 +666,7 @@ public final class CustomBinaryCodec {
     public static ModelWorkbenchCellData readWorkbenchCell(DataInput in) throws IOException {
         Objects.requireNonNull(in, "in");
         expectVersion(in);
-        return readWorkbenchCellBody(in);
+        return CellPayloadBinaryCodec.readExpected(in, CellPayload.TAG_MODEL_WORKBENCH, ModelWorkbenchCellData.class);
     }
 
     /**
@@ -901,11 +675,7 @@ public final class CustomBinaryCodec {
      */
     public static void writeNode(DataOutput out, Node node, int depth) throws IOException {
         Objects.requireNonNull(out, "out");
-        Objects.requireNonNull(node, "node");
-        if (depth < 0 || depth > Node.MAX_DEPTH) {
-            throw new IllegalArgumentException("Workbench tree exceeds max depth " + Node.MAX_DEPTH);
-        }
-        writeWorkbenchNodeBody(out, toWorkbenchNode(node, depth), depth);
+        CellPayloadBinaryCodec.writeWorkbenchNode(out, WorkbenchModels.toCellNode(node, depth), depth);
     }
 
     /**
@@ -915,7 +685,7 @@ public final class CustomBinaryCodec {
      */
     public static Node readNode(DataInput in, int depth) throws IOException {
         Objects.requireNonNull(in, "in");
-        return fromWorkbenchNode(readWorkbenchNodeBody(in, depth), depth);
+        return fromWorkbenchNode(CellPayloadBinaryCodec.readWorkbenchNode(in, depth));
     }
 
     public static byte[] encodeWorkbenchCollider(WorkbenchColliderCellData collider) {
@@ -935,7 +705,7 @@ public final class CustomBinaryCodec {
     public static WorkbenchColliderCellData readWorkbenchCollider(DataInput in) throws IOException {
         Objects.requireNonNull(in, "in");
         expectVersion(in);
-        return readWorkbenchColliderBody(in);
+        return CellPayloadBinaryCodec.readExpected(in, CellPayload.TAG_WORKBENCH_COLLIDER, WorkbenchColliderCellData.class);
     }
 
     // -------------------------------------------------------------------------
@@ -1767,118 +1537,10 @@ public final class CustomBinaryCodec {
         return decodeWith(data, in -> new CarriageWorkbenchApplyMsg(readUuid(in), readCell(in), readWorkbench(in)));
     }
 
-    // -------------------------------------------------------------------------
-    // Z0-layout body readers (byte-for-byte compatible with CellPayloadBinaryCodec,
-    // throwing IllegalArgumentException on any depth/bounds/tag/ordinal violation)
-    // -------------------------------------------------------------------------
-
-    private static FreePaintPanelCellData readPanelCellBody(DataInput in) throws IOException {
-        expectTag(in, CellPayload.TAG_FREE_PAINT_PANEL, "FreePaintPanelCellData");
-        String front = readUtf(in, UTF_HASH_BYTES);
-        String back = readUtf(in, UTF_HASH_BYTES);
-        FreePaintPanelCellData.Resolution res =
-                readEnum(in, FreePaintPanelCellData.Resolution.values(), "Resolution");
-        FreePaintPanelCellData.BackMode backMode =
-                readEnum(in, FreePaintPanelCellData.BackMode.values(), "BackMode");
-        FreePaintPanelCellData.SideMode sideMode =
-                readEnum(in, FreePaintPanelCellData.SideMode.values(), "SideMode");
-        String top = readUtf(in, UTF_HASH_BYTES);
-        String bottom = readUtf(in, UTF_HASH_BYTES);
-        String left = readUtf(in, UTF_HASH_BYTES);
-        String right = readUtf(in, UTF_HASH_BYTES);
-        float thickness = in.readFloat();
-        float depthOffset = in.readFloat();
-        int edgeColor = in.readInt();
-        String presetId = readUtf(in, UTF_SHORT_TEXT_BYTES);
-        String presetName = readUtf(in, UTF_SHORT_TEXT_BYTES);
-        return new FreePaintPanelCellData(
-                front, back, res, backMode, sideMode,
-                top, bottom, left, right,
-                thickness, depthOffset, edgeColor, presetId, presetName);
-    }
-
-    private static FreePaintRoofCellData readRoofCellBody(DataInput in) throws IOException {
-        expectTag(in, CellPayload.TAG_FREE_PAINT_ROOF, "FreePaintRoofCellData");
-        FreePaintRoofCellData.RoofSlot[] slots = FreePaintRoofCellData.RoofSlot.values();
-        int validMask = (1 << slots.length) - 1;
-        int mask = in.readUnsignedShort();
-        if ((mask & ~validMask) != 0) {
-            throw new IllegalArgumentException("Invalid FreePaintRoofCellData slot bitmask: 0x" + Integer.toHexString(mask));
-        }
-        EnumMap<FreePaintRoofCellData.RoofSlot, String> hashes = new EnumMap<>(FreePaintRoofCellData.RoofSlot.class);
-        for (FreePaintRoofCellData.RoofSlot slot : slots) {
-            if ((mask & (1 << slot.ordinal())) != 0) {
-                hashes.put(slot, readUtf(in, UTF_HASH_BYTES));
-            }
-        }
-        FreePaintPanelCellData.Resolution res =
-                readEnum(in, FreePaintPanelCellData.Resolution.values(), "Resolution");
-        float wallHeight = in.readFloat();
-        float verticalOffset = in.readFloat();
-        boolean gutterEnabled = in.readBoolean();
-        int gutterColor = in.readInt();
-        int edgeColor = in.readInt();
-        String presetId = readUtf(in, UTF_SHORT_TEXT_BYTES);
-        String presetName = readUtf(in, UTF_SHORT_TEXT_BYTES);
-        return new FreePaintRoofCellData(
-                hashes, res, wallHeight, verticalOffset,
-                gutterEnabled, gutterColor, edgeColor, presetId, presetName);
-    }
-
-    private static FreePaintOmniCellData readOmniCellBody(DataInput in) throws IOException {
-        expectTag(in, CellPayload.TAG_FREE_PAINT_OMNI, "FreePaintOmniCellData");
-        String front = readUtf(in, UTF_HASH_BYTES);
-        String back = readUtf(in, UTF_HASH_BYTES);
-        String top = readUtf(in, UTF_HASH_BYTES);
-        String bottom = readUtf(in, UTF_HASH_BYTES);
-        String left = readUtf(in, UTF_HASH_BYTES);
-        String right = readUtf(in, UTF_HASH_BYTES);
-        FreePaintPanelCellData.Resolution res =
-                readEnum(in, FreePaintPanelCellData.Resolution.values(), "Resolution");
-        float sx = in.readFloat(), sy = in.readFloat(), sz = in.readFloat();
-        float ox = in.readFloat(), oy = in.readFloat(), oz = in.readFloat();
-        FreePaintOmniCellData.UvMode uvMode =
-                readEnum(in, FreePaintOmniCellData.UvMode.values(), "UvMode");
-        FreePaintOmniCellData.FaceMode faceMode =
-                readEnum(in, FreePaintOmniCellData.FaceMode.values(), "FaceMode");
-        boolean noCollision = in.readBoolean();
-        int edgeColor = in.readInt();
-        String presetId = readUtf(in, UTF_SHORT_TEXT_BYTES);
-        String presetName = readUtf(in, UTF_SHORT_TEXT_BYTES);
-        return new FreePaintOmniCellData(
-                front, back, top, bottom, left, right,
-                res, sx, sy, sz, ox, oy, oz,
-                uvMode, faceMode, noCollision, edgeColor, presetId, presetName);
-    }
-
-    private static FreePlaceCellData readFreePlaceCellBody(DataInput in) throws IOException {
-        expectTag(in, CellPayload.TAG_FREE_PLACE, "FreePlaceCellData");
-        return new FreePlaceCellData(
-                readUtf(in, UTF_SHORT_TEXT_BYTES),
-                in.readFloat(), in.readFloat(), in.readFloat(),
-                in.readFloat(), in.readFloat(), in.readFloat());
-    }
-
-    private static StickerAttachmentPayload readStickerAttachmentBody(DataInput in) throws IOException {
-        expectTag(in, AttachmentPayload.TAG_STICKER, "StickerAttachmentPayload");
-        UUID id = readUuid(in);
-        StickerAttachmentPayload.Kind kind =
-                readEnum(in, StickerAttachmentPayload.Kind.values(), "StickerAttachmentPayload.Kind");
-        Face faceDir = readEnum(in, Face.values(), "Face");
-        Cell anchorCell = readCell(in);
-        StickerAttachmentPayload.WindowParams window = new StickerAttachmentPayload.WindowParams(
-                in.readInt(), in.readInt(), in.readFloat(), in.readFloat(), in.readFloat(),
-                in.readFloat(), in.readFloat(), in.readFloat(), in.readFloat());
-        StickerAttachmentPayload.DecalParams decal = new StickerAttachmentPayload.DecalParams(
-                readUtf(in, UTF_STICKER_HASH_BYTES), in.readFloat(), in.readFloat(), in.readFloat(),
-                in.readFloat(), in.readFloat());
-        long revision = in.readLong();
-        return new StickerAttachmentPayload(id, kind, faceDir, anchorCell, window, decal, revision);
-    }
-
+    /** Header-only validation avoids decoding image or scene data until the caller is authorized. */
     private static StickerHeader readStickerHeader(DataInput in) throws IOException {
         expectVersion(in);
-        expectTag(in, AttachmentPayload.TAG_STICKER, "StickerAttachmentPayload");
+        CellPayloadBinaryCodec.expectTag(in, AttachmentPayload.TAG_STICKER, "StickerAttachmentPayload");
         UUID id = readUuid(in);
         StickerAttachmentPayload.Kind kind =
                 readEnum(in, StickerAttachmentPayload.Kind.values(), "StickerAttachmentPayload.Kind");
@@ -1886,275 +1548,6 @@ public final class CustomBinaryCodec {
         Cell anchorCell = readCell(in);
         StickerMode mode = kind == StickerAttachmentPayload.Kind.DECAL ? StickerMode.DECAL : StickerMode.WINDOW;
         return new StickerHeader(id, anchorCell, faceDir, mode);
-    }
-
-    private static ModelWorkbenchCellData readWorkbenchCellBody(DataInput in) throws IOException {
-        expectTag(in, CellPayload.TAG_MODEL_WORKBENCH, "ModelWorkbenchCellData");
-        int version = in.readInt();
-        boolean doorOpen = in.readBoolean();
-        int rootCount = readCount(in, ModelWorkbenchCellData.MAX_ROOTS, "ModelWorkbench roots");
-        List<ModelWorkbenchCellData.WorkbenchNode> roots =
-                rootCount == 0 ? List.of() : new ArrayList<>(Math.min(rootCount, MAX_PREALLOC_SMALL));
-        for (int i = 0; i < rootCount; i++) {
-            roots.add(readWorkbenchNodeBody(in, 0, version));
-        }
-        int offsetCount = readCount(in, ModelWorkbenchCellData.MAX_SPAWNED_COLLIDERS, "ModelWorkbench collider offsets");
-        List<Cell> offsets =
-                offsetCount == 0 ? List.of() : new ArrayList<>(Math.min(offsetCount, MAX_PREALLOC_MEDIUM));
-        for (int i = 0; i < offsetCount; i++) {
-            offsets.add(readCell(in));
-        }
-        return new ModelWorkbenchCellData(roots, version, doorOpen, offsets);
-    }
-
-    private static void writeWorkbenchNodeBody(
-            DataOutput out, ModelWorkbenchCellData.WorkbenchNode n, int depth) throws IOException {
-        writeWorkbenchNodeBody(out, n, depth, 5);
-    }
-
-    private static void writeWorkbenchNodeBody(
-            DataOutput out, ModelWorkbenchCellData.WorkbenchNode n, int depth, int wireVersion) throws IOException {
-        if (depth < 0 || depth > ModelWorkbenchCellData.WorkbenchNode.MAX_DEPTH) {
-            throw new IllegalArgumentException(
-                    "Workbench tree exceeds max depth " + ModelWorkbenchCellData.WorkbenchNode.MAX_DEPTH);
-        }
-        writeUtf(out, n.id(), UTF_NODE_ID_BYTES);
-        writeUtf(out, n.name(), UTF_NODE_NAME_BYTES);
-        out.writeBoolean(n.group());
-        out.writeBoolean(n.visible());
-        out.writeBoolean(n.locked());
-        out.writeFloat(n.posX()); out.writeFloat(n.posY()); out.writeFloat(n.posZ());
-        out.writeFloat(n.rotX()); out.writeFloat(n.rotY()); out.writeFloat(n.rotZ());
-        out.writeFloat(n.scaleX()); out.writeFloat(n.scaleY()); out.writeFloat(n.scaleZ());
-        out.writeFloat(n.pivotX()); out.writeFloat(n.pivotY()); out.writeFloat(n.pivotZ());
-        writeUtf(out, n.meshHash(), UTF_NODE_HASH_BYTES);
-        writeUtf(out, n.textureHash(), UTF_NODE_HASH_BYTES);
-        writeUtf(out, n.sourceFormat(), UTF_SOURCE_FORMAT_BYTES);
-        out.writeByte(n.nodeType().ordinal());
-        out.writeInt(n.doorDurationTicks());
-
-        int kfCount = Math.min(n.doorKeyframes().size(), ModelWorkbenchCellData.WorkbenchNode.MAX_KEYFRAMES);
-        out.writeInt(kfCount);
-        for (int i = 0; i < kfCount; i++) {
-            ModelWorkbenchCellData.DoorKeyframe kf = n.doorKeyframes().get(i);
-            out.writeFloat(kf.time());
-            out.writeFloat(kf.posX()); out.writeFloat(kf.posY()); out.writeFloat(kf.posZ());
-            out.writeFloat(kf.rotX()); out.writeFloat(kf.rotY()); out.writeFloat(kf.rotZ());
-        }
-
-        int cbCount = Math.min(n.collisionBoxes().size(), ModelWorkbenchCellData.WorkbenchNode.MAX_COLLISION_BOXES);
-        out.writeInt(cbCount);
-        for (int i = 0; i < cbCount; i++) {
-            ModelWorkbenchCellData.CollisionBox cb = n.collisionBoxes().get(i);
-            writeUtf(out, cb.id(), UTF_NODE_ID_BYTES);
-            writeUtf(out, cb.name(), UTF_COLLIDER_NAME_BYTES);
-            out.writeFloat(cb.minX()); out.writeFloat(cb.minY()); out.writeFloat(cb.minZ());
-            out.writeFloat(cb.maxX()); out.writeFloat(cb.maxY()); out.writeFloat(cb.maxZ());
-            out.writeBoolean(cb.enabled());
-        }
-
-        if (wireVersion >= 2) {
-            int dibCount = Math.min(n.doorInteractBoxes().size(), ModelWorkbenchCellData.WorkbenchNode.MAX_COLLISION_BOXES);
-            out.writeInt(dibCount);
-            for (int i = 0; i < dibCount; i++) {
-                ModelWorkbenchCellData.CollisionBox cb = n.doorInteractBoxes().get(i);
-                writeUtf(out, cb.id(), UTF_NODE_ID_BYTES);
-                writeUtf(out, cb.name(), UTF_COLLIDER_NAME_BYTES);
-                out.writeFloat(cb.minX()); out.writeFloat(cb.minY()); out.writeFloat(cb.minZ());
-                out.writeFloat(cb.maxX()); out.writeFloat(cb.maxY()); out.writeFloat(cb.maxZ());
-                out.writeBoolean(cb.enabled());
-            }
-        }
-
-        if (wireVersion >= 3) {
-            ModelWorkbenchCellData.DoorPreset dp = n.doorPreset();
-            if (dp != null) {
-                out.writeBoolean(true);
-                out.writeByte(dp.motionType().ordinal());
-                out.writeByte(dp.moveDirection().ordinal());
-                out.writeByte(dp.outwardDirection().ordinal());
-            } else {
-                out.writeBoolean(false);
-            }
-        }
-
-        if (wireVersion >= 4) {
-            out.writeByte(n.renderLayer().ordinal());
-        }
-
-        if (wireVersion >= 5) {
-            out.writeFloat(n.glassOpacity());
-            ModelWorkbenchCellData.LampSpec ls = n.lampSpec() != null ? n.lampSpec() : ModelWorkbenchCellData.LampSpec.NONE;
-            out.writeByte(ls.mode().ordinal());
-            out.writeFloat(ls.intensity());
-            ModelWorkbenchCellData.CouplerSpec cs =
-                    n.nodeType() == ModelWorkbenchCellData.NodeType.COUPLER ? n.couplerSpec() : null;
-            if (cs != null) {
-                out.writeBoolean(true);
-                writeUtf(out, cs.couplerModelId(), UTF_NODE_ID_BYTES);
-                out.writeByte(cs.facing().ordinal());
-                out.writeFloat(cs.pivotX()); out.writeFloat(cs.pivotY()); out.writeFloat(cs.pivotZ());
-                out.writeFloat(cs.contactX()); out.writeFloat(cs.contactY()); out.writeFloat(cs.contactZ());
-                out.writeFloat(cs.maxExtension());
-            } else {
-                out.writeBoolean(false);
-            }
-        }
-
-        int chCount = depth < ModelWorkbenchCellData.WorkbenchNode.MAX_DEPTH
-                ? Math.min(n.children().size(), ModelWorkbenchCellData.WorkbenchNode.MAX_CHILDREN)
-                : 0;
-        out.writeInt(chCount);
-        for (int i = 0; i < chCount; i++) {
-            writeWorkbenchNodeBody(out, n.children().get(i), depth + 1, wireVersion);
-        }
-    }
-
-    private static ModelWorkbenchCellData.WorkbenchNode readWorkbenchNodeBody(DataInput in, int depth)
-            throws IOException {
-        return readWorkbenchNodeBody(in, depth, 5);
-    }
-
-    private static ModelWorkbenchCellData.WorkbenchNode readWorkbenchNodeBody(DataInput in, int depth, int wireVersion)
-            throws IOException {
-        if (depth < 0 || depth > ModelWorkbenchCellData.WorkbenchNode.MAX_DEPTH) {
-            throw new IllegalArgumentException(
-                    "Workbench tree exceeds max depth " + ModelWorkbenchCellData.WorkbenchNode.MAX_DEPTH);
-        }
-        String id = readUtf(in, UTF_NODE_ID_BYTES);
-        String name = readUtf(in, UTF_NODE_NAME_BYTES);
-        boolean group = in.readBoolean();
-        boolean visible = in.readBoolean();
-        boolean locked = in.readBoolean();
-        float px = in.readFloat(), py = in.readFloat(), pz = in.readFloat();
-        float rx = in.readFloat(), ry = in.readFloat(), rz = in.readFloat();
-        float sx = in.readFloat(), sy = in.readFloat(), sz = in.readFloat();
-        float vx = in.readFloat(), vy = in.readFloat(), vz = in.readFloat();
-        String meshHash = readUtf(in, UTF_NODE_HASH_BYTES);
-        String textureHash = readUtf(in, UTF_NODE_HASH_BYTES);
-        String sourceFormat = readUtf(in, UTF_SOURCE_FORMAT_BYTES);
-        ModelWorkbenchCellData.NodeType nodeType =
-                readEnum(in, ModelWorkbenchCellData.NodeType.values(), "NodeType");
-        int doorDuration = in.readInt();
-
-        int kfCount = readCount(in, ModelWorkbenchCellData.WorkbenchNode.MAX_KEYFRAMES, "WorkbenchNode doorKeyframes");
-        List<ModelWorkbenchCellData.DoorKeyframe> kfs =
-                kfCount == 0 ? List.of() : new ArrayList<>(Math.min(kfCount, MAX_PREALLOC_SMALL));
-        for (int i = 0; i < kfCount; i++) {
-            kfs.add(new ModelWorkbenchCellData.DoorKeyframe(
-                    in.readFloat(),
-                    in.readFloat(), in.readFloat(), in.readFloat(),
-                    in.readFloat(), in.readFloat(), in.readFloat()));
-        }
-
-        int cbCount = readCount(
-                in, ModelWorkbenchCellData.WorkbenchNode.MAX_COLLISION_BOXES, "WorkbenchNode collisionBoxes");
-        List<ModelWorkbenchCellData.CollisionBox> cbs =
-                cbCount == 0 ? List.of() : new ArrayList<>(Math.min(cbCount, MAX_PREALLOC_SMALL));
-        for (int i = 0; i < cbCount; i++) {
-            cbs.add(new ModelWorkbenchCellData.CollisionBox(
-                    readUtf(in, UTF_NODE_ID_BYTES), readUtf(in, UTF_COLLIDER_NAME_BYTES),
-                    in.readFloat(), in.readFloat(), in.readFloat(),
-                    in.readFloat(), in.readFloat(), in.readFloat(),
-                    in.readBoolean()));
-        }
-
-        List<ModelWorkbenchCellData.CollisionBox> dibs = List.of();
-        if (wireVersion >= 2) {
-            int dibCount = readCount(
-                    in, ModelWorkbenchCellData.WorkbenchNode.MAX_COLLISION_BOXES, "WorkbenchNode doorInteractBoxes");
-            dibs = dibCount == 0 ? List.of() : new ArrayList<>(Math.min(dibCount, MAX_PREALLOC_SMALL));
-            for (int i = 0; i < dibCount; i++) {
-                dibs.add(new ModelWorkbenchCellData.CollisionBox(
-                        readUtf(in, UTF_NODE_ID_BYTES), readUtf(in, UTF_COLLIDER_NAME_BYTES),
-                        in.readFloat(), in.readFloat(), in.readFloat(),
-                        in.readFloat(), in.readFloat(), in.readFloat(),
-                        in.readBoolean()));
-            }
-        }
-
-        ModelWorkbenchCellData.DoorPreset doorPreset = null;
-        if (wireVersion >= 3 && in.readBoolean()) {
-            ModelWorkbenchCellData.DoorMotionType mt = readEnum(
-                    in, ModelWorkbenchCellData.DoorMotionType.values(), "DoorMotionType");
-            ModelWorkbenchCellData.DoorDirection mv = readEnum(
-                    in, ModelWorkbenchCellData.DoorDirection.values(), "DoorDirection");
-            ModelWorkbenchCellData.DoorDirection outDir = readEnum(
-                    in, ModelWorkbenchCellData.DoorDirection.values(), "DoorDirection");
-            doorPreset = new ModelWorkbenchCellData.DoorPreset(mt, mv, outDir);
-        }
-
-        ModelWorkbenchCellData.RenderLayer renderLayer = ModelWorkbenchCellData.RenderLayer.AUTO;
-        if (wireVersion >= 4) {
-            renderLayer = readEnum(in, ModelWorkbenchCellData.RenderLayer.values(), "RenderLayer");
-        }
-
-        float glassOpacity = ModelWorkbenchCellData.WorkbenchNode.DEFAULT_GLASS_OPACITY;
-        ModelWorkbenchCellData.LampSpec lampSpec = ModelWorkbenchCellData.LampSpec.NONE;
-        ModelWorkbenchCellData.CouplerSpec couplerSpec = null;
-        if (wireVersion >= 5) {
-            glassOpacity = in.readFloat();
-            ModelWorkbenchCellData.LampMode lm = readEnum(
-                    in, ModelWorkbenchCellData.LampMode.values(), "LampMode");
-            float lampIntensity = in.readFloat();
-            lampSpec = new ModelWorkbenchCellData.LampSpec(lm, lampIntensity);
-            if (in.readBoolean()) {
-                String modelId = readUtf(in, UTF_NODE_ID_BYTES);
-                Face facing = readEnum(in, Face.values(), "Face");
-                float cpx = in.readFloat(), cpy = in.readFloat(), cpz = in.readFloat();
-                float ccx = in.readFloat(), ccy = in.readFloat(), ccz = in.readFloat();
-                float maxExt = in.readFloat();
-                if (nodeType == ModelWorkbenchCellData.NodeType.COUPLER) {
-                    couplerSpec = new ModelWorkbenchCellData.CouplerSpec(
-                            modelId, facing, cpx, cpy, cpz, ccx, ccy, ccz, maxExt);
-                }
-            }
-        }
-
-        int chCount = readCount(in, ModelWorkbenchCellData.WorkbenchNode.MAX_CHILDREN, "WorkbenchNode children");
-        // CRITICAL [P1-33]: reject immediately if depth >= MAX_DEPTH && chCount > 0 (never recurse past MAX_DEPTH)
-        if (depth >= ModelWorkbenchCellData.WorkbenchNode.MAX_DEPTH && chCount > 0) {
-            throw new IllegalArgumentException(
-                    "Workbench tree exceeds max depth " + ModelWorkbenchCellData.WorkbenchNode.MAX_DEPTH);
-        }
-        List<ModelWorkbenchCellData.WorkbenchNode> children =
-                chCount == 0 ? List.of() : new ArrayList<>(Math.min(chCount, MAX_PREALLOC_SMALL));
-        for (int i = 0; i < chCount; i++) {
-            children.add(readWorkbenchNodeBody(in, depth + 1, wireVersion));
-        }
-
-        return new ModelWorkbenchCellData.WorkbenchNode(
-                id, name, group, visible, locked,
-                px, py, pz, rx, ry, rz, sx, sy, sz, vx, vy, vz,
-                meshHash, textureHash, sourceFormat,
-                children, nodeType, doorDuration, kfs, cbs, dibs, doorPreset, renderLayer,
-                couplerSpec, lampSpec, glassOpacity);
-    }
-
-    private static WorkbenchColliderCellData readWorkbenchColliderBody(DataInput in) throws IOException {
-        expectTag(in, CellPayload.TAG_WORKBENCH_COLLIDER, "WorkbenchColliderCellData");
-        Optional<Cell> anchorOffset = in.readBoolean() ? Optional.of(readCell(in)) : Optional.empty();
-        List<AABB> staticBoxes = readAabbList(in, "WorkbenchCollider staticBoxes");
-        List<AABB> doorBoxes = readAabbList(in, "WorkbenchCollider doorBoxes");
-        return new WorkbenchColliderCellData(anchorOffset, staticBoxes, doorBoxes);
-    }
-
-    private static List<AABB> readAabbList(DataInput in, String label) throws IOException {
-        int count = readCount(in, WorkbenchColliderCellData.MAX_BOXES, label);
-        if (count == 0) {
-            return List.of();
-        }
-        List<AABB> boxes = new ArrayList<>(Math.min(count, MAX_PREALLOC_SMALL));
-        for (int i = 0; i < count; i++) {
-            double x0 = in.readDouble(), y0 = in.readDouble(), z0 = in.readDouble();
-            double x1 = in.readDouble(), y1 = in.readDouble(), z1 = in.readDouble();
-            if (!Double.isFinite(x0) || !Double.isFinite(y0) || !Double.isFinite(z0)
-                    || !Double.isFinite(x1) || !Double.isFinite(y1) || !Double.isFinite(z1)) {
-                throw new IllegalArgumentException("Non-finite AABB coordinate in " + label);
-            }
-            boxes.add(new AABB(x0, y0, z0, x1, y1, z1));
-        }
-        return boxes;
     }
 
     // -------------------------------------------------------------------------
@@ -2243,29 +1636,11 @@ public final class CustomBinaryCodec {
         return new Cell(in.readInt(), in.readInt(), in.readInt());
     }
 
-    private static void writeUuid(DataOutput out, UUID uuid) throws IOException {
-        out.writeLong(uuid.getMostSignificantBits());
-        out.writeLong(uuid.getLeastSignificantBits());
-    }
-
-    private static UUID readUuid(DataInput in) throws IOException {
-        return new UUID(in.readLong(), in.readLong());
-    }
-
     private static void expectVersion(DataInput in) throws IOException {
         byte ver = in.readByte();
         if (ver != VERSION_BINARY) {
             throw new IllegalArgumentException(
                     "Unsupported CustomBinaryCodec version (expected " + VERSION_BINARY + "): " + ver);
-        }
-    }
-
-    private static void expectTag(DataInput in, int expectedTag, String label) throws IOException {
-        int tag = in.readUnsignedByte();
-        if (tag != expectedTag) {
-            throw new IllegalArgumentException(
-                    "Unexpected binary tag for " + label + " (expected 0x" + Integer.toHexString(expectedTag)
-                            + "): 0x" + Integer.toHexString(tag));
         }
     }
 
@@ -2358,230 +1733,6 @@ public final class CustomBinaryCodec {
             throw new IllegalArgumentException("Invalid " + label + " ordinal: " + ord);
         }
         return values[ord];
-    }
-
-    // -------------------------------------------------------------------------
-    // Enum conversion helpers (type-safe explicit switches)
-    // -------------------------------------------------------------------------
-
-    private static FreePaintPanelCellData.Resolution toZ0Resolution(PaintResolution r) {
-        return r == PaintResolution.RES_32
-                ? FreePaintPanelCellData.Resolution.RES_32
-                : FreePaintPanelCellData.Resolution.RES_16;
-    }
-
-    private static PaintResolution fromZ0Resolution(FreePaintPanelCellData.Resolution r) {
-        return r == FreePaintPanelCellData.Resolution.RES_32
-                ? PaintResolution.RES_32
-                : PaintResolution.RES_16;
-    }
-
-    private static FreePaintPanelCellData.BackMode toZ0BackMode(PaintBackMode m) {
-        if (m == null) return FreePaintPanelCellData.BackMode.INDEPENDENT;
-        return switch (m) {
-            case INDEPENDENT -> FreePaintPanelCellData.BackMode.INDEPENDENT;
-            case MIRROR_FRONT -> FreePaintPanelCellData.BackMode.MIRROR_FRONT;
-            case DEFAULT_25G_BACK -> FreePaintPanelCellData.BackMode.DEFAULT_25G_BACK;
-        };
-    }
-
-    private static PaintBackMode fromZ0BackMode(FreePaintPanelCellData.BackMode m) {
-        if (m == null) return PaintBackMode.INDEPENDENT;
-        return switch (m) {
-            case INDEPENDENT -> PaintBackMode.INDEPENDENT;
-            case MIRROR_FRONT -> PaintBackMode.MIRROR_FRONT;
-            case DEFAULT_25G_BACK -> PaintBackMode.DEFAULT_25G_BACK;
-        };
-    }
-
-    private static FreePaintPanelCellData.SideMode toZ0SideMode(PaintSideMode m) {
-        if (m == null) return FreePaintPanelCellData.SideMode.AUTO_EDGE;
-        return switch (m) {
-            case AUTO_EDGE -> FreePaintPanelCellData.SideMode.AUTO_EDGE;
-            case UNIFIED_SIDE -> FreePaintPanelCellData.SideMode.UNIFIED_SIDE;
-            case INDEPENDENT_SIDES -> FreePaintPanelCellData.SideMode.INDEPENDENT_SIDES;
-        };
-    }
-
-    private static PaintSideMode fromZ0SideMode(FreePaintPanelCellData.SideMode m) {
-        if (m == null) return PaintSideMode.AUTO_EDGE;
-        return switch (m) {
-            case AUTO_EDGE -> PaintSideMode.AUTO_EDGE;
-            case UNIFIED_SIDE -> PaintSideMode.UNIFIED_SIDE;
-            case INDEPENDENT_SIDES -> PaintSideMode.INDEPENDENT_SIDES;
-        };
-    }
-
-    private static FreePaintRoofCellData.RoofSlot toZ0RoofSlot(RoofPaintSlot s) {
-        return switch (s) {
-            case WALL_OUTER -> FreePaintRoofCellData.RoofSlot.WALL_OUTER;
-            case WALL_INNER -> FreePaintRoofCellData.RoofSlot.WALL_INNER;
-            case EAVE_OUTER -> FreePaintRoofCellData.RoofSlot.EAVE_OUTER;
-            case CEILING_SIDE -> FreePaintRoofCellData.RoofSlot.CEILING_SIDE;
-            case CEILING_MID -> FreePaintRoofCellData.RoofSlot.CEILING_MID;
-            case AC_DECK_SIDE -> FreePaintRoofCellData.RoofSlot.AC_DECK_SIDE;
-            case AC_DECK_MID -> FreePaintRoofCellData.RoofSlot.AC_DECK_MID;
-            case CROWN_SIDE -> FreePaintRoofCellData.RoofSlot.CROWN_SIDE;
-            case CROWN_MID -> FreePaintRoofCellData.RoofSlot.CROWN_MID;
-        };
-    }
-
-    private static RoofPaintSlot fromZ0RoofSlot(FreePaintRoofCellData.RoofSlot s) {
-        return switch (s) {
-            case WALL_OUTER -> RoofPaintSlot.WALL_OUTER;
-            case WALL_INNER -> RoofPaintSlot.WALL_INNER;
-            case EAVE_OUTER -> RoofPaintSlot.EAVE_OUTER;
-            case CEILING_SIDE -> RoofPaintSlot.CEILING_SIDE;
-            case CEILING_MID -> RoofPaintSlot.CEILING_MID;
-            case AC_DECK_SIDE -> RoofPaintSlot.AC_DECK_SIDE;
-            case AC_DECK_MID -> RoofPaintSlot.AC_DECK_MID;
-            case CROWN_SIDE -> RoofPaintSlot.CROWN_SIDE;
-            case CROWN_MID -> RoofPaintSlot.CROWN_MID;
-        };
-    }
-
-    private static ModelWorkbenchCellData.DoorPreset toZ0DoorPreset(WorkbenchModels.DoorPreset p) {
-        if (p == null) return null;
-        return new ModelWorkbenchCellData.DoorPreset(
-                toZ0DoorMotionType(p.motionType()),
-                toZ0DoorDirection(p.moveDirection()),
-                toZ0DoorDirection(p.outwardDirection()));
-    }
-
-    private static WorkbenchModels.DoorPreset fromZ0DoorPreset(ModelWorkbenchCellData.DoorPreset p) {
-        if (p == null) return null;
-        return new WorkbenchModels.DoorPreset(
-                fromZ0DoorMotionType(p.motionType()),
-                fromZ0DoorDirection(p.moveDirection()),
-                fromZ0DoorDirection(p.outwardDirection()));
-    }
-
-    private static ModelWorkbenchCellData.DoorMotionType toZ0DoorMotionType(WorkbenchModels.DoorMotionType t) {
-        if (t == null) return ModelWorkbenchCellData.DoorMotionType.SLIDING;
-        return switch (t) {
-            case PLUG -> ModelWorkbenchCellData.DoorMotionType.PLUG;
-            case SLIDING -> ModelWorkbenchCellData.DoorMotionType.SLIDING;
-            case FOLDING -> ModelWorkbenchCellData.DoorMotionType.FOLDING;
-        };
-    }
-
-    private static WorkbenchModels.DoorMotionType fromZ0DoorMotionType(ModelWorkbenchCellData.DoorMotionType t) {
-        if (t == null) return WorkbenchModels.DoorMotionType.SLIDING;
-        return switch (t) {
-            case PLUG -> WorkbenchModels.DoorMotionType.PLUG;
-            case SLIDING -> WorkbenchModels.DoorMotionType.SLIDING;
-            case FOLDING -> WorkbenchModels.DoorMotionType.FOLDING;
-        };
-    }
-
-    private static ModelWorkbenchCellData.DoorDirection toZ0DoorDirection(WorkbenchModels.DoorDirection d) {
-        if (d == null) return ModelWorkbenchCellData.DoorDirection.POS_X;
-        return switch (d) {
-            case POS_X -> ModelWorkbenchCellData.DoorDirection.POS_X;
-            case NEG_X -> ModelWorkbenchCellData.DoorDirection.NEG_X;
-            case POS_Y -> ModelWorkbenchCellData.DoorDirection.POS_Y;
-            case NEG_Y -> ModelWorkbenchCellData.DoorDirection.NEG_Y;
-            case POS_Z -> ModelWorkbenchCellData.DoorDirection.POS_Z;
-            case NEG_Z -> ModelWorkbenchCellData.DoorDirection.NEG_Z;
-        };
-    }
-
-    private static WorkbenchModels.DoorDirection fromZ0DoorDirection(ModelWorkbenchCellData.DoorDirection d) {
-        if (d == null) return WorkbenchModels.DoorDirection.POS_X;
-        return switch (d) {
-            case POS_X -> WorkbenchModels.DoorDirection.POS_X;
-            case NEG_X -> WorkbenchModels.DoorDirection.NEG_X;
-            case POS_Y -> WorkbenchModels.DoorDirection.POS_Y;
-            case NEG_Y -> WorkbenchModels.DoorDirection.NEG_Y;
-            case POS_Z -> WorkbenchModels.DoorDirection.POS_Z;
-            case NEG_Z -> WorkbenchModels.DoorDirection.NEG_Z;
-        };
-    }
-
-    private static ModelWorkbenchCellData.RenderLayer toZ0RenderLayer(WorkbenchModels.RenderLayer layer) {
-        if (layer == null) return ModelWorkbenchCellData.RenderLayer.AUTO;
-        return switch (layer) {
-            case AUTO -> ModelWorkbenchCellData.RenderLayer.AUTO;
-            case OPAQUE -> ModelWorkbenchCellData.RenderLayer.OPAQUE;
-            case CUTOUT -> ModelWorkbenchCellData.RenderLayer.CUTOUT;
-            case GLASS -> ModelWorkbenchCellData.RenderLayer.GLASS;
-        };
-    }
-
-    private static WorkbenchModels.RenderLayer fromZ0RenderLayer(ModelWorkbenchCellData.RenderLayer layer) {
-        if (layer == null) return WorkbenchModels.RenderLayer.AUTO;
-        return switch (layer) {
-            case AUTO -> WorkbenchModels.RenderLayer.AUTO;
-            case OPAQUE -> WorkbenchModels.RenderLayer.OPAQUE;
-            case CUTOUT -> WorkbenchModels.RenderLayer.CUTOUT;
-            case GLASS -> WorkbenchModels.RenderLayer.GLASS;
-        };
-    }
-
-    private static ModelWorkbenchCellData.NodeType toZ0NodeType(NodeType t) {
-        if (t == null) return ModelWorkbenchCellData.NodeType.STATIC;
-        return switch (t) {
-            case STATIC -> ModelWorkbenchCellData.NodeType.STATIC;
-            case DOOR -> ModelWorkbenchCellData.NodeType.DOOR;
-            case COUPLER -> ModelWorkbenchCellData.NodeType.COUPLER;
-        };
-    }
-
-    private static NodeType fromZ0NodeType(ModelWorkbenchCellData.NodeType t) {
-        if (t == null) return NodeType.STATIC;
-        return switch (t) {
-            case STATIC -> NodeType.STATIC;
-            case DOOR -> NodeType.DOOR;
-            case COUPLER -> NodeType.COUPLER;
-        };
-    }
-
-    private static ModelWorkbenchCellData.LampSpec toZ0LampSpec(WorkbenchModels.LampSpec s) {
-        if (s == null) return ModelWorkbenchCellData.LampSpec.NONE;
-        return new ModelWorkbenchCellData.LampSpec(toZ0LampMode(s.mode()), s.intensity());
-    }
-
-    private static WorkbenchModels.LampSpec fromZ0LampSpec(ModelWorkbenchCellData.LampSpec s) {
-        if (s == null) return WorkbenchModels.LampSpec.NONE;
-        return new WorkbenchModels.LampSpec(fromZ0LampMode(s.mode()), s.intensity());
-    }
-
-    private static ModelWorkbenchCellData.LampMode toZ0LampMode(WorkbenchModels.LampMode m) {
-        if (m == null) return ModelWorkbenchCellData.LampMode.OFF;
-        return switch (m) {
-            case OFF -> ModelWorkbenchCellData.LampMode.OFF;
-            case ALWAYS -> ModelWorkbenchCellData.LampMode.ALWAYS;
-            case HEADLIGHT -> ModelWorkbenchCellData.LampMode.HEADLIGHT;
-            case TAILLIGHT -> ModelWorkbenchCellData.LampMode.TAILLIGHT;
-        };
-    }
-
-    private static WorkbenchModels.LampMode fromZ0LampMode(ModelWorkbenchCellData.LampMode m) {
-        if (m == null) return WorkbenchModels.LampMode.OFF;
-        return switch (m) {
-            case OFF -> WorkbenchModels.LampMode.OFF;
-            case ALWAYS -> WorkbenchModels.LampMode.ALWAYS;
-            case HEADLIGHT -> WorkbenchModels.LampMode.HEADLIGHT;
-            case TAILLIGHT -> WorkbenchModels.LampMode.TAILLIGHT;
-        };
-    }
-
-    private static ModelWorkbenchCellData.CouplerSpec toZ0CouplerSpec(WorkbenchModels.CouplerSpec c) {
-        if (c == null) return null;
-        return new ModelWorkbenchCellData.CouplerSpec(
-                c.couplerModelId(), c.facing(),
-                c.pivotX(), c.pivotY(), c.pivotZ(),
-                c.contactX(), c.contactY(), c.contactZ(),
-                c.maxExtension());
-    }
-
-    private static WorkbenchModels.CouplerSpec fromZ0CouplerSpec(ModelWorkbenchCellData.CouplerSpec c) {
-        if (c == null) return null;
-        return new WorkbenchModels.CouplerSpec(
-                c.couplerModelId(), c.facing(),
-                c.pivotX(), c.pivotY(), c.pivotZ(),
-                c.contactX(), c.contactY(), c.contactZ(),
-                c.maxExtension());
     }
 
     // -------------------------------------------------------------------------

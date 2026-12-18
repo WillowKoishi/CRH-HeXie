@@ -28,10 +28,14 @@ public final class Mat4 {
         if (columnMajor16 == null || columnMajor16.length != 16) {
             throw new IllegalArgumentException("Expected 16 matrix elements");
         }
-        for (double v : columnMajor16) {
+        validate(columnMajor16);
+        this.m = copy ? columnMajor16.clone() : columnMajor16;
+    }
+
+    private static void validate(double[] entries) {
+        for (double v : entries) {
             if (!Double.isFinite(v)) throw new IllegalArgumentException("Non-finite matrix element");
         }
-        this.m = copy ? columnMajor16.clone() : columnMajor16;
     }
 
     public double[] toColumnMajor() { return m.clone(); }
@@ -102,29 +106,29 @@ public final class Mat4 {
     }
 
     public static Mat4 fromRigid(Vec translation, Quat q) {
+        return owned(rigidEntries(translation, q));
+    }
+
+    private static double[] rigidEntries(Vec translation, Quat q) {
         Objects.requireNonNull(q, "q");
         Quat n = q.normalize();
         double x = n.x(), y = n.y(), z = n.z(), w = n.w();
         double xx = x * x, yy = y * y, zz = z * z;
         double xy = x * y, xz = x * z, yz = y * z;
         double wx = w * x, wy = w * y, wz = w * z;
-        return owned(new double[]{
+        return new double[]{
                 1 - 2 * (yy + zz), 2 * (xy + wz),     2 * (xz - wy),     0,
                 2 * (xy - wz),     1 - 2 * (xx + zz), 2 * (yz + wx),     0,
                 2 * (xz + wy),     2 * (yz - wx),     1 - 2 * (xx + yy), 0,
                 translation.x(), translation.y(), translation.z(), 1
-        });
+        };
     }
 
     public static Mat4 fromTRS(Vec translation, Quat rotation, Vec scale) {
-        Mat4 r = fromQuat(rotation);
-        double[] d = r.m.clone();
+        double[] d = rigidEntries(translation, rotation);
         d[0] *= scale.x(); d[1] *= scale.x(); d[2] *= scale.x();
         d[4] *= scale.y(); d[5] *= scale.y(); d[6] *= scale.y();
         d[8] *= scale.z(); d[9] *= scale.z(); d[10] *= scale.z();
-        d[12] = translation.x();
-        d[13] = translation.y();
-        d[14] = translation.z();
         return owned(d);
     }
 
@@ -143,17 +147,100 @@ public final class Mat4 {
 
     public Mat4 mul(Mat4 right) {
         double[] out = new double[16];
-        double[] a = this.m, b = right.m;
-        for (int col = 0; col < 4; col++) {
-            for (int row = 0; row < 4; row++) {
-                out[col * 4 + row] =
-                        a[0 * 4 + row] * b[col * 4 + 0]
-                                + a[1 * 4 + row] * b[col * 4 + 1]
-                                + a[2 * 4 + row] * b[col * 4 + 2]
-                                + a[3 * 4 + row] * b[col * 4 + 3];
+        for (int i = 0; i < 16; i += 4) multiplyColumn(m, right.m, out, i);
+        return owned(out);
+    }
+
+    /** Exactly this * (middle * right). Each column is consumed immediately, so no
+     * intermediate matrix is allocated and the order of rounding is unchanged. */
+    public Mat4 mulProduct(Mat4 middle, Mat4 right) {
+        double[] out = new double[16];
+        writeProduct(middle, right, out);
+        return owned(out);
+    }
+
+    private void writeProduct(Mat4 middle, Mat4 right, double[] out) {
+        for (int i = 0; i < 16; i += 4) {
+            multiplyColumn(middle.m, right.m, out, i);
+            multiplyColumn(m, out, out, i);
+        }
+    }
+
+    /** A batch-local product used immediately, without publishing a mutable matrix. */
+    public static final class Product {
+        private final double[] entries = new double[16];
+
+        public void set(Mat4 left, Mat4 middle, Mat4 right) {
+            left.writeProduct(middle, right, entries);
+            validate(entries);
+        }
+
+        public void copyTranslation(double[] target, int offset) {
+            System.arraycopy(entries, 12, target, offset, 3);
+        }
+
+        public void copyLinear(float[] target, int offset) {
+            for (int column = 0; column < 12; column += 4) {
+                target[offset++] = (float) entries[column];
+                target[offset++] = (float) entries[column + 1];
+                target[offset++] = (float) entries[column + 2];
             }
         }
+
+        /** Returns null for all non-rigid matrices, including reflections. */
+        public Quat rigidRotation() {
+            return isRigid(entries) ? extractRotation(entries, columnLength(entries, 0),
+                    columnLength(entries, 4), columnLength(entries, 8)) : null;
+        }
+    }
+
+    private static void multiplyColumn(double[] a, double[] b, double[] out, int i) {
+        double x = b[i], y = b[i + 1], z = b[i + 2], w = b[i + 3];
+        for (int row = 0; row < 4; row++) {
+            out[i + row] = a[row] * x + a[4 + row] * y + a[8 + row] * z + a[12 + row] * w;
+        }
+    }
+
+    /** Post-multiply by a translation without building a second 4x4 matrix. */
+    public Mat4 translated(double x, double y, double z) {
+        return translateOwned(m.clone(), x, y, z);
+    }
+
+    /** T(-p) * this * T(p), retaining the order of the two translations. */
+    public Mat4 relativeToOrigin(double x, double y, double z) {
+        double[] out = m.clone();
+        for (int i = 0; i < 16; i += 4) {
+            double w = out[i + 3];
+            out[i] -= x * w;
+            out[i + 1] -= y * w;
+            out[i + 2] -= z * w;
+        }
+        return translateOwned(out, x, y, z);
+    }
+
+    private static Mat4 translateOwned(double[] out, double x, double y, double z) {
+        for (int row = 0; row < 4; row++) {
+            out[12 + row] = out[row] * x + out[4 + row] * y + out[8 + row] * z + out[12 + row];
+        }
         return owned(out);
+    }
+
+    /** T(target) * R * S * T(-pivot). S stretches along the supplied unit
+     * axis, or is the identity when no axis is supplied. */
+    public static Mat4 fromPivot(Vec pivot, Vec target, Quat rotation, Vec axis, double stretch) {
+        double[] out = rigidEntries(target, rotation);
+        if (axis != null) {
+            // Multiply by I + (stretch - 1) * axis * transpose(axis) in place.
+            double k = stretch - 1.0;
+            double a = axis.x(), b = axis.y(), c = axis.z();
+            for (int row = 0; row < 3; row++) {
+                double x = out[row], y = out[4 + row], z = out[8 + row];
+                out[row]     = x * (1.0 + k*a*a) + y * (k*b*a) + z * (k*c*a);
+                out[4 + row] = x * (k*a*b) + y * (1.0 + k*b*b) + z * (k*c*b);
+                out[8 + row] = x * (k*a*c) + y * (k*b*c) + z * (1.0 + k*c*c);
+            }
+        }
+        return translateOwned(out, -pivot.x(), -pivot.y(), -pivot.z());
     }
 
     public Vec transformPosition(Vec p) {
@@ -208,8 +295,10 @@ public final class Mat4 {
     }
 
     /** True iff the upper 3x3 linear part is a proper rigid rotation (det > 0, unit orthogonal columns). */
-    public boolean isRigid() {
-        if (determinant3x3() <= 0.0) return false;
+    public boolean isRigid() { return isRigid(m); }
+
+    private static boolean isRigid(double[] m) {
+        if (determinant3x3(m) <= 0.0) return false;
         double xx = m[0] * m[0] + m[1] * m[1] + m[2] * m[2];
         double yy = m[4] * m[4] + m[5] * m[5] + m[6] * m[6];
         double zz = m[8] * m[8] + m[9] * m[9] + m[10] * m[10];
@@ -224,7 +313,9 @@ public final class Mat4 {
                 && Math.abs(yz) <= RIGID_EPSILON;
     }
 
-    public double determinant3x3() {
+    public double determinant3x3() { return determinant3x3(m); }
+
+    private static double determinant3x3(double[] m) {
         double a00 = m[0], a01 = m[4], a02 = m[8];
         double a10 = m[1], a11 = m[5], a12 = m[9];
         double a20 = m[2], a21 = m[6], a22 = m[10];
@@ -271,24 +362,34 @@ public final class Mat4 {
     }
 
     public Vec extractScale() {
-        double sx = Math.hypot(Math.hypot(m[0], m[1]), m[2]);
-        double sy = Math.hypot(Math.hypot(m[4], m[5]), m[6]);
-        double sz = Math.hypot(Math.hypot(m[8], m[9]), m[10]);
-        if (determinant3x3() < 0.0) {
-            sx = -sx;
-        }
-        return new Vec(sx, sy, sz);
+        return new Vec(signedScaleX(), columnLength(m, 4), columnLength(m, 8));
+    }
+
+    private static double columnLength(double[] m, int i) {
+        return Math.hypot(Math.hypot(m[i], m[i + 1]), m[i + 2]);
+    }
+
+    private double signedScaleX() {
+        double length = columnLength(m, 0);
+        return determinant3x3() < 0.0 ? -length : length;
     }
 
     public Quat extractRotation() {
-        Vec s = extractScale();
-        double sx = Math.abs(s.x()) < 1e-12 ? 1.0 : s.x();
-        double sy = Math.abs(s.y()) < 1e-12 ? 1.0 : s.y();
-        double sz = Math.abs(s.z()) < 1e-12 ? 1.0 : s.z();
-        Vec colX = new Vec(m[0] / sx, m[1] / sx, m[2] / sx);
-        Vec colY = new Vec(m[4] / sy, m[5] / sy, m[6] / sy);
-        Vec colZ = new Vec(m[8] / sz, m[9] / sz, m[10] / sz);
-        return Quat.fromBasis(colX, colY, colZ);
+        return extractRotation(m, signedScaleX(), columnLength(m, 4), columnLength(m, 8));
+    }
+
+    /** Reuse the signed column lengths when decomposing the same matrix. */
+    public Quat extractRotation(Vec s) {
+        return extractRotation(m, s.x(), s.y(), s.z());
+    }
+
+    private static Quat extractRotation(double[] m, double sx, double sy, double sz) {
+        if (Math.abs(sx) < 1e-12) sx = 1.0;
+        if (Math.abs(sy) < 1e-12) sy = 1.0;
+        if (Math.abs(sz) < 1e-12) sz = 1.0;
+        return Quat.fromBasis(m[0] / sx, m[4] / sy, m[8] / sz,
+                m[1] / sx, m[5] / sy, m[9] / sz,
+                m[2] / sx, m[6] / sy, m[10] / sz);
     }
 
     @Override

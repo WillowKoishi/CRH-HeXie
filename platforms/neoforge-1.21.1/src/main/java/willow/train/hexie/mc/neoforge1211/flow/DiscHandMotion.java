@@ -9,6 +9,7 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.client.renderer.block.model.BakedQuad;
 import net.minecraft.client.renderer.block.model.ItemOverrides;
+import net.minecraft.client.renderer.block.model.ItemTransforms;
 import net.minecraft.client.renderer.texture.MissingTextureAtlasSprite;
 import net.minecraft.client.renderer.texture.TextureAtlasSprite;
 import net.minecraft.client.resources.model.BakedModel;
@@ -24,6 +25,7 @@ import net.neoforged.neoforge.client.RenderTypeGroup;
 import net.neoforged.neoforge.client.event.RenderFrameEvent;
 import net.neoforged.neoforge.client.model.BakedModelWrapper;
 import net.neoforged.neoforge.client.model.IModelBuilder;
+import net.neoforged.neoforge.client.model.data.ModelData;
 import net.neoforged.neoforge.client.model.geometry.UnbakedGeometryHelper;
 import org.jetbrains.annotations.Nullable;
 import willow.train.hexie.HexieCore;
@@ -128,9 +130,11 @@ public final class DiscHandMotion {
         for (int style = 0; style < 128; style++) {
             BakedModel idle = variants[128 + style];
             if (idle == null) continue;
+            var particle = idle.getParticleIcon(ModelData.EMPTY);
             for (int f = 1; f < FRAMES; f++) {
-                var builder = IModelBuilder.of(false, false, false, idle.getTransforms(),
-                        ItemOverrides.EMPTY, idle.getParticleIcon(), RenderTypeGroup.EMPTY);
+                // HandFrame applies the idle model's transform before returning the animated mesh.
+                var builder = IModelBuilder.of(false, false, false, ItemTransforms.NO_TRANSFORMS,
+                        ItemOverrides.EMPTY, particle, RenderTypeGroup.EMPTY);
                 meshes.get(style & 31).forEach(builder::addUnculledFace);
                 meshes.get(32 + (style >> 5) * FRAMES + f).forEach(builder::addUnculledFace);
                 frames[style * FRAMES + f] = new HandFrame(idle, builder.build());

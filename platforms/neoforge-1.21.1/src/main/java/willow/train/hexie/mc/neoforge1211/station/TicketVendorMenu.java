@@ -44,7 +44,7 @@ public class TicketVendorMenu extends AbstractContainerMenu {
 
     @Override
     public boolean stillValid(Player player) {
-        if (player.isSpectator() || !player.level().hasChunkAt(vendorPos)) return false;
+        if (player.isSpectator() || !player.level().isLoaded(vendorPos)) return false;
         BlockEntity be = player.level().getBlockEntity(vendorPos);
         return be instanceof TicketVendorEntity && !be.isRemoved()
                 && player.distanceToSqr(Vec3.atCenterOf(vendorPos)) <= 64.0;

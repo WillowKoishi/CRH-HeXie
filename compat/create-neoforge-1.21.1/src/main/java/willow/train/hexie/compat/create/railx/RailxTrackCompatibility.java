@@ -69,6 +69,10 @@ final class RailxTrackCompatibility {
         return node instanceof SplittingTrackNode ? graph.locateNode(node.getLocation()) : node;
     }
 
+    static UUID splitTarget(TrackNode node) {
+        return node instanceof SplittingTrackNode split ? split.getOtherGraph() : null;
+    }
+
     static boolean sameNetwork(TrackGraph first, TrackGraph second) {
         GlobalRailwayManager railways = Create.RAILWAYS;
         if (railways == null) {

@@ -175,26 +175,6 @@ public final class CarriagePickVolumes {
             "marshalled_cr200j_door_2"
     );
 
-    private static final Set<String> BOGEY_BLOCK_PATHS = Set.of(
-            "hx_standard_bogey",
-            "crh1a_motor_bogey",
-            "crh1a_trailer_bogey",
-            "dt206_bogey",
-            "sktb200_bogey",
-            "df11g_bogey",
-            "df11g_backward_bogey",
-            "qj_bogey",
-            "qj_backward_bogey",
-            "pk209p_bogey",
-            "pk209p_no_motor_bogey",
-            "pk209p_backward_bogey",
-            "sw160_bogey",
-            "sw220k_bogey",
-            "sw220k_backward_bogey",
-            "ss7d_front_bogey",
-            "crh2a_physical_head_bogey"
-    );
-
     private static final Set<String> PART16_MODULAR_PATHS = Set.of(
             "carriage25g_panel_bottom",
             "carriage25g_panel_upper",
@@ -920,7 +900,7 @@ public final class CarriagePickVolumes {
     }
 
     private static boolean isBogeyBlock(String path) {
-        return BOGEY_BLOCK_PATHS.contains(path) || path.endsWith("_bogey");
+        return path.endsWith("_bogey");
     }
 
     private static boolean isRightHinge(BlockStateData state) {

@@ -4,14 +4,14 @@ import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.BiConsumer;
+import java.util.function.BiFunction;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.HolderLookup;
@@ -20,7 +20,6 @@ import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.NbtAccounter;
 import net.minecraft.nbt.NbtIo;
-import net.minecraft.nbt.StringTag;
 import net.minecraft.nbt.Tag;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.level.block.Block;
@@ -55,44 +54,24 @@ import willow.train.hexie.mc.neoforge1211.HexieNeoForgeMod;
 import willow.train.hexie.mc.neoforge1211.carbody.CustomRenderedDoorBlock;
 import willow.train.hexie.mc.neoforge1211.carbody.OBJRenderableEndFaceBlock;
 import willow.train.hexie.mc.neoforge1211.carbody.OBJRenderableEndFaceEntity;
+import willow.train.hexie.mc.neoforge1211.compat.CopycatPanels;
 import willow.train.hexie.mc.neoforge1211.custom.FreePaintNbtCodec;
 import willow.train.hexie.mc.neoforge1211.custom.FreePaintOmniBlockEntity;
 import willow.train.hexie.mc.neoforge1211.custom.FreePaintPanelBlockEntity;
 import willow.train.hexie.mc.neoforge1211.custom.FreePaintRoofBlockEntity;
 import willow.train.hexie.mc.neoforge1211.custom.FreePlaceNbtCodec;
+import willow.train.hexie.mc.neoforge1211.custom.ModelWorkbenchBlockEntity;
 import willow.train.hexie.mc.neoforge1211.custom.WorkbenchNbtCodec;
 import willow.train.hexie.mc.neoforge1211.running.StandaloneBogeyBlock;
-import willow.train.hexie.mc.neoforge1211.signage.VehicleMarkingSurface;
 import willow.train.hexie.mc.neoforge1211.station.ElectricFenceDoorEntity;
 import willow.train.hexie.mc.neoforge1211.world.NeoForgeLevelBlockSpace;
 import willow.train.hexie.running.bogey.BogeyStyleMigration;
 import willow.train.hexie.running.bogey.BogeyTuning;
-import willow.train.hexie.signage.PanelMarkingStyle;
 import willow.train.hexie.traincontrol.cab.TrainControl;
 
 /**
- * Single outermost MC 1.21.1 NBT &lt;-&gt; {@code :core} {@link CellPayload} boundary codec covering all
- * 29 HeXie BlockEntities plus gzipped binary {@link OpaqueNbtFallback} for unrecognized vanilla/modded
- * BlockEntities (ZERO raw SNBT string stitching or text-NBT parsing).
- *
- * <p>Preserves 100% original {@code H:\hexie} save NBT keys verbatim:
- * <ul>
- *   <li>Nested {@code "BogeyData"} ({@code HexieFloorHeight}, {@code HexieBogeyLongitudinal},
- *       {@code HexieBogeyReversed}, {@code BogeyStyle}) + legacy {@code HexieFloorMode} +
- *       {@link BogeyStyleMigration} on NBT load;</li>
- *   <li>{@code "HeadBogeyEnabled"} (with legacy {@code "BogeyEnabled"} read fallback) +
- *       {@code "HeadNumber"} + {@code "PhysicalBogeyData"};</li>
- *   <li>{@code "HexieCouplerAdapter"} with legacy {@code "railways:knuckle" -> "hexie:knuckle"}
- *       read-alias + {@code HexieRescueKnuckle*} + {@code "EndFaceMarkings"};</li>
- *   <li>{@code CarriageNoSign} {@code "left"} (NOT {@code "open"});</li>
- *   <li>{@code CabControls} v0..v5 migration (+ {@code "TestControls"} read fallback) +
- *       {@code "PendingTimetable"};</li>
- *   <li>Custom BE codecs delegated to {@link FreePaintNbtCodec}, {@link FreePlaceNbtCodec},
- *       and {@link WorkbenchNbtCodec} (preserving {@code wb_anchor} world-pos &lt;-&gt; relative
- *       {@code anchorOffset} conversion);</li>
- *   <li>Extensible {@link #registerSubCodec} hooks so {@code SignageNbtCodec} ({@code Z8-C06}),
- *       {@code StationNbtCodec} ({@code Z10-C03}), and custom codecs plug in cleanly.</li>
- * </ul>
+ * Converts between block entities, persisted NBT and typed carriage cells. The same codecs handle
+ * live and offline reads. Unknown block entities retain their NBT as an {@link OpaqueNbtFallback}.
  */
 public final class BlockEntityPayloadCodec {
 
@@ -158,11 +137,11 @@ public final class BlockEntityPayloadCodec {
     public static final String KEY_CRH1_ANIM_START = "CRH1HeadAnimationStart";
     public static final String KEY_CRH1_ANIM_TARGET = "CRH1HeadAnimationTarget";
 
-    public static final String KEY_SS7D_NUMBER = "SS7DNumber";
-    public static final String KEY_SS7D_BUREAU = "SS7DBureau";
-    public static final String KEY_SS7D_DEPOT = "SS7DDepot";
-    public static final String KEY_SS7D_DEPOT_VISIBLE = "SS7DDepotVisible";
-    public static final String KEY_SS7D_SECOND_END = "SS7DSecondEnd";
+    public static final String KEY_SS7D_NUMBER = SignageNbtCodec.KEY_SS7D_NUMBER;
+    public static final String KEY_SS7D_BUREAU = SignageNbtCodec.KEY_SS7D_BUREAU;
+    public static final String KEY_SS7D_DEPOT = SignageNbtCodec.KEY_SS7D_DEPOT;
+    public static final String KEY_SS7D_DEPOT_VISIBLE = SignageNbtCodec.KEY_SS7D_DEPOT_VISIBLE;
+    public static final String KEY_SS7D_SECOND_END = SignageNbtCodec.KEY_SS7D_SECOND_END;
 
     public static final String KEY_CR200J_FAIRING = "fairing";
     public static final String KEY_CR200J_WIND_SHIELD = "wind_shield";
@@ -174,7 +153,7 @@ public final class BlockEntityPayloadCodec {
     public static final String KEY_RESCUE_START = "HexieRescueKnuckleChangedAt";
     public static final String KEY_RESCUE_EXPOSED = "HexieRescueKnuckleExposed";
     public static final String KEY_RESCUE_COUPLED = "HexieRescueKnuckleCoupled";
-    public static final String KEY_END_FACE_MARKINGS = "EndFaceMarkings";
+    public static final String KEY_END_FACE_MARKINGS = SignageNbtCodec.KEY_END_FACE_MARKINGS;
 
     public static final String KEY_PASSENGER_FRAME = "PassengerFrame";
     public static final String KEY_REVERSE_SLIDE = "ReverseSlide";
@@ -183,14 +162,17 @@ public final class BlockEntityPayloadCodec {
     public static final String KEY_LEGACY_TEST_CONTROLS = "TestControls";
     public static final String KEY_PENDING_TIMETABLE = "PendingTimetable";
 
-    private static final String[] CARRIAGE_TYPE_FIELD_KEYS = {"a", "b", "c", "d", "e"};
     private static final String[] GROUND_STATION_KEYS = {"StationName", "Pinyin", "PreviousStation", "NextStation"};
     private static final List<String> RESCUE_KNUCKLE_KEYS = List.of(
             KEY_RESCUE_OPEN, KEY_RESCUE_FROM, KEY_RESCUE_START, KEY_RESCUE_EXPOSED, KEY_RESCUE_COUPLED);
 
-    /** Pluggable sub-domain NBT codec adapter registered by Z8/Z9B/Z10 modules. */
+    /** Per-type codec. Live reads may use the entity directly when its NBT would be redundant. */
     public interface PayloadSubCodec<T extends CellPayload> {
         T read(CompoundTag tag, @Nullable BlockState state, @Nullable BlockPos pos);
+
+        default T readLive(BlockEntity entity, HolderLookup.Provider registries) {
+            return read(entity.saveWithoutMetadata(registries), entity.getBlockState(), entity.getBlockPos());
+        }
 
         void write(CompoundTag target, T payload, @Nullable BlockState state, @Nullable BlockPos pos);
     }
@@ -209,8 +191,7 @@ public final class BlockEntityPayloadCodec {
     private BlockEntityPayloadCodec() {}
 
     /**
-     * Registers or overrides a sub-domain NBT codec for a specific BlockEntityType ID and/or {@link CellPayload} class
-     * (used by {@code SignageNbtCodec}, {@code StationNbtCodec}, and custom {@code *NbtCodec}).
+     * Overrides reads by block entity type ID and/or writes by payload class.
      */
     public static <T extends CellPayload> void registerSubCodec(
             @Nullable BlockId blockOrBeId,
@@ -273,13 +254,10 @@ public final class BlockEntityPayloadCodec {
             return Optional.of(StationDeviceCellData.objEndFace(open, rotate, endFace.counter));
         }
 
+        PayloadSubCodec<?> codec = beId == null ? null : SUB_CODECS_BY_ID.get(beId);
+        if (codec != null) return Optional.ofNullable(codec.readLive(be, registries));
+
         CompoundTag tag = be.saveWithoutMetadata(registries);
-        if (beId != null) {
-            PayloadSubCodec<?> sub = SUB_CODECS_BY_ID.get(beId);
-            if (sub != null) {
-                return Optional.ofNullable(sub.read(tag, state, pos));
-            }
-        }
         BlockId resolved = resolveBeId(beId, tag, state);
         if (resolved != null) {
             PayloadSubCodec<?> sub = SUB_CODECS_BY_ID.get(resolved);
@@ -287,7 +265,7 @@ public final class BlockEntityPayloadCodec {
                 return Optional.ofNullable(sub.read(tag, state, pos));
             }
         }
-        return encodeOpaqueFallback(beRl != null ? beRl.toString() : "", tag);
+        return encodeOpaqueFallback(beRl != null ? beRl.toString() : "", tag, beId, state);
     }
 
     /** Decodes a Minecraft {@link CompoundTag} for {@code blockOrBeId} into a strong-typed {@link CellPayload}. */
@@ -314,7 +292,7 @@ public final class BlockEntityPayloadCodec {
         String opaqueTypeId = tag.contains("id", Tag.TAG_STRING)
                 ? tag.getString("id")
                 : (resolved != null ? resolved.toString() : (blockOrBeId != null ? blockOrBeId.toString() : ""));
-        return encodeOpaqueFallback(opaqueTypeId, tag);
+        return encodeOpaqueFallback(opaqueTypeId, tag, blockOrBeId, state);
     }
 
     /** Convenience read helper for StructureTemplate / static discovery callers with a live {@link BlockState}. */
@@ -355,6 +333,27 @@ public final class BlockEntityPayloadCodec {
         return out;
     }
 
+    /**
+     * Cache the original template for one carriage bake. Apply block-specific material
+     * rules to a private copy because different blocks can share the same payload.
+     */
+    public static CompoundTag carriageTag(BlockId id, CellPayload payload, BlockState state,
+                                          BlockPos pos, Map<OpaqueNbtFallback, CompoundTag> templates) {
+        if (!(payload instanceof OpaqueNbtFallback raw)) return toCompoundTag(id, payload, state, pos);
+        CompoundTag tag = templates.get(raw);
+        if (tag != null) {
+            tag = tag.copy();
+        } else {
+            tag = decodeTagGzip(raw.gzippedNbt());
+            if (tag == null) return new CompoundTag();
+            stripPositionKeys(tag);
+            if (!tag.isEmpty() && templates.size() < 64 && tag.sizeInBytes() <= 16 * 1024)
+                templates.put(raw, tag.copy());
+        }
+        CopycatPanels.removeQueryPlaceholders(id, tag);
+        return tag;
+    }
+
     /** Encodes {@code payload} into a fresh {@link CompoundTag} without a BlockState/BlockPos context. */
     public static CompoundTag toCompoundTag(CellPayload payload) {
         return toCompoundTag(null, payload, null, null);
@@ -386,9 +385,8 @@ public final class BlockEntityPayloadCodec {
         Objects.requireNonNull(payload, "payload");
 
         if (payload instanceof OpaqueNbtFallback opaque) {
-            CompoundTag decoded = decodeTagGzip(opaque.gzippedNbt());
+            CompoundTag decoded = decodeBlockTag(opaque, blockOrBeId, state);
             if (decoded != null) {
-                stripPositionKeys(decoded);
                 for (String key : decoded.getAllKeys()) {
                     Tag child = decoded.get(key);
                     if (child != null) {
@@ -452,12 +450,8 @@ public final class BlockEntityPayloadCodec {
 
         CompoundTag tag;
         if (payload instanceof OpaqueNbtFallback opaque) {
-            CompoundTag decoded = decodeTagGzip(opaque.gzippedNbt());
-            if (decoded == null) {
-                return;
-            }
-            stripPositionKeys(decoded);
-            tag = decoded;
+            tag = decodeBlockTag(opaque, beId, state);
+            if (tag == null) return;
         } else {
             // Merge-preserving write so any unrelated third-party/addon NBT on this BE is preserved verbatim
             tag = be.saveWithoutMetadata(registries);
@@ -674,27 +668,11 @@ public final class BlockEntityPayloadCodec {
 
     /** Reads {@link HeadCellData.Ss7dHead} verbatim to {@code SS7DHeadEntity}. */
     public static HeadCellData.Ss7dHead readSs7dHead(@Nullable CompoundTag tag) {
-        if (tag == null) {
-            return HeadCellData.Ss7dHead.DEFAULT;
-        }
-        String digits = tag.getString(KEY_SS7D_NUMBER);
-        String bureau = tag.getString(KEY_SS7D_BUREAU);
-        String depot = tag.getString(KEY_SS7D_DEPOT);
-        boolean depotVisible = !tag.contains(KEY_SS7D_DEPOT_VISIBLE, Tag.TAG_BYTE)
-                || tag.getBoolean(KEY_SS7D_DEPOT_VISIBLE);
-        boolean secondEnd = tag.getBoolean(KEY_SS7D_SECOND_END);
-        return new HeadCellData.Ss7dHead(digits, bureau, depot, depotVisible, secondEnd);
+        return SignageNbtCodec.readSs7dHeadCellData(tag);
     }
 
-    /** Writes {@link HeadCellData.Ss7dHead} verbatim to {@code SS7DHeadEntity}. */
     public static void writeSs7dHead(CompoundTag target, HeadCellData.Ss7dHead data) {
-        Objects.requireNonNull(target, "target");
-        HeadCellData.Ss7dHead d = data != null ? data : HeadCellData.Ss7dHead.DEFAULT;
-        target.putString(KEY_SS7D_NUMBER, d.digits());
-        target.putString(KEY_SS7D_BUREAU, d.bureau());
-        target.putString(KEY_SS7D_DEPOT, d.depot());
-        target.putBoolean(KEY_SS7D_DEPOT_VISIBLE, d.depotVisible());
-        target.putBoolean(KEY_SS7D_SECOND_END, d.secondEnd());
+        SignageNbtCodec.writeSs7dHeadCellData(target, data);
     }
 
     /** Reads {@link HeadCellData.Cr200jFront} verbatim to {@code CR200jFrontBlockEntity}. */
@@ -789,57 +767,11 @@ public final class BlockEntityPayloadCodec {
 
     /** Reads {@link CouplerCellData.EndFace25gMarkingsData} verbatim to {@code Carriage25EndFaceMarkings.fromTag}. */
     public static CouplerCellData.EndFace25gMarkingsData readEndFace25g(@Nullable CompoundTag tag) {
-        if (tag == null || tag.isEmpty()) {
-            return CouplerCellData.EndFace25gMarkingsData.DEFAULT;
-        }
-        int rows = CouplerCellData.EndFace25gMarkingsData.REPAIR_ROWS;
-        String[] dates = new String[rows];
-        String[] units = new String[rows];
-        Arrays.fill(dates, "");
-        Arrays.fill(units, "");
-        ListTag dateList = tag.getList("RepairDates", Tag.TAG_STRING);
-        for (int i = 0; i < Math.min(rows, dateList.size()); i++) {
-            dates[i] = dateList.getString(i);
-        }
-        ListTag unitList = tag.getList("RepairUnits", Tag.TAG_STRING);
-        for (int i = 0; i < Math.min(rows, unitList.size()); i++) {
-            units[i] = unitList.getString(i);
-        }
-        int color = tag.contains("EmblemColor", Tag.TAG_INT)
-                ? tag.getInt("EmblemColor")
-                : CouplerCellData.EndFace25gMarkingsData.DEFAULT_RED;
-        return new CouplerCellData.EndFace25gMarkingsData(
-                tag.getString("Depot"),
-                tag.getString("Capacity"),
-                tag.getString("TareWeight"),
-                tag.getString("LoadWeight"),
-                tag.getString("TotalLength"),
-                tag.getString("ConversionLength"),
-                tag.getString("EndNumber"),
-                List.of(dates),
-                List.of(units),
-                color);
+        return SignageNbtCodec.readEndFace25gCellData(tag);
     }
 
-    /** Writes {@link CouplerCellData.EndFace25gMarkingsData} verbatim to {@code Carriage25EndFaceMarkings.toTag}. */
-    public static CompoundTag writeEndFace25g(CouplerCellData.EndFace25gMarkingsData m) {
-        CouplerCellData.EndFace25gMarkingsData d = m != null ? m : CouplerCellData.EndFace25gMarkingsData.DEFAULT;
-        CompoundTag tag = new CompoundTag();
-        tag.putString("Depot", d.depot());
-        tag.putString("Capacity", d.capacity());
-        tag.putString("TareWeight", d.tareWeight());
-        tag.putString("LoadWeight", d.loadWeight());
-        tag.putString("TotalLength", d.totalLength());
-        tag.putString("ConversionLength", d.conversionLength());
-        tag.putString("EndNumber", d.endNumber());
-        ListTag dates = new ListTag();
-        for (String s : d.repairDates()) dates.add(StringTag.valueOf(s));
-        tag.put("RepairDates", dates);
-        ListTag units = new ListTag();
-        for (String s : d.repairUnits()) units.add(StringTag.valueOf(s));
-        tag.put("RepairUnits", units);
-        tag.putInt("EmblemColor", d.emblemColor());
-        return tag;
+    public static CompoundTag writeEndFace25g(CouplerCellData.EndFace25gMarkingsData data) {
+        return SignageNbtCodec.writeEndFace25g(data);
     }
 
     /** Reads {@link DoorCellData} verbatim to {@code CustomRenderedDoorEntity}. */
@@ -986,28 +918,31 @@ public final class BlockEntityPayloadCodec {
     }
 
     // =========================================================================
-    // Default Sub-Codec Registration (All 29 HeXie BEs)
+    // Built-in payload codecs
     // =========================================================================
 
-    private static void registerDefaultCodecs() {
-        // 1. Bogeys (4 BE families)
-        PayloadSubCodec<BogeyCellData> bogeyCodec = new PayloadSubCodec<>() {
-            @Override
-            public BogeyCellData read(CompoundTag tag, @Nullable BlockState state, @Nullable BlockPos pos) {
-                return readBogey(tag, state);
-            }
+    /** Most codecs use block state only to supply defaults and have no position-dependent fields. */
+    private record TagCodec<T extends CellPayload>(
+            BiFunction<CompoundTag, BlockState, T> reader,
+            BiConsumer<CompoundTag, T> writer) implements PayloadSubCodec<T> {
+        @Override
+        public T read(CompoundTag tag, @Nullable BlockState state, @Nullable BlockPos pos) {
+            return reader.apply(tag, state);
+        }
 
-            @Override
-            public void write(CompoundTag target, BogeyCellData payload, @Nullable BlockState state, @Nullable BlockPos pos) {
-                writeBogey(target, payload);
-            }
-        };
+        @Override
+        public void write(CompoundTag target, T payload, @Nullable BlockState state, @Nullable BlockPos pos) {
+            writer.accept(target, payload);
+        }
+    }
+
+    private static void registerDefaultCodecs() {
+        var bogeyCodec = new TagCodec<>(BlockEntityPayloadCodec::readBogey, BlockEntityPayloadCodec::writeBogey);
         registerSubCodec(BE_HX_STANDARD_BOGEY, BogeyCellData.class, bogeyCodec);
         registerSubCodec(BE_DF11G_BOGEY, null, bogeyCodec);
         registerSubCodec(BE_SS7D_BOGEY, null, bogeyCodec);
         registerSubCodec(BE_CRH_BOGEY, null, bogeyCodec);
 
-        // 2. Heads (4 BEs)
         registerSubCodec(BE_CRH2A_HEAD, HeadCellData.Crh2Head.class, new PayloadSubCodec<>() {
             @Override
             public HeadCellData.Crh2Head read(CompoundTag tag, @Nullable BlockState state, @Nullable BlockPos pos) {
@@ -1019,54 +954,14 @@ public final class BlockEntityPayloadCodec {
                 writeCrh2Head(target, payload, state);
             }
         });
-        registerSubCodec(BE_CRH1A_HEAD, HeadCellData.Crh1Head.class, new PayloadSubCodec<>() {
-            @Override
-            public HeadCellData.Crh1Head read(CompoundTag tag, @Nullable BlockState state, @Nullable BlockPos pos) {
-                return readCrh1Head(tag, state);
-            }
-
-            @Override
-            public void write(CompoundTag target, HeadCellData.Crh1Head payload, @Nullable BlockState state, @Nullable BlockPos pos) {
-                writeCrh1Head(target, payload);
-            }
-        });
-        registerSubCodec(BE_SS7D_HEAD, HeadCellData.Ss7dHead.class, new PayloadSubCodec<>() {
-            @Override
-            public HeadCellData.Ss7dHead read(CompoundTag tag, @Nullable BlockState state, @Nullable BlockPos pos) {
-                return readSs7dHead(tag);
-            }
-
-            @Override
-            public void write(CompoundTag target, HeadCellData.Ss7dHead payload, @Nullable BlockState state, @Nullable BlockPos pos) {
-                writeSs7dHead(target, payload);
-            }
-        });
-        registerSubCodec(BE_CR200J_FRONT, HeadCellData.Cr200jFront.class, new PayloadSubCodec<>() {
-            @Override
-            public HeadCellData.Cr200jFront read(CompoundTag tag, @Nullable BlockState state, @Nullable BlockPos pos) {
-                return readCr200jFront(tag);
-            }
-
-            @Override
-            public void write(CompoundTag target, HeadCellData.Cr200jFront payload, @Nullable BlockState state, @Nullable BlockPos pos) {
-                writeCr200jFront(target, payload);
-            }
-        });
-
-        // 3. Coupler (1 BE)
-        registerSubCodec(BE_COUPLER, CouplerCellData.class, new PayloadSubCodec<>() {
-            @Override
-            public CouplerCellData read(CompoundTag tag, @Nullable BlockState state, @Nullable BlockPos pos) {
-                return readCoupler(tag);
-            }
-
-            @Override
-            public void write(CompoundTag target, CouplerCellData payload, @Nullable BlockState state, @Nullable BlockPos pos) {
-                writeCoupler(target, payload);
-            }
-        });
-
-        // 4. Custom Rendered Door (1 BE)
+        registerSubCodec(BE_CRH1A_HEAD, HeadCellData.Crh1Head.class,
+                new TagCodec<>(BlockEntityPayloadCodec::readCrh1Head, BlockEntityPayloadCodec::writeCrh1Head));
+        registerSubCodec(BE_SS7D_HEAD, HeadCellData.Ss7dHead.class,
+                new TagCodec<>((tag, state) -> readSs7dHead(tag), BlockEntityPayloadCodec::writeSs7dHead));
+        registerSubCodec(BE_CR200J_FRONT, HeadCellData.Cr200jFront.class,
+                new TagCodec<>((tag, state) -> readCr200jFront(tag), BlockEntityPayloadCodec::writeCr200jFront));
+        registerSubCodec(BE_COUPLER, CouplerCellData.class,
+                new TagCodec<>((tag, state) -> readCoupler(tag), BlockEntityPayloadCodec::writeCoupler));
         registerSubCodec(BE_CUSTOM_RENDERED_DOOR, DoorCellData.class, new PayloadSubCodec<>() {
             @Override
             public DoorCellData read(CompoundTag tag, @Nullable BlockState state, @Nullable BlockPos pos) {
@@ -1079,144 +974,42 @@ public final class BlockEntityPayloadCodec {
             }
         });
 
-        // 5. Driving Console (1 BE)
-        registerSubCodec(BE_DRIVING_CONSOLE, ConsoleCellData.class, new PayloadSubCodec<>() {
-            @Override
-            public ConsoleCellData read(CompoundTag tag, @Nullable BlockState state, @Nullable BlockPos pos) {
-                return readConsole(tag);
-            }
+        registerSubCodec(BE_DRIVING_CONSOLE, ConsoleCellData.class,
+                new TagCodec<>((tag, state) -> readConsole(tag), BlockEntityPayloadCodec::writeConsole));
 
-            @Override
-            public void write(CompoundTag target, ConsoleCellData payload, @Nullable BlockState state, @Nullable BlockPos pos) {
-                writeConsole(target, payload);
-            }
-        });
+        registerSubCodec(BE_CARRIAGE_TYPE_SIGN, SignageCellData.CarriageTypeSign.class,
+                new TagCodec<>(SignageNbtCodec::readCarriageTypeSignCellData, SignageNbtCodec::writeCarriageTypeSign));
+        registerSubCodec(BE_CARRIAGE_NO_SIGN, SignageCellData.CarriageNoSign.class,
+                new TagCodec<>((tag, state) -> SignageNbtCodec.readCarriageNoSignCellData(tag), SignageNbtCodec::writeCarriageNoSign));
+        registerSubCodec(BE_LAQUERED_BOARD, SignageCellData.LacqueredBoard.class,
+                new TagCodec<>((tag, state) -> SignageNbtCodec.readLacqueredBoardCellData(tag), SignageNbtCodec::writeLacqueredBoard));
+        registerSubCodec(BE_TRAIN_SPEED_SIGN, SignageCellData.TrainSpeedSign.class,
+                new TagCodec<>((tag, state) -> SignageNbtCodec.readTrainSpeedSignCellData(tag), SignageNbtCodec::writeTrainSpeedSign));
+        registerSubCodec(BE_CRH2A_PART, SignageCellData.VehicleMarkingPanel.class,
+                new TagCodec<>(SignageNbtCodec::readVehicleMarkingPanelCellData, SignageNbtCodec::writeVehicleMarkingPanel));
+        registerSubCodec(BE_PASSENGER_PANEL, SignageCellData.PassengerPanel.class,
+                new TagCodec<>((tag, state) -> SignageNbtCodec.readPassengerPanelCellData(tag), SignageNbtCodec::writePassengerPanel));
+        registerSubCodec(BE_GROUND_STATION_SIGN, SignageCellData.GroundStationSign.class,
+                new TagCodec<>((tag, state) -> readGroundStationSign(tag), BlockEntityPayloadCodec::writeGroundStationSign));
 
-        // 6. Signage (7 BEs — default 1:1 H:\hexie codecs; SignageNbtCodec / StationNbtCodec may override via registerSubCodec)
-        registerSubCodec(BE_CARRIAGE_TYPE_SIGN, SignageCellData.CarriageTypeSign.class, new PayloadSubCodec<>() {
-            @Override
-            public SignageCellData.CarriageTypeSign read(CompoundTag tag, @Nullable BlockState state, @Nullable BlockPos pos) {
-                return readCarriageTypeSign(tag, state);
-            }
-
-            @Override
-            public void write(CompoundTag target, SignageCellData.CarriageTypeSign payload, @Nullable BlockState state, @Nullable BlockPos pos) {
-                writeCarriageTypeSign(target, payload);
-            }
-        });
-        registerSubCodec(BE_CARRIAGE_NO_SIGN, SignageCellData.CarriageNoSign.class, new PayloadSubCodec<>() {
-            @Override
-            public SignageCellData.CarriageNoSign read(CompoundTag tag, @Nullable BlockState state, @Nullable BlockPos pos) {
-                return readCarriageNoSign(tag);
-            }
-
-            @Override
-            public void write(CompoundTag target, SignageCellData.CarriageNoSign payload, @Nullable BlockState state, @Nullable BlockPos pos) {
-                writeCarriageNoSign(target, payload);
-            }
-        });
-        registerSubCodec(BE_LAQUERED_BOARD, SignageCellData.LacqueredBoard.class, new PayloadSubCodec<>() {
-            @Override
-            public SignageCellData.LacqueredBoard read(CompoundTag tag, @Nullable BlockState state, @Nullable BlockPos pos) {
-                return readLacqueredBoard(tag);
-            }
-
-            @Override
-            public void write(CompoundTag target, SignageCellData.LacqueredBoard payload, @Nullable BlockState state, @Nullable BlockPos pos) {
-                writeLacqueredBoard(target, payload);
-            }
-        });
-        registerSubCodec(BE_TRAIN_SPEED_SIGN, SignageCellData.TrainSpeedSign.class, new PayloadSubCodec<>() {
-            @Override
-            public SignageCellData.TrainSpeedSign read(CompoundTag tag, @Nullable BlockState state, @Nullable BlockPos pos) {
-                return readTrainSpeedSign(tag);
-            }
-
-            @Override
-            public void write(CompoundTag target, SignageCellData.TrainSpeedSign payload, @Nullable BlockState state, @Nullable BlockPos pos) {
-                writeTrainSpeedSign(target, payload);
-            }
-        });
-        registerSubCodec(BE_CRH2A_PART, SignageCellData.VehicleMarkingPanel.class, new PayloadSubCodec<>() {
-            @Override
-            public SignageCellData.VehicleMarkingPanel read(CompoundTag tag, @Nullable BlockState state, @Nullable BlockPos pos) {
-                return readVehicleMarkingPanel(tag, state);
-            }
-
-            @Override
-            public void write(CompoundTag target, SignageCellData.VehicleMarkingPanel payload, @Nullable BlockState state, @Nullable BlockPos pos) {
-                writeVehicleMarkingPanel(target, payload);
-            }
-        });
-        registerSubCodec(BE_PASSENGER_PANEL, SignageCellData.PassengerPanel.class, new PayloadSubCodec<>() {
-            @Override
-            public SignageCellData.PassengerPanel read(CompoundTag tag, @Nullable BlockState state, @Nullable BlockPos pos) {
-                return new SignageCellData.PassengerPanel(tag.getString("PassengerCarriageNumber"));
-            }
-
-            @Override
-            public void write(CompoundTag target, SignageCellData.PassengerPanel payload, @Nullable BlockState state, @Nullable BlockPos pos) {
-                writePassengerCarriageNumber(target, payload.carriageNumber());
-            }
-        });
-        registerSubCodec(BE_GROUND_STATION_SIGN, SignageCellData.GroundStationSign.class, new PayloadSubCodec<>() {
-            @Override
-            public SignageCellData.GroundStationSign read(CompoundTag tag, @Nullable BlockState state, @Nullable BlockPos pos) {
-                return readGroundStationSign(tag);
-            }
-
-            @Override
-            public void write(CompoundTag target, SignageCellData.GroundStationSign payload, @Nullable BlockState state, @Nullable BlockPos pos) {
-                writeGroundStationSign(target, payload);
-            }
-        });
-
-        // 7. Custom Systems (5 BEs — directly delegated to Z9B-C13 *NbtCodecs!)
-        registerSubCodec(BE_FREE_PAINT_PANEL, FreePaintPanelCellData.class, new PayloadSubCodec<>() {
-            @Override
-            public FreePaintPanelCellData read(CompoundTag tag, @Nullable BlockState state, @Nullable BlockPos pos) {
-                return FreePaintNbtCodec.readPanelCellData(tag);
-            }
-
-            @Override
-            public void write(CompoundTag target, FreePaintPanelCellData payload, @Nullable BlockState state, @Nullable BlockPos pos) {
-                FreePaintNbtCodec.writePanelBlockEntityTag(target, payload);
-            }
-        });
-        registerSubCodec(BE_FREE_PAINT_ROOF, FreePaintRoofCellData.class, new PayloadSubCodec<>() {
-            @Override
-            public FreePaintRoofCellData read(CompoundTag tag, @Nullable BlockState state, @Nullable BlockPos pos) {
-                return FreePaintNbtCodec.readRoofCellData(tag);
-            }
-
-            @Override
-            public void write(CompoundTag target, FreePaintRoofCellData payload, @Nullable BlockState state, @Nullable BlockPos pos) {
-                FreePaintNbtCodec.writeRoofBlockEntityTag(target, payload);
-            }
-        });
-        registerSubCodec(BE_FREE_PAINT_OMNI, FreePaintOmniCellData.class, new PayloadSubCodec<>() {
-            @Override
-            public FreePaintOmniCellData read(CompoundTag tag, @Nullable BlockState state, @Nullable BlockPos pos) {
-                return FreePaintNbtCodec.readOmniCellData(tag);
-            }
-
-            @Override
-            public void write(CompoundTag target, FreePaintOmniCellData payload, @Nullable BlockState state, @Nullable BlockPos pos) {
-                FreePaintNbtCodec.writeOmniBlockEntityTag(target, payload);
-            }
-        });
-        registerSubCodec(BE_FREE_PLACE, FreePlaceCellData.class, new PayloadSubCodec<>() {
-            @Override
-            public FreePlaceCellData read(CompoundTag tag, @Nullable BlockState state, @Nullable BlockPos pos) {
-                return FreePlaceNbtCodec.readCellData(tag);
-            }
-
-            @Override
-            public void write(CompoundTag target, FreePlaceCellData payload, @Nullable BlockState state, @Nullable BlockPos pos) {
-                FreePlaceNbtCodec.writeCellData(target, payload);
-            }
-        });
+        registerSubCodec(BE_FREE_PAINT_PANEL, FreePaintPanelCellData.class,
+                new TagCodec<>((tag, state) -> FreePaintNbtCodec.readPanelCellData(tag), FreePaintNbtCodec::writePanelBlockEntityTag));
+        registerSubCodec(BE_FREE_PAINT_ROOF, FreePaintRoofCellData.class,
+                new TagCodec<>((tag, state) -> FreePaintNbtCodec.readRoofCellData(tag), FreePaintNbtCodec::writeRoofBlockEntityTag));
+        registerSubCodec(BE_FREE_PAINT_OMNI, FreePaintOmniCellData.class,
+                new TagCodec<>((tag, state) -> FreePaintNbtCodec.readOmniCellData(tag), FreePaintNbtCodec::writeOmniBlockEntityTag));
+        registerSubCodec(BE_FREE_PLACE, FreePlaceCellData.class,
+                new TagCodec<>((tag, state) -> FreePlaceNbtCodec.readCellData(tag), FreePlaceNbtCodec::writeCellData));
         registerSubCodec(BE_MODEL_WORKBENCH, ModelWorkbenchCellData.class, new PayloadSubCodec<>() {
+            @Override
+            public ModelWorkbenchCellData readLive(BlockEntity entity, HolderLookup.Provider registries) {
+                if (entity instanceof ModelWorkbenchBlockEntity bench
+                        && bench.getBlockState().hasProperty(BlockStateProperties.OPEN)) {
+                    return bench.snapshotCellData();
+                }
+                return PayloadSubCodec.super.readLive(entity, registries);
+            }
+
             @Override
             public ModelWorkbenchCellData read(CompoundTag tag, @Nullable BlockState state, @Nullable BlockPos pos) {
                 boolean open = state != null
@@ -1246,76 +1039,24 @@ public final class BlockEntityPayloadCodec {
             }
         });
 
-        // 8. Station Devices & Misc (6 BEs — default 1:1 H:\hexie codecs; StationNbtCodec may override via registerSubCodec)
-        PayloadSubCodec<StationDeviceCellData> stationWriter = new PayloadSubCodec<>() {
-            @Override
-            public StationDeviceCellData read(CompoundTag tag, @Nullable BlockState state, @Nullable BlockPos pos) {
-                return StationDeviceCellData.turnstile(tag.getInt("timer"), tag.getBoolean("exit"));
-            }
-
-            @Override
-            public void write(CompoundTag target, StationDeviceCellData payload, @Nullable BlockState state, @Nullable BlockPos pos) {
-                writeStationDevice(target, payload);
-            }
-        };
-        registerSubCodec(BE_TURNS_A, StationDeviceCellData.class, stationWriter);
-        registerSubCodec(BE_TURNS_B, null, new PayloadSubCodec<StationDeviceCellData>() {
-            @Override
-            public StationDeviceCellData read(CompoundTag tag, @Nullable BlockState state, @Nullable BlockPos pos) {
-                return StationDeviceCellData.turnstileCr(tag.getInt("timer"), tag.getBoolean("exit"));
-            }
-
-            @Override
-            public void write(CompoundTag target, StationDeviceCellData payload, @Nullable BlockState state, @Nullable BlockPos pos) {
-                writeStationDevice(target, payload);
-            }
-        });
-        registerSubCodec(BE_TICKET_VENDOR, null, new PayloadSubCodec<StationDeviceCellData>() {
-            @Override
-            public StationDeviceCellData read(CompoundTag tag, @Nullable BlockState state, @Nullable BlockPos pos) {
-                return StationDeviceCellData.ticketVendor();
-            }
-
-            @Override
-            public void write(CompoundTag target, StationDeviceCellData payload, @Nullable BlockState state, @Nullable BlockPos pos) {
-                // TicketVendorEntity persists no NBT keys verbatim to H:\hexie
-            }
-        });
-        registerSubCodec(BE_MEGAPHONE, null, new PayloadSubCodec<StationDeviceCellData>() {
-            @Override
-            public StationDeviceCellData read(CompoundTag tag, @Nullable BlockState state, @Nullable BlockPos pos) {
-                return StationDeviceCellData.megaphone(tag.getInt("timer"));
-            }
-
-            @Override
-            public void write(CompoundTag target, StationDeviceCellData payload, @Nullable BlockState state, @Nullable BlockPos pos) {
-                // MegaphoneBlockEntity persists no NBT keys verbatim to H:\hexie
-            }
-        });
-        registerSubCodec(BE_ELECTRIC_FENCE_DOOR, null, new PayloadSubCodec<StationDeviceCellData>() {
-            @Override
-            public StationDeviceCellData read(CompoundTag tag, @Nullable BlockState state, @Nullable BlockPos pos) {
-                return StationDeviceCellData.electricFenceDoor(tag.contains("x_offset") ? tag.getFloat("x_offset") : 0f);
-            }
-
-            @Override
-            public void write(CompoundTag target, StationDeviceCellData payload, @Nullable BlockState state, @Nullable BlockPos pos) {
-                // ElectricFenceDoorEntity persists no NBT keys verbatim to H:\hexie
-            }
-        });
-        registerSubCodec(BE_OBJ_RENDERABLE_END_FACE, null, new PayloadSubCodec<StationDeviceCellData>() {
-            @Override
-            public StationDeviceCellData read(CompoundTag tag, @Nullable BlockState state, @Nullable BlockPos pos) {
-                boolean open = state != null && state.hasProperty(DoorBlock.OPEN) && state.getValue(DoorBlock.OPEN);
-                boolean rotate = state != null && state.getBlock() instanceof OBJRenderableEndFaceBlock b && b.isRotateDoor();
-                return StationDeviceCellData.objEndFace(open, rotate, open ? 1f : 0f);
-            }
-
-            @Override
-            public void write(CompoundTag target, StationDeviceCellData payload, @Nullable BlockState state, @Nullable BlockPos pos) {
-                // OBJRenderableEndFaceEntity persists no NBT keys verbatim to H:\hexie
-            }
-        });
+        // All station devices share a payload class. Only turnstiles persist timer and exit.
+        registerSubCodec(BE_TURNS_A, StationDeviceCellData.class, new TagCodec<>(
+                (tag, state) -> StationNbtCodec.readTurnstile(tag, StationDeviceCellData.DeviceKind.TURNSTILE),
+                BlockEntityPayloadCodec::writeStationDevice));
+        registerSubCodec(BE_TURNS_B, null, new TagCodec<>(
+                (tag, state) -> StationNbtCodec.readTurnstile(tag, StationDeviceCellData.DeviceKind.TURNSTILE_CR),
+                BlockEntityPayloadCodec::writeStationDevice));
+        registerSubCodec(BE_TICKET_VENDOR, null, new TagCodec<StationDeviceCellData>(
+                (tag, state) -> StationDeviceCellData.ticketVendor(), (tag, data) -> {}));
+        registerSubCodec(BE_MEGAPHONE, null, new TagCodec<StationDeviceCellData>(
+                (tag, state) -> StationDeviceCellData.megaphone(tag.getInt("timer")), (tag, data) -> {}));
+        registerSubCodec(BE_ELECTRIC_FENCE_DOOR, null, new TagCodec<StationDeviceCellData>(
+                (tag, state) -> StationDeviceCellData.electricFenceDoor(tag.getFloat("x_offset")), (tag, data) -> {}));
+        registerSubCodec(BE_OBJ_RENDERABLE_END_FACE, null, new TagCodec<StationDeviceCellData>((tag, state) -> {
+            boolean open = state != null && state.hasProperty(DoorBlock.OPEN) && state.getValue(DoorBlock.OPEN);
+            boolean rotate = state != null && state.getBlock() instanceof OBJRenderableEndFaceBlock b && b.isRotateDoor();
+            return StationDeviceCellData.objEndFace(open, rotate, open ? 1f : 0f);
+        }, (tag, data) -> {}));
     }
 
     private static void registerDefaultBlockAliases() {
@@ -1415,12 +1156,27 @@ public final class BlockEntityPayloadCodec {
         return blockOrBeId;
     }
 
-    private static Optional<CellPayload> encodeOpaqueFallback(String beTypeId, CompoundTag tag) {
+    public static @Nullable CompoundTag decodeBlockTag(OpaqueNbtFallback payload, @Nullable BlockId id,
+                                                       @Nullable BlockState state) {
+        CompoundTag tag = decodeTagGzip(payload.gzippedNbt());
+        if (tag != null) prepareBlockTag(tag, id, state);
+        return tag;
+    }
+
+    private static void prepareBlockTag(CompoundTag tag, @Nullable BlockId id, @Nullable BlockState state) {
+        stripPositionKeys(tag);
+        // Several different blocks share the same copycats:multistate_copycat entity type.
+        if (tag.contains("material_data", Tag.TAG_COMPOUND))
+            CopycatPanels.removeQueryPlaceholders(state != null ? blockIdOf(state) : id, tag);
+    }
+
+    private static Optional<CellPayload> encodeOpaqueFallback(String beTypeId, CompoundTag tag,
+                                                              @Nullable BlockId id, @Nullable BlockState state) {
         if (tag == null) {
             return Optional.empty();
         }
         CompoundTag cleaned = tag.copy();
-        stripPositionKeys(cleaned);
+        prepareBlockTag(cleaned, id, state);
         if (cleaned.isEmpty() && (beTypeId == null || beTypeId.isBlank())) {
             return Optional.empty();
         }
@@ -1700,244 +1456,6 @@ public final class BlockEntityPayloadCodec {
         }
     }
 
-    // ---- Default Signage Sub-Codecs (1:1 H:\hexie keys) ----
-
-    private static SignageCellData.CarriageTypeSign readCarriageTypeSign(
-            CompoundTag tag, @Nullable BlockState state) {
-        int color = tag.contains("Color") ? tag.getInt("Color") : defaultCarriageTypeColor(state);
-        String[] fields = SignageCellData.CarriageTypeSign.DEFAULT_FIELDS.toArray(String[]::new);
-        for (int i = 0; i < CARRIAGE_TYPE_FIELD_KEYS.length; i++) {
-            String key = CARRIAGE_TYPE_FIELD_KEYS[i];
-            if (tag.contains(key)) {
-                fields[i] = tag.getString(key);
-            }
-        }
-        return new SignageCellData.CarriageTypeSign(List.of(fields), color);
-    }
-
-    private static void writeCarriageTypeSign(CompoundTag target, SignageCellData.CarriageTypeSign data) {
-        for (int i = 0; i < CARRIAGE_TYPE_FIELD_KEYS.length; i++) {
-            target.putString(CARRIAGE_TYPE_FIELD_KEYS[i], data.fields().get(i));
-        }
-        target.putInt("Color", data.color());
-    }
-
-    private static int defaultCarriageTypeColor(@Nullable BlockState state) {
-        String typeVal = state != null ? stringPropertyByName(state, "type") : null;
-        if (typeVal == null) {
-            return SignageCellData.COLOR_YELLOW;
-        }
-        return switch (typeVal.toUpperCase(Locale.ROOT)) {
-            case "P25B", "P25BM" -> SignageCellData.COLOR_YELLOW2;
-            case "P25G", "P25GM" -> SignageCellData.COLOR_RED;
-            case "P25ZA", "P25ZB", "P25ZC" -> SignageCellData.COLOR_BLUE2;
-            case "P25TA", "P25TB", "P25TM" -> SignageCellData.COLOR_BLUE3;
-            case "P25KA", "P25KB", "P25KC", "P25KM" -> SignageCellData.COLOR_BLUE;
-            default -> SignageCellData.COLOR_YELLOW;
-        };
-    }
-
-    private static SignageCellData.CarriageNoSign readCarriageNoSign(CompoundTag tag) {
-        String msg = tag.contains("message") ? tag.getString("message") : "0";
-        // Exact H:\hexie key: "left" (NOT "open"!)
-        boolean left = !tag.contains("left") || tag.getBoolean("left");
-        int color = tag.contains("color") ? tag.getInt("color") : SignageCellData.COLOR_RED;
-        return new SignageCellData.CarriageNoSign(msg, left, color);
-    }
-
-    private static void writeCarriageNoSign(CompoundTag target, SignageCellData.CarriageNoSign data) {
-        target.putString("message", data.message());
-        target.putBoolean("left", data.leftSide());
-        target.putInt("color", data.color());
-    }
-
-    private static SignageCellData.LacqueredBoard readLacqueredBoard(CompoundTag tag) {
-        int type = tag.getInt("type");
-        String[] messages = new String[SignageCellData.LacqueredBoard.SLOT_COUNT];
-        Arrays.fill(messages, "");
-        for (int i = 0; i < messages.length; i++) {
-            String key = "content " + i;
-            if (tag.contains(key)) {
-                messages[i] = tag.getString(key);
-            }
-        }
-        int beltColor = tag.contains("beltColor")
-                ? tag.getInt("beltColor")
-                : SignageCellData.LacqueredBoard.DEFAULT_BELT_COLOR;
-        int textColor = tag.contains("textColor")
-                ? tag.getInt("textColor")
-                : SignageCellData.LacqueredBoard.DEFAULT_TEXT_COLOR;
-        int pinyinColor = tag.contains("pinyinColor")
-                ? tag.getInt("pinyinColor")
-                : SignageCellData.LacqueredBoard.DEFAULT_PINYIN_COLOR;
-        double xOffset = tag.contains("x_offset")
-                ? tag.getDouble("x_offset")
-                : SignageCellData.LacqueredBoard.DEFAULT_X_OFFSET;
-        return new SignageCellData.LacqueredBoard(type, List.of(messages), xOffset, beltColor, textColor, pinyinColor);
-    }
-
-    private static void writeLacqueredBoard(CompoundTag target, SignageCellData.LacqueredBoard data) {
-        target.putInt("type", data.boardType());
-        for (int i = 0; i < SignageCellData.LacqueredBoard.SLOT_COUNT; i++) {
-            target.putString("content " + i, data.messages().get(i));
-        }
-        target.putInt("beltColor", data.beltColor());
-        target.putInt("textColor", data.textColor());
-        target.putInt("pinyinColor", data.pinyinColor());
-        target.putDouble("x_offset", data.xOffset());
-    }
-
-    private static SignageCellData.TrainSpeedSign readTrainSpeedSign(CompoundTag tag) {
-        String content = tag.contains("content")
-                ? tag.getString("content")
-                : SignageCellData.TrainSpeedSign.DEFAULT_CONTENT;
-        int color = tag.contains("color") ? tag.getInt("color") : SignageCellData.COLOR_RED;
-        float xOffset = tag.contains("x_offset") ? tag.getFloat("x_offset") : 0f;
-        float yOffset = tag.contains("y_offset") ? tag.getFloat("y_offset") : 0f;
-        boolean xRevert = tag.contains("x_revert") && tag.getBoolean("x_revert");
-        boolean yRevert = tag.contains("y_revert") && tag.getBoolean("y_revert");
-        return new SignageCellData.TrainSpeedSign(content, color, xOffset, yOffset, xRevert, yRevert);
-    }
-
-    private static void writeTrainSpeedSign(CompoundTag target, SignageCellData.TrainSpeedSign data) {
-        target.putString("content", data.content());
-        target.putInt("color", data.color());
-        target.putFloat("x_offset", data.xOffset());
-        target.putFloat("y_offset", data.yOffset());
-        target.putBoolean("x_revert", data.xRevert());
-        target.putBoolean("y_revert", data.yRevert());
-    }
-
-    private static SignageCellData.VehicleMarkingPanel readVehicleMarkingPanel(
-            CompoundTag tag, @Nullable BlockState state) {
-        String carriageNumber = SignageCellData.cleanPassengerCarriageNumber(
-                tag.getString("PassengerCarriageNumber"));
-
-        String[] emuFields = new String[SignageCellData.VehicleMarkingPanel.EMU_FIELD_COUNT];
-        boolean hasLegacyText = false;
-        for (int i = 0; i < emuFields.length; i++) {
-            emuFields[i] = SignageCellData.GroundStationSign.clean(tag.getString("CarriageMarking" + i));
-            if (!emuFields[i].isBlank()) hasLegacyText = true;
-        }
-
-        String[] series25Fields = new String[SignageCellData.VehicleMarkingPanel.SERIES25_FIELD_COUNT];
-        boolean hasSeries25Text = false;
-        for (int i = 0; i < series25Fields.length; i++) {
-            String key = "CarriageMarking25_" + i;
-            series25Fields[i] = tag.contains(key, Tag.TAG_STRING)
-                    ? SignageCellData.GroundStationSign.clean(tag.getString(key))
-                    : "";
-            if (!series25Fields[i].isBlank()) hasSeries25Text = true;
-        }
-
-        SignageCellData.MarkingStyle defaultStyle = defaultMarkingStyle(state);
-        SignageCellData.MarkingStyle style;
-        if (tag.contains("CarriageMarkingStyle", Tag.TAG_STRING)) {
-            style = SignageCellData.MarkingStyle.fromName(tag.getString("CarriageMarkingStyle"), defaultStyle);
-        } else if (hasLegacyText) {
-            style = SignageCellData.MarkingStyle.EMU_3;
-        } else if (hasSeries25Text) {
-            style = SignageCellData.MarkingStyle.SERIES_25;
-        } else {
-            style = defaultStyle;
-        }
-
-        int color;
-        if (tag.contains("CarriageMarkingColor", Tag.TAG_ANY_NUMERIC)) {
-            color = tag.getInt("CarriageMarkingColor") & 0xFFFFFF;
-        } else {
-            color = hasLegacyText && !hasSeries25Text
-                    ? SignageCellData.COLOR_EMU_DARK
-                    : defaultMarkingColor(state);
-        }
-
-        boolean descriptionLeft = tag.getBoolean("DescriptionLeft");
-        int markingSlot = Math.max(0, Math.min(1, tag.getInt("CarriageMarkingSlot")));
-
-        int[] logos = tag.getIntArray("HarmonyLogos");
-        int h0 = logos.length > 0 && logos[0] >= 1 && logos[0] <= 2 ? logos[0] : 0;
-        int h1 = logos.length > 1 && logos[1] >= 1 && logos[1] <= 2 ? logos[1] : 0;
-
-        SignageCellData.PanelTextRecord label0 = tag.contains("PanelText0", Tag.TAG_COMPOUND)
-                ? readPanelTextRecord(tag.getCompound("PanelText0"))
-                : SignageCellData.PanelTextRecord.EMPTY;
-        SignageCellData.PanelTextRecord label1 = tag.contains("PanelText1", Tag.TAG_COMPOUND)
-                ? readPanelTextRecord(tag.getCompound("PanelText1"))
-                : SignageCellData.PanelTextRecord.EMPTY;
-
-        return new SignageCellData.VehicleMarkingPanel(
-                carriageNumber, List.of(emuFields), List.of(series25Fields),
-                style, color, descriptionLeft, markingSlot, h0, h1, label0, label1);
-    }
-
-    private static void writeVehicleMarkingPanel(
-            CompoundTag target, SignageCellData.VehicleMarkingPanel data) {
-        writePassengerCarriageNumber(target, data.carriageNumber());
-        for (int i = 0; i < SignageCellData.VehicleMarkingPanel.EMU_FIELD_COUNT; i++) {
-            target.putString("CarriageMarking" + i, data.fields().get(i));
-        }
-        for (int i = 0; i < SignageCellData.VehicleMarkingPanel.SERIES25_FIELD_COUNT; i++) {
-            target.putString("CarriageMarking25_" + i, data.series25Fields().get(i));
-        }
-        target.putString("CarriageMarkingStyle", data.markingStyle().serializedName());
-        target.putInt("CarriageMarkingColor", data.markingColor());
-        target.putBoolean("DescriptionLeft", data.descriptionLeft());
-        target.putInt("CarriageMarkingSlot", data.markingSlot());
-        target.putIntArray("HarmonyLogos", new int[]{data.harmony0(), data.harmony1()});
-        writeOptionalPanelText(target, "PanelText0", data.label0());
-        writeOptionalPanelText(target, "PanelText1", data.label1());
-    }
-
-    private static SignageCellData.PanelTextRecord readPanelTextRecord(CompoundTag tag) {
-        float size = tag.contains("FontSize")
-                ? tag.getFloat("FontSize")
-                : SignageCellData.PanelTextRecord.legacySizeFromInt(tag.getInt("Size"));
-        return new SignageCellData.PanelTextRecord(
-                tag.getString("Text"), size, tag.getInt("X"), tag.getInt("Y"),
-                tag.getString("Font"), tag.getInt("Spacing"));
-    }
-
-    private static void writeOptionalPanelText(
-            CompoundTag target, String key, SignageCellData.PanelTextRecord rec) {
-        if (rec == null || rec.text().isEmpty()) {
-            target.remove(key);
-            return;
-        }
-        CompoundTag t = new CompoundTag();
-        t.putString("Text", rec.text());
-        t.putFloat("FontSize", rec.size());
-        t.putInt("X", rec.x());
-        t.putInt("Y", rec.y());
-        t.putString("Font", rec.font());
-        t.putInt("Spacing", rec.spacing());
-        target.put(key, t);
-    }
-
-    private static void writePassengerCarriageNumber(CompoundTag target, String value) {
-        String clean = SignageCellData.cleanPassengerCarriageNumber(value);
-        if (clean.isEmpty()) {
-            target.remove("PassengerCarriageNumber");
-        } else {
-            target.putString("PassengerCarriageNumber", clean);
-        }
-    }
-
-    private static SignageCellData.MarkingStyle defaultMarkingStyle(@Nullable BlockState state) {
-        if (state != null && state.getBlock() instanceof VehicleMarkingSurface surface) {
-            return surface.defaultMarkingStyle() == PanelMarkingStyle.SERIES_25
-                    ? SignageCellData.MarkingStyle.SERIES_25
-                    : SignageCellData.MarkingStyle.EMU_3;
-        }
-        return SignageCellData.MarkingStyle.EMU_3;
-    }
-
-    private static int defaultMarkingColor(@Nullable BlockState state) {
-        if (state != null && state.getBlock() instanceof VehicleMarkingSurface surface) {
-            return surface.defaultMarkingColor() & 0xFFFFFF;
-        }
-        return SignageCellData.COLOR_EMU_DARK;
-    }
-
     private static SignageCellData.GroundStationSign readGroundStationSign(CompoundTag tag) {
         int savedStyle = tag.getInt("FontStyle");
         int fontStyle = (savedStyle >= 0 && savedStyle < SignageCellData.GroundStationSign.FONT_COUNT) ? savedStyle : 0;
@@ -1961,8 +1479,7 @@ public final class BlockEntityPayloadCodec {
     private static void writeStationDevice(CompoundTag target, StationDeviceCellData data) {
         if (data.kind() == StationDeviceCellData.DeviceKind.TURNSTILE
                 || data.kind() == StationDeviceCellData.DeviceKind.TURNSTILE_CR) {
-            target.putInt("timer", data.timer());
-            target.putBoolean("exit", data.isExit());
+            StationNbtCodec.writeTurnstile(target, data.timer(), data.isExit());
         }
     }
 
@@ -1986,16 +1503,6 @@ public final class BlockEntityPayloadCodec {
         for (Property<?> prop : state.getProperties()) {
             if (name.equals(prop.getName()) && state.getValue(prop) instanceof Boolean b) {
                 return b;
-            }
-        }
-        return null;
-    }
-
-    @SuppressWarnings({"rawtypes", "unchecked"})
-    private static @Nullable String stringPropertyByName(BlockState state, String name) {
-        for (Property prop : state.getProperties()) {
-            if (name.equals(prop.getName())) {
-                return prop.getName(state.getValue(prop));
             }
         }
         return null;

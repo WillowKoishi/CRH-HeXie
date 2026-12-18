@@ -2,6 +2,7 @@ package dev.hexie.renderer.sodium.mixin;
 
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexConsumer;
+import dev.hexie.renderer.neoforge.BlockModelLayers;
 import dev.hexie.renderer.neoforge.OpeningCutoutController;
 import dev.hexie.renderer.neoforge.OpeningCutoutHost;
 import java.util.ArrayList;
@@ -12,7 +13,6 @@ import net.caffeinemc.mods.sodium.client.render.chunk.terrain.material.DefaultMa
 import net.caffeinemc.mods.sodium.client.render.chunk.terrain.material.Material;
 import net.caffeinemc.mods.sodium.client.render.chunk.translucent_sorting.TranslucentGeometryCollector;
 import net.minecraft.client.Minecraft;
-import net.minecraft.client.renderer.ItemBlockRenderTypes;
 import net.minecraft.client.renderer.RenderType;
 import net.minecraft.client.resources.model.BakedModel;
 import net.minecraft.core.BlockPos;
@@ -70,13 +70,7 @@ public abstract class SodiumBlockRendererCutMixin {
         RandomSource rand = RandomSource.create(state.getSeed(immPos));
         ModelData modelData = model.getModelData(region, immPos, state, region.getModelData(immPos));
 
-        var renderTypes = new ArrayList<RenderType>(4);
-        for (RenderType rt : model.getRenderTypes(state, rand, modelData)) {
-            renderTypes.add(rt);
-        }
-        if (renderTypes.isEmpty()) {
-            renderTypes.add(ItemBlockRenderTypes.getChunkRenderType(state));
-        }
+        var renderTypes = BlockModelLayers.resolve(model, state, rand, modelData);
 
         PoseStack poseStack = new PoseStack();
         poseStack.translate(origin.getX(), origin.getY(), origin.getZ());

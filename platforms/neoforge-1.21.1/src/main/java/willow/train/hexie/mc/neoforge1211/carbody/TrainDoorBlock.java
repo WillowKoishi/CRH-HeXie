@@ -1,86 +1,32 @@
 package willow.train.hexie.mc.neoforge1211.carbody;
 
 import java.util.LinkedHashMap;
-import java.util.List;
 import java.util.Map;
 import net.minecraft.core.BlockPos;
-import net.minecraft.core.Direction;
 import net.minecraft.world.InteractionResult;
-import net.minecraft.world.entity.Entity;
-import net.minecraft.world.entity.player.Player;
-import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.context.UseOnContext;
 import net.minecraft.world.level.Level;
-import net.minecraft.world.level.LevelReader;
-import net.minecraft.world.level.block.Block;
-import net.minecraft.world.level.block.DoorBlock;
 import net.minecraft.world.level.block.state.BlockBehaviour;
 import net.minecraft.world.level.block.state.BlockState;
-import net.minecraft.world.level.block.state.properties.BlockSetType;
 import net.minecraft.world.level.block.state.properties.DoubleBlockHalf;
-import net.minecraft.world.level.gameevent.GameEvent;
 import net.minecraft.world.level.pathfinder.PathComputationType;
-import net.minecraft.world.level.storage.loot.LootParams;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.Vec3;
-import org.jetbrains.annotations.Nullable;
 import willow.train.hexie.mc.neoforge1211.base.HexieWrenchable;
 
 /**
- * Standard blockstate-rendered two-block rolling-stock door (25B/G/K/T, DF11G, HXD3D, SS7D, 25G folding door).
+ * Standard blockstate-rendered two-block rolling-stock door (25B/G/K/T, DF11G, HXD3D, SS7D).
  * Renders purely from its blockstate JSON models ({@code RenderShape.MODEL}) with no dummy BlockEntity
  * or missing standalone partial model, matching original HeXie {@code TrainDoorBlock}.
  */
-public class TrainDoorBlock extends DoorBlock implements HexieWrenchable {
+public class TrainDoorBlock extends VehicleDoorBlock implements HexieWrenchable {
     public TrainDoorBlock(BlockBehaviour.Properties properties) {
-        super(BlockSetType.OAK, properties);
-    }
-
-    @Override
-    protected InteractionResult useWithoutItem(BlockState state, Level level, BlockPos pos,
-                                               Player player, BlockHitResult hit) {
-        BlockState next = state.cycle(OPEN);
-        level.setBlock(pos, next, 10);
-        level.gameEvent(player, next.getValue(OPEN) ? GameEvent.BLOCK_OPEN : GameEvent.BLOCK_CLOSE, pos);
-        return InteractionResult.sidedSuccess(level.isClientSide);
-    }
-
-    @Override
-    public void setOpen(@Nullable Entity entity, Level level, BlockState state, BlockPos pos, boolean open) {
-        if (state.is(this) && state.getValue(OPEN) != open) {
-            level.setBlock(pos, state.setValue(OPEN, open), 10);
-            level.gameEvent(entity, open ? GameEvent.BLOCK_OPEN : GameEvent.BLOCK_CLOSE, pos);
-        }
-    }
-
-    @Override
-    protected void neighborChanged(BlockState state, Level level, BlockPos pos, Block neighborBlock,
-                                   BlockPos neighborPos, boolean movedByPiston) {
-        boolean powered = level.hasNeighborSignal(pos)
-                || level.hasNeighborSignal(pos.relative(state.getValue(HALF) == DoubleBlockHalf.LOWER
-                        ? Direction.UP : Direction.DOWN));
-        if (!this.defaultBlockState().is(neighborBlock) && powered != state.getValue(POWERED)) {
-            if (powered != state.getValue(OPEN)) {
-                level.gameEvent(null, powered ? GameEvent.BLOCK_OPEN : GameEvent.BLOCK_CLOSE, pos);
-            }
-            level.setBlock(pos, state.setValue(POWERED, powered).setValue(OPEN, powered), 2);
-        }
+        super(properties);
     }
 
     @Override
     protected boolean isPathfindable(BlockState state, PathComputationType type) {
         return true;
-    }
-
-    @Override
-    public boolean canSurvive(BlockState state, LevelReader level, BlockPos pos) {
-        return true;
-    }
-
-    @Override
-    public List<ItemStack> getDrops(BlockState state, LootParams.Builder builder) {
-        if (state.getValue(DoorBlock.HALF) == DoubleBlockHalf.UPPER) return List.of();
-        return super.getDrops(state, builder);
     }
 
     @Override

@@ -29,6 +29,7 @@ import willow.train.hexie.base.asset.ContentAssetStore;
 import willow.train.hexie.base.space.payload.BogeyAttachmentPayload;
 import willow.train.hexie.base.spatial.model.Cell;
 import willow.train.hexie.base.spatial.model.Face;
+import willow.train.hexie.builder.archive.CrhArchiveCodec;
 import willow.train.hexie.builder.bench.CarriageAssemblyBench;
 import willow.train.hexie.builder.carrier.StorageMediaRef;
 import willow.train.hexie.mc.neoforge1211.HexieNeoForgeMod;
@@ -47,6 +48,8 @@ import willow.train.hexie.mc.neoforge1211.world.NeoForgeLevelBlockSpace;
  * and conflict cells for Channel E wireframe &amp; red conflict overlay rendering.
  */
 public final class CarriageAssemblyBenchBlockEntity extends BlockEntity {
+    private static final String EXPLICIT_FLOOR = "FloorHeightExplicit";
+    private static final String FALLBACK_GEAR = "FallbackRunningGearV1";
     private static final Map<Level, Set<BlockPos>> LOADED_BENCHES =
             Collections.synchronizedMap(new WeakHashMap<>());
 
@@ -61,9 +64,12 @@ public final class CarriageAssemblyBenchBlockEntity extends BlockEntity {
 
     public CarriageAssemblyBenchBlockEntity(BlockPos pos, BlockState state) {
         super(NeoForgeBuilderRegistries.CARRIAGE_ASSEMBLY_BENCH_BE.get(), pos, state);
-        Direction facing = state.hasProperty(CarriageAssemblyBenchBlock.FACING)
-                ? state.getValue(CarriageAssemblyBenchBlock.FACING) : Direction.NORTH;
-        this.bench = new CarriageAssemblyBench(NeoForgeLevelBlockSpace.toCell(pos), NeoForgeLevelBlockSpace.toFace(facing));
+        this.bench = new CarriageAssemblyBench(NeoForgeLevelBlockSpace.toCell(pos), benchFacing(state));
+    }
+
+    private static Face benchFacing(BlockState state) {
+        return NeoForgeLevelBlockSpace.toFace(state.getOptionalValue(CarriageAssemblyBenchBlock.FACING)
+                .orElse(Direction.NORTH));
     }
 
     @Override
@@ -403,10 +409,7 @@ public final class CarriageAssemblyBenchBlockEntity extends BlockEntity {
 
     /** Horizontal facing of this Assembly Bench block. */
     public Direction facing() {
-        BlockState state = getBlockState();
-        return state.hasProperty(CarriageAssemblyBenchBlock.FACING)
-                ? state.getValue(CarriageAssemblyBenchBlock.FACING)
-                : Direction.NORTH;
+        return getBlockState().getOptionalValue(CarriageAssemblyBenchBlock.FACING).orElse(Direction.NORTH);
     }
 
     boolean matchesFloppy(ItemStack current) {
@@ -575,30 +578,28 @@ public final class CarriageAssemblyBenchBlockEntity extends BlockEntity {
     @Override
     public void setBlockState(BlockState state) {
         super.setBlockState(state);
-        if (this.bench == null) return;
-        Direction facing = state.hasProperty(CarriageAssemblyBenchBlock.FACING)
-                ? state.getValue(CarriageAssemblyBenchBlock.FACING) : Direction.NORTH;
-        Face newFace = NeoForgeLevelBlockSpace.toFace(facing);
-        if (newFace != this.bench.benchFacing()) {
-            CarriageAssemblyBench rebuilt = new CarriageAssemblyBench(
-                    NeoForgeLevelBlockSpace.toCell(getBlockPos()), newFace);
-            rebuilt.setFloorHeight(this.bench.floorHeight());
-            rebuilt.setCaptureBounds(this.bench.widthX(), this.bench.heightY(), this.bench.lengthZ());
-            rebuilt.restoreCaptureOffset(this.bench.offsetX(), this.bench.offsetY(), this.bench.offsetZ());
-            rebuilt.setVoidHelperActive(this.bench.voidHelperActive());
-            rebuilt.setCarriageTitle(this.bench.carriageTitle());
-            rebuilt.setTrainName(this.bench.trainName());
-            rebuilt.restoreSlotState(this.bench.insertedFloppy().orElse(null), this.bench.slotState());
-            if (!this.bench.lastConflicts().isEmpty()) {
-                rebuilt.restoreConflictState(this.bench.lastConflicts());
-            }
-            this.bench = rebuilt;
-        }
+        if (bench != null) bench.setBenchFacing(benchFacing(state));
     }
 
     @Override
     protected void saveAdditional(CompoundTag tag, HolderLookup.Provider registries) {
+        writeBenchState(tag, registries);
+        // Most gear is reconstructed from blocks. Only an archive's fallback gear needs saving.
+        if (!bench.configuredGear().isEmpty()) {
+            try {
+                tag.putByteArray(FALLBACK_GEAR, CrhArchiveCodec.encodeRunningGear(bench.configuredGear()));
+            } catch (IOException ex) {
+                HexieNeoForgeMod.LOGGER.warn("Cannot encode fallback gear at {}", getBlockPos(), ex);
+            }
+        }
+    }
+
+    private void writeBenchState(CompoundTag tag, HolderLookup.Provider registries) {
         super.saveAdditional(tag, registries);
+        // Old saves inferred an override from a non-default height.
+        if (bench.hasExplicitFloorHeight() != (bench.floorHeight() != CarriageAssemblyBench.DEFAULT_FLOOR_HEIGHT)) {
+            tag.putBoolean(EXPLICIT_FLOOR, bench.hasExplicitFloorHeight());
+        }
         tag.putInt("FloorHeight", bench.floorHeight());
         tag.putInt("WidthX", bench.widthX());
         tag.putInt("HeightY", bench.heightY());
@@ -627,13 +628,21 @@ public final class CarriageAssemblyBenchBlockEntity extends BlockEntity {
     @Override
     protected void loadAdditional(CompoundTag tag, HolderLookup.Provider registries) {
         super.loadAdditional(tag, registries);
-        Direction facing = getBlockState().hasProperty(CarriageAssemblyBenchBlock.FACING)
-                ? getBlockState().getValue(CarriageAssemblyBenchBlock.FACING) : Direction.NORTH;
         CarriageAssemblyBench restored = new CarriageAssemblyBench(
-                NeoForgeLevelBlockSpace.toCell(getBlockPos()), NeoForgeLevelBlockSpace.toFace(facing));
+                NeoForgeLevelBlockSpace.toCell(getBlockPos()), benchFacing(getBlockState()));
         if (tag.contains("FloorHeight", Tag.TAG_ANY_NUMERIC)) {
-            restored.setFloorHeight(Math.max(CarriageAssemblyBench.MIN_FLOOR_HEIGHT,
-                    Math.min(CarriageAssemblyBench.MAX_FLOOR_HEIGHT, tag.getInt("FloorHeight"))));
+            int height = Math.clamp(tag.getInt("FloorHeight"),
+                    CarriageAssemblyBench.MIN_FLOOR_HEIGHT, CarriageAssemblyBench.MAX_FLOOR_HEIGHT);
+            boolean explicit = tag.contains(EXPLICIT_FLOOR, Tag.TAG_BYTE)
+                    ? tag.getBoolean(EXPLICIT_FLOOR) : height != CarriageAssemblyBench.DEFAULT_FLOOR_HEIGHT;
+            restored.restoreFloorHeight(height, explicit);
+        }
+        if (tag.contains(FALLBACK_GEAR, Tag.TAG_BYTE_ARRAY)) {
+            try {
+                restored.setConfiguredGear(CrhArchiveCodec.decodeRunningGear(tag.getByteArray(FALLBACK_GEAR)));
+            } catch (IOException ex) {
+                HexieNeoForgeMod.LOGGER.warn("Skipping unreadable fallback gear at {}", getBlockPos(), ex);
+            }
         }
         if (tag.contains("WidthX", Tag.TAG_ANY_NUMERIC)
                 && tag.contains("HeightY", Tag.TAG_ANY_NUMERIC)
@@ -693,7 +702,9 @@ public final class CarriageAssemblyBenchBlockEntity extends BlockEntity {
 
     @Override
     public CompoundTag getUpdateTag(HolderLookup.Provider registries) {
-        return saveCustomOnly(registries);
+        CompoundTag tag = new CompoundTag();
+        writeBenchState(tag, registries);
+        return tag;
     }
 
     @Override

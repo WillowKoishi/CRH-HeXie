@@ -339,10 +339,14 @@ final class PooledMeshArena {
                 if (dsa) {
                     glNamedBufferData(ibo, data, GL_STATIC_DRAW);
                 } else {
-                    int prev = glGetInteger(GL_ELEMENT_ARRAY_BUFFER_BINDING);
-                    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ibo);
-                    glBufferData(GL_ELEMENT_ARRAY_BUFFER, data, GL_STATIC_DRAW);
-                    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, prev);
+                    // This path also runs during resource loading with no VAO bound.
+                    int prev = glGetInteger(GL_COPY_WRITE_BUFFER_BINDING);
+                    glBindBuffer(GL_COPY_WRITE_BUFFER, ibo);
+                    try {
+                        glBufferData(GL_COPY_WRITE_BUFFER, data, GL_STATIC_DRAW);
+                    } finally {
+                        glBindBuffer(GL_COPY_WRITE_BUFFER, prev);
+                    }
                 }
                 capacityQuads = nextQuads;
                 generation++;

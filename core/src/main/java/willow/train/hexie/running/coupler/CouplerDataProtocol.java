@@ -1,14 +1,13 @@
 package willow.train.hexie.running.coupler;
 
+import static willow.train.hexie.base.network.PacketIO.decodeStrictUtf8;
+
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
 import java.io.UncheckedIOException;
-import java.nio.ByteBuffer;
-import java.nio.charset.CharacterCodingException;
-import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.util.Objects;
 import java.util.UUID;
@@ -143,13 +142,5 @@ public final class CouplerDataProtocol {
     public static void sendToAll(NetworkChannel channel, CouplerCatalog catalog) {
         Objects.requireNonNull(channel, "channel");
         channel.sendToAll(SYNC_DEFINITIONS_S2C, encodeSyncPayload(catalog));
-    }
-
-    private static String decodeStrictUtf8(byte[] bytes) throws CharacterCodingException {
-        return StandardCharsets.UTF_8.newDecoder()
-                .onMalformedInput(CodingErrorAction.REPORT)
-                .onUnmappableCharacter(CodingErrorAction.REPORT)
-                .decode(ByteBuffer.wrap(bytes))
-                .toString();
     }
 }

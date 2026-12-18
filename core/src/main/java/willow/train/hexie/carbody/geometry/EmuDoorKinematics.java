@@ -6,6 +6,7 @@ import java.util.Objects;
 import willow.train.hexie.base.math.BlockRotation;
 import willow.train.hexie.base.math.Mat4;
 import willow.train.hexie.base.math.MathClamp;
+import willow.train.hexie.base.space.payload.DoorCellData;
 import willow.train.hexie.base.spatial.model.AABB;
 import willow.train.hexie.base.spatial.model.Face;
 import willow.train.hexie.base.spatial.model.Vec;
@@ -139,8 +140,7 @@ public final class EmuDoorKinematics {
         if (durationTicks <= 0) {
             throw new IllegalArgumentException("Animation duration must be positive: " + durationTicks);
         }
-        int tick = MathClamp.clamp(Math.round(previous * durationTicks) + (open ? 1 : -1), 0, durationTicks);
-        return tick / (float) durationTicks;
+        return DoorCellData.tickProgress(previous, open, durationTicks);
     }
 
     // ---- CRH1A Kinematics & Geometry ----

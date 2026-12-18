@@ -26,7 +26,9 @@ import net.neoforged.bus.api.EventPriority;
 import net.neoforged.neoforge.common.NeoForge;
 import net.neoforged.neoforge.event.server.ServerStoppingEvent;
 import net.neoforged.neoforge.event.tick.LevelTickEvent;
+import willow.train.hexie.compat.create.railx.RailxCompat;
 import willow.train.hexie.compat.create.shadow.CreateShadowTrainManager;
+import willow.train.hexie.compat.create.shadow.RailwaysCompat;
 import willow.train.hexie.compat.create.track.CreateTrackGraphBridge;
 import willow.train.hexie.compat.create.track.CreateTrackGraphBridge.CreateEdgeRef;
 import willow.train.hexie.compat.create.track.CreateTrackGraphBridge.CreateNodeRef;
@@ -573,57 +575,57 @@ public final class CreateOccupancyBridge {
         }
 
         @Override
+        public boolean isConnected(long nodeId, DirectedEdge incoming, DirectedEdge outgoing) {
+            return checkConnection(nodeId, incoming, outgoing, false);
+        }
+
+        @Override
         public boolean isTurnAllowed(long nodeId, DirectedEdge incoming, DirectedEdge outgoing) {
+            return checkConnection(nodeId, incoming, outgoing, true);
+        }
+
+        private boolean checkConnection(long nodeId, DirectedEdge incoming, DirectedEdge outgoing, boolean checkSwitch) {
             if (incoming == null || outgoing == null || incoming.reverse().equals(outgoing)) {
                 return false;
             }
-            Optional<CreateNodeRef> nodeRefOpt = CreateTrackGraphBridge.lookupNode(dimensionId, nodeId);
-            if (nodeRefOpt.isEmpty()) {
+            if (!CreateTrackGraphBridge.isCreateEdge(incoming.edgeId())
+                    || !CreateTrackGraphBridge.isCreateEdge(outgoing.edgeId())) {
+                // Hybrid junctions still follow the other backend's rules.
                 return true;
             }
             Optional<CreateEdgeRef> inRefOpt = CreateTrackGraphBridge.lookupEdge(dimensionId, incoming.edgeId());
             Optional<CreateEdgeRef> outRefOpt = CreateTrackGraphBridge.lookupEdge(dimensionId, outgoing.edgeId());
             if (inRefOpt.isEmpty() || outRefOpt.isEmpty()) {
-                // Hybrid junction with non-Create track: defer to TrackNetwork's geometric dot check.
-                return true;
-            }
-
-            CreateNodeRef nodeRef = nodeRefOpt.get();
-            CreateEdgeRef inRef = inRefOpt.get();
-            CreateEdgeRef outRef = outRefOpt.get();
-            TrackNode prevNode = incoming.direction() == Direction.FORWARD ? inRef.from() : inRef.to();
-            TrackNode nextNode = outgoing.direction() == Direction.FORWARD ? outRef.to() : outRef.from();
-            if (prevNode == null || nextNode == null || nodeRef.node() == null) {
-                return true;
-            }
-            var junctionLoc = nodeRef.node().getLocation();
-            var prevLoc = prevNode.getLocation();
-            var nextLoc = nextNode.getLocation();
-            if (junctionLoc == null || prevLoc == null || nextLoc == null) {
-                return true;
-            }
-            if (prevLoc.equals(nextLoc)) {
                 return false;
             }
 
-            // Resolve edges on their OWN graphs by TrackNodeLocation value (never assuming single-graph
-            // or TrackNode object identity ==, which broke every RailX SplitGraph boundary and refreshed graph!).
-            TrackEdge createIn = resolveDirectedCreateEdge(inRef.graph(), prevLoc, junctionLoc);
-            TrackEdge createOut = resolveDirectedCreateEdge(outRef.graph(), junctionLoc, nextLoc);
-            if (createIn == null || createOut == null) {
-                // Mid-sync split/merge or cross-graph transient mismatch: defer to TrackNetwork's tangent check.
-                return true;
+            CreateEdgeRef inRef = inRefOpt.get();
+            CreateEdgeRef outRef = outRefOpt.get();
+            // Resolve both directions on their own live graphs. The node index is position-based
+            // and cannot distinguish a real RailX split from two unrelated endpoints.
+            TrackEdge createIn = resolveDirectedCreateEdge(inRef, incoming.direction());
+            TrackEdge createOut = resolveDirectedCreateEdge(outRef, outgoing.direction());
+            if (createIn == null || createOut == null
+                    || CreateTrackGraphBridge.nodeId(createIn.node2.getLocation()) != nodeId
+                    || !createIn.node2.getLocation().equals(createOut.node1.getLocation())
+                    || createIn.node1.getLocation().equals(createOut.node2.getLocation())) {
+                return false;
             }
-            return willow.train.hexie.compat.create.shadow.RailwaysCompat.canTravel(createIn, createOut);
+            if (inRef.graph() != outRef.graph()) {
+                if (!outRef.graph().id.equals(RailxCompat.splitTarget(createIn.node2))
+                        || !inRef.graph().id.equals(RailxCompat.splitTarget(createOut.node1))) {
+                    return false;
+                }
+            }
+            return !checkSwitch || RailwaysCompat.canTravel(createIn, createOut);
         }
 
-        private static TrackEdge resolveDirectedCreateEdge(
-                TrackGraph graph,
-                com.simibubi.create.content.trains.graph.TrackNodeLocation fromLoc,
-                com.simibubi.create.content.trains.graph.TrackNodeLocation toLoc) {
-            if (graph == null || fromLoc == null || toLoc == null) return null;
-            TrackNode a = graph.locateNode(fromLoc);
-            TrackNode b = graph.locateNode(toLoc);
+        private static TrackEdge resolveDirectedCreateEdge(CreateEdgeRef ref, Direction direction) {
+            TrackGraph graph = ref.graph();
+            TrackNode from = direction == Direction.FORWARD ? ref.from() : ref.to();
+            TrackNode to = direction == Direction.FORWARD ? ref.to() : ref.from();
+            TrackNode a = graph.locateNode(from.getLocation());
+            TrackNode b = graph.locateNode(to.getLocation());
             if (a == null || b == null) return null;
             Map<TrackNode, TrackEdge> conns = graph.getConnectionsFrom(a);
             return conns != null ? conns.get(b) : null;

@@ -45,6 +45,8 @@ import willow.train.hexie.track.engine.DirectedEdge;
 import willow.train.hexie.track.engine.Direction;
 import willow.train.hexie.track.engine.SignalAnchor;
 import willow.train.hexie.track.graph.TrackRoute;
+import willow.train.hexie.track.graph.TrackDirectorySync;
+import willow.train.hexie.track.graph.TrackNetwork;
 import willow.train.hexie.track.spi.SignalAnchorFeed;
 import willow.train.hexie.track.spi.StationDirectoryFeed;
 import willow.train.hexie.track.spi.StationDirectoryFeed.DoorSide;
@@ -71,10 +73,8 @@ public final class MtrSignalDispatchBridge implements ExternalDispatchFeed, Exte
     private static final MtrSignalDispatchBridge INSTANCE = new MtrSignalDispatchBridge();
     private static final AtomicBoolean REGISTERED = new AtomicBoolean(false);
 
-    private static final Map<String, Long> LAST_SYNCED_SEQ_BY_DIM = new ConcurrentHashMap<>();
-    private static final Map<String, Map<Long, SignalAnchor>> SYNCED_SIGNALS_BY_DIM = new ConcurrentHashMap<>();
-    private static final Map<String, Map<String, StationAnchor>> SYNCED_STATIONS_BY_DIM = new ConcurrentHashMap<>();
-    private static final Map<String, Map<String, LineMetadata>> SYNCED_LINES_BY_DIM = new ConcurrentHashMap<>();
+    private static final Map<String, SimulatorSnapshot> LAST_SYNCED = new ConcurrentHashMap<>();
+    private static final Map<String, TrackDirectorySync> DIRECTORIES = new ConcurrentHashMap<>();
     private static final Map<String, Map<String, PlatformSnapshot>> RAIL_HEX_TO_PLATFORM_BY_DIM = new ConcurrentHashMap<>();
 
     private MtrSignalDispatchBridge() {}
@@ -98,24 +98,22 @@ public final class MtrSignalDispatchBridge implements ExternalDispatchFeed, Exte
             Optional<SimulatorSnapshot> snapOpt = MtrTrackGraphBridge.latestSnapshot(dim);
             if (snapOpt.isEmpty()) continue;
             SimulatorSnapshot snap = snapOpt.get();
-            Long prevSeq = LAST_SYNCED_SEQ_BY_DIM.get(dim);
-            if (prevSeq != null && prevSeq == snap.sequence()) {
-                continue;
-            }
-            syncDimensionDirectoryAndSignals(dim, snap);
-            LAST_SYNCED_SEQ_BY_DIM.put(dim, snap.sequence());
+            SimulatorSnapshot previous = LAST_SYNCED.get(dim);
+            if (snap == previous || !MtrTrackGraphBridge.railsApplied(snap)) continue;
+            TrackNetwork network = NeoForgeHexieServerState.trackNetwork(dim);
+            if (network == null) continue;
+            if (!snap.sameDirectory(previous)) syncDimensionDirectoryAndSignals(dim, network, snap);
+            LAST_SYNCED.put(dim, snap);
         }
     }
 
     private static void onServerStopping(ServerStoppingEvent event) {
-        LAST_SYNCED_SEQ_BY_DIM.clear();
-        SYNCED_SIGNALS_BY_DIM.clear();
-        SYNCED_STATIONS_BY_DIM.clear();
-        SYNCED_LINES_BY_DIM.clear();
+        LAST_SYNCED.clear();
+        DIRECTORIES.clear();
         RAIL_HEX_TO_PLATFORM_BY_DIM.clear();
     }
 
-    private static void syncDimensionDirectoryAndSignals(String dim, SimulatorSnapshot snap) {
+    private static void syncDimensionDirectoryAndSignals(String dim, TrackNetwork network, SimulatorSnapshot snap) {
         Map<String, PlatformSnapshot> railToPlatform = new HashMap<>();
         Map<String, StationAnchor> desiredStations = new LinkedHashMap<>();
         Map<String, LineMetadata> desiredLines = new LinkedHashMap<>();
@@ -141,7 +139,7 @@ public final class MtrSignalDispatchBridge implements ExternalDispatchFeed, Exte
                     : Direction.FORWARD;
             String stationKey = "mtr:platform:" + pf.platformId();
             String displayName = formatStationDisplayName(pf.stationName(), pf.platformName());
-            double len = Math.max(0.0, ref.lengthM());
+            double len = network.arcLength(edgeId).length();
             desiredStations.put(
                     stationKey,
                     new StationAnchor(
@@ -175,7 +173,7 @@ public final class MtrSignalDispatchBridge implements ExternalDispatchFeed, Exte
 
         // 3. Signaled rails -> deterministic 0x78 SignalAnchors
         for (RailSnapshot rs : snap.railsByHexId().values()) {
-            if (rs.signalColors().length == 0) continue;
+            if (!rs.hasSignals()) continue;
             Optional<Long> edgeIdOpt = MtrTrackGraphBridge.lookupHexieEdgeId(dim, rs.railHexId());
             if (edgeIdOpt.isEmpty()) continue;
             long edgeId = edgeIdOpt.get();
@@ -191,89 +189,15 @@ public final class MtrSignalDispatchBridge implements ExternalDispatchFeed, Exte
             if (ref.speedLimitBwdMps() > 0.0 || ref.speedLimitFwdMps() <= 0.0) {
                 long sigId = packSignalId(dim, rs.railHexId(), Direction.BACKWARD);
                 desiredSignals.put(sigId, new SignalAnchor(
-                        sigId, MtrOccupancyBridge.MTR_SIGNAL_SYSTEM_ID, edgeId, Math.max(0.0, ref.lengthM()), Direction.BACKWARD));
+                        sigId, MtrOccupancyBridge.MTR_SIGNAL_SYSTEM_ID, edgeId, network.arcLength(edgeId).length(), Direction.BACKWARD));
                 MtrOccupancyBridge.registerSignalMapping(dim, sigId, rs.railHexId(), ref.reversed());
             }
         }
 
-        reconcileStations(dim, desiredStations);
-        reconcileLines(dim, desiredLines);
-        reconcileSignals(dim, desiredSignals);
-    }
-
-    private static void reconcileStations(String dim, Map<String, StationAnchor> desired) {
-        StationDirectoryFeed feed = NeoForgeHexieServerState.stationDirectoryFeed(dim);
-        if (feed == null) return;
-        Map<String, StationAnchor> synced = SYNCED_STATIONS_BY_DIM.computeIfAbsent(dim, k -> new ConcurrentHashMap<>());
-        List<String> removed = new ArrayList<>();
-        for (String id : synced.keySet()) {
-            if (!desired.containsKey(id)) removed.add(id);
-        }
-        if (!removed.isEmpty()) {
-            removed.forEach(synced::remove);
-            feed.removeStations(removed);
-        }
-        List<StationAnchor> updated = new ArrayList<>();
-        for (var e : desired.entrySet()) {
-            if (!e.getValue().equals(synced.get(e.getKey()))) {
-                synced.put(e.getKey(), e.getValue());
-                updated.add(e.getValue());
-            }
-        }
-        if (!updated.isEmpty()) {
-            feed.updateStations(updated);
-        }
-    }
-
-    private static void reconcileLines(String dim, Map<String, LineMetadata> desired) {
-        StationDirectoryFeed feed = NeoForgeHexieServerState.stationDirectoryFeed(dim);
-        if (feed == null) return;
-        Map<String, LineMetadata> synced = SYNCED_LINES_BY_DIM.computeIfAbsent(dim, k -> new ConcurrentHashMap<>());
-        List<String> removed = new ArrayList<>();
-        for (String id : synced.keySet()) {
-            if (!desired.containsKey(id)) removed.add(id);
-        }
-        if (!removed.isEmpty()) {
-            removed.forEach(synced::remove);
-            feed.removeLines(removed);
-        }
-        List<LineMetadata> updated = new ArrayList<>();
-        for (var e : desired.entrySet()) {
-            if (!e.getValue().equals(synced.get(e.getKey()))) {
-                synced.put(e.getKey(), e.getValue());
-                updated.add(e.getValue());
-            }
-        }
-        if (!updated.isEmpty()) {
-            feed.updateLines(updated);
-        }
-    }
-
-    private static void reconcileSignals(String dim, Map<Long, SignalAnchor> desired) {
-        SignalAnchorFeed feed = NeoForgeHexieServerState.signalAnchorFeed(dim);
-        if (feed == null) return;
-        Map<Long, SignalAnchor> synced = SYNCED_SIGNALS_BY_DIM.computeIfAbsent(dim, k -> new ConcurrentHashMap<>());
-        List<Long> removed = new ArrayList<>();
-        for (Long id : synced.keySet()) {
-            if (!desired.containsKey(id)) removed.add(id);
-        }
-        if (!removed.isEmpty()) {
-            for (Long id : removed) {
-                synced.remove(id);
-                MtrOccupancyBridge.unregisterSignalMapping(dim, id);
-            }
-            feed.removeSignalAnchors(removed);
-        }
-        List<SignalAnchor> updated = new ArrayList<>();
-        for (var e : desired.entrySet()) {
-            if (!e.getValue().equals(synced.get(e.getKey()))) {
-                synced.put(e.getKey(), e.getValue());
-                updated.add(e.getValue());
-            }
-        }
-        if (!updated.isEmpty()) {
-            feed.updateSignalAnchors(updated);
-        }
+        TrackDirectorySync directory = DIRECTORIES.computeIfAbsent(dim, k -> new TrackDirectorySync());
+        directory.stations(network, desiredStations);
+        directory.lines(network, desiredLines);
+        directory.signals(network, desiredSignals, id -> MtrOccupancyBridge.unregisterSignalMapping(dim, id));
     }
 
     @Override
@@ -356,7 +280,7 @@ public final class MtrSignalDispatchBridge implements ExternalDispatchFeed, Exte
             }
 
             // Color signal block observation (excluding self mtrVehicleId).
-            if (rs.signalColors().length > 0 && entryDistM > 0.0) {
+            if (rs.hasSignals() && entryDistM > 0.0) {
                 String blockKey = colorBlockKey(rs.signalColors());
                 if (!blockKey.equals(lastSeenColorBlockKey)) {
                     lastSeenColorBlockKey = blockKey;

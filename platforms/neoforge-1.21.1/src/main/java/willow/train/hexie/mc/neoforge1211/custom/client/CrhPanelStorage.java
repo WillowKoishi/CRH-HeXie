@@ -8,7 +8,7 @@ import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Set;
+import java.util.Map;
 import java.util.function.Consumer;
 import net.minecraft.Util;
 import net.minecraft.client.Minecraft;
@@ -40,6 +40,13 @@ import willow.train.hexie.mc.neoforge1211.custom.NeoForgeCustomRegistries;
 public final class CrhPanelStorage {
     public static final String FOLDER_NAME = CrhPanelLibraryService.FOLDER_NAME;
 
+    interface StoredEntry<D extends CrhPanelBinaryCodec.Design> {
+        Path file();
+        String fileName();
+        long byteSize();
+        D data();
+    }
+
     public record StoredPanelEntry(
             Path file,
             String fileName,
@@ -47,7 +54,9 @@ public final class CrhPanelStorage {
             long lastModifiedMs,
             CrhPanelBinaryCodec.PanelData panel,
             List<PanelTexturePacker.Codec> codecs
-    ) {}
+    ) implements StoredEntry<CrhPanelBinaryCodec.PanelData> {
+        @Override public CrhPanelBinaryCodec.PanelData data() { return panel; }
+    }
 
     public record StoredRoofEntry(
             Path file,
@@ -56,7 +65,9 @@ public final class CrhPanelStorage {
             long lastModifiedMs,
             CrhPanelBinaryCodec.RoofData roof,
             List<PanelTexturePacker.Codec> codecs
-    ) {}
+    ) implements StoredEntry<CrhPanelBinaryCodec.RoofData> {
+        @Override public CrhPanelBinaryCodec.RoofData data() { return roof; }
+    }
 
     public record StoredOmniEntry(
             Path file,
@@ -65,13 +76,24 @@ public final class CrhPanelStorage {
             long lastModifiedMs,
             CrhPanelBinaryCodec.OmniData omni,
             List<PanelTexturePacker.Codec> codecs
-    ) {}
+    ) implements StoredEntry<CrhPanelBinaryCodec.OmniData> {
+        @Override public CrhPanelBinaryCodec.OmniData data() { return omni; }
+    }
 
     public record SaveOutcome(Path file, int byteSize, List<PanelTexturePacker.Codec> chosenCodecs) {}
 
     private static final CrhPanelLibraryService LIBRARY = new CrhPanelLibraryService();
-    private static volatile String cachedDirSignature = "";
-    private static volatile List<ItemStack> cachedCreativeStacks = List.of();
+    private record CreativeCache(String signature, List<ItemStack> stacks) {
+        static final CreativeCache EMPTY = new CreativeCache("", List.of());
+
+        List<ItemStack> copies() {
+            List<ItemStack> copies = new ArrayList<>(stacks.size());
+            for (ItemStack stack : stacks) copies.add(stack.copy());
+            return copies;
+        }
+    }
+
+    private static volatile CreativeCache creativeCache = CreativeCache.EMPTY;
 
     private CrhPanelStorage() {}
 
@@ -286,8 +308,7 @@ public final class CrhPanelStorage {
      * receives any referenced blobs cleanly.
      */
     public static void clearSessionUploads() {
-        cachedDirSignature = "";
-        cachedCreativeStacks = List.of();
+        creativeCache = CreativeCache.EMPTY;
     }
 
     private static void uploadOncePerSession(String hash, byte[] png) {
@@ -299,59 +320,47 @@ public final class CrhPanelStorage {
 
     /**
      * Scans {@code .minecraft/CRHpanel/*.crhpanel} via {@link CrhPanelLibraryService} (cached by directory
-     * mtime/size signature) and builds ready-to-place painted panel and roof stacks for the Creative tab.
+     * mtime/size signature) and builds ready-to-place painted panel, roof and omni stacks for the Creative tab.
      */
     public static List<ItemStack> buildSavedCreativeStacks() {
         Path dir = panelDirectory();
-        String sig = LIBRARY.computeDirectorySignature(dir);
-        if (sig.isEmpty()) {
-            cachedDirSignature = "";
-            cachedCreativeStacks = List.of();
+        if (!Files.isDirectory(dir)) {
+            clearSessionUploads();
             return List.of();
         }
-        if (sig.equals(cachedDirSignature)) {
-            List<ItemStack> copies = new ArrayList<>(cachedCreativeStacks.size());
-            for (ItemStack s : cachedCreativeStacks) copies.add(s.copy());
-            return copies;
-        }
-        CrhPanelLibraryService.LibraryScanSnapshot snapshot = LIBRARY.scanLibrarySnapshot(dir);
+        var snapshot = LIBRARY.scanLibrarySnapshot(dir);
+        CreativeCache previous = creativeCache;
+        if (snapshot.signature().equals(previous.signature())) return previous.copies();
+
         List<ItemStack> out = new ArrayList<>(
                 snapshot.panels().size() + snapshot.roofs().size() + snapshot.omnis().size());
         for (CrhPanelLibraryService.StoredPanelEntry entry : snapshot.panels()) {
             CrhPanelLibraryService.EncodedPanelAssets encoded = CrhPanelLibraryService.encodePanelEntryAssets(entry);
-            encoded.pngBlobs().forEach(CrhPanelStorage::uploadOncePerSession);
             ItemStack stack = FreePaintPanelBlockItem.withConfig(
                     NeoForgeCustomRegistries.FREE_PAINT_PANEL_ITEM.get(), encoded.config());
-            if (!encoded.config().presetName().isBlank()) {
-                stack.set(DataComponents.CUSTOM_NAME, Component.literal(encoded.config().presetName()));
-            }
-            out.add(stack);
+            addStack(out, stack, encoded.config().presetName(), encoded.pngBlobs());
         }
         for (CrhPanelLibraryService.StoredRoofEntry entry : snapshot.roofs()) {
             CrhPanelLibraryService.EncodedRoofAssets encoded = CrhPanelLibraryService.encodeRoofEntryAssets(entry);
-            encoded.pngBlobs().forEach(CrhPanelStorage::uploadOncePerSession);
             ItemStack stack = FreePaintRoofBlockItem.withConfig(
                     NeoForgeCustomRegistries.FREE_PAINT_ROOF_ITEM.get(), encoded.config());
-            if (!encoded.config().presetName().isBlank()) {
-                stack.set(DataComponents.CUSTOM_NAME, Component.literal(encoded.config().presetName()));
-            }
-            out.add(stack);
+            addStack(out, stack, encoded.config().presetName(), encoded.pngBlobs());
         }
         for (CrhPanelLibraryService.StoredOmniEntry entry : snapshot.omnis()) {
             CrhPanelLibraryService.EncodedOmniAssets encoded = CrhPanelLibraryService.encodeOmniEntryAssets(entry);
-            encoded.pngBlobs().forEach(CrhPanelStorage::uploadOncePerSession);
             ItemStack stack = FreePaintOmniBlockItem.withConfig(
                     NeoForgeCustomRegistries.FREE_PAINT_OMNI_ITEM.get(), encoded.config());
-            if (!encoded.config().presetName().isBlank()) {
-                stack.set(DataComponents.CUSTOM_NAME, Component.literal(encoded.config().presetName()));
-            }
-            out.add(stack);
+            addStack(out, stack, encoded.config().presetName(), encoded.pngBlobs());
         }
-        cachedDirSignature = snapshot.signature();
-        cachedCreativeStacks = List.copyOf(out);
-        List<ItemStack> copies = new ArrayList<>(out.size());
-        for (ItemStack s : out) copies.add(s.copy());
-        return copies;
+        CreativeCache updated = new CreativeCache(snapshot.signature(), List.copyOf(out));
+        creativeCache = updated;
+        return updated.copies();
+    }
+
+    private static void addStack(List<ItemStack> out, ItemStack stack, String name, Map<String, byte[]> pngBlobs) {
+        pngBlobs.forEach(CrhPanelStorage::uploadOncePerSession);
+        if (!name.isBlank()) stack.set(DataComponents.CUSTOM_NAME, Component.literal(name));
+        out.add(stack);
     }
 
     private static StoredPanelEntry toStoredPanelEntry(CrhPanelLibraryService.StoredPanelEntry e) {

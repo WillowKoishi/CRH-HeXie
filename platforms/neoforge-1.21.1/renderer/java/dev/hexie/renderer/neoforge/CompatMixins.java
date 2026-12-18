@@ -12,6 +12,10 @@ public final class CompatMixins implements IMixinConfigPlugin {
     public boolean shouldApplyMixin(String target, String mixin) {
         var mods = LoadingModList.get();
         boolean hasSodium = mods.getModFileById("sodium") != null;
+        if (mixin.endsWith(".VanillaSectionMixin") || mixin.endsWith(".SectionBufferAccessor")
+                || mixin.endsWith(".VanillaSkyColorMixin") || mixin.endsWith(".VanillaFogColorMixin")) {
+            return !MAC_OS && !hasSodium && mods.getModFileById("iris") == null;
+        }
         if (mixin.contains(".sodium.mixin.")) {
             if (!hasSodium) return !MAC_OS && mixin.endsWith(".EntityLightMixin");
             // macOS (GL 4.1 BASIC tier) never runs ForwardLight shaders; keep only pure-CPU Sodium window-cut mixins!

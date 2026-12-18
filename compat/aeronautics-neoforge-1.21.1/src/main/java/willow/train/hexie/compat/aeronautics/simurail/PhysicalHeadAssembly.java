@@ -30,7 +30,7 @@ public final class PhysicalHeadAssembly {
 
         List<BlockPos> members = new ArrayList<>();
         for (var cell : root.structure().partCells(level, root.pos(), root.state()).entrySet()) {
-            if (!visited.contains(cell.getKey()) && level.hasChunkAt(cell.getKey())
+            if (!visited.contains(cell.getKey()) && level.isLoaded(cell.getKey())
                     && root.structure().ownsCell(level, root.pos(), root.state(), cell.getKey(), cell.getValue())) {
                 members.add(cell.getKey());
             }

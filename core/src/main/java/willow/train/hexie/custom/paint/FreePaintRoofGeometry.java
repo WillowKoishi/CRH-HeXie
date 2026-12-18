@@ -22,7 +22,7 @@ public final class FreePaintRoofGeometry {
             float x2, float y2, float z2, float u2, float v2,
             float x3, float y3, float z3, float u3, float v3,
             float nx, float ny, float nz
-    ) {}
+    ) implements PaintQuad {}
 
     public static final float EAVE_UPPER_ARC = 3.5609f;
     public static final float EAVE_LOWER_ARC = 3.2985f;

@@ -2,11 +2,16 @@ package willow.train.hexie.mc.neoforge1211.render;
 
 import com.mojang.blaze3d.systems.RenderSystem;
 import dev.hexie.renderer.neoforge.HexieClient;
+import dev.hexie.renderer.neoforge.text.VectorSurfaceManager;
+import java.awt.image.BufferedImage;
+import java.util.Map;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.entity.NoopRenderer;
 import net.minecraft.client.resources.model.ModelResourceLocation;
 import net.minecraft.resources.ResourceLocation;
-import net.minecraft.server.packs.resources.ResourceManagerReloadListener;
+import net.minecraft.server.packs.resources.ResourceManager;
+import net.minecraft.server.packs.resources.SimplePreparableReloadListener;
+import net.minecraft.util.profiling.ProfilerFiller;
 import net.neoforged.bus.api.IEventBus;
 import net.neoforged.neoforge.client.event.ClientPlayerNetworkEvent;
 import net.neoforged.neoforge.client.event.EntityRenderersEvent;
@@ -15,13 +20,63 @@ import net.neoforged.neoforge.client.event.RegisterClientReloadListenersEvent;
 import net.neoforged.neoforge.client.event.RegisterMenuScreensEvent;
 import net.neoforged.neoforge.common.NeoForge;
 import willow.train.hexie.HexieCore;
+import willow.train.hexie.animation.coupler.BellowsDeformation;
+import willow.train.hexie.animation.coupler.BuiltinCableShapes;
+import willow.train.hexie.animation.coupler.CableDeformation;
+import willow.train.hexie.animation.coupler.CouplerCoverKinematics;
+import willow.train.hexie.animation.coupler.CouplerRenderEmitter;
+import willow.train.hexie.animation.coupler.EndFaceDeformEmitter;
+import willow.train.hexie.animation.coupler.InterCarriageVisualEmitter;
 import willow.train.hexie.animation.emitter.BlockLightInspector;
+import willow.train.hexie.animation.emitter.CarriageDynamicVisualEmitter;
+import willow.train.hexie.animation.emitter.CarriageLightingEmitter;
+import willow.train.hexie.animation.emitter.ConsistVisualOrchestrator;
+import willow.train.hexie.animation.emitter.WorldVisualEmitter;
+import willow.train.hexie.animation.graph.ActionGroupGraph;
+import willow.train.hexie.base.collision.AabbCollisionSolver;
+import willow.train.hexie.base.collision.CarriageCollisionShapeCatalog;
+import willow.train.hexie.base.collision.CarriageCollisionVolume;
+import willow.train.hexie.base.collision.SupportFrame;
+import willow.train.hexie.base.spatial.RayIndex;
+import willow.train.hexie.consist.collision.CarriageCollisionBaker;
+import willow.train.hexie.consist.hunting.ClientHuntingController;
+import willow.train.hexie.consist.hunting.HuntingFrame;
+import willow.train.hexie.consist.hunting.VehicleHuntingMotion;
+import willow.train.hexie.consist.model.BogeyDefinition;
+import willow.train.hexie.consist.model.BogeyMount;
+import willow.train.hexie.consist.model.CarriageDefinition;
+import willow.train.hexie.consist.model.CouplingConnection;
+import willow.train.hexie.consist.model.CouplingEndpoint;
+import willow.train.hexie.consist.model.CouplingFacing;
+import willow.train.hexie.consist.sync.BodyCells;
+import willow.train.hexie.consist.sync.CarriageBody;
+import willow.train.hexie.consist.sync.CarriageInteractionProtocol;
+import willow.train.hexie.consist.sync.CarriagePoseInterpolation;
+import willow.train.hexie.consist.sync.SyncMessage;
+import willow.train.hexie.mc.neoforge1211.consist.ClientCarriagePhysicsController;
+import willow.train.hexie.render.DeformedMeshSubmission;
+import willow.train.hexie.render.DynamicTextureSpec;
+import willow.train.hexie.render.LightSubmission;
+import willow.train.hexie.running.coupler.CouplerCatalog;
+import willow.train.hexie.traincontrol.cab.ControlSurface;
+import willow.train.hexie.traincontrol.ctcs2.Ctcs2Panel;
+import willow.train.hexie.render.GizmoOverlaySubmission;
 import willow.train.hexie.render.PartTriangleSource;
+import willow.train.hexie.render.VectorTextSurface;
+import willow.train.hexie.render.Viewport3DRequest;
+import willow.train.hexie.running.runtime.TrainSimulationWorld;
+import willow.train.hexie.running.sync.ClientTrackMotionSolver;
+import willow.train.hexie.running.sync.TrainMotionProtocol;
+import willow.train.hexie.signage.SignageSurfaceEmitter;
+import willow.train.hexie.signage.SignDataModels;
+import willow.train.hexie.base.spatial.model.Cell;
+import willow.train.hexie.base.spatial.model.Face;
 import willow.train.hexie.mc.neoforge1211.audio.HexieWillowAudioManager;
 import willow.train.hexie.mc.neoforge1211.base.NeoForgeBaseRegistries;
 import willow.train.hexie.mc.neoforge1211.builder.AssemblyBenchScreen;
 import willow.train.hexie.mc.neoforge1211.builder.McIntosh128KScreen;
 import willow.train.hexie.mc.neoforge1211.builder.NeoForgeBuilderRegistries;
+import willow.train.hexie.mc.neoforge1211.consist.CarriageRayScene;
 import willow.train.hexie.mc.neoforge1211.consist.NeoForgeConsistClientBridge;
 import willow.train.hexie.mc.neoforge1211.consist.NeoForgeConsistRegistries;
 import willow.train.hexie.mc.neoforge1211.custom.client.CustomClientInit;
@@ -74,7 +129,7 @@ public final class HexieNeoForgeClientInit {
 
         NeoForgeRayPickClientHooks.install();
         NeoForgeConsistClientBridge.install();
-        willow.train.hexie.mc.neoforge1211.consist.ClientCarriagePhysicsController.install();
+        ClientCarriagePhysicsController.install();
         willow.train.hexie.mc.neoforge1211.consist.CarriageCamera.install();
         CabDmiClientState.installClientHandler(HexieCore.network());
         willow.train.hexie.mc.neoforge1211.traincontrol.NeoForgeCabClientController.install();
@@ -207,8 +262,8 @@ public final class HexieNeoForgeClientInit {
         registerStandalonePath(willow.train.hexie.animation.coupler.InterCarriageVisualEmitter.CR200J_FAIRING_RIGHT);
         registerStandalonePath(willow.train.hexie.animation.coupler.InterCarriageVisualEmitter.CR200J_WIND_SHIELD_1);
         registerStandalonePath(willow.train.hexie.animation.coupler.InterCarriageVisualEmitter.CR200J_WIND_SHIELD_2);
-        registerStandalonePath(willow.train.hexie.animation.emitter.CarriageDynamicVisualEmitter.OBJ_CR200J_DOOR_LEFT);
-        registerStandalonePath(willow.train.hexie.animation.emitter.CarriageDynamicVisualEmitter.OBJ_CR200J_DOOR_RIGHT);
+        registerStandalonePath(CarriageDynamicVisualEmitter.OBJ_CR200J_DOOR_LEFT);
+        registerStandalonePath(CarriageDynamicVisualEmitter.OBJ_CR200J_DOOR_RIGHT);
         for (ResourceLocation loc : consumer.compiler().standaloneModels()) {
             event.register(ModelResourceLocation.standalone(loc));
         }
@@ -221,7 +276,7 @@ public final class HexieNeoForgeClientInit {
     }
 
     private static void onModelsBaked(ModelEvent.BakingCompleted event) {
-        HexieClient.precompileShaders();
+        HexieClient.beginModelBake();
         if (consumer != null) {
             // Invalidate stale baked meshes BEFORE prewarming the newly baked model set so the trailing
             // ResourceManagerReloadListener pass never wipes freshly prewarmed canonical caches.
@@ -237,17 +292,63 @@ public final class HexieNeoForgeClientInit {
     }
 
     private static void registerReloadListeners(RegisterClientReloadListenersEvent event) {
-        event.registerReloadListener((ResourceManagerReloadListener) manager -> {
-            HexieWillowAudioManager.instance().onResourceReload(manager);
-            if (consumer != null) {
-                consumer.onResourceReload();
+        event.registerReloadListener(new SimplePreparableReloadListener<Map<ResourceLocation, BufferedImage>>() {
+            @Override
+            protected Map<ResourceLocation, BufferedImage> prepare(ResourceManager manager, ProfilerFiller profiler) {
+                // First use otherwise runs the mod loader's class transformations on the render thread.
+                HexieClient.prepareRenderTypes();
+                for (Class<?> type : new Class<?>[] {
+                        WorldVisualEmitter.class, CarriageDynamicVisualEmitter.class, CarriageLightingEmitter.class,
+                        ConsistVisualOrchestrator.class, NeoForgeConsistClientBridge.class, CarriagePoseInterpolation.class,
+                        ClientHuntingController.class, VehicleHuntingMotion.class, HuntingFrame.class, SupportFrame.class,
+                        ActionGroupGraph.class, BogeyMount.class, BogeyDefinition.class, CarriageDefinition.class,
+                        CouplingEndpoint.class, CouplingFacing.class, CouplingConnection.class, HexieV3NeoForgeRenderConsumer.class,
+                        NeoForgeBlockLightInspector.class, BlockLightInspector.class, NeoForgeModelMeshCompiler.class,
+                        CarriageRayScene.class, RayIndex.class, BakedQuadCompiler.class,
+                        SyncMessage.class, BodyCells.class, CarriageBody.class, CarriageInteractionProtocol.class,
+                        TrainMotionProtocol.class, ClientTrackMotionSolver.class, TrainSimulationWorld.class,
+                        CarriageCollisionBaker.class, CarriageCollisionShapeCatalog.class, CarriageCollisionVolume.class,
+                        AabbCollisionSolver.class, ClientCarriagePhysicsController.class,
+                        DynamicTextureSpec.class, VectorTextSurface.class, SignageSurfaceEmitter.class,
+                        GizmoOverlaySubmission.class, Viewport3DRequest.class, LightSubmission.class,
+                        CarriageDeform.class, DeformedMeshSubmission.class, PartTriangleSource.class,
+                        InterCarriageVisualEmitter.class, EndFaceDeformEmitter.class, BellowsDeformation.class,
+                        CouplerRenderEmitter.class, CouplerCatalog.class, CouplerCoverKinematics.class,
+                        CableDeformation.class, BuiltinCableShapes.class, PassengerPanelGlassOverlay.class,
+                        ControlSurface.class, Ctcs2Panel.class
+                }) {
+                    type.getNestMembers();
+                }
+                return VectorSurfaceManager.prepareImages(manager,
+                        SignageSurfaceEmitter.TEX_LACQUERED_STICKER, SignageSurfaceEmitter.TEX_LACQUERED_LOGO,
+                        SignageSurfaceEmitter.TEX_CARRIAGE_NO_SIGN, SignageSurfaceEmitter.TEX_25G_EMBLEM,
+                        SignageSurfaceEmitter.TEX_HARMONY_LEFT, SignageSurfaceEmitter.TEX_HARMONY_RIGHT);
             }
-            if (worldRenderBridge != null) {
-                worldRenderBridge.onResourceReload();
+
+            @Override
+            protected void apply(Map<ResourceLocation, BufferedImage> images, ResourceManager manager, ProfilerFiller profiler) {
+                VectorSurfaceManager.installImages(images);
+                reloadClient(manager);
+                // SignFontProfiles and the resource images are ready at this point.
+                if (images.containsKey(ResourceLocation.parse(SignageSurfaceEmitter.TEX_CARRIAGE_NO_SIGN))) {
+                    var plate = SignageSurfaceEmitter.buildCarriageNoSignSurface("default_plate", 0L, 1L,
+                            new Cell(0, 0, 0), Face.NORTH, SignDataModels.CarriageNoSign.DEFAULT);
+                    VectorSurfaceManager.prepareDefaultPlate(HexieV3NeoForgeRenderConsumer.toVectorSurfaceSpec(plate));
+                }
             }
-            NeoForgeConsistClientBridge.onResourceReload();
-            willow.train.hexie.mc.neoforge1211.builder.McIntosh128KClientRenderer.onResourceReload();
-            willow.train.hexie.mc.neoforge1211.custom.client.ModelWorkbenchItemRenderer.clearCache();
         });
+    }
+
+    private static void reloadClient(ResourceManager manager) {
+        HexieWillowAudioManager.instance().onResourceReload(manager);
+        if (consumer != null) {
+            consumer.onResourceReload();
+        }
+        if (worldRenderBridge != null) {
+            worldRenderBridge.onResourceReload();
+        }
+        NeoForgeConsistClientBridge.onResourceReload();
+        willow.train.hexie.mc.neoforge1211.builder.McIntosh128KClientRenderer.onResourceReload();
+        willow.train.hexie.mc.neoforge1211.custom.client.ModelWorkbenchItemRenderer.clearCache();
     }
 }

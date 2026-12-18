@@ -19,8 +19,6 @@ import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
-import net.minecraft.sounds.SoundEvents;
-import net.minecraft.sounds.SoundSource;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.DoorBlock;
@@ -51,7 +49,6 @@ import willow.train.hexie.base.text.TextSpec;
 import willow.train.hexie.consist.model.ConsistTopology;
 import willow.train.hexie.consist.model.TrainCommand;
 import willow.train.hexie.consist.sync.CarriageBlockSpace;
-import willow.train.hexie.consist.sync.SyncMessage;
 import willow.train.hexie.mc.neoforge1211.base.HexieSeatEntity;
 import willow.train.hexie.mc.neoforge1211.consist.NeoForgeConsistRuntimeBridge;
 import willow.train.hexie.mc.neoforge1211.consist.ServerCarriagePlayerManager;
@@ -270,11 +267,7 @@ public final class NeoForgeCabBridge {
                     anyChanged = true;
                 }
             }
-            if (space.revision() > baseRev) {
-                List<SyncMessage.CellChange> changes = space.drainPendingCellChanges();
-                NeoForgeConsistRuntimeBridge.broadcastCarriageCellPatch(
-                        space.spaceId(), baseRev, space.revision(), changes);
-            }
+            NeoForgeConsistRuntimeBridge.broadcastSpaceCellPatch(space, baseRev);
         }
         if (anyChanged) {
             NeoForgeHexieServerState.markSavedDirty();
@@ -1233,7 +1226,7 @@ public final class NeoForgeCabBridge {
     }
 
     private static LevelChunk loadedChunk(ServerLevel level, BlockPos pos) {
-        if (level == null || pos == null || !level.isInWorldBounds(pos) || !level.hasChunkAt(pos)) {
+        if (level == null || pos == null || !level.isInWorldBounds(pos) || !level.isLoaded(pos)) {
             return null;
         }
         return level.getChunkSource().getChunkNow(pos.getX() >> 4, pos.getZ() >> 4);
@@ -1407,11 +1400,7 @@ public final class NeoForgeCabBridge {
         for (var e : baseRevs.entrySet()) {
             CarriageBlockSpace space = e.getKey();
             long baseRev = e.getValue();
-            if (space.revision() > baseRev) {
-                List<SyncMessage.CellChange> changes = space.drainPendingCellChanges();
-                NeoForgeConsistRuntimeBridge.broadcastCarriageCellPatch(
-                        space.spaceId(), baseRev, space.revision(), changes);
-            }
+            NeoForgeConsistRuntimeBridge.broadcastSpaceCellPatch(space, baseRev);
         }
         NeoForgeHexieServerState.markSavedDirty();
     }
@@ -1429,11 +1418,11 @@ public final class NeoForgeCabBridge {
         ServerLevel level = player.serverLevel();
         if (!level.dimension().location().toString().equals(target.key().dimensionId())) return;
         BlockPos consolePos = NeoForgeLevelBlockSpace.toBlockPos(target.key().cell());
-        if (!level.hasChunkAt(consolePos)) return;
+        if (!level.isLoaded(consolePos)) return;
         Direction sideDir = NeoForgeLevelBlockSpace.toDirection(sourceSide);
         List<BlockPos> doors = new ArrayList<>();
         for (BlockPos p : StaticCabDoorDiscovery.discover(level, consolePos)) {
-            if (!level.hasChunkAt(p)) continue;
+            if (!level.isLoaded(p)) continue;
             BlockState st = level.getBlockState(p);
             if (st.getBlock() instanceof Crh1AndCrh2DoorBlocks.Crh1DoorBlock
                     && st.getValue(DoorBlock.HALF) == DoubleBlockHalf.LOWER

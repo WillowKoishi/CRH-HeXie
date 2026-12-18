@@ -4,8 +4,6 @@ import java.util.List;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerLevel;
-import net.minecraft.sounds.SoundEvents;
-import net.minecraft.sounds.SoundSource;
 import net.minecraft.world.InteractionResult;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.Item;
@@ -51,7 +49,7 @@ public class BrushItem extends Item {
             Crh2aHeadBlocks.Crh2aHeadBlockEntity crh2aHead = null;
             if (BogeyAttachmentStore.find(level, pos).isEmpty()) {
                 BlockPos crh2aRoot = Crh2aHeadBlocks.owner(level, pos);
-                if (crh2aRoot != null && level.hasChunkAt(crh2aRoot)) {
+                if (crh2aRoot != null && level.isLoaded(crh2aRoot)) {
                     BlockState rootState = level.getBlockState(crh2aRoot);
                     if (rootState.getBlock() instanceof Crh2aHeadBlocks.Crh2aHeadBlock) {
                         bogeyPos = Crh2aHeadBlocks.bogeyMount(
@@ -62,7 +60,7 @@ public class BrushItem extends Item {
                     }
                 }
             }
-            boolean hasAttached = level.hasChunkAt(bogeyPos) && BogeyAttachmentStore.find(level, bogeyPos).isPresent();
+            boolean hasAttached = level.isLoaded(bogeyPos) && BogeyAttachmentStore.find(level, bogeyPos).isPresent();
             boolean hasLegacyHead = crh2aHead != null && crh2aHead.bogeyEnabled();
             if ((hasAttached || hasLegacyHead) && level.mayInteract(player, bogeyPos)) {
                 if (!level.isClientSide && level instanceof ServerLevel sl) {

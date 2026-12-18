@@ -9,19 +9,19 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Predicate;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.LevelChunk;
+import net.minecraft.world.level.chunk.LevelChunkSection;
 import willow.train.hexie.HexieCore;
 import willow.train.hexie.animation.emitter.WorldVisualEmitter;
 import willow.train.hexie.animation.emitter.WorldVisualEmitter.WorldCell;
 import willow.train.hexie.base.spatial.model.Vec;
 import willow.train.hexie.custom.CustomSceneEmitter;
-import willow.train.hexie.custom.paint.PaintTypes.PaintFace;
-import willow.train.hexie.custom.paint.PaintTypes.RoofPaintSlot;
 import willow.train.hexie.mc.neoforge1211.compat.SableCompatHooks;
 import willow.train.hexie.mc.neoforge1211.compat.SableCompatHooks.ClientPlotSnapshot;
 import willow.train.hexie.mc.neoforge1211.custom.client.CustomClientAssetCache;
@@ -213,7 +213,7 @@ final class SablePlotRenderBridge {
 
             if (needScan) {
                 plot.lastScanTick = tickCounter;
-                if (scanPlotChunks(level, snap, plot, tickCounter, compiler)) {
+                if (scanPlotChunks(level, snap, plot, compiler)) {
                     anyPlotStructureChanged = true;
                 }
             }
@@ -280,8 +280,8 @@ final class SablePlotRenderBridge {
         }
     }
 
-    private boolean scanPlotChunks(ClientLevel level, ClientPlotSnapshot snap, ActivePlot plot,
-                                   long tick, NeoForgeModelMeshCompiler compiler) {
+    private static boolean scanPlotChunks(ClientLevel level, ClientPlotSnapshot snap, ActivePlot plot,
+                                          NeoForgeModelMeshCompiler compiler) {
         List<WorldCell> nextCells = new ArrayList<>();
         List<NeoForgeWorldRenderBridge.WorldFpCell> nextFp = new ArrayList<>();
         Map<BlockPos, BlockState> nextShells = new LinkedHashMap<>();
@@ -290,16 +290,22 @@ final class SablePlotRenderBridge {
             for (int cz = snap.minChunkZ(); cz <= snap.maxChunkZ(); cz++) {
                 LevelChunk chunk = level.getChunkSource().getChunkNow(cx, cz);
                 if (chunk == null) continue;
-                NeoForgeWorldRenderBridge.CachedWorldChunk cc = NeoForgeWorldRenderBridge.scanWorldChunkBounded(
-                        level, chunk, tick, compiler,
-                        snap.minX(), snap.maxX(), snap.minY(), snap.maxY(), snap.minZ(), snap.maxZ());
-                if (cc.isEmpty()) continue;
-                if (!cc.cells().isEmpty()) nextCells.addAll(cc.cells());
-                if (!cc.fpCells().isEmpty()) nextFp.addAll(cc.fpCells());
-                if (!cc.shellSections().isEmpty()) {
-                    for (Map<BlockPos, BlockState> owners : cc.shellSections().values()) {
-                        nextShells.putAll(owners);
+                for (var be : chunk.getBlockEntities().values()) {
+                    BlockPos pos = be.getBlockPos();
+                    if (be.isRemoved() || !snap.contains(pos)) continue;
+                    BlockState state = be.getBlockState();
+                    if (!NeoForgeWorldRenderBridge.isHeXieBlock(state)) continue;
+                    var fp = NeoForgeWorldRenderBridge.paintCell(pos, state, be);
+                    if (fp != null) {
+                        nextFp.add(fp);
+                    } else {
+                        WorldCell cell = NeoForgeWorldRenderBridge.worldCell(level, pos, state, be);
+                        if (cell != null) nextCells.add(cell);
                     }
+                }
+                if (compiler != null) {
+                    collectShells(snap, chunk.getPos(), chunk.getMinSection(), chunk.getSections(),
+                            compiler::isShellOwnerState, nextShells);
                 }
             }
         }
@@ -316,6 +322,34 @@ final class SablePlotRenderBridge {
             plot.lastContentSig = Long.MIN_VALUE;
         }
         return changed;
+    }
+
+    /** Clip the scan before checking palettes. Multiple plots can share a storage chunk. */
+    static void collectShells(ClientPlotSnapshot bounds, ChunkPos chunk, int minSection,
+                              LevelChunkSection[] sections, Predicate<BlockState> isOwner,
+                              Map<BlockPos, BlockState> shells) {
+        int x0 = Math.max(bounds.minX(), chunk.getMinBlockX());
+        int x1 = Math.min(bounds.maxX(), chunk.getMaxBlockX());
+        int z0 = Math.max(bounds.minZ(), chunk.getMinBlockZ());
+        int z1 = Math.min(bounds.maxZ(), chunk.getMaxBlockZ());
+        if (x0 > x1 || z0 > z1) return;
+        int first = Math.max(0, (bounds.minY() >> 4) - minSection);
+        int last = Math.min(sections.length - 1, (bounds.maxY() >> 4) - minSection);
+        for (int i = first; i <= last; i++) {
+            var section = sections[i];
+            if (section == null || section.hasOnlyAir() || !section.maybeHas(isOwner)) continue;
+            int baseY = (minSection + i) << 4;
+            int y0 = Math.max(bounds.minY(), baseY);
+            int y1 = Math.min(bounds.maxY(), baseY + 15);
+            for (int y = y0; y <= y1; y++) {
+                for (int z = z0; z <= z1; z++) {
+                    for (int x = x0; x <= x1; x++) {
+                        BlockState state = section.getBlockState(x & 15, y & 15, z & 15);
+                        if (isOwner.test(state)) shells.put(new BlockPos(x, y, z), state);
+                    }
+                }
+            }
+        }
     }
 
     private void rebuildManagedShellSet() {
@@ -344,7 +378,7 @@ final class SablePlotRenderBridge {
         }
 
         RenderSubmission.Builder sb = RenderSubmission.builder(SOURCE_SABLE_PLOTS, worldGameTime, 1.0f);
-        boolean needBase = false, needRoof = false, needOmni = false;
+        boolean hasPaint = false, needRoof = false, needOmni = false;
         missingPaints.clear();
         Map<String, Boolean> paintReady = new LinkedHashMap<>();
         var paintBatch = owner.paintModels.new Batch(
@@ -391,15 +425,15 @@ final class SablePlotRenderBridge {
 
             // 3. FreePaint blocks inside this plot (reusing shared GPU procedural meshes!)
             if (!plot.fpCells.isEmpty()) {
+                hasPaint = true;
                 List<ModelPartRef> fpParts = new ArrayList<>(plot.fpCells.size());
                 long fpSig = 17L;
                 for (NeoForgeWorldRenderBridge.WorldFpCell fc : plot.fpCells) {
-                    needBase = true;
-                    needRoof |= fc.kind() == 1;
-                    needOmni |= fc.kind() == 2;
+                    needRoof |= fc.modelKey().roof() != null;
+                    needOmni |= fc.modelKey().omni() != null;
                     var model = paintBatch.resolve(fc.modelKey());
-                    fpParts.add(model.place(fc.x() - plot.originX, fc.y() - plot.originY, fc.z() - plot.originZ));
-                    fpSig = fpSig * 31L + (model.signature() ^ BlockPos.asLong(fc.x(), fc.y(), fc.z()));
+                    fpParts.add(fc.place(model, plot.originX, plot.originY, plot.originZ));
+                    fpSig = fpSig * 31L + fc.signature(model);
                 }
                 if (!fpParts.isEmpty()) {
                     long rev = Math.max(1L, Math.abs(fpSig ^ (fpParts.size() * 0x9E3779B97F4A7C15L)));
@@ -420,20 +454,9 @@ final class SablePlotRenderBridge {
             }
         }
 
-        if (needBase || needRoof || needOmni) {
-            Map<String, DynamicTextureSpec> defaults = CustomClientAssetCache.cachedBuiltinDefaultTextureSpecs();
-            addDefaultTex(defaults, CustomSceneEmitter.DEFAULT_FP_FRONT_TEX_ID, sb);
-            addDefaultTex(defaults, CustomSceneEmitter.DEFAULT_FP_BACK_TEX_ID, sb);
-            if (needRoof) {
-                for (RoofPaintSlot slot : RoofPaintSlot.values()) {
-                    addDefaultTex(defaults, CustomSceneEmitter.defaultRoofSlotTexId(slot), sb);
-                }
-            }
-            if (needOmni) {
-                for (PaintFace pf : PaintFace.values()) {
-                    addDefaultTex(defaults, CustomSceneEmitter.defaultOmniFaceTexId(pf), sb);
-                }
-            }
+        if (hasPaint) {
+            CustomSceneEmitter.forEachPaintDefault(CustomClientAssetCache.cachedBuiltinDefaultTextureSpecs(),
+                    needRoof, needOmni, (id, spec) -> sb.addDynamicTexture(spec));
         }
         for (String h : paintReady.keySet()) {
             DynamicTextureSpec spec = CustomClientAssetCache.paintTexture(h);
@@ -561,13 +584,5 @@ final class SablePlotRenderBridge {
                 pose.scale(),
                 pose.mirrorX(), pose.mirrorY(), pose.mirrorZ(),
                 pose.affineMatrix());
-    }
-
-    private static void addDefaultTex(Map<String, DynamicTextureSpec> defaults, String texId,
-                                      RenderSubmission.Builder sb) {
-        DynamicTextureSpec spec = defaults.get(texId);
-        if (spec != null) {
-            sb.addDynamicTexture(spec);
-        }
     }
 }

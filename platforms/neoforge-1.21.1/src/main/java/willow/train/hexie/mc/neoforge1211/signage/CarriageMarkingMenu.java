@@ -189,7 +189,7 @@ public final class CarriageMarkingMenu extends BlockEntityEditMenu<VehicleMarkin
         if (contentOnly()) {
             return super.stillValid(player);
         }
-        if (!player.level().hasChunkAt(pos) || !player.level().mayInteract(player, pos)) {
+        if (!player.level().isLoaded(pos) || !player.level().mayInteract(player, pos)) {
             return false;
         }
         BlockEntity be = player.level().getBlockEntity(pos);

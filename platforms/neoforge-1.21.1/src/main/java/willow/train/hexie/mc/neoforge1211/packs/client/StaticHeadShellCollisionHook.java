@@ -175,7 +175,7 @@ public final class StaticHeadShellCollisionHook {
 
         List<AABB> result = null;
         for (BlockPos root : roots) {
-            if (!level.hasChunkAt(root)) {
+            if (!level.isLoaded(root)) {
                 continue;
             }
             BlockState rootState = level.getBlockState(root);
@@ -227,7 +227,7 @@ public final class StaticHeadShellCollisionHook {
             PartStructure part,
             Set<BlockPos> roots) {
         BlockPos root = part.partRoot(level, memberPos, memberState);
-        if (root == null || (roots != null && roots.contains(root)) || !level.hasChunkAt(root)) {
+        if (root == null || (roots != null && roots.contains(root)) || !level.isLoaded(root)) {
             return roots;
         }
         BlockState rootState = level.getBlockState(root);

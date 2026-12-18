@@ -2,7 +2,6 @@ package willow.train.hexie.flow;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -74,26 +73,6 @@ public final class CarriageFlowPreviewEmitter {
 
     private static final int MAX_RAIL_TILES = 1024;
     private static final BlockId ENDFACE_25G_ID = BlockId.hexie("carriage25g_endface_dc600");
-
-    /** Exact 16 canonical standalone bogey block paths -> concrete built-in bogey models. */
-    private static final Map<String, BuiltinBogeyModel> BUILTIN_BOGEY_BLOCKS = Map.ofEntries(
-            Map.entry("hx_standard_bogey", BuiltinBogeyModel.CW2),
-            Map.entry("pk209p_bogey", BuiltinBogeyModel.PK209P),
-            Map.entry("pk209p_no_motor_bogey", BuiltinBogeyModel.PK209P_NO_MOTOR),
-            Map.entry("pk209p_backward_bogey", BuiltinBogeyModel.PK209P_BACKWARD),
-            Map.entry("sw220k_bogey", BuiltinBogeyModel.SW220K),
-            Map.entry("sw220k_backward_bogey", BuiltinBogeyModel.SW220K_BACKWARD),
-            Map.entry("sw160_bogey", BuiltinBogeyModel.SW160),
-            Map.entry("df11g_bogey", BuiltinBogeyModel.DF11G),
-            Map.entry("df11g_backward_bogey", BuiltinBogeyModel.DF11G_BACKWARD),
-            Map.entry("ss7d_front_bogey", BuiltinBogeyModel.SS7D_FRONT),
-            Map.entry("qj_bogey", BuiltinBogeyModel.QJ),
-            Map.entry("qj_backward_bogey", BuiltinBogeyModel.QJ_BACKWARD),
-            Map.entry("dt206_bogey", BuiltinBogeyModel.DT206),
-            Map.entry("sktb200_bogey", BuiltinBogeyModel.SKTB200),
-            Map.entry("crh1a_motor_bogey", BuiltinBogeyModel.CRH1A_MOTOR),
-            Map.entry("crh1a_trailer_bogey", BuiltinBogeyModel.CRH1A_TRAILER)
-    );
 
     /** Pure-Java ray-pick result capturing the hit cell, its world-space boxes, and squared ray distance. */
     public record PickHit(
@@ -434,9 +413,7 @@ public final class CarriageFlowPreviewEmitter {
         CellPayload payload = cell.payload();
 
         // 1. Standalone bogey block (explicit BogeyCellData OR built-in standalone bogey block ID)
-        BuiltinBogeyModel builtinBogey = cell.blockId().isHexie()
-                ? BUILTIN_BOGEY_BLOCKS.get(cell.blockId().path())
-                : null;
+        BuiltinBogeyModel builtinBogey = BuiltinBogeyModel.forBlock(cell.blockId());
         if (payload instanceof BogeyCellData || builtinBogey != null) {
             BogeyCellData bogey = payload instanceof BogeyCellData b ? b : BogeyCellData.DEFAULT;
             emitBogeyCell(cell, pos, bogey, builtinBogey, false, outParts);
@@ -488,7 +465,7 @@ public final class CarriageFlowPreviewEmitter {
             boolean headIntegrated,
             List<ModelPartRef> outParts
     ) {
-        String bogeyId = resolveBogeyModelId(bogey, blockDefault, cell.blockId());
+        String bogeyId = BuiltinBogeyModel.resolveModelId(bogey.bogeyTypeId(), null, blockDefault, cell.blockId());
         boolean xAxis;
         if (headIntegrated) {
             Face headFacing = parseFacing(cell.properties().get("facing"), Face.NORTH);
@@ -669,38 +646,6 @@ public final class CarriageFlowPreviewEmitter {
             return PanelDisplayLayout.fromName(raw);
         }
         return PanelDisplayLayout.NONE;
-    }
-
-    private static String resolveBogeyModelId(
-            BogeyCellData bogey, BuiltinBogeyModel blockDefault, BlockId blockId) {
-        String raw = bogey != null ? bogey.bogeyTypeId() : "";
-        if (raw != null && !raw.isBlank()) {
-            String trimmed = raw.trim();
-            if (blockDefault == null || !isBogeyStyleFamilyId(trimmed, blockDefault)) {
-                return trimmed;
-            }
-        }
-        if (blockDefault != null) {
-            return blockDefault.id().toString();
-        }
-        return blockId != null ? blockId.toString() : BuiltinBogeyModel.CW2.id().toString();
-    }
-
-    private static boolean isBogeyStyleFamilyId(String candidate, BuiltinBogeyModel blockDefault) {
-        String lower = candidate.toLowerCase(Locale.ROOT);
-        if (lower.equals(blockDefault.style().toString()) || lower.equals(blockDefault.style().path())) {
-            return true;
-        }
-        return "hexie:crhbogey".equals(lower)
-                || "crhbogey".equals(lower)
-                || "hexie:hxstandardbogey".equals(lower)
-                || "hxstandardbogey".equals(lower)
-                || "hexie:loco".equals(lower)
-                || "loco".equals(lower)
-                || "hexie:steambogey".equals(lower)
-                || "steambogey".equals(lower)
-                || "hexie:df11gbogey".equals(lower)
-                || "df11gbogey".equals(lower);
     }
 
     private static VectorTextSurface rebindSurface(VectorTextSurface base, long ownerGroupId) {

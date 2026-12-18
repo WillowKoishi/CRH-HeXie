@@ -164,7 +164,7 @@ public class FreePlaceItem extends BlockItem implements FreePlaceBlockType {
     private static List<willow.train.hexie.base.spatial.model.AABB> roofCollisionBoxes(
             Level level, Block roofBlock, CollisionContext ctx, Cell cell) {
         BlockPos pos = NeoForgeLevelBlockSpace.toBlockPos(cell);
-        if (!level.hasChunkAt(pos)) {
+        if (!level.isLoaded(pos)) {
             return List.of();
         }
         BlockState state = level.getBlockState(pos);

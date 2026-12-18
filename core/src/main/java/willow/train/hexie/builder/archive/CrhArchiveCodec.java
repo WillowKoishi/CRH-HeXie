@@ -8,7 +8,6 @@ import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.OutputStream;
 import java.io.RandomAccessFile;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -23,6 +22,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.UUID;
 import java.util.zip.CRC32;
 import java.util.zip.GZIPInputStream;
@@ -639,42 +639,7 @@ public final class CrhArchiveCodec {
 
         writeBlockMapWithPalette(out, car.blocks());
 
-        out.writeInt(car.bogeys().size());
-        for (CrhArchive.BogeySnapshot b : car.bogeys()) {
-            writeUtf(out, b.modelId(), MAX_MODEL_ID_BYTES);
-            out.writeDouble(b.longitudinal());
-            writeUtf(out, b.mountType().name(), MAX_ENUM_BYTES);
-            out.writeDouble(b.localPosition().x());
-            out.writeDouble(b.localPosition().y());
-            out.writeDouble(b.localPosition().z());
-            out.writeDouble(b.lateralLimit());
-            out.writeBoolean(b.reversed());
-        }
-
-        out.writeInt(car.couplers().size());
-        for (CrhArchive.CouplerSnapshot c : car.couplers()) {
-            writeUtf(out, c.facing().name(), MAX_FACING_BYTES);
-            out.writeDouble(c.pivotLocal().x());
-            out.writeDouble(c.pivotLocal().y());
-            out.writeDouble(c.pivotLocal().z());
-            out.writeDouble(c.axisX());
-            out.writeDouble(c.axisZ());
-            writeUtf(out, c.couplingKind().name(), MAX_ENUM_BYTES);
-            out.writeDouble(c.reachMeters());
-            writeUtf(out, c.profileId(), MAX_PROFILE_ID_BYTES);
-            if (exact) {
-                out.writeBoolean(c.start() != null);
-                if (c.start() != null) {
-                    for (Point3 point : List.of(c.start(), c.complete())) {
-                        out.writeDouble(point.x());
-                        out.writeDouble(point.y());
-                        out.writeDouble(point.z());
-                    }
-                    ConsistStateCodec.writeCouplerAdapter(out, c.adapter());
-                    ConsistStateCodec.writeCouplerVisual(out, c.visual());
-                }
-            }
-        }
+        writeRunningGear(out, car.bogeys(), car.couplers(), exact);
 
         out.writeInt(car.participantSections().size());
         for (Map.Entry<String, ArchiveParticipant.SectionData> sec : car.participantSections().entrySet()) {
@@ -708,37 +673,7 @@ public final class CrhArchiveCodec {
 
         Map<Cell, BlockStateData> blocks = readBlockMapWithPalette(in, isTypedV31, migrationCapabilities);
 
-        int bogeyCount = readNonNegativeCount(in, "bogeys");
-        List<CrhArchive.BogeySnapshot> bogeys = new ArrayList<>(Math.min(bogeyCount, INITIAL_SMALL_CAP));
-        for (int i = 0; i < bogeyCount; i++) {
-            String modelId = readUtf(in, MAX_MODEL_ID_BYTES);
-            double longitudinal = in.readDouble();
-            MountType mountType = MountType.valueOf(readUtf(in, MAX_ENUM_BYTES));
-            Point3 localPos = new Point3(in.readDouble(), in.readDouble(), in.readDouble());
-            double lateralLimit = in.readDouble();
-            boolean rev = readBooleanStrict(in, "bogey.reversed");
-            bogeys.add(new CrhArchive.BogeySnapshot(modelId, longitudinal, mountType, localPos, lateralLimit, rev));
-        }
-
-        int couplerCount = readNonNegativeCount(in, "couplers");
-        List<CrhArchive.CouplerSnapshot> couplers = new ArrayList<>(Math.min(couplerCount, INITIAL_SMALL_CAP));
-        for (int i = 0; i < couplerCount; i++) {
-            CouplingFacing facing = CouplingFacing.valueOf(readUtf(in, MAX_FACING_BYTES));
-            Point3 pivot = new Point3(in.readDouble(), in.readDouble(), in.readDouble());
-            double axisX = in.readDouble();
-            double axisZ = in.readDouble();
-            CouplingKind ck = CouplingKind.valueOf(readUtf(in, MAX_ENUM_BYTES));
-            double reach = in.readDouble();
-            String profileId = readUtf(in, MAX_PROFILE_ID_BYTES);
-            if (exact && in.readBoolean()) {
-                var start = new Point3(in.readDouble(), in.readDouble(), in.readDouble());
-                var complete = new Point3(in.readDouble(), in.readDouble(), in.readDouble());
-                couplers.add(new CrhArchive.CouplerSnapshot(facing, pivot, axisX, axisZ, ck, reach, profileId,
-                        start, complete, ConsistStateCodec.readCouplerAdapter(in), ConsistStateCodec.readCouplerVisual(in)));
-            } else {
-                couplers.add(new CrhArchive.CouplerSnapshot(facing, pivot, axisX, axisZ, ck, reach, profileId));
-            }
-        }
+        CrhArchive.RunningGear gear = readRunningGear(in, exact);
 
         int secCount = readNonNegativeCount(in, "participant sections");
         Map<String, ArchiveParticipant.SectionData> sections = secCount == 0
@@ -780,7 +715,101 @@ public final class CrhArchiveCodec {
 
         return new CrhArchive.CarriageEntry(
                 sx, sy, sz, halfFront, halfRear, reversedInConsist,
-                carFloorHeight, blocks, bogeys, couplers, sections);
+                carFloorHeight, blocks, gear.bogeys(), gear.couplers(), sections);
+    }
+
+    /** Exact v3.1 running-gear section for the optional assembly bench save tag. */
+    public static byte[] encodeRunningGear(CrhArchive.RunningGear gear) throws IOException {
+        ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+        try (DataOutputStream out = new DataOutputStream(buffer)) {
+            writeRunningGear(out, gear.bogeys(), gear.couplers(), true);
+        }
+        return buffer.toByteArray();
+    }
+
+    public static CrhArchive.RunningGear decodeRunningGear(byte[] bytes) throws IOException {
+        try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(bytes))) {
+            CrhArchive.RunningGear gear = readRunningGear(in, true);
+            if (in.read() != -1) throw new IOException("Trailing bytes in running gear");
+            return gear;
+        } catch (IllegalArgumentException ex) {
+            throw new IOException("Invalid running gear", ex);
+        }
+    }
+
+    private static void writeRunningGear(DataOutputStream out, List<CrhArchive.BogeySnapshot> bogeys,
+                                         List<CrhArchive.CouplerSnapshot> couplers, boolean exact) throws IOException {
+        out.writeInt(bogeys.size());
+        for (CrhArchive.BogeySnapshot b : bogeys) {
+            writeUtf(out, b.modelId(), MAX_MODEL_ID_BYTES);
+            out.writeDouble(b.longitudinal());
+            writeUtf(out, b.mountType().name(), MAX_ENUM_BYTES);
+            out.writeDouble(b.localPosition().x());
+            out.writeDouble(b.localPosition().y());
+            out.writeDouble(b.localPosition().z());
+            out.writeDouble(b.lateralLimit());
+            out.writeBoolean(b.reversed());
+        }
+
+        out.writeInt(couplers.size());
+        for (CrhArchive.CouplerSnapshot c : couplers) {
+            writeUtf(out, c.facing().name(), MAX_FACING_BYTES);
+            out.writeDouble(c.pivotLocal().x());
+            out.writeDouble(c.pivotLocal().y());
+            out.writeDouble(c.pivotLocal().z());
+            out.writeDouble(c.axisX());
+            out.writeDouble(c.axisZ());
+            writeUtf(out, c.couplingKind().name(), MAX_ENUM_BYTES);
+            out.writeDouble(c.reachMeters());
+            writeUtf(out, c.profileId(), MAX_PROFILE_ID_BYTES);
+            if (exact) {
+                out.writeBoolean(c.start() != null);
+                if (c.start() != null) {
+                    for (Point3 point : List.of(c.start(), c.complete())) {
+                        out.writeDouble(point.x());
+                        out.writeDouble(point.y());
+                        out.writeDouble(point.z());
+                    }
+                    ConsistStateCodec.writeCouplerAdapter(out, c.adapter());
+                    ConsistStateCodec.writeCouplerVisual(out, c.visual());
+                }
+            }
+        }
+    }
+
+    private static CrhArchive.RunningGear readRunningGear(DataInputStream in, boolean exact) throws IOException {
+        int bogeyCount = readNonNegativeCount(in, "bogeys");
+        List<CrhArchive.BogeySnapshot> bogeys = new ArrayList<>(Math.min(bogeyCount, INITIAL_SMALL_CAP));
+        for (int i = 0; i < bogeyCount; i++) {
+            String modelId = readUtf(in, MAX_MODEL_ID_BYTES);
+            double longitudinal = in.readDouble();
+            MountType mountType = MountType.valueOf(readUtf(in, MAX_ENUM_BYTES));
+            Point3 localPos = new Point3(in.readDouble(), in.readDouble(), in.readDouble());
+            double lateralLimit = in.readDouble();
+            boolean rev = readBooleanStrict(in, "bogey.reversed");
+            bogeys.add(new CrhArchive.BogeySnapshot(modelId, longitudinal, mountType, localPos, lateralLimit, rev));
+        }
+
+        int couplerCount = readNonNegativeCount(in, "couplers");
+        List<CrhArchive.CouplerSnapshot> couplers = new ArrayList<>(Math.min(couplerCount, INITIAL_SMALL_CAP));
+        for (int i = 0; i < couplerCount; i++) {
+            CouplingFacing facing = CouplingFacing.valueOf(readUtf(in, MAX_FACING_BYTES));
+            Point3 pivot = new Point3(in.readDouble(), in.readDouble(), in.readDouble());
+            double axisX = in.readDouble();
+            double axisZ = in.readDouble();
+            CouplingKind ck = CouplingKind.valueOf(readUtf(in, MAX_ENUM_BYTES));
+            double reach = in.readDouble();
+            String profileId = readUtf(in, MAX_PROFILE_ID_BYTES);
+            if (exact && in.readBoolean()) {
+                var start = new Point3(in.readDouble(), in.readDouble(), in.readDouble());
+                var complete = new Point3(in.readDouble(), in.readDouble(), in.readDouble());
+                couplers.add(new CrhArchive.CouplerSnapshot(facing, pivot, axisX, axisZ, ck, reach, profileId,
+                        start, complete, ConsistStateCodec.readCouplerAdapter(in), ConsistStateCodec.readCouplerVisual(in)));
+            } else {
+                couplers.add(new CrhArchive.CouplerSnapshot(facing, pivot, axisX, axisZ, ck, reach, profileId));
+            }
+        }
+        return new CrhArchive.RunningGear(bogeys, couplers);
     }
 
     private static void writeBlockMapWithPalette(DataOutputStream out, Map<Cell, BlockStateData> blocks)
@@ -798,7 +827,10 @@ public final class CrhArchiveCodec {
         out.writeInt(palette.size());
         for (BlockStateData s : palette) {
             writeUtf(out, s.blockId().toString(), MAX_BLOCK_ID_BYTES);
+            // Immutable block-state maps can iterate in a different order on every JVM start.
+            // Sort each palette entry once so identical prefabs retain the same content hash.
             Map<String, String> props = s.properties();
+            if (props.size() > 1) props = new TreeMap<>(props);
             out.writeInt(props.size());
             for (Map.Entry<String, String> prop : props.entrySet()) {
                 writeUtf(out, prop.getKey(), MAX_PROP_KEY_BYTES);

@@ -6,6 +6,7 @@ import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import willow.train.hexie.base.space.payload.CellPayload;
 import willow.train.hexie.base.space.payload.FreePaintOmniCellData;
 import willow.train.hexie.base.space.payload.FreePaintPanelCellData;
 import willow.train.hexie.base.space.payload.FreePaintRoofCellData;
@@ -19,11 +20,21 @@ import willow.train.hexie.custom.paint.PaintTypes.PaintSideMode;
 import willow.train.hexie.custom.paint.PaintTypes.RoofPaintSlot;
 
 /**
- * Pure-Java verbatim configurations for Free Paint 6-face flat panels ({@link PanelConfig})
- * and 9-slot 3-zone parametric roofs ({@link RoofConfig}).
+ * Configurations for six-face panels, parametric roofs and omnidirectional painted blocks.
  */
 public final class FreePaintConfigs {
     private FreePaintConfigs() {}
+
+    /** Shared operations for world blocks, carriage cells and saved presets. */
+    public sealed interface PaintConfig permits PanelConfig, RoofConfig, OmniConfig {
+        PaintResolution resolution();
+        String presetId();
+        String presetName();
+        int edgeColorRgb();
+        Set<String> allReferencedHashes();
+        CellPayload toCellData();
+        PaintConfig withPreset(String id, String name);
+    }
 
     public record PanelConfig(
             String frontHash,
@@ -40,7 +51,7 @@ public final class FreePaintConfigs {
             int edgeColorRgb,
             String presetId,
             String presetName
-    ) {
+    ) implements PaintConfig {
         public static final String NBT_KEY = "FreePaint";
         public static final int DEFAULT_EDGE_COLOR = PaintLimits.DEFAULT_EDGE_COLOR;
 
@@ -286,7 +297,7 @@ public final class FreePaintConfigs {
             int edgeColorRgb,
             String presetId,
             String presetName
-    ) {
+    ) implements PaintConfig {
         public static final String NBT_KEY = "FreePaintRoof";
         public static final float MIN_WALL_HEIGHT = 0.0f;
         public static final float MAX_WALL_HEIGHT = 16.0f;
@@ -458,7 +469,7 @@ public final class FreePaintConfigs {
             int edgeColorRgb,
             String presetId,
             String presetName
-    ) {
+    ) implements PaintConfig {
         public static final String NBT_KEY = "FreePaintOmni";
         public static final float MIN_SIZE = FreePaintOmniCellData.MIN_SIZE;
         public static final float MAX_SIZE = FreePaintOmniCellData.MAX_SIZE;

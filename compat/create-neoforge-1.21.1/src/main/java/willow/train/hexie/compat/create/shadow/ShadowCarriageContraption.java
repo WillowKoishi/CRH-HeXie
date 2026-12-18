@@ -64,6 +64,7 @@ import willow.train.hexie.compat.create.cee.PantographMounting;
 import willow.train.hexie.consist.sync.CarriageBlockSpace;
 import willow.train.hexie.mc.neoforge1211.base.BlockEntityEditMenu;
 import willow.train.hexie.mc.neoforge1211.codec.BlockEntityPayloadCodec;
+import willow.train.hexie.mc.neoforge1211.compat.CopycatPanels;
 import willow.train.hexie.mc.neoforge1211.consist.CarriageLocalLevel;
 import willow.train.hexie.mc.neoforge1211.consist.NeoForgeCarriageInteractionAdapter;
 import willow.train.hexie.mc.neoforge1211.world.NeoForgeHexieServerState;
@@ -121,8 +122,12 @@ public final class ShadowCarriageContraption extends CarriageContraption {
                     || interaction instanceof LeverMovingInteraction || interaction instanceof MountedDepotInteractionBehaviour)) {
                 interaction = null;
             }
-            if (!equipment && !cargo && interaction == null && !state.hasBlockEntity()
-                    && !isCreateDynamicRenderedBlock(state) && !AllBlocks.STEAM_WHISTLE_EXTENSION.has(state)
+            // Passive copycat cladding stores a material in a block entity, but the
+            // carriage renderer already restores that material and its neighbours.
+            // Only mirror blocks with a second job in Create (actors, cargo, etc.).
+            boolean needsEntity = state.hasBlockEntity() && !CopycatPanels.isCladding(id);
+            if (!equipment && !cargo && interaction == null && !needsEntity
+                    && !RenderRules.isCreateDynamicRenderedBlock(state) && !AllBlocks.STEAM_WHISTLE_EXTENSION.has(state)
                     && !CeeCompat.isCeeManagedBlock(state)) return null;
             return new Projection(equipment && movement != null, interaction, cargo);
         }
@@ -132,47 +137,72 @@ public final class ShadowCarriageContraption extends CarriageContraption {
         return Projection.of(state, blockId) != null;
     }
 
-    /**
-     * Client-side mutually-exclusive dynamic-render classifier registered into
-     * {@code NeoForgeModelMeshCompiler.setExternalDynamicBlockFilter}.
-     *
-     * <p>Because {@code MixinShadowContraptionVisual} and {@code MixinShadowContraptionRenderer} suppress
-     * Create's static {@code setupStructure} / {@code chunkBufferLayers} mesh pass for
-     * {@link ShadowCarriageEntity}, ALL Create blocks with a static {@code RenderShape.MODEL} base
-     * (PSI/PFI base, Blaze Burner cage, Drill/Saw/Harvester/Deployer casings, CEE Pantograph base,
-     * seats, tanks, vaults, displays) MUST stay in V3's static carbody mesh so they never disappear!
-     * Meanwhile {@link #transformStaticCarbodyState} sets {@code SlidingDoorBlock.VISIBLE = false} so
-     * Create's {@code SlidingDoorMovementBehaviour} renders only the moving door leaves, and Create's
-     * block entity renderers supply stationary parts for machines without an actor.</p>
-     */
+    /** Inspecting a vanilla block in a carriage should not initialize Create's
+     * entire contraption hierarchy on the first render frame. */
+    public static final class RenderRules {
+        private RenderRules() {}
+
+        /**
+         * Client-side mutually-exclusive dynamic-render classifier registered into
+         * {@code NeoForgeModelMeshCompiler.setExternalDynamicBlockFilter}.
+         *
+         * <p>Because {@code MixinShadowContraptionVisual} and {@code MixinShadowContraptionRenderer} suppress
+         * Create's static {@code setupStructure} / {@code chunkBufferLayers} mesh pass for
+         * {@link ShadowCarriageEntity}, ALL Create blocks with a static {@code RenderShape.MODEL} base
+         * (PSI/PFI base, Blaze Burner cage, Drill/Saw/Harvester/Deployer casings, CEE Pantograph base,
+         * seats, tanks, vaults, displays) MUST stay in V3's static carbody mesh so they never disappear!
+         * Meanwhile {@link #transformStaticCarbodyState} sets {@code SlidingDoorBlock.VISIBLE = false} so
+         * Create's {@code SlidingDoorMovementBehaviour} renders only the moving door leaves, and Create's
+         * block entity renderers supply stationary parts for machines without an actor.</p>
+         */
+        public static boolean isCreateDynamicRenderedBlock(BlockState state) {
+            if (state == null || state.isAir()) {
+                return false;
+            }
+            return state.getRenderShape() == net.minecraft.world.level.block.RenderShape.ENTITYBLOCK_ANIMATED;
+        }
+
+        /**
+         * State transform registered into {@code NeoForgeModelMeshCompiler.setExternalBlockStateTransform}
+         * matching Create's {@code SlidingDoorBlock.VISIBLE = false} capture rule so sliding door leaves
+         * are rendered exclusively by Create's {@code SlidingDoorMovementBehaviour} without ghosting.
+         */
+        public static BlockState transformStaticCarbodyState(BlockState state) {
+            if (state != null && state.hasProperty(SlidingDoorBlock.VISIBLE)) {
+                return state.setValue(SlidingDoorBlock.VISIBLE, false);
+            }
+            return state;
+        }
+
+        public static boolean isActorDoor(BlockStateData data) {
+            BlockState state = BlockEntityEditMenu.resolveBlockState(data);
+            return state != null && state.getBlock() instanceof SlidingDoorBlock
+                    && state.hasProperty(SlidingDoorBlock.VISIBLE) && state.hasProperty(SlidingDoorBlock.OPEN)
+                    && MovementBehaviour.REGISTRY.get(state.getBlock()) != null;
+        }
+
+        /** Client-side empty-hand interactive check for non-HeXie Create blocks inside moving carriages. */
+        public static boolean isCreateInteractiveBlockData(BlockStateData data) {
+            if (data == null || data.isAir() || data.blockId().isHexie()) {
+                return false;
+            }
+            BlockState state = BlockEntityEditMenu.resolveBlockState(data);
+            Projection projection = Projection.of(state, data.blockId());
+            return projection != null && (projection.interaction() != null || projection.cargo()
+                    || state.getBlock() instanceof SeatBlock);
+        }
+    }
+
     public static boolean isCreateDynamicRenderedBlock(BlockState state) {
-        if (state == null || state.isAir()) {
-            return false;
-        }
-        return state.getRenderShape() == net.minecraft.world.level.block.RenderShape.ENTITYBLOCK_ANIMATED;
+        return RenderRules.isCreateDynamicRenderedBlock(state);
     }
 
-    /**
-     * State transform registered into {@code NeoForgeModelMeshCompiler.setExternalBlockStateTransform}
-     * matching Create's {@code SlidingDoorBlock.VISIBLE = false} capture rule so sliding door leaves
-     * are rendered exclusively by Create's {@code SlidingDoorMovementBehaviour} without ghosting.
-     */
     public static BlockState transformStaticCarbodyState(BlockState state) {
-        if (state != null && state.hasProperty(SlidingDoorBlock.VISIBLE)) {
-            return state.setValue(SlidingDoorBlock.VISIBLE, false);
-        }
-        return state;
+        return RenderRules.transformStaticCarbodyState(state);
     }
 
-    /** Client-side empty-hand interactive check for non-HeXie Create blocks inside moving carriages. */
     public static boolean isCreateInteractiveBlockData(BlockStateData data) {
-        if (data == null || data.isAir() || data.blockId().isHexie()) {
-            return false;
-        }
-        BlockState state = BlockEntityEditMenu.resolveBlockState(data);
-        Projection projection = Projection.of(state, data.blockId());
-        return projection != null && (projection.interaction() != null || projection.cargo()
-                || state.getBlock() instanceof SeatBlock);
+        return RenderRules.isCreateInteractiveBlockData(data);
     }
 
     @Override
@@ -305,6 +335,10 @@ public final class ShadowCarriageContraption extends CarriageContraption {
         CompoundTag update = updateTags.computeIfAbsent(pos.immutable(), ignored -> new CompoundTag());
         update.putBoolean(PantographMounting.EXPANDABLE, info.nbt().getBoolean(PantographMounting.EXPANDABLE));
         changedBlocks.add(pos.immutable());
+    }
+
+    boolean hasChangedBlocks() {
+        return !changedBlocks.isEmpty();
     }
 
     boolean syncChangedBlocks(CarriageBlockSpace space) {

@@ -22,6 +22,7 @@ import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.Property;
 import net.minecraft.world.phys.shapes.Shapes;
+import net.neoforged.neoforge.client.model.data.ModelData;
 import org.joml.Matrix4f;
 import org.joml.Vector3f;
 import willow.train.hexie.HexieCore;
@@ -88,7 +89,7 @@ final class ITrainsCarriagePreview implements AutoCloseable {
             for (int z = -half; z <= half; z++) {
                 pose.pushPose();
                 pose.translate(-0.5, 0, z - 0.5);
-                renderer.renderSingleBlock(track, pose, buffers, LightTexture.FULL_BRIGHT, OverlayTexture.NO_OVERLAY);
+                renderer.renderSingleBlock(track, pose, buffers, LightTexture.FULL_BRIGHT, OverlayTexture.NO_OVERLAY, ModelData.EMPTY, null);
                 pose.popPose();
             }
         });

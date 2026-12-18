@@ -8,8 +8,6 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerPlayer;
-import net.minecraft.sounds.SoundEvents;
-import net.minecraft.sounds.SoundSource;
 import net.minecraft.util.StringRepresentable;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResult;
@@ -118,7 +116,7 @@ public final class PackEndFaceBlocks {
 
         @Override
         protected BlockState mirror(BlockState state, Mirror mirror) {
-            return state.rotate(mirror.getRotation(state.getValue(FACING)));
+            return rotate(state, mirror.getRotation(state.getValue(FACING)));
         }
 
         public Direction facing(BlockState state) {

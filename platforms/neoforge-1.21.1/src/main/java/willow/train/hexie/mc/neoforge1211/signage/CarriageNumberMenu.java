@@ -1,6 +1,5 @@
 package willow.train.hexie.mc.neoforge1211.signage;
 
-import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.function.Consumer;
@@ -19,7 +18,6 @@ import willow.train.hexie.base.space.BlockStateData;
 import willow.train.hexie.base.space.payload.SignageCellData;
 import willow.train.hexie.base.spatial.model.Cell;
 import willow.train.hexie.consist.sync.CarriageBlockSpace;
-import willow.train.hexie.consist.sync.SyncMessage;
 import willow.train.hexie.mc.neoforge1211.base.BlockEntityEditMenu;
 import willow.train.hexie.mc.neoforge1211.carbody.PartStructure;
 import willow.train.hexie.mc.neoforge1211.carbody.PartStructures;
@@ -142,11 +140,7 @@ public final class CarriageNumberMenu extends BlockEntityEditMenu<BlockEntity> {
             boolean changed = service.applyCarriageNumber(
                     space, moving.cell(), new SignageProtocol.CarriageNumberSubmit(containerId, moving, number));
             if (changed) {
-                List<SyncMessage.CellChange> changes = space.drainPendingCellChanges();
-                if (!changes.isEmpty()) {
-                    NeoForgeConsistRuntimeBridge.broadcastCarriageCellPatch(
-                            moving.carriageId(), baseRev, space.revision(), changes);
-                }
+                NeoForgeConsistRuntimeBridge.broadcastSpaceCellPatch(space, baseRev);
             }
             return changed;
         }
@@ -195,7 +189,7 @@ public final class CarriageNumberMenu extends BlockEntityEditMenu<BlockEntity> {
         Level level = player.level();
         BlockEntity be = editTarget();
         if (!(be instanceof PassengerDisplayPanel.PassengerDisplayHost host) || be.isRemoved()
-                || be.getLevel() != level || !level.hasChunkAt(pos)
+                || be.getLevel() != level || !level.isLoaded(pos)
                 || level.getBlockEntity(pos) != be || !level.mayInteract(player, pos)) {
             return false;
         }
@@ -214,7 +208,7 @@ public final class CarriageNumberMenu extends BlockEntityEditMenu<BlockEntity> {
             }
             boolean reachable = false;
             for (BlockPos cell : root.structure().partCells(level, pos, state).keySet()) {
-                if (!level.hasChunkAt(cell) || !level.mayInteract(player, cell)) {
+                if (!level.isLoaded(cell) || !level.mayInteract(player, cell)) {
                     return false;
                 }
                 reachable |= player.canInteractWithBlock(cell, 1.0);

@@ -362,7 +362,7 @@ public final class NeoForgePacksRegistries {
         }
         BlockPos root = floor.partRoot(level, pos, state);
         if (root == null) return null;
-        if (level instanceof Level world && !world.hasChunkAt(root)) return null;
+        if (level instanceof Level world && !world.isLoaded(root)) return null;
         BlockState owner = level.getBlockState(root);
         Direction facing = state.getValue(HeadFloor6Block.FACING);
         if (owner.getBlock() instanceof Crh1aAndSs7dHeadBlocks.Crh1aHeadBlock crh1

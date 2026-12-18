@@ -6,7 +6,6 @@ import com.mojang.blaze3d.vertex.BufferUploader;
 import com.mojang.blaze3d.vertex.ByteBufferBuilder;
 import com.mojang.blaze3d.vertex.DefaultVertexFormat;
 import com.mojang.blaze3d.vertex.VertexFormat;
-import java.io.IOException;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -32,7 +31,6 @@ import org.lwjgl.glfw.GLFW;
 import willow.train.hexie.HexieCore;
 import willow.train.hexie.flow.CarriageFlowLayout;
 import willow.train.hexie.flow.CarriageFlowMotion;
-import willow.train.hexie.mc.neoforge1211.HexieNeoForgeMod;
 
 /**
  * Viewport-parameterized, Mac OS 7 styled embeddable 3D CarriageFlow viewer for {@code .crh}
@@ -212,58 +210,43 @@ public final class EmbeddedCarriageFlowWidget implements AutoCloseable {
                 : Component.translatable("gui.hexie.mcintosh128k.no_pack_selected");
     }
 
-    /**
-     * Replaces the displayed models, acquiring cached or owned GPU previews via
-     * {@link CrhBlueprintFlowAdapter} and resetting camera/navigation smoothly.
-     */
+    // Publish the complete selection together. A scroll, a click or a shell toggle
+    // must never have to schedule the next carriage.
+    private static final long BUILD_SLICE_NS = 4_000_000L;
+    private @Nullable CrhBlueprintFlowAdapter.FileLoad files;
+    private @Nullable CrhBlueprintFlowAdapter.PreviewLoad pending;
+    private long restoreIndex = -1;
+
+    public boolean isLoading() {
+        return files != null || pending != null;
+    }
+
+    /** Replaces the displayed models. Cached previews are ready on the next render. */
     public void setModels(@Nullable List<CarriageFlowAssets.Model> models) {
+        cancelLoad();
         releaseLeases();
-        if (models == null || models.isEmpty()) {
-            sourceModels = List.of();
-            activeModels.clear();
-            activeMetrics.clear();
-            layout = null;
-            resetNavigationState();
-            recomputeGeometry();
-            return;
-        }
-        sourceModels = List.copyOf(models);
-        rebuildLeases();
-        resetNavigationForLoadedModels();
+        activeModels.clear();
+        activeMetrics.clear();
+        layout = null;
+        sourceModels = models == null ? List.of() : List.copyOf(models);
+        resetNavigationState();
         recomputeGeometry();
+        if (!sourceModels.isEmpty()) startPreviews(-1);
     }
 
-    /** Convenience method: decodes and displays a single {@code .crh} blueprint file. */
     public void loadFile(@Nullable Path crhFile) {
-        if (crhFile == null) {
-            clearModels();
-            return;
-        }
-        try {
-            List<CarriageFlowAssets.Model> models = CrhBlueprintFlowAdapter.loadFile(crhFile);
-            setModels(models);
-        } catch (IOException | RuntimeException ex) {
-            HexieNeoForgeMod.LOGGER.warn("Failed to load .crh file into EmbeddedCarriageFlowWidget: {}", crhFile, ex);
-            clearModels();
-        }
+        loadFiles(crhFile == null ? List.of() : List.of(crhFile));
     }
 
-    /** Convenience method: loads and displays multiple {@code .crh} files (e.g. "All Blueprints"). */
     public void loadFiles(@Nullable Collection<Path> crhFiles) {
-        if (crhFiles == null || crhFiles.isEmpty()) {
-            clearModels();
-            return;
+        clearModels();
+        if (crhFiles != null && !crhFiles.isEmpty()) {
+            files = new CrhBlueprintFlowAdapter.FileLoad(crhFiles);
         }
-        setModels(CrhBlueprintFlowAdapter.loadFiles(crhFiles));
     }
 
-    /** Convenience method: scans and displays every {@code .crh} file inside {@code directory}. */
     public void loadDirectory(@Nullable Path directory) {
-        if (directory == null) {
-            clearModels();
-            return;
-        }
-        setModels(CrhBlueprintFlowAdapter.loadDirectory(directory));
+        loadFiles(CrhBlueprintFlowAdapter.blueprintFiles(directory));
     }
 
     /** Clears all displayed models and releases any active preview leases cleanly. */
@@ -318,15 +301,9 @@ public final class EmbeddedCarriageFlowWidget implements AutoCloseable {
      */
     @Override
     public void close() {
-        releaseLeases();
-        hovered = null;
-        selectedTransform = null;
-        carriagePress = null;
-        stripPress = null;
-        draggingStrip = false;
-        draggingPan = false;
-        panSnapPending = false;
-        panSnapCaptured = false;
+        clearModels();
+        hoveredTransform = null;
+        stripEntries.clear();
     }
 
     // -------------------------------------------------------------------------
@@ -376,7 +353,8 @@ public final class EmbeddedCarriageFlowWidget implements AutoCloseable {
     }
 
     private void renderEmptyState(GuiGraphics gui, Font font) {
-        String msg = emptyMessage.getString();
+        String msg = pending != null ? pending.completed() + " / " + sourceModels.size() + " …"
+                : files != null ? "…" : emptyMessage.getString();
         if (msg.isEmpty()) {
             return;
         }
@@ -1223,50 +1201,71 @@ public final class EmbeddedCarriageFlowWidget implements AutoCloseable {
         visibleRadius = sceneW / sceneScale + maxWidth + maxTopY + maxLength * 0.5f;
     }
 
-    private void ensurePreviewsCurrent() {
-        if (sourceModels.isEmpty()) {
-            return;
-        }
-        int currentEpoch = CrhBlueprintFlowAdapter.cacheEpoch();
-        int currentGen = CarriageFlowClient.resourceGeneration;
-        if (acquiredCacheEpoch != currentEpoch || acquiredResourceGen != currentGen || leases.isEmpty()) {
-            long prevSelected = selected;
-            rebuildLeases();
-            recomputeGeometry();
-            if (layout != null && !activeModels.isEmpty()) {
-                selected = clampIndex(prevSelected);
-                targetPosition = layout.center(selected);
-                position = targetPosition;
-                motion.restore(position, 0.0, targetPosition);
-                currentFocusZ = targetFocusZFor(selected);
-            }
-        }
+    private void cancelLoad() {
+        if (files != null) files.close();
+        if (pending != null) pending.close();
+        files = null;
+        pending = null;
     }
 
-    private void rebuildLeases() {
+    private void startPreviews(long previous) {
+        if (pending != null) pending.close();
         releaseLeases();
         activeModels.clear();
         activeMetrics.clear();
+        layout = null;
         acquiredCacheEpoch = CrhBlueprintFlowAdapter.cacheEpoch();
         acquiredResourceGen = CarriageFlowClient.resourceGeneration;
+        restoreIndex = previous;
+        pending = new CrhBlueprintFlowAdapter.PreviewLoad(sourceModels);
+    }
 
-        var geometry = new CarriageFlowPreview.PickGeometryPool();
-        for (CarriageFlowAssets.Model model : sourceModels) {
-            CrhBlueprintFlowAdapter.PreviewLease lease = CrhBlueprintFlowAdapter.acquirePreview(model, geometry);
-            if (lease != null) {
-                activeModels.add(model);
-                activeMetrics.add(CrhBlueprintFlowAdapter.metricsFor(model));
-                leases.add(lease);
-            }
+    private void ensurePreviewsCurrent() {
+        if (files == null && sourceModels.isEmpty()) return;
+        var level = Minecraft.getInstance().level;
+        if (level == null) return;
+        CrhBlueprintFlowAdapter.ensureCacheContext(level);
+        if (files == null && (acquiredCacheEpoch != CrhBlueprintFlowAdapter.cacheEpoch()
+                || acquiredResourceGen != CarriageFlowClient.resourceGeneration)) {
+            startPreviews(pending != null ? restoreIndex : selected);
         }
-        if (!activeModels.isEmpty()) {
-            layout = new CarriageFlowLayout(
-                    activeMetrics.stream().mapToDouble(CrhBlueprintFlowAdapter.CarriagePlacementMetrics::visualLength).toArray(),
-                    activeModels.stream().mapToDouble(CarriageFlowAssets.Model::frontGap).toArray(),
-                    activeModels.stream().mapToDouble(CarriageFlowAssets.Model::rearGap).toArray());
+        if (!isLoading()) return;
+        long deadline = System.nanoTime() + BUILD_SLICE_NS;
+        if (files != null) {
+            var models = files.poll(deadline);
+            if (models == null) return;
+            files.close();
+            files = null;
+            if (models.isEmpty()) return;
+            sourceModels = models;
+            startPreviews(-1);
+            if (System.nanoTime() >= deadline) return;
+        }
+
+        var ready = pending.poll(deadline);
+        if (ready == null) return;
+        pending.close();
+        pending = null;
+        if (ready.isEmpty()) return;
+        leases.addAll(ready);
+        for (var lease : ready) {
+            activeModels.add(lease.model());
+            activeMetrics.add(CrhBlueprintFlowAdapter.metricsFor(lease.model()));
+        }
+        layout = new CarriageFlowLayout(
+                activeMetrics.stream().mapToDouble(CrhBlueprintFlowAdapter.CarriagePlacementMetrics::visualLength).toArray(),
+                activeModels.stream().mapToDouble(CarriageFlowAssets.Model::frontGap).toArray(),
+                activeModels.stream().mapToDouble(CarriageFlowAssets.Model::rearGap).toArray());
+        if (restoreIndex < 0) {
+            resetNavigationForLoadedModels();
         } else {
-            layout = null;
+            selected = clampIndex(restoreIndex);
+            targetPosition = layout.center(selected);
+            position = targetPosition;
+            motion.restore(position, 0.0, targetPosition);
+            currentFocusZ = targetFocusZFor(selected);
         }
+        recomputeGeometry();
     }
 
     private CrhBlueprintFlowAdapter.CarriagePlacementMetrics metricsAt(int modelIdx) {

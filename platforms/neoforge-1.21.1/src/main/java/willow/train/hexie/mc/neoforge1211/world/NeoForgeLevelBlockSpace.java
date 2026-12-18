@@ -31,7 +31,6 @@ import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 import net.minecraft.world.level.block.state.properties.Property;
 import net.minecraft.world.level.chunk.LevelChunk;
 import willow.train.hexie.base.space.AttachmentData;
-import willow.train.hexie.base.space.BlockId;
 import willow.train.hexie.base.space.BlockSpace;
 import willow.train.hexie.base.space.BlockStateData;
 import willow.train.hexie.base.space.payload.BogeyAttachmentPayload;
@@ -50,6 +49,7 @@ import willow.train.hexie.custom.sticker.StickerPlaneMath;
 import willow.train.hexie.custom.sticker.StickerTransform;
 import willow.train.hexie.mc.neoforge1211.HexieNeoForgeMod;
 import willow.train.hexie.mc.neoforge1211.codec.BlockEntityPayloadCodec;
+import willow.train.hexie.mc.neoforge1211.codec.BlockStateCodec;
 import willow.train.hexie.mc.neoforge1211.custom.ChunkStickerData;
 import willow.train.hexie.mc.neoforge1211.custom.StickerAttachments;
 import willow.train.hexie.mc.neoforge1211.custom.StickerServerStore;
@@ -196,23 +196,7 @@ public final class NeoForgeLevelBlockSpace implements BlockSpace {
             return BlockStateData.AIR;
         }
 
-        ResourceLocation rl = BuiltInRegistries.BLOCK.getKey(state.getBlock());
-        BlockId id = new BlockId(rl.getNamespace(), rl.getPath());
-        Map<String, String> props;
-        if (state.getProperties().isEmpty()) {
-            props = Map.of();
-        } else {
-            props = new LinkedHashMap<>();
-            for (Property<?> prop : state.getProperties()) {
-                props.put(prop.getName(), valueName(state, prop));
-            }
-        }
-
-        BlockEntity be = level.getBlockEntity(pos);
-        Optional<CellPayload> payload = be != null
-                ? BlockEntityPayloadCodec.fromBlockEntity(be, level.registryAccess())
-                : Optional.empty();
-        return new BlockStateData(id, props, payload);
+        return BlockStateCodec.capture(level, state, level.getBlockEntity(pos));
     }
 
     @Override
@@ -614,11 +598,8 @@ public final class NeoForgeLevelBlockSpace implements BlockSpace {
             }
         }
         if (be == null && payload instanceof OpaqueNbtFallback opaque) {
-            CompoundTag decoded = BlockEntityPayloadCodec.decodeTagGzip(opaque.gzippedNbt());
+            CompoundTag decoded = BlockEntityPayloadCodec.decodeBlockTag(opaque, null, target);
             if (decoded != null) {
-                decoded.remove("x");
-                decoded.remove("y");
-                decoded.remove("z");
                 if (!decoded.contains("id") && !opaque.blockEntityTypeId().isEmpty()) {
                     decoded.putString("id", opaque.blockEntityTypeId());
                 }
@@ -721,10 +702,6 @@ public final class NeoForgeLevelBlockSpace implements BlockSpace {
             chunk.setUnsaved(true);
         }
         return removed;
-    }
-
-    private static <T extends Comparable<T>> String valueName(BlockState state, Property<T> prop) {
-        return prop.getName(state.getValue(prop));
     }
 
     private static <T extends Comparable<T>> BlockState applyProperty(BlockState state, Property<T> prop, String raw) {

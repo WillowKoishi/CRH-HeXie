@@ -73,10 +73,7 @@ public final class BogeyRegistry {
             var model = new BogeyModel(builtin.id(), profile.geometry(), profile.operating(),
                     new Point3(0.0, 0.0, 0.0),
                     profile.mountType(), profile.lateralLimit(), 1.5 - BogeyTuning.RAIL_SURFACE_HEIGHT);
-            String blockPath = builtin == BuiltinBogeyModel.CW2
-                    ? "hx_standard_bogey"
-                    : (builtin.id().path() + "_bogey");
-            var type = new BogeyType(builtin.id(), BlockId.hexie(blockPath),
+            var type = new BogeyType(builtin.id(), builtin.blockId(),
                     builtin.category(),
                     builtinDisplayName(builtin),
                     builtin.style(), builtin.size(), model, Set.of());

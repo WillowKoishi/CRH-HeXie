@@ -52,6 +52,25 @@ public final class BodyCells {
 
     private static final int INITIAL_MAP_CAP = 256;
     private static final int INITIAL_PROP_CAP = 16;
+    private static final BlockStateLimits BODY_LIMITS = new BlockStateLimits(MAX_ID_BYTES, MAX_PROPERTY_STRING_BYTES);
+
+    /** The patch and full-body layouts are identical, but old peers enforce different UTF-8 limits. */
+    record BlockStateLimits(int idBytes, int propertyBytes) {
+        boolean fits(BlockStateData state) {
+            if (!fitsUtf(state.blockId().namespace(), idBytes) || !fitsUtf(state.blockId().path(), idBytes)
+                    || state.properties().size() > MAX_PROPERTIES_PER_CELL) return false;
+            for (var entry : state.properties().entrySet()) {
+                if (!fitsUtf(entry.getKey(), propertyBytes) || !fitsUtf(entry.getValue(), propertyBytes)) return false;
+            }
+            return true;
+        }
+
+        private static boolean fitsUtf(String value, int limit) {
+            // Each UTF-16 code unit takes at most three UTF-8 bytes. Ordinary properties need no encoding here.
+            return value.length() <= limit / 3
+                    || (value.length() <= limit && value.getBytes(StandardCharsets.UTF_8).length <= limit);
+        }
+    }
 
     /** Immutable pairing of a carriage-local anchor cell and its strong-typed {@link AttachmentData}. */
     public record AnchoredAttachment(Cell anchorCell, AttachmentData attachment) {
@@ -160,10 +179,14 @@ public final class BodyCells {
 
     /** Writes a single strong-typed {@link BlockStateData} (with optional {@link CellPayload}) to {@code out}. */
     public static void writeBlockState(DataOutput out, BlockStateData state) throws IOException {
+        writeBlockState(out, state, BODY_LIMITS);
+    }
+
+    static void writeBlockState(DataOutput out, BlockStateData state, BlockStateLimits limits) throws IOException {
         Objects.requireNonNull(out, "out");
         Objects.requireNonNull(state, "state");
-        writeUtf(out, state.blockId().namespace(), MAX_ID_BYTES);
-        writeUtf(out, state.blockId().path(), MAX_ID_BYTES);
+        writeUtf(out, state.blockId().namespace(), limits.idBytes());
+        writeUtf(out, state.blockId().path(), limits.idBytes());
         Map<String, String> properties = state.properties();
         if (properties.size() > MAX_PROPERTIES_PER_CELL) {
             throw new IOException(
@@ -171,23 +194,27 @@ public final class BodyCells {
         }
         out.writeInt(properties.size());
         for (Map.Entry<String, String> property : properties.entrySet()) {
-            writeUtf(out, property.getKey(), MAX_PROPERTY_STRING_BYTES);
-            writeUtf(out, property.getValue(), MAX_PROPERTY_STRING_BYTES);
+            writeUtf(out, property.getKey(), limits.propertyBytes());
+            writeUtf(out, property.getValue(), limits.propertyBytes());
         }
         CellPayloadBinaryCodec.writeOptional(out, state.payload());
     }
 
     /** Reads a single strong-typed {@link BlockStateData} (with optional {@link CellPayload}) from {@code in}. */
     public static BlockStateData readBlockState(DataInput in) throws IOException {
+        return readBlockState(in, BODY_LIMITS);
+    }
+
+    static BlockStateData readBlockState(DataInput in, BlockStateLimits limits) throws IOException {
         Objects.requireNonNull(in, "in");
-        BlockId id = readBlockId(in);
+        BlockId id = readBlockId(in, limits.idBytes());
         int propCount = readBoundedCount(in, MAX_PROPERTIES_PER_CELL, "property count");
         Map<String, String> properties = propCount == 0
                 ? Map.of()
                 : new LinkedHashMap<>(Math.min(propCount, INITIAL_PROP_CAP));
         for (int j = 0; j < propCount; j++) {
-            String key = readUtf(in, MAX_PROPERTY_STRING_BYTES);
-            String value = readUtf(in, MAX_PROPERTY_STRING_BYTES);
+            String key = readUtf(in, limits.propertyBytes());
+            String value = readUtf(in, limits.propertyBytes());
             properties.put(key, value);
         }
         Optional<CellPayload> payload = CellPayloadBinaryCodec.readOptional(in);
@@ -305,7 +332,7 @@ public final class BodyCells {
     public static AttachmentData readAttachment(DataInput in) throws IOException {
         Objects.requireNonNull(in, "in");
         UUID attachmentId = new UUID(in.readLong(), in.readLong());
-        BlockId kind = readBlockId(in);
+        BlockId kind = readBlockId(in, MAX_ID_BYTES);
         AttachmentPayload payload = CellPayloadBinaryCodec.readAttachment(in);
         return new AttachmentData(attachmentId, kind, payload);
     }
@@ -349,9 +376,9 @@ public final class BodyCells {
     // Internal bounded I/O helpers
     // -------------------------------------------------------------------------
 
-    private static BlockId readBlockId(DataInput in) throws IOException {
-        String namespace = readUtf(in, MAX_ID_BYTES);
-        String path = readUtf(in, MAX_ID_BYTES);
+    private static BlockId readBlockId(DataInput in, int maxBytes) throws IOException {
+        String namespace = readUtf(in, maxBytes);
+        String path = readUtf(in, maxBytes);
         try {
             return new BlockId(namespace, path);
         } catch (IllegalArgumentException e) {

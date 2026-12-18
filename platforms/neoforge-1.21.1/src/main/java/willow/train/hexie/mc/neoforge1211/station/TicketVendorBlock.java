@@ -56,7 +56,7 @@ public class TicketVendorBlock extends BaseEntityBlock implements HexieWrenchabl
 
     @Override
     public BlockState mirror(BlockState state, Mirror mirror) {
-        return state.rotate(mirror.getRotation(state.getValue(HorizontalBlockBase.FACING)));
+        return rotate(state, mirror.getRotation(state.getValue(HorizontalBlockBase.FACING)));
     }
 
     @Override

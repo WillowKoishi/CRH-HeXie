@@ -166,20 +166,150 @@ public final class CoplanarLayerCutter {
         }
     }
 
+    /**
+     * The extended clipping lines of a rounded window must not subdivide a distant panel.
+     * Reject only if all three vertices are strictly beyond the same enclosing plane.
+     * Rounded corners leave at least 2e-4 of straight edge on each side. CLIP_EPS is
+     * measured in cross-product units, so leave a margin larger than CLIP_EPS / 2e-4.
+     */
+    private static PlaneFrame.Footprint bounds(PlaneFrame frame, ParametricWindowSpec spec) {
+        double pad = 2 * CLIP_EPS / 2e-4;
+        return new PlaneFrame.Footprint(frame,
+                spec.offsetU() - spec.width() * .5 - pad, spec.offsetU() + spec.width() * .5 + pad,
+                spec.offsetV() - spec.height() * .5 - pad, spec.offsetV() + spec.height() * .5 + pad);
+    }
+
+    /**
+     * A train may have dozens of consecutive cuts in the same mesh. Keep triangles in source
+     * order and process only the spans touched by each opening. Never regroup on material:
+     * equal-depth caps, interpolation and subsequent sticker projections depend on that order.
+     */
+    static final class WindowBatch {
+        private static final int SPAN = 32;
+
+        private static final class Page {
+            final List<Tri> faces;
+            final dev.hexie.renderer.Bounds bounds;
+            int inputEnd, outputEnd;
+
+            Page(List<Tri> faces) {
+                this.faces = List.copyOf(faces);
+                bounds = CompiledMesh.boundsOf(faces);
+            }
+        }
+
+        private final CompiledMesh original;
+        private final ArrayList<Page> selected = new ArrayList<>();
+        private final ArrayList<Tri> active = new ArrayList<>();
+        private List<Page> pages = new ArrayList<>();
+        private int size, cursor;
+        private boolean changed;
+
+        WindowBatch(CompiledMesh source) {
+            original = source;
+            size = source.triangles().size();
+            append(pages, source.triangles(), 0, size);
+        }
+
+        private static void append(List<Page> dest, List<Tri> faces, int start, int end) {
+            while (start < end) {
+                int next = Math.min(start + SPAN, end);
+                dest.add(new Page(faces.subList(start, next)));
+                start = next;
+            }
+        }
+
+        // This scratch list is consumed immediately, before the next cut or decal.
+        List<Tri> candidates(PlaneFrame.Footprint bounds) {
+            active.clear();
+            selected.clear();
+            cursor = 0;
+            for (Page page : pages) {
+                if (bounds.disjoint(page.bounds)) continue;
+                page.inputEnd = active.size() + page.faces.size();
+                selected.add(page);
+                active.addAll(page.faces);
+            }
+            return active;
+        }
+
+        void add(PlaneFrame frame, ParametricWindowSpec spec, List<CompiledMesh> overlays) {
+            if (candidates(bounds(frame, spec)).isEmpty()) return;
+            int segments = ParametricWindowSpec.DEFAULT_CORNER_SEGMENTS;
+            var loop = ensureCcw(dedupUv(spec.outerLoop(segments)));
+            CutFaces result = cutFaces(active, frame, loop, spec, segments, this);
+            if (!result.modified()) return;
+            changed = true;
+            if (!result.windowFrame().isEmpty()) overlays.add(result.windowFrame());
+            if (!result.windowGlass().isEmpty()) overlays.add(result.windowGlass());
+            List<Tri> faces = result.host();
+            var next = new ArrayList<Page>(pages.size() + 2);
+            int start = 0;
+            cursor = 0;
+            for (Page page : pages) {
+                if (cursor < selected.size() && selected.get(cursor) == page) {
+                    append(next, faces, start, page.outputEnd);
+                    start = page.outputEnd;
+                    cursor++;
+                } else {
+                    next.add(page);
+                }
+            }
+            // Cavity walls are emitted after all original triangles.
+            append(next, faces, start, faces.size());
+            size += faces.size() - active.size();
+            pages = next;
+        }
+
+        private void boundary(int input, int output) {
+            if (selected.get(cursor).inputEnd == input) selected.get(cursor++).outputEnd = output;
+        }
+
+        CompiledMesh finish() {
+            if (!changed) return original;
+            var out = new ArrayList<Tri>(size);
+            for (Page p : pages) out.addAll(p.faces);
+            return CompiledMesh.of(out);
+        }
+    }
+
     private record CutSegment(PolyVert p0, PolyVert p1, String materialId, int argb) {}
 
     private static CutResult cut(CompiledMesh hostMesh, PlaneFrame frame, List<UV> outerLoop,
                                  ParametricWindowSpec windowSpec, int cornerSegments) {
-        if (hostMesh.isEmpty() || outerLoop.size() < 3) {
-            return new CutResult(hostMesh, CompiledMesh.EMPTY, CompiledMesh.EMPTY, 0, 0, true, false, 0, 0);
+        var result = cutFaces(hostMesh.triangles(), frame, outerLoop, windowSpec, cornerSegments, null);
+        return new CutResult(result.modified() ? CompiledMesh.of(result.host()) : hostMesh,
+                result.windowFrame(), result.windowGlass(), result.wEntry(), result.wExit(),
+                result.zeroThickness(), result.modified(), result.cutEntryTriangles(), result.cutExitTriangles());
+    }
+
+    // Each window edits only a few pages. Build the host submesh ranges once when the
+    // batch finishes. Never publish the scratch list or use it beyond the current cut.
+    private record CutFaces(List<Tri> host, CompiledMesh windowFrame, CompiledMesh windowGlass,
+                            double wEntry, double wExit, boolean zeroThickness, boolean modified,
+                            int cutEntryTriangles, int cutExitTriangles) {
+        static CutFaces unchanged(List<Tri> host, double entry, double exit, boolean thin) {
+            return new CutFaces(host, CompiledMesh.EMPTY, CompiledMesh.EMPTY, entry, exit, thin, false, 0, 0);
+        }
+    }
+
+    private static CutFaces cutFaces(List<Tri> tris, PlaneFrame frame, List<UV> outerLoop,
+                                     ParametricWindowSpec windowSpec, int cornerSegments, WindowBatch batch) {
+        if (tris.isEmpty() || outerLoop.size() < 3) {
+            return CutFaces.unchanged(tris, 0, 0, true);
         }
 
-        var tris = hostMesh.triangles();
+        var bounds = windowSpec == null ? null : bounds(frame, windowSpec);
+        var overlap = new Overlap();
         var rawEntries = new ArrayList<ProjectedCap>();
         var rawExits = new ArrayList<ProjectedCap>();
         double minEntry = Double.POSITIVE_INFINITY;
 
-        for (Tri t : tris) {
+        BitSet nearby = bounds != null && tris.size() >= 128 ? new BitSet(tris.size()) : null;
+        for (int i = 0; i < tris.size(); i++) {
+            Tri t = tris.get(i);
+            if (bounds != null && bounds.disjoint(t)) continue;
+            if (nearby != null) nearby.set(i);
             Vec n = t.geometricNormal();
             double nw = n.dot(frame.w());
             if (Math.abs(nw) < NORMAL_DOT_MIN) continue;
@@ -191,7 +321,7 @@ public final class CoplanarLayerCutter {
             UV a = frame.project(t.a().pos()), b = frame.project(t.b().pos()), c = frame.project(t.c().pos());
             double det = cross2D(a, b, c);
             if (Math.abs(det) <= 1e-11) continue;
-            UV clipMid = triOverlapCentroid(a, b, c, outerLoop);
+            UV clipMid = overlap.centroid(a, b, c, outerLoop);
             if (clipMid == null) continue;
             double clipDepth = da + cross2D(a, clipMid, c) / det * (db - da) + cross2D(a, b, clipMid) / det * (dc - da);
             if (clipDepth < PLANE_ENTRY_MIN_W || clipDepth > PLANE_ENTRY_MAX_W + MAX_LAYER_THICKNESS) continue;
@@ -207,7 +337,7 @@ public final class CoplanarLayerCutter {
         }
 
         if (rawEntries.isEmpty()) {
-            return new CutResult(hostMesh, CompiledMesh.EMPTY, CompiledMesh.EMPTY, 0, 0, true, false, 0, 0);
+            return CutFaces.unchanged(tris, 0, 0, true);
         }
 
         // 1. Isolate frontmost-layer entry caps (evaluating at in-window clipMid so large panels never misclassify!)
@@ -310,8 +440,13 @@ public final class CoplanarLayerCutter {
         var boundaryWallSegments = new ArrayList<CutSegment>();
         int cutEntryCount = 0;
         int cutExitCount = 0;
-
-        for (Tri t : tris) {
+        for (int i = 0; i < tris.size(); i++) {
+            if (batch != null) batch.boundary(i, outHostTris.size());
+            Tri t = tris.get(i);
+            if (nearby != null ? !nearby.get(i) : bounds != null && bounds.disjoint(t)) {
+                outHostTris.add(t);
+                continue;
+            }
             Vec n = t.geometricNormal();
             double nw = n.dot(frame.w());
             double da = frame.depth(t.a().pos()), db = frame.depth(t.b().pos()), dc = frame.depth(t.c().pos());
@@ -343,7 +478,7 @@ public final class CoplanarLayerCutter {
                 outHostTris.add(t);
                 continue;
             }
-            UV overlapMid = triOverlapCentroid(a, b, c, outerLoop);
+            UV overlapMid = overlap.centroid(a, b, c, outerLoop);
             if (overlapMid == null) {
                 outHostTris.add(t);
                 continue;
@@ -371,11 +506,12 @@ public final class CoplanarLayerCutter {
 
         boolean modified = cutEntryCount > 0 || cutExitCount > 0;
         if (!modified) {
-            return new CutResult(hostMesh, CompiledMesh.EMPTY, CompiledMesh.EMPTY, minEntry, wExit, zeroThickness, false, 0, 0);
+            return CutFaces.unchanged(tris, minEntry, wExit, zeroThickness);
         }
 
         // Bridge hole cavity walls strictly along actually-cut outerLoop edges (only when no solid frame covers them)
-        int nextFaceId = tris.size() + 1;
+        if (batch != null) batch.boundary(tris.size(), outHostTris.size());
+        int nextFaceId = (batch != null ? batch.size : tris.size()) + 1;
         if (emitHostCavityWalls && !boundaryWallSegments.isEmpty()) {
             for (var seg : boundaryWallSegments) {
                 Vec p0Front = seg.p0.v().pos();
@@ -400,7 +536,7 @@ public final class CoplanarLayerCutter {
             }
         }
 
-        return new CutResult(CompiledMesh.of(outHostTris), CompiledMesh.of(frameTris), CompiledMesh.of(glassTris),
+        return new CutFaces(outHostTris, CompiledMesh.of(frameTris), CompiledMesh.of(glassTris),
                 minEntry, wExit, zeroThickness, true, cutEntryCount, cutExitCount);
     }
 
@@ -417,17 +553,17 @@ public final class CoplanarLayerCutter {
             return;
         }
 
-        List<PolyVert> glassPoly = cutPoly;
+        var sp = new SplitPoly(cutPoly);
         int m = innerLoop.size();
         for (int k = 0; k < m; k++) {
-            if (glassPoly.size() < 3) break;
+            if (sp.in.size() < 3) break;
             UV e0 = innerLoop.get(k), e1 = innerLoop.get((k + 1) % m);
-            var sp = splitPolygonByDirectedLine(glassPoly, e0, e1);
+            sp.clip(e0, e1, false);
             if (thick > 1e-5 && sp.out.size() >= 3 && polygonArea2D(sp.out) > 1e-10) {
                 emitFramePolyFrontBack(sp.out, frame, field, frontN, backN, fArgb, frameOut);
             }
-            glassPoly = sp.in;
         }
+        var glassPoly = sp.in;
         if (glassPoly.size() < 3 || polygonArea2D(glassPoly) <= 1e-10) return;
 
         if (spec.hasGlass() && spec.glassAlpha() > 1e-4) {
@@ -641,9 +777,14 @@ public final class CoplanarLayerCutter {
     private record ClipOut(List<Tri> outside, List<PolyVert> inside, boolean cut) {}
 
     private record PolyVert(Vertex v, UV uv) {
+        private static Vec between(Vec a, Vec b, double t) {
+            return new Vec(a.x() + (b.x() - a.x()) * t,
+                    a.y() + (b.y() - a.y()) * t, a.z() + (b.z() - a.z()) * t);
+        }
+
         PolyVert lerp(PolyVert other, double t) {
-            Vec p = v.pos().plus(other.v.pos().minus(v.pos()).times(t));
-            Vec n = v.normal().plus(other.v.normal().minus(v.normal()).times(t));
+            Vec p = between(v.pos(), other.v.pos(), t);
+            Vec n = between(v.normal(), other.v.normal(), t);
             double len = Math.sqrt(n.dot(n));
             n = len > 1e-12 ? n.times(1.0 / len) : v.normal();
             double tu = v.u() + (other.v.u() - v.u()) * t;
@@ -659,53 +800,22 @@ public final class CoplanarLayerCutter {
      * seams and panel flanges inside the opening are cleanly removed while outside segments stay intact.
      */
     private static List<Tri> clipPerpendicularTriOutsidePrism(Tri tri, PlaneFrame frame, List<UV> convexCcw) {
-        List<PolyVert> inside = List.of(
+        var split = new SplitPoly(List.of(
                 new PolyVert(tri.a(), frame.project(tri.a().pos())),
                 new PolyVert(tri.b(), frame.project(tri.b().pos())),
-                new PolyVert(tri.c(), frame.project(tri.c().pos())));
+                new PolyVert(tri.c(), frame.project(tri.c().pos()))));
         var outsideTris = new ArrayList<Tri>(4);
         int m = convexCcw.size();
         for (int k = 0; k < m; k++) {
-            if (inside.size() < 3) break;
+            if (split.in.size() < 3) break;
             UV e0 = convexCcw.get(k);
             UV e1 = convexCcw.get((k + 1) % m);
-            var split = splitPolygonByDirectedLine3D(inside, e0, e1);
+            split.clip(e0, e1, true);
             if (split.out.size() >= 3) {
                 fanTriangulate(split.out, tri, outsideTris);
             }
-            inside = split.in;
         }
         return outsideTris;
-    }
-
-    private static SplitPoly splitPolygonByDirectedLine3D(List<PolyVert> poly, UV a, UV b) {
-        var in = new ArrayList<PolyVert>(poly.size() + 2);
-        var out = new ArrayList<PolyVert>(poly.size() + 2);
-        int n = poly.size();
-        for (int i = 0; i < n; i++) {
-            PolyVert p = poly.get(i), q = poly.get((i + 1) % n);
-            double dp = cross2D(a, b, p.uv()), dq = cross2D(a, b, q.uv());
-            if (dp >= -CLIP_EPS) in.add(p);
-            if (dp <= CLIP_EPS) out.add(p);
-            if ((dp > CLIP_EPS && dq < -CLIP_EPS) || (dp < -CLIP_EPS && dq > CLIP_EPS)) {
-                PolyVert mid = p.lerp(q, dp / (dp - dq));
-                in.add(mid);
-                out.add(mid);
-            }
-        }
-        return new SplitPoly(dedup3D(in), dedup3D(out));
-    }
-
-    private static List<PolyVert> dedup3D(List<PolyVert> pts) {
-        if (pts.size() < 2) return pts;
-        var out = new ArrayList<PolyVert>(pts.size());
-        for (var p : pts) {
-            if (out.isEmpty() || distSq3D(out.get(out.size() - 1).v().pos(), p.v().pos()) > 1e-14) out.add(p);
-        }
-        if (out.size() > 1 && distSq3D(out.get(0).v().pos(), out.get(out.size() - 1).v().pos()) <= 1e-14) {
-            out.remove(out.size() - 1);
-        }
-        return out;
     }
 
     private static double distSq3D(Vec a, Vec b) {
@@ -715,24 +825,24 @@ public final class CoplanarLayerCutter {
 
     private static ClipOut subtractConvexFromTri(Tri tri, PlaneFrame frame, List<UV> convexCcw,
                                                  boolean collectWallSegments, List<CutSegment> wallSegments) {
-        List<PolyVert> inside = List.of(
+        var split = new SplitPoly(List.of(
                 new PolyVert(tri.a(), frame.project(tri.a().pos())),
                 new PolyVert(tri.b(), frame.project(tri.b().pos())),
-                new PolyVert(tri.c(), frame.project(tri.c().pos())));
+                new PolyVert(tri.c(), frame.project(tri.c().pos()))));
         var outsideTris = new ArrayList<Tri>();
 
         int m = convexCcw.size();
         for (int k = 0; k < m; k++) {
-            if (inside.size() < 3) break;
+            if (split.in.size() < 3) break;
             UV e0 = convexCcw.get(k);
             UV e1 = convexCcw.get((k + 1) % m);
-            var split = splitPolygonByDirectedLine(inside, e0, e1);
+            split.clip(e0, e1, false);
             if (split.out.size() >= 3) {
                 fanTriangulate(split.out, tri, outsideTris);
             }
-            inside = split.in;
         }
 
+        var inside = split.in;
         if (inside.size() < 3 || polygonArea2D(inside) <= 1e-10) {
             return new ClipOut(List.of(tri), List.of(), false);
         }
@@ -750,34 +860,78 @@ public final class CoplanarLayerCutter {
         return new ClipOut(outsideTris, inside, true);
     }
 
-    private record SplitPoly(List<PolyVert> in, List<PolyVert> out) {}
-
-    private static SplitPoly splitPolygonByDirectedLine(List<PolyVert> poly, UV a, UV b) {
-        var in = new ArrayList<PolyVert>(poly.size() + 2);
-        var out = new ArrayList<PolyVert>(poly.size() + 2);
-        int n = poly.size();
-        for (int i = 0; i < n; i++) {
-            PolyVert p = poly.get(i), q = poly.get((i + 1) % n);
-            double dp = cross2D(a, b, p.uv()), dq = cross2D(a, b, q.uv());
-            if (dp >= -CLIP_EPS) in.add(p);
-            if (dp <= CLIP_EPS) out.add(p);
-            if ((dp > CLIP_EPS && dq < -CLIP_EPS) || (dp < -CLIP_EPS && dq > CLIP_EPS)) {
-                PolyVert mid = p.lerp(q, dp / (dp - dq));
-                in.add(mid);
-                out.add(mid);
-            }
-        }
-        return new SplitPoly(dedup(in), dedup(out));
+    private static boolean crosses(double dp, double dq) {
+        return dp > CLIP_EPS && dq < -CLIP_EPS || dp < -CLIP_EPS && dq > CLIP_EPS;
     }
 
-    private static List<PolyVert> dedup(List<PolyVert> pts) {
-        if (pts.size() < 2) return pts;
-        var out = new ArrayList<PolyVert>(pts.size());
-        for (var p : pts) {
-            if (out.isEmpty() || distSq(out.get(out.size() - 1).uv(), p.uv()) > 1e-14) out.add(p);
+    // The outside fragment is consumed before clipping against the next edge.
+    // Keep one pair of references per polygon, even for highly rounded windows.
+    private static final class SplitPoly {
+        List<PolyVert> in, out;
+
+        SplitPoly(List<PolyVert> polygon) {
+            in = polygon;
         }
-        if (out.size() > 1 && distSq(out.get(0).uv(), out.get(out.size() - 1).uv()) <= 1e-14) out.remove(out.size() - 1);
-        return out;
+
+        void clip(UV a, UV b, boolean spatial) {
+            List<PolyVert> poly = in;
+            int n = poly.size();
+            // Most edges of a rounded window leave the polygon wholly on one side.
+            // On the line itself, vertices must still be included in both halves.
+            boolean positive = true, negative = true;
+            for (int i = 0; i < n; i++) {
+                double d = cross2D(a, b, poly.get(i).uv());
+                positive &= d > CLIP_EPS;
+                negative &= d < -CLIP_EPS;
+                if (!positive && !negative) break;
+            }
+            if (positive || negative) {
+                var side = dedup(poly, spatial);
+                in = positive ? side : List.of();
+                out = positive ? List.of() : side;
+                return;
+            }
+
+            var in = new ArrayList<PolyVert>(n + 2);
+            var out = new ArrayList<PolyVert>(n + 2);
+            for (int i = 0; i < n; i++) {
+                PolyVert p = poly.get(i), q = poly.get((i + 1) % n);
+                double dp = cross2D(a, b, p.uv()), dq = cross2D(a, b, q.uv());
+                if (dp >= -CLIP_EPS) in.add(p);
+                if (dp <= CLIP_EPS) out.add(p);
+                if (crosses(dp, dq)) {
+                    PolyVert mid = p.lerp(q, dp / (dp - dq));
+                    in.add(mid);
+                    out.add(mid);
+                }
+            }
+            this.in = dedup(in, spatial);
+            this.out = dedup(out, spatial);
+        }
+    }
+
+    private static double distanceSquared(PolyVert a, PolyVert b, boolean spatial) {
+        return spatial ? distSq3D(a.v().pos(), b.v().pos()) : distSq(a.uv(), b.uv());
+    }
+
+    private static List<PolyVert> dedup(List<PolyVert> pts, boolean spatial) {
+        if (pts.size() < 2) return pts;
+        List<PolyVert> result = null;
+        PolyVert last = pts.getFirst();
+        for (int i = 1; i < pts.size(); i++) {
+            PolyVert p = pts.get(i);
+            if (distanceSquared(last, p, spatial) > 1e-14) {
+                last = p;
+                if (result != null) result.add(p);
+            } else if (result == null) {
+                result = new ArrayList<>(pts.subList(0, i));
+            }
+        }
+        if (result == null) result = pts;
+        if (result.size() > 1 && distanceSquared(result.getFirst(), last, spatial) <= 1e-14) {
+            return result.subList(0, result.size() - 1);
+        }
+        return result;
     }
 
     private static List<UV> dedupUv(List<UV> pts) {
@@ -799,21 +953,50 @@ public final class CoplanarLayerCutter {
         }
     }
 
-    private static UV triOverlapCentroid(UV a, UV b, UV c, List<UV> convexCcw) {
-        List<PolyVert> cur = List.of(
-                new PolyVert(new Vertex(Vec.ZERO, Vec.ZERO, 0, 0), a),
-                new PolyVert(new Vertex(Vec.ZERO, Vec.ZERO, 0, 0), b),
-                new PolyVert(new Vertex(Vec.ZERO, Vec.ZERO, 0, 0), c));
-        for (int k = 0; k < convexCcw.size() && cur.size() >= 3; k++) {
-            cur = splitPolygonByDirectedLine(cur, convexCcw.get(k), convexCcw.get((k + 1) % convexCcw.size())).in;
+    /** Clip only UVs when finding a cap. No host vertices or outside fragments are needed here. */
+    private static final class Overlap {
+        private UV[] in = new UV[16], out = new UV[16];
+
+        UV centroid(UV a, UV b, UV c, List<UV> loop) {
+            in[0] = a;
+            in[1] = b;
+            in[2] = c;
+            int n = 3;
+            for (int k = 0; k < loop.size(); k++) {
+                UV from = loop.get(k), to = loop.get((k + 1) % loop.size());
+                if (out.length < n * 2) out = new UV[n * 2];
+                int count = 0;
+                double dp = cross2D(from, to, in[0]);
+                for (int i = 0; i < n; i++) {
+                    UV p = in[i], q = in[(i + 1) % n];
+                    double dq = cross2D(from, to, q);
+                    if (dp >= -CLIP_EPS && (count == 0 || distSq(out[count - 1], p) > 1e-14)) {
+                        out[count++] = p;
+                    }
+                    if (crosses(dp, dq)) {
+                        double t = dp / (dp - dq);
+                        UV mid = new UV(p.u() + (q.u() - p.u()) * t, p.v() + (q.v() - p.v()) * t);
+                        if (count == 0 || distSq(out[count - 1], mid) > 1e-14) out[count++] = mid;
+                    }
+                    dp = dq;
+                }
+                if (count > 1 && distSq(out[0], out[count - 1]) <= 1e-14) count--;
+                if (count < 3) return null;
+                UV[] swap = in;
+                in = out;
+                out = swap;
+                n = count;
+            }
+
+            double area = 0, su = 0, sv = 0;
+            for (int i = 0; i < n; i++) {
+                UV p = in[i], q = in[(i + 1) % n];
+                area += p.u() * q.v() - q.u() * p.v();
+                su += p.u();
+                sv += p.v();
+            }
+            return Math.abs(area) * .5 <= 1e-10 ? null : new UV(su / n, sv / n);
         }
-        if (cur.size() < 3 || polygonArea2D(cur) <= 1e-10) return null;
-        double su = 0.0, sv = 0.0;
-        for (var pv : cur) {
-            su += pv.uv().u();
-            sv += pv.uv().v();
-        }
-        return new UV(su / cur.size(), sv / cur.size());
     }
 
     private static PolyVert[] matchLoopEdge(PolyVert p0, PolyVert p1, List<UV> mask) {

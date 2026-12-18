@@ -50,7 +50,6 @@ public final class RouteSearch {
     private final Map<DirectedEdge, Double> bestG = new HashMap<>();
     private final Set<DirectedEdge> closed = new HashSet<>();
     private final Map<DirectedEdge, DirectedEdge> parent = new HashMap<>();
-    private final Map<DirectedEdge, RouteCursor> entries = new HashMap<>();
     private final Set<DirectedEdge> waiting = new LinkedHashSet<>();
     private final Set<RegionKey> missing = new LinkedHashSet<>();
     private final Set<RegionKey> touched = new HashSet<>();
@@ -58,6 +57,7 @@ public final class RouteSearch {
     private long nextSeq;
     private DirectedEdge cycleTail;
     private SearchStep.DeadEnd deadEnd;
+    private long lastNode;
     private SearchStep result;
 
     public RouteSearch(RailwayGraph graph, ArcLengthTable.Cache lengths, RouteCursor start, LongPredicate goalNode) {
@@ -89,15 +89,7 @@ public final class RouteSearch {
             Point3 goalPosition,
             BiPredicate<DirectedEdge, DirectedEdge> allowedTurn,
             Predicate<Long> edgeFilter) {
-        return new RouteSearch(
-                graph,
-                lengths,
-                start,
-                goalNode,
-                allowedTurn == null ? (in, out) -> true : allowedTurn,
-                true,
-                goalPosition,
-                edgeFilter == null ? id -> true : edgeFilter);
+        return new RouteSearch(graph, lengths, start, goalNode, allowedTurn, true, goalPosition, edgeFilter);
     }
 
     private RouteSearch(
@@ -123,7 +115,6 @@ public final class RouteSearch {
 
     private void reset() {
         parent.clear();
-        entries.clear();
         queue.clear();
         openHeap.clear();
         bestG.clear();
@@ -137,21 +128,29 @@ public final class RouteSearch {
         nextSeq = 0L;
         touched.addAll(graph.regions(first.edgeId()));
         generation = graph.loadGeneration();
-        if (!weighted) {
-            parent.put(first, null);
-            queue.add(first);
-        } else {
-            if (!edgeFilter.test(first.edgeId())) {
-                EdgeGeometry g = graph.geometry(first.edgeId());
-                long node = first.direction() == Direction.FORWARD ? g.toNode() : g.fromNode();
-                deadEnd = new SearchStep.DeadEnd(node);
-            } else {
-                double g0 = initialRemainingMeters(first, start);
-                parent.put(first, null);
-                bestG.put(first, g0);
-                openHeap.add(new OpenEntry(first, g0, g0 + heuristic(first), nextSeq++));
-            }
+        lastNode = exitNode(first);
+        if (weighted && !edgeFilter.test(first.edgeId())) {
+            result = new SearchStep.DeadEnd(lastNode);
+            return;
         }
+        parent.put(first, null);
+        if (weighted) {
+            double cost = initialRemainingMeters(first, start);
+            bestG.put(first, cost);
+            enqueueWeighted(first, cost);
+        } else {
+            queue.add(first);
+        }
+    }
+
+    private long exitNode(DirectedEdge edge) {
+        EdgeGeometry geometry = graph.geometry(edge.edgeId());
+        return edge.direction() == Direction.FORWARD ? geometry.toNode() : geometry.fromNode();
+    }
+
+    private RouteCursor entryCursor(DirectedEdge edge) {
+        if (edge.equals(first)) return start;
+        return edge.at(edge.direction() == Direction.FORWARD ? 0 : lengths.get(graph.geometry(edge.edgeId())).lengthM());
     }
 
     private double initialRemainingMeters(DirectedEdge edge, RouteCursor cursor) {
@@ -194,138 +193,83 @@ public final class RouteSearch {
     public SearchStep tick(int budget) {
         if (budget <= 0) throw new IllegalArgumentException("Non-positive expansion budget");
         if (result != null) return result;
-        if (weighted) {
-            return tickWeighted(budget);
-        }
-        return tickBfs(budget);
-    }
-
-    private SearchStep tickBfs(int budget) {
-        if (generation != graph.loadGeneration()) {
-            generation = graph.loadGeneration();
-            queue.addAll(waiting);
-            waiting.clear();
-            missing.clear();
-        }
-        while (budget-- > 0 && !queue.isEmpty()) {
-            var in = queue.removeFirst();
+        if (generation != graph.loadGeneration()) resumeWaiting();
+        while (budget-- > 0 && hasCandidates()) {
+            DirectedEdge in = weighted ? openHeap.remove().edge() : queue.removeFirst();
             if (awaitRegions(in, graph.regions(in.edgeId()))) continue;
-            var edge = graph.geometry(in.edgeId());
-            boolean forward = in.direction() == Direction.FORWARD;
-            long node = forward ? edge.toNode() : edge.fromNode();
-            entries.put(in, in.equals(first) ? start : in.at(forward ? 0 : lengths.get(edge).lengthM()));
-            var turnout = graph.switchRegion(node);
+            lastNode = exitNode(in);
+            RegionKey turnout = graph.switchRegion(lastNode);
             if (turnout != null) touched.add(turnout);
-            if (goalNode.test(node)) {
-                var path = chain(in).stream().map(entries::get).toList();
-                return result = new SearchStep.Found(path);
+            if (goalNode.test(lastNode)) {
+                return result = new SearchStep.Found(chain(in).stream().map(this::entryCursor).toList());
             }
-            boolean blocked = awaitRegions(in, graph.neighbors(node));
-            boolean connected = false;
-            for (var out : graph.exits(node)) {
-                if (out.equals(in.reverse()) || !allowedTurn.test(in, out)) continue;
-                connected = true;
-                if (out.equals(first)) {
-                    if (cycleTail == null) cycleTail = in;
-                } else if (!parent.containsKey(out)) {
-                    touched.addAll(graph.regions(out.edgeId()));
-                    queue.addLast(out);
-                    parent.put(out, in);
-                }
-            }
-            if (!connected && !blocked && deadEnd == null && graph.endState(in) == EndState.TRUE_END) {
-                deadEnd = new SearchStep.DeadEnd(node);
-            }
+            expand(in, lastNode);
         }
-        if (!queue.isEmpty()) return new SearchStep.Continue();
-        if (!missing.isEmpty()) return new SearchStep.Pending(missing);
-        if (cycleTail != null) return result = new SearchStep.Cycle(chain(cycleTail).stream().map(graph::directedId).toList());
-        if (deadEnd != null) return result = deadEnd;
-        // A switch can lead into a non-start circuit or block all exits. Wait for a route edit.
-        return new SearchStep.Continue();
-    }
-
-    private SearchStep tickWeighted(int budget) {
-        if (generation != graph.loadGeneration()) {
-            generation = graph.loadGeneration();
-            for (DirectedEdge w : waiting) {
-                if (graph.hasEdge(w.edgeId())) {
-                    double g = bestG.getOrDefault(w, 0.0);
-                    openHeap.add(new OpenEntry(w, g, g + heuristic(w), nextSeq++));
-                }
-            }
-            waiting.clear();
-            missing.clear();
-        }
-        while (budget > 0 && !openHeap.isEmpty()) {
-            OpenEntry current = openHeap.poll();
-            DirectedEdge in = current.edge();
-            if (closed.contains(in)) {
-                continue;
-            }
-            Double knownBest = bestG.get(in);
-            if (knownBest != null && current.gMeters() > knownBest + 1e-9) {
-                continue;
-            }
-            budget--;
-            if (awaitRegions(in, graph.regions(in.edgeId()))) {
-                continue;
-            }
-            EdgeGeometry edge = graph.geometry(in.edgeId());
-            boolean forward = in.direction() == Direction.FORWARD;
-            long node = forward ? edge.toNode() : edge.fromNode();
-            entries.put(in, in.equals(first) ? start : in.at(forward ? 0 : lengths.get(edge).lengthM()));
-            RegionKey turnout = graph.switchRegion(node);
-            if (turnout != null) touched.add(turnout);
-            if (goalNode.test(node)) {
-                var path = chain(in).stream().map(entries::get).toList();
-                return result = new SearchStep.Found(path);
-            }
-            boolean blocked = awaitRegions(in, graph.neighbors(node));
-            if (!blocked) {
-                closed.add(in);
-            }
-            boolean connected = false;
-            double gIn = current.gMeters();
-            for (DirectedEdge out : graph.exits(node)) {
-                if (out.equals(in.reverse()) || !allowedTurn.test(in, out)) continue;
-                if (!edgeFilter.test(out.edgeId())) continue;
-                connected = true;
-                if (out.equals(first)) {
-                    if (cycleTail == null) cycleTail = in;
-                    continue;
-                }
-                double outLen = lengths.get(graph.geometry(out.edgeId())).lengthM();
-                double tentativeG = gIn + outLen;
-                double prevG = bestG.getOrDefault(out, Double.POSITIVE_INFINITY);
-                if (tentativeG + 1e-9 < prevG) {
-                    bestG.put(out, tentativeG);
-                    parent.put(out, in);
-                    closed.remove(out);
-                    touched.addAll(graph.regions(out.edgeId()));
-                    openHeap.add(new OpenEntry(out, tentativeG, tentativeG + heuristic(out), nextSeq++));
-                }
-            }
-            if (!connected && !blocked && deadEnd == null && graph.endState(in) == EndState.TRUE_END) {
-                deadEnd = new SearchStep.DeadEnd(node);
-            }
-        }
-        while (!openHeap.isEmpty()) {
-            OpenEntry peek = openHeap.peek();
-            Double knownBest = bestG.get(peek.edge());
-            if (closed.contains(peek.edge()) || (knownBest != null && peek.gMeters() > knownBest + 1e-9)) {
-                openHeap.poll();
-            } else {
-                break;
-            }
-        }
-        if (!openHeap.isEmpty()) return new SearchStep.Continue();
+        if (hasCandidates()) return new SearchStep.Continue();
         if (!missing.isEmpty()) return new SearchStep.Pending(missing);
         if (cycleTail != null) {
             return result = new SearchStep.Cycle(chain(cycleTail).stream().map(graph::directedId).toList());
         }
-        if (deadEnd != null) return result = deadEnd;
-        return new SearchStep.Continue();
+        // No permitted route remains. Returning Continue with empty queues would never make progress.
+        return result = deadEnd != null ? deadEnd : new SearchStep.DeadEnd(lastNode);
+    }
+
+    private void resumeWaiting() {
+        generation = graph.loadGeneration();
+        for (DirectedEdge edge : waiting) {
+            if (!graph.hasEdge(edge.edgeId())) continue;
+            if (weighted) enqueueWeighted(edge, bestG.get(edge));
+            else queue.addLast(edge);
+        }
+        waiting.clear();
+        missing.clear();
+    }
+
+    private boolean hasCandidates() {
+        if (!weighted) return !queue.isEmpty();
+        // A better path may have superseded the heap's head. Stale entries consume no budget.
+        while (!openHeap.isEmpty()) {
+            OpenEntry next = openHeap.peek();
+            if (!closed.contains(next.edge()) && next.gMeters() <= bestG.get(next.edge()) + 1e-9) return true;
+            openHeap.remove();
+        }
+        return false;
+    }
+
+    private void expand(DirectedEdge in, long node) {
+        boolean blocked = awaitRegions(in, graph.neighbors(node));
+        if (weighted && !blocked) closed.add(in);
+        boolean connected = false;
+        DirectedEdge reverse = in.reverse();
+        for (DirectedEdge out : graph.exits(node)) {
+            if (out.equals(reverse) || !allowedTurn.test(in, out)) continue;
+            if (weighted && !edgeFilter.test(out.edgeId())) continue;
+            connected = true;
+            if (out.equals(first)) {
+                if (cycleTail == null) cycleTail = in;
+            } else if (weighted) {
+                relax(in, out);
+            } else if (!parent.containsKey(out)) {
+                touched.addAll(graph.regions(out.edgeId()));
+                queue.addLast(out);
+                parent.put(out, in);
+            }
+        }
+        if (!connected && !blocked && deadEnd == null) deadEnd = new SearchStep.DeadEnd(node);
+    }
+
+    private void relax(DirectedEdge in, DirectedEdge out) {
+        double cost = bestG.get(in) + lengths.get(graph.geometry(out.edgeId())).lengthM();
+        if (cost + 1e-9 >= bestG.getOrDefault(out, Double.POSITIVE_INFINITY)) return;
+        bestG.put(out, cost);
+        parent.put(out, in);
+        closed.remove(out);
+        touched.addAll(graph.regions(out.edgeId()));
+        enqueueWeighted(out, cost);
+    }
+
+    private void enqueueWeighted(DirectedEdge edge, double cost) {
+        openHeap.add(new OpenEntry(edge, cost, cost + heuristic(edge), nextSeq++));
     }
 
     private boolean awaitRegions(DirectedEdge edge, Set<RegionKey> regions) {
@@ -347,8 +291,7 @@ public final class RouteSearch {
         for (var cursor = tail; cursor != null; cursor = parent.get(cursor)) {
             path.add(cursor);
             touched.addAll(graph.regions(cursor.edgeId()));
-            var edge = graph.geometry(cursor.edgeId());
-            var turnout = graph.switchRegion(cursor.direction() == Direction.FORWARD ? edge.toNode() : edge.fromNode());
+            var turnout = graph.switchRegion(exitNode(cursor));
             if (turnout != null) touched.add(turnout);
         }
         Collections.reverse(path);

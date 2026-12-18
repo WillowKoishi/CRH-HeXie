@@ -90,7 +90,7 @@ public class SignalOrientationBehaviour extends BlockEntityBehaviour implements 
             return;
         }
         BlockPos target = signal.edgePoint.getGlobalPosition();
-        if (!getWorld().hasChunkAt(target)) {
+        if (!getWorld().isLoaded(target)) {
             return;
         }
         BlockState state = getWorld().getBlockState(target);

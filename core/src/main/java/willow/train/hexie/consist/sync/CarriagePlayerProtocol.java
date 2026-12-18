@@ -1,15 +1,17 @@
 package willow.train.hexie.consist.sync;
 
-import java.io.ByteArrayInputStream;
-import java.io.ByteArrayOutputStream;
+import static willow.train.hexie.base.network.PacketIO.readFiniteFloat;
+import static willow.train.hexie.base.network.PacketIO.readUuid;
+import static willow.train.hexie.base.network.PacketIO.writeUuid;
+
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
-import java.io.UncheckedIOException;
 import java.util.Objects;
 import java.util.UUID;
 import willow.train.hexie.base.network.PacketCodec;
 import willow.train.hexie.base.network.PacketId;
+import willow.train.hexie.base.network.StreamPacketCodec;
 import willow.train.hexie.base.spatial.model.Vec;
 
 /**
@@ -117,39 +119,82 @@ public final class CarriagePlayerProtocol {
         }
     }
 
-    public static final PacketCodec<RelativeMoveC2S> MOVE_CODEC = new PacketCodec<>() {
+    public static final PacketCodec<RelativeMoveC2S> MOVE_CODEC = new StreamPacketCodec<>("RelativeMoveC2S payload", MOVE_PAYLOAD_BYTES) {
         @Override
-        public byte[] encode(RelativeMoveC2S message) {
-            return encodeMove(message);
+        protected void write(DataOutputStream out, RelativeMoveC2S msg) throws IOException {
+            out.writeBoolean(msg.attached());
+            writeUuid(out, msg.carriageId());
+            writeVec(out, msg.position());
+            out.writeFloat(msg.yaw());
+            out.writeFloat(msg.pitch());
+            out.writeBoolean(msg.onGround());
+            writeVec(out, msg.localDelta());
+            out.writeLong(msg.restoreToken());
         }
 
         @Override
-        public RelativeMoveC2S decode(byte[] payload) {
-            return decodeMove(payload);
+        protected RelativeMoveC2S read(DataInputStream in) throws IOException {
+            boolean attached = readStrictBoolean(in, "attached");
+            UUID carriageId = readUuid(in);
+            if (attached && isNilUuid(carriageId)) {
+                throw new IOException("Attached RelativeMoveC2S has nil carriageId");
+            }
+            Vec pos = readFiniteVec(in, "position");
+            float yaw = readFiniteFloat(in, "yaw");
+            float pitch = readFiniteFloat(in, "pitch");
+            boolean onGround = readStrictBoolean(in, "onGround");
+            Vec localDelta = readFiniteVec(in, "localDelta");
+            long restoreToken = in.readLong();
+            return new RelativeMoveC2S(attached, carriageId, pos, yaw, pitch, onGround, localDelta, restoreToken);
         }
     };
 
-    public static final PacketCodec<RestoreAckC2S> RESTORE_ACK_CODEC = new PacketCodec<>() {
+    public static final PacketCodec<RestoreAckC2S> RESTORE_ACK_CODEC = new StreamPacketCodec<>("RestoreAckC2S payload", RESTORE_ACK_PAYLOAD_BYTES) {
         @Override
-        public byte[] encode(RestoreAckC2S message) {
-            return encodeRestoreAck(message);
+        protected void write(DataOutputStream out, RestoreAckC2S msg) throws IOException {
+            out.writeLong(msg.restoreToken());
         }
 
         @Override
-        public RestoreAckC2S decode(byte[] payload) {
-            return decodeRestoreAck(payload);
+        protected RestoreAckC2S read(DataInputStream in) throws IOException {
+            long token = in.readLong();
+            return new RestoreAckC2S(token);
         }
     };
 
-    public static final PacketCodec<RelativeStateS2C> STATE_CODEC = new PacketCodec<>() {
+    public static final PacketCodec<RelativeStateS2C> STATE_CODEC = new StreamPacketCodec<>("RelativeStateS2C payload", STATE_PAYLOAD_BYTES) {
         @Override
-        public byte[] encode(RelativeStateS2C message) {
-            return encodeState(message);
+        protected void write(DataOutputStream out, RelativeStateS2C msg) throws IOException {
+            writeUuid(out, msg.playerId());
+            out.writeBoolean(msg.attached());
+            writeUuid(out, msg.carriageId());
+            writeVec(out, msg.position());
+            out.writeFloat(msg.yaw());
+            out.writeFloat(msg.pitch());
+            out.writeBoolean(msg.restore());
+            out.writeLong(msg.sampleTick());
+            out.writeLong(msg.restoreToken());
         }
 
         @Override
-        public RelativeStateS2C decode(byte[] payload) {
-            return decodeState(payload);
+        protected RelativeStateS2C read(DataInputStream in) throws IOException {
+            UUID playerId = readUuid(in);
+            if (isNilUuid(playerId)) {
+                throw new IOException("RelativeStateS2C has nil playerId");
+            }
+            boolean attached = readStrictBoolean(in, "attached");
+            UUID carriageId = readUuid(in);
+            if (attached && isNilUuid(carriageId)) {
+                throw new IOException("Attached RelativeStateS2C has nil carriageId");
+            }
+            Vec pos = readFiniteVec(in, "position");
+            float yaw = readFiniteFloat(in, "yaw");
+            float pitch = readFiniteFloat(in, "pitch");
+            boolean restore = readStrictBoolean(in, "restore");
+            long sampleTick = in.readLong();
+            long restoreToken = in.readLong();
+            return new RelativeStateS2C(
+                    playerId, attached, carriageId, pos, yaw, pitch, restore, sampleTick, restoreToken);
         }
     };
 
@@ -167,136 +212,27 @@ public final class CarriagePlayerProtocol {
     }
 
     public static byte[] encodeMove(RelativeMoveC2S msg) {
-        Objects.requireNonNull(msg, "msg");
-        var baos = new ByteArrayOutputStream(MOVE_PAYLOAD_BYTES);
-        try (var out = new DataOutputStream(baos)) {
-            out.writeBoolean(msg.attached());
-            writeUuid(out, msg.carriageId());
-            writeVec(out, msg.position());
-            out.writeFloat(msg.yaw());
-            out.writeFloat(msg.pitch());
-            out.writeBoolean(msg.onGround());
-            writeVec(out, msg.localDelta());
-            out.writeLong(msg.restoreToken());
-        } catch (IOException ex) {
-            throw new UncheckedIOException(ex);
-        }
-        return baos.toByteArray();
+        return MOVE_CODEC.encode(msg);
     }
 
     public static RelativeMoveC2S decodeMove(byte[] bytes) {
-        if (bytes == null) {
-            throw new IllegalArgumentException("Null RelativeMoveC2S payload");
-        }
-        if (bytes.length != MOVE_PAYLOAD_BYTES) {
-            throw new IllegalArgumentException(
-                    "Invalid RelativeMoveC2S payload length: expected " + MOVE_PAYLOAD_BYTES + ", got " + bytes.length);
-        }
-        try (var in = new DataInputStream(new ByteArrayInputStream(bytes))) {
-            boolean attached = readStrictBoolean(in, "attached");
-            UUID carriageId = readUuid(in);
-            if (attached && isNilUuid(carriageId)) {
-                throw new IOException("Attached RelativeMoveC2S has nil carriageId");
-            }
-            Vec pos = readFiniteVec(in, "position");
-            float yaw = readFiniteFloat(in, "yaw");
-            float pitch = readFiniteFloat(in, "pitch");
-            boolean onGround = readStrictBoolean(in, "onGround");
-            Vec localDelta = readFiniteVec(in, "localDelta");
-            long restoreToken = in.readLong();
-            ensureNoTrailingBytes(in, "RelativeMoveC2S");
-            return new RelativeMoveC2S(attached, carriageId, pos, yaw, pitch, onGround, localDelta, restoreToken);
-        } catch (IOException | IllegalArgumentException ex) {
-            throw new IllegalArgumentException("Invalid RelativeMoveC2S payload", ex);
-        }
+        return MOVE_CODEC.decode(bytes);
     }
 
     public static byte[] encodeRestoreAck(RestoreAckC2S msg) {
-        Objects.requireNonNull(msg, "msg");
-        var baos = new ByteArrayOutputStream(RESTORE_ACK_PAYLOAD_BYTES);
-        try (var out = new DataOutputStream(baos)) {
-            out.writeLong(msg.restoreToken());
-        } catch (IOException ex) {
-            throw new UncheckedIOException(ex);
-        }
-        return baos.toByteArray();
+        return RESTORE_ACK_CODEC.encode(msg);
     }
 
     public static RestoreAckC2S decodeRestoreAck(byte[] bytes) {
-        if (bytes == null) {
-            throw new IllegalArgumentException("Null RestoreAckC2S payload");
-        }
-        if (bytes.length != RESTORE_ACK_PAYLOAD_BYTES) {
-            throw new IllegalArgumentException(
-                    "Invalid RestoreAckC2S payload length: expected " + RESTORE_ACK_PAYLOAD_BYTES + ", got " + bytes.length);
-        }
-        try (var in = new DataInputStream(new ByteArrayInputStream(bytes))) {
-            long token = in.readLong();
-            ensureNoTrailingBytes(in, "RestoreAckC2S");
-            return new RestoreAckC2S(token);
-        } catch (IOException | IllegalArgumentException ex) {
-            throw new IllegalArgumentException("Invalid RestoreAckC2S payload", ex);
-        }
+        return RESTORE_ACK_CODEC.decode(bytes);
     }
 
     public static byte[] encodeState(RelativeStateS2C msg) {
-        Objects.requireNonNull(msg, "msg");
-        var baos = new ByteArrayOutputStream(STATE_PAYLOAD_BYTES);
-        try (var out = new DataOutputStream(baos)) {
-            writeUuid(out, msg.playerId());
-            out.writeBoolean(msg.attached());
-            writeUuid(out, msg.carriageId());
-            writeVec(out, msg.position());
-            out.writeFloat(msg.yaw());
-            out.writeFloat(msg.pitch());
-            out.writeBoolean(msg.restore());
-            out.writeLong(msg.sampleTick());
-            out.writeLong(msg.restoreToken());
-        } catch (IOException ex) {
-            throw new UncheckedIOException(ex);
-        }
-        return baos.toByteArray();
+        return STATE_CODEC.encode(msg);
     }
 
     public static RelativeStateS2C decodeState(byte[] bytes) {
-        if (bytes == null) {
-            throw new IllegalArgumentException("Null RelativeStateS2C payload");
-        }
-        if (bytes.length != STATE_PAYLOAD_BYTES) {
-            throw new IllegalArgumentException(
-                    "Invalid RelativeStateS2C payload length: expected " + STATE_PAYLOAD_BYTES + ", got " + bytes.length);
-        }
-        try (var in = new DataInputStream(new ByteArrayInputStream(bytes))) {
-            UUID playerId = readUuid(in);
-            if (isNilUuid(playerId)) {
-                throw new IOException("RelativeStateS2C has nil playerId");
-            }
-            boolean attached = readStrictBoolean(in, "attached");
-            UUID carriageId = readUuid(in);
-            if (attached && isNilUuid(carriageId)) {
-                throw new IOException("Attached RelativeStateS2C has nil carriageId");
-            }
-            Vec pos = readFiniteVec(in, "position");
-            float yaw = readFiniteFloat(in, "yaw");
-            float pitch = readFiniteFloat(in, "pitch");
-            boolean restore = readStrictBoolean(in, "restore");
-            long sampleTick = in.readLong();
-            long restoreToken = in.readLong();
-            ensureNoTrailingBytes(in, "RelativeStateS2C");
-            return new RelativeStateS2C(
-                    playerId, attached, carriageId, pos, yaw, pitch, restore, sampleTick, restoreToken);
-        } catch (IOException | IllegalArgumentException ex) {
-            throw new IllegalArgumentException("Invalid RelativeStateS2C payload", ex);
-        }
-    }
-
-    private static void writeUuid(DataOutputStream out, UUID id) throws IOException {
-        out.writeLong(id.getMostSignificantBits());
-        out.writeLong(id.getLeastSignificantBits());
-    }
-
-    private static UUID readUuid(DataInputStream in) throws IOException {
-        return new UUID(in.readLong(), in.readLong());
+        return STATE_CODEC.decode(bytes);
     }
 
     private static void writeVec(DataOutputStream out, Vec v) throws IOException {
@@ -315,24 +251,10 @@ public final class CarriagePlayerProtocol {
         return new Vec(x, y, z);
     }
 
-    private static float readFiniteFloat(DataInputStream in, String field) throws IOException {
-        float value = in.readFloat();
-        if (!Float.isFinite(value)) {
-            throw new IOException("Non-finite " + field + ": " + value);
-        }
-        return value;
-    }
-
     private static boolean readStrictBoolean(DataInputStream in, String field) throws IOException {
         int raw = in.readUnsignedByte();
         if (raw == 0) return false;
         if (raw == 1) return true;
         throw new IOException("Invalid boolean wire byte for " + field + ": " + raw);
-    }
-
-    private static void ensureNoTrailingBytes(DataInputStream in, String packetName) throws IOException {
-        if (in.read() != -1) {
-            throw new IOException("Trailing bytes in " + packetName + " payload");
-        }
     }
 }

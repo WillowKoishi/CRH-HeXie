@@ -48,14 +48,7 @@ import willow.train.hexie.mc.neoforge1211.packs.shared.PackCollisionShapes;
 import willow.train.hexie.mc.neoforge1211.signage.NeoForgeSignageRegistries;
 import willow.train.hexie.mc.neoforge1211.signage.PanelConversion;
 
-/**
- * Shared 25-series and CR200J window, boarding-ladder, isolation-door, 25Z multi-type mid panel,
- * and 25Z level-window block archetypes replacing the purged {@code PackBlockArchetypes} monolith.
- *
- * <p>All collision/outline shapes delegate to {@link PackCollisionShapes} (zero inline coordinates).
- * Boarding ladders extend {@link TrapDoorBlock} verbatim to original {@code Train25GLadderBlock}
- * and NEVER declare climbability (Turn 96-98 Override #4).
- */
+/** Window, panel, isolation door and boarding step blocks for the 25 series and CR200J. */
 public final class WindowAndLadderBlocks {
     private WindowAndLadderBlocks() {}
 
@@ -267,19 +260,64 @@ public final class WindowAndLadderBlocks {
         }
     }
 
-    /**
-     * 25B/25G interior isolation door ({@code isolation_door_25bg}, registered block-only per Dir #8):
-     * rotates 90 degrees CCW when opened with iron-door audio and preserves exact 2-block-tall outline &amp; occlusion.
-     */
-    public static class TrainIsolationDoorBlock extends TrapDoorBlock {
-        public TrainIsolationDoorBlock(BlockBehaviour.Properties properties) {
+    /** Shared manual operation for the isolation door and fold-out boarding steps. */
+    public abstract static class TrainTrapDoorBlock extends TrapDoorBlock {
+        protected TrainTrapDoorBlock(BlockBehaviour.Properties properties) {
             super(BlockSetType.OAK, properties);
-            this.registerDefaultState(this.stateDefinition.any()
-                    .setValue(FACING, Direction.NORTH)
-                    .setValue(OPEN, false)
-                    .setValue(HALF, Half.BOTTOM)
-                    .setValue(POWERED, false)
-                    .setValue(WATERLOGGED, false));
+            registerDefaultState(stateDefinition.any().setValue(FACING, Direction.NORTH)
+                    .setValue(OPEN, false).setValue(HALF, Half.BOTTOM)
+                    .setValue(POWERED, false).setValue(WATERLOGGED, false));
+        }
+
+        protected Half placementHalf(BlockPlaceContext context) {
+            return Half.BOTTOM;
+        }
+
+        @Override
+        public BlockState getStateForPlacement(BlockPlaceContext context) {
+            return defaultBlockState().setValue(FACING, context.getHorizontalDirection())
+                    .setValue(HALF, placementHalf(context))
+                    .setValue(WATERLOGGED, PackBlockProperties.isWaterloggedAt(context));
+        }
+
+        @Override
+        protected BlockState updateShape(BlockState state, Direction direction, BlockState neighborState,
+                                         LevelAccessor level, BlockPos pos, BlockPos neighborPos) {
+            return state;
+        }
+
+        @Override
+        public BlockState rotate(BlockState state, Rotation rotation) {
+            return state.setValue(FACING, rotation.rotate(state.getValue(FACING)));
+        }
+
+        public boolean isOpen(BlockState state) {
+            return state.getValue(OPEN);
+        }
+
+        @Override
+        protected InteractionResult useWithoutItem(BlockState state, Level level, BlockPos pos,
+                                                   Player player, BlockHitResult hit) {
+            BlockState next = state.cycle(OPEN);
+            level.setBlock(pos, next, 10);
+            level.gameEvent(player, isOpen(next) ? GameEvent.BLOCK_OPEN : GameEvent.BLOCK_CLOSE, pos);
+            return InteractionResult.sidedSuccess(level.isClientSide);
+        }
+
+        @Override
+        protected ItemInteractionResult useItemOn(ItemStack stack, BlockState state, Level level, BlockPos pos,
+                                                  Player player, InteractionHand hand, BlockHitResult hit) {
+            if (stack.isEmpty() || (this instanceof HexieWrenchable && HexieWrenchable.isHarmonyWrench(stack))) {
+                return ItemInteractionResult.PASS_TO_DEFAULT_BLOCK_INTERACTION;
+            }
+            return InteractionResults.toItemResult(useWithoutItem(state, level, pos, player, hit));
+        }
+    }
+
+    /** The 25BG isolation door also responds to redstone. */
+    public static class TrainIsolationDoorBlock extends TrainTrapDoorBlock {
+        public TrainIsolationDoorBlock(BlockBehaviour.Properties properties) {
+            super(properties);
         }
 
         private static VoxelShape resolveShape(BlockState state) {
@@ -300,39 +338,6 @@ public final class WindowAndLadderBlocks {
             return resolveShape(state);
         }
 
-        @Nullable
-        @Override
-        public BlockState getStateForPlacement(BlockPlaceContext context) {
-            return defaultBlockState()
-                    .setValue(FACING, context.getHorizontalDirection())
-                    .setValue(HALF, Half.BOTTOM)
-                    .setValue(OPEN, false)
-                    .setValue(POWERED, false)
-                    .setValue(WATERLOGGED, PackBlockProperties.isWaterloggedAt(context));
-        }
-
-        @Override
-        protected BlockState updateShape(BlockState state, Direction direction, BlockState neighborState,
-                                         LevelAccessor level, BlockPos pos, BlockPos neighborPos) {
-            return state;
-        }
-
-        @Override
-        public BlockState rotate(BlockState state, Rotation rotation) {
-            return state.setValue(FACING, rotation.rotate(state.getValue(FACING)));
-        }
-
-        public boolean isOpen(BlockState state) {
-            return state.getValue(OPEN);
-        }
-
-        private InteractionResult toggleDoor(BlockState state, Level level, BlockPos pos, Player player) {
-            BlockState next = state.cycle(OPEN);
-            level.setBlock(pos, next, 10);
-            level.gameEvent(player, isOpen(next) ? GameEvent.BLOCK_OPEN : GameEvent.BLOCK_CLOSE, pos);
-            return InteractionResult.sidedSuccess(level.isClientSide);
-        }
-
         @Override
         protected void neighborChanged(BlockState state, Level level, BlockPos pos,
                                        Block neighborBlock, BlockPos neighborPos, boolean movedByPiston) {
@@ -346,37 +351,17 @@ public final class WindowAndLadderBlocks {
                 level.setBlock(pos, state.setValue(POWERED, powered), 2);
             }
         }
-
-        @Override
-        protected InteractionResult useWithoutItem(BlockState state, Level level, BlockPos pos,
-                                                   Player player, BlockHitResult hit) {
-            return toggleDoor(state, level, pos, player);
-        }
-
-        @Override
-        protected ItemInteractionResult useItemOn(ItemStack stack, BlockState state, Level level, BlockPos pos,
-                                                  Player player, InteractionHand hand, BlockHitResult hit) {
-            if (stack.isEmpty()) {
-                return ItemInteractionResult.PASS_TO_DEFAULT_BLOCK_INTERACTION;
-            }
-            return InteractionResults.toItemResult(toggleDoor(state, level, pos, player));
-        }
     }
 
-    /**
-     * 25-series &amp; CR200J passenger boarding staircase trapdoor (verbatim {@code Train25GLadderBlock}):
-     * full-cube closed cover vs 19-box walkable open steps from {@link PackCollisionShapes}.
-     * NEVER overrides {@code isLadder} and NEVER receives the {@code minecraft:climbable} tag (Override #4).
-     */
-    public static class Train25LadderBlock extends TrapDoorBlock implements HexieWrenchable {
+    /** Fold-out steps use the clicked half and provide a walkable shape without ladder climbing. */
+    public static class Train25LadderBlock extends TrainTrapDoorBlock implements HexieWrenchable {
         public Train25LadderBlock(BlockBehaviour.Properties properties) {
-            super(BlockSetType.OAK, properties);
-            this.registerDefaultState(this.stateDefinition.any()
-                    .setValue(FACING, Direction.NORTH)
-                    .setValue(OPEN, false)
-                    .setValue(HALF, Half.BOTTOM)
-                    .setValue(POWERED, false)
-                    .setValue(WATERLOGGED, false));
+            super(properties);
+        }
+
+        @Override
+        protected Half placementHalf(BlockPlaceContext context) {
+            return PackBlockProperties.computeHorizontalHalf(context);
         }
 
         @Override
@@ -386,54 +371,6 @@ public final class WindowAndLadderBlocks {
                             ? PackCollisionShapes.LADDER_25_OPEN
                             : PackCollisionShapes.LADDER_25_CLOSED,
                     state.getValue(FACING));
-        }
-
-        @Nullable
-        @Override
-        public BlockState getStateForPlacement(BlockPlaceContext context) {
-            return defaultBlockState()
-                    .setValue(FACING, context.getHorizontalDirection())
-                    .setValue(HALF, PackBlockProperties.computeHorizontalHalf(context))
-                    .setValue(OPEN, false)
-                    .setValue(POWERED, false)
-                    .setValue(WATERLOGGED, PackBlockProperties.isWaterloggedAt(context));
-        }
-
-        @Override
-        protected BlockState updateShape(BlockState state, Direction direction, BlockState neighborState,
-                                         LevelAccessor level, BlockPos pos, BlockPos neighborPos) {
-            return state;
-        }
-
-        @Override
-        public BlockState rotate(BlockState state, Rotation rotation) {
-            return state.setValue(FACING, rotation.rotate(state.getValue(FACING)));
-        }
-
-        public boolean isOpen(BlockState state) {
-            return state.getValue(OPEN);
-        }
-
-        private InteractionResult toggleLadder(BlockState state, Level level, BlockPos pos, Player player) {
-            BlockState next = state.cycle(OPEN);
-            level.setBlock(pos, next, 10);
-            level.gameEvent(player, isOpen(next) ? GameEvent.BLOCK_OPEN : GameEvent.BLOCK_CLOSE, pos);
-            return InteractionResult.sidedSuccess(level.isClientSide);
-        }
-
-        @Override
-        protected InteractionResult useWithoutItem(BlockState state, Level level, BlockPos pos,
-                                                   Player player, BlockHitResult hit) {
-            return toggleLadder(state, level, pos, player);
-        }
-
-        @Override
-        protected ItemInteractionResult useItemOn(ItemStack stack, BlockState state, Level level, BlockPos pos,
-                                                  Player player, InteractionHand hand, BlockHitResult hit) {
-            if (stack.isEmpty() || HexieWrenchable.isHarmonyWrench(stack)) {
-                return ItemInteractionResult.PASS_TO_DEFAULT_BLOCK_INTERACTION;
-            }
-            return InteractionResults.toItemResult(toggleLadder(state, level, pos, player));
         }
     }
 
@@ -502,15 +439,8 @@ public final class WindowAndLadderBlocks {
         }
 
         @Override
-        protected ItemInteractionResult useItemOn(ItemStack stack, BlockState state, Level level, BlockPos pos,
-                                                  Player player, InteractionHand hand, BlockHitResult hit) {
-            if (stack.isEmpty()) {
-                return ItemInteractionResult.PASS_TO_DEFAULT_BLOCK_INTERACTION;
-            }
-            ItemInteractionResult ext = PanelExtensionBridge.tryExtend(stack, state, level, pos, player, hand, hit);
-            if (ext != null) {
-                return ext;
-            }
+        protected ItemInteractionResult usePanelItem(BlockState state, Level level, BlockPos pos,
+                                                     Player player, InteractionHand hand, BlockHitResult hit) {
             return InteractionResults.toItemResult(interact(state, level, pos, player, hand, hit));
         }
     }
@@ -596,15 +526,8 @@ public final class WindowAndLadderBlocks {
         }
 
         @Override
-        protected ItemInteractionResult useItemOn(ItemStack stack, BlockState state, Level level, BlockPos pos,
-                                                  Player player, InteractionHand hand, BlockHitResult hit) {
-            if (stack.isEmpty()) {
-                return ItemInteractionResult.PASS_TO_DEFAULT_BLOCK_INTERACTION;
-            }
-            ItemInteractionResult ext = PanelExtensionBridge.tryExtend(stack, state, level, pos, player, hand, hit);
-            if (ext != null) {
-                return ext;
-            }
+        protected ItemInteractionResult usePanelItem(BlockState state, Level level, BlockPos pos,
+                                                     Player player, InteractionHand hand, BlockHitResult hit) {
             return InteractionResults.toItemResult(interact(state, level, pos, player, hand, hit));
         }
     }

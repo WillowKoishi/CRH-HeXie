@@ -30,6 +30,7 @@ public final class TrackNetworkSavedData extends SavedData {
     private static final String KEY_TO = "ToNode";
     private static final String KEY_REV = "Revision";
     private static final String KEY_SAMPLES = "Samples";
+    private static final String KEY_ROLL = "RollRad";
     private static final String KEY_CHUNKS = "Chunks";
 
     private final Map<Long, RailwayGraph.TrackEdge> edges = new LinkedHashMap<>();
@@ -72,7 +73,10 @@ public final class TrackNetworkSavedData extends SavedData {
             Set<Long> chunks = new LinkedHashSet<>();
             for (long c : chunkArr) chunks.add(c);
             try {
-                EdgeGeometry geom = new EdgeGeometry(edgeId, from, to, rev, samples);
+                // Old saves and level track have no roll array. A damaged optional array must not
+                // discard an otherwise navigable edge or shift angles onto the wrong samples.
+                List<Float> roll = readRoll(item, samples.size());
+                EdgeGeometry geom = new EdgeGeometry(edgeId, from, to, rev, samples, roll);
                 // Both bridges adopt unchanged geometry on startup, including its saved footprint.
                 // Fill gaps left by the old 4-block sampling before the graph or trains are restored.
                 if (usesSampledFootprint(geom) && chunks.addAll(TrackNetwork.collectEdgeChunks(geom))) {
@@ -85,6 +89,18 @@ public final class TrackNetworkSavedData extends SavedData {
             }
         }
         return data;
+    }
+
+    private static List<Float> readRoll(CompoundTag item, int sampleCount) {
+        int[] bits = item.getIntArray(KEY_ROLL);
+        if (bits.length != sampleCount) return List.of();
+        List<Float> roll = new ArrayList<>(sampleCount);
+        for (int raw : bits) {
+            float value = Float.intBitsToFloat(raw);
+            if (!Float.isFinite(value)) return List.of();
+            roll.add(value);
+        }
+        return roll;
     }
 
     private static boolean usesSampledFootprint(EdgeGeometry edge) {
@@ -134,6 +150,11 @@ public final class TrackNetworkSavedData extends SavedData {
                 sampleBits[i * 3 + 2] = Double.doubleToRawLongBits(p.z());
             }
             item.putLongArray(KEY_SAMPLES, sampleBits);
+            if (g.hasCant()) {
+                int[] roll = new int[pts.size()];
+                for (int i = 0; i < roll.length; i++) roll[i] = Float.floatToRawIntBits(g.rollRad().get(i));
+                item.putIntArray(KEY_ROLL, roll);
+            }
             long[] chunks = edge.chunks().stream().mapToLong(Long::longValue).toArray();
             item.putLongArray(KEY_CHUNKS, chunks);
             list.add(item);

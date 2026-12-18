@@ -13,6 +13,7 @@ import net.minecraft.world.item.ItemDisplayContext;
 import net.minecraft.world.item.ItemStack;
 import net.neoforged.neoforge.client.event.ModelEvent;
 import net.neoforged.neoforge.client.model.BakedModelWrapper;
+import net.neoforged.neoforge.client.model.data.ModelData;
 import org.joml.Matrix4f;
 import org.joml.Vector3f;
 import willow.train.hexie.HexieCore;
@@ -36,9 +37,10 @@ public final class InventoryBlockModels extends BakedModelWrapper<BakedModel> {
         var models = event.getModels();
         BakedModel missing = models.get(ModelBakery.MISSING_MODEL_VARIANT);
         for (var item : BuiltInRegistries.ITEM) {
-            if (!(item instanceof BlockItem)) continue;
             var id = BuiltInRegistries.ITEM.getKey(item);
             if (!HexieCore.MOD_ID.equals(id.getNamespace())) continue;
+            // Station gates use a plain item registered under the block's identifier.
+            if (!(item instanceof BlockItem) && !BuiltInRegistries.BLOCK.containsKey(id)) continue;
             var key = ModelResourceLocation.inventory(id);
             BakedModel model = models.get(key);
             if (model == null || model == missing || model.isCustomRenderer() || !model.isGui3d()) continue;
@@ -60,7 +62,7 @@ public final class InventoryBlockModels extends BakedModelWrapper<BakedModel> {
 
     private static void measure(BakedModel pass, Direction side, RandomSource random, InventoryModelFit fit) {
         random.setSeed(42L);
-        for (var quad : pass.getQuads(null, side, random)) fit.includeQuad(quad.getVertices());
+        for (var quad : pass.getQuads(null, side, random, ModelData.EMPTY, null)) fit.includeQuad(quad.getVertices());
     }
 
     private static ItemTransform transform(InventoryModelFit.Transform fit) {

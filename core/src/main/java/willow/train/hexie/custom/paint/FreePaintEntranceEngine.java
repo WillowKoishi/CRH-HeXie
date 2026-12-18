@@ -1,9 +1,9 @@
 package willow.train.hexie.custom.paint;
 
-import static willow.train.hexie.custom.paint.FreePaintViewportController.clamp;
-import static willow.train.hexie.custom.paint.FreePaintViewportController.clampDouble;
-import static willow.train.hexie.custom.paint.FreePaintViewportController.clampInt;
-import static willow.train.hexie.custom.paint.FreePaintViewportController.lerp;
+import static willow.train.hexie.custom.paint.PaintViewport.clamp;
+import static willow.train.hexie.custom.paint.PaintViewport.clampDouble;
+import static willow.train.hexie.custom.paint.PaintViewport.clampInt;
+import static willow.train.hexie.custom.paint.PaintViewport.lerp;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -16,8 +16,8 @@ import willow.train.hexie.base.spatial.model.Cell;
 import willow.train.hexie.base.spatial.model.Face;
 import willow.train.hexie.base.spatial.model.Vec;
 import willow.train.hexie.custom.paint.FreePaintConfigs.OmniConfig;
-import willow.train.hexie.custom.paint.FreePaintConfigs.PanelConfig;
 import willow.train.hexie.custom.paint.FreePaintConfigs.RoofConfig;
+import willow.train.hexie.custom.paint.PaintEntranceMesh.Profile;
 import willow.train.hexie.custom.paint.PaintTypes.PaintFace;
 import willow.train.hexie.render.ActionGroupFrame;
 import willow.train.hexie.render.GizmoOverlaySubmission;
@@ -28,23 +28,9 @@ import willow.train.hexie.render.RenderPose;
 import willow.train.hexie.render.Viewport3DRequest;
 
 /**
- * Pure-Java 17 full-fidelity 3D entrance animation engine for Free Paint Panel (随心涂·面板)
- * and Free Paint Roof (随心涂·车棚).
- *
- * <p>100% verbatim port of original {@code FreePaintEntranceAnimator}: preserves ALL 6 exact original
- * {@link Style} enum names, localization keys, durations, mesh/GUI deformers, 8-star magic circle
- * gizmo emission, 28 world + 3 GUI bursts (36 + 32 + 38 = 106) ender portal particles, all 9 SFX cues,
- * and the {@value #GENIE_TRIGGER_PROGRESS} Genie handoff trigger strictly on top of {@code :core}
- * {@link Mat4} and API-6 Channel D ({@link Viewport3DRequest}) + Channel E ({@link GizmoOverlaySubmission}).</p>
- *
- * <ol>
- *   <li>{@link Style#SPIN_FLY_IN} ({@code 0.78s}) — exact world-vertex morph + Bezier swoop + 360° spin</li>
- *   <li>{@link Style#TWIST_PRETZEL} ({@code 0.92s}) — 14×14 panel / 10×4 roof 540° helical twist + waist pinch + elastic snap</li>
- *   <li>{@link Style#TOUHOU_SHIKIGAMI} ({@code 0.96s}) — 6 translucent golden-cyan spiral afterimages + 32-segment dual-ring &amp; dual-square 8-point magic circle</li>
- *   <li>{@link Style#CORNER_STEP_IN} ({@code 0.96s}) — 4 staggered exact world-projected corners stepping sequentially with hops &amp; wood-tap beats</li>
- *   <li>{@link Style#VANISH_AND_CRASH_IN} ({@code 1.06s}) — squash-vanish at world block, pause, then random-edge tumble crash &amp; multi-bounce landing</li>
- *   <li>{@link Style#ENDERMAN_TELEPORT} ({@code 0.94s}) — 28 world {@code PORTAL} particles + 106 3-burst GUI portal particles + jitter warp-in</li>
- * </ol>
+ * Animates a world block into the panel, roof or omni studio. Each frame produces a full-screen
+ * viewport with mesh and gizmo overlays, plus sound and particle cues for the client.
+ * The editor opens at {@link #GENIE_TRIGGER_PROGRESS}.
  */
 public final class FreePaintEntranceEngine {
     /** Exact progress threshold at which the Mac OS X Aqua Genie window opens to catch the arriving panel/roof. */
@@ -406,41 +392,21 @@ public final class FreePaintEntranceEngine {
 
         /** Computes the live projected screen center & visual pixel scale for a Free Paint Roof world anchor. */
         public float[] resolveRoofCenterAndScale(float pivotY, int screenW, int screenH) {
-            if (!valid || !hasWorldCamera) return null;
-            if (blockPos != null && blockFacing != null && isHorizontal(blockFacing)) {
-                float px = FreePaintRoofViewportController.PIVOT_X;
-                float pz = FreePaintRoofViewportController.PIVOT_Z;
-                Vec c = projectCanonicalRoofToGui(px, pivotY, pz, screenW, screenH);
-                Vec x1 = projectCanonicalRoofToGui(px + 1.0f, pivotY, pz, screenW, screenH);
-                Vec y1 = projectCanonicalRoofToGui(px, pivotY + 1.0f, pz, screenW, screenH);
-                if (c == null) return null;
-                float scale = 86.0f;
-                if (x1 != null && y1 != null) {
-                    float wPx = (float) Math.hypot(x1.x() - c.x(), x1.y() - c.y());
-                    float hPx = (float) Math.hypot(y1.x() - c.x(), y1.y() - c.y());
-                    scale = clamp(Math.max(wPx, hPx), 18.0f, Math.max(screenW, screenH) * 1.15f);
-                }
-                return new float[]{(float) c.x(), (float) c.y(), scale};
-            }
-            if (fallbackWorldPos != null) {
-                Vec c = projectWorldToGui(fallbackWorldPos.x(), fallbackWorldPos.y(), fallbackWorldPos.z(), screenW, screenH);
-                if (c == null) return null;
-                Vec up = projectWorldToGui(fallbackWorldPos.x(), fallbackWorldPos.y() + 0.5, fallbackWorldPos.z(), screenW, screenH);
-                float scale = up != null
-                        ? clamp((float) Math.hypot(up.x() - c.x(), up.y() - c.y()) * 2.0f, 22.0f, 200.0f)
-                        : 86.0f;
-                return new float[]{(float) c.x(), (float) c.y(), scale};
-            }
-            return null;
+            return resolveUprightCenterAndScale(FreePaintRoofViewportController.PIVOT_X, pivotY,
+                    FreePaintRoofViewportController.PIVOT_Z, screenW, screenH);
         }
 
         /** Computes the live projected screen center & visual pixel scale for a Free Paint Omni world anchor. */
         public float[] resolveOmniCenterAndScale(int screenW, int screenH) {
+            return resolveUprightCenterAndScale(0.5f, 0.5f, 0.5f, screenW, screenH);
+        }
+
+        private float[] resolveUprightCenterAndScale(float px, float pivotY, float pz, int screenW, int screenH) {
             if (!valid || !hasWorldCamera) return null;
             if (blockPos != null && blockFacing != null && isHorizontal(blockFacing)) {
-                Vec c = projectCanonicalRoofToGui(0.5f, 0.5f, 0.5f, screenW, screenH);
-                Vec x1 = projectCanonicalRoofToGui(1.5f, 0.5f, 0.5f, screenW, screenH);
-                Vec y1 = projectCanonicalRoofToGui(0.5f, 1.5f, 0.5f, screenW, screenH);
+                Vec c = projectCanonicalRoofToGui(px, pivotY, pz, screenW, screenH);
+                Vec x1 = projectCanonicalRoofToGui(px + 1.0f, pivotY, pz, screenW, screenH);
+                Vec y1 = projectCanonicalRoofToGui(px, pivotY + 1.0f, pz, screenW, screenH);
                 if (c == null) return null;
                 float scale = 86.0f;
                 if (x1 != null && y1 != null) {
@@ -586,10 +552,6 @@ public final class FreePaintEntranceEngine {
         return !entranceActive || (Float.isFinite(frameT) && frameT >= GENIE_TRIGGER_PROGRESS);
     }
 
-    // =========================================================================
-    // Free Paint Panel — Full-Screen Unclipped API-6 Frame Evaluation
-    // =========================================================================
-
     public FrameOutput evaluatePanelFrame(int screenW, int screenH,
                                           FreePaintViewportController viewport,
                                           float thickness, float depthOffset, float frameT) {
@@ -614,91 +576,22 @@ public final class FreePaintEntranceEngine {
                                           float targetYaw, float targetPitch, boolean shaded,
                                           float thickness, float depthOffset, float frameT,
                                           CameraAngles cameraAngles) {
-        if (screenW <= 0 || screenH <= 0
-                || !Float.isFinite(targetX) || !Float.isFinite(targetY)
-                || !Float.isFinite(targetScale) || targetScale <= 1.0f
-                || !Float.isFinite(targetYaw) || !Float.isFinite(targetPitch)
-                || !Float.isFinite(frameT)) {
-            return emptyFrame(frameT);
-        }
-        float t = clamp(frameT, 0.0f, 1.0f);
-
-        PanelConfig geomCfg = PanelConfig.DEFAULT.withGeometry(thickness, depthOffset);
-        double minN = geomCfg.minAlongNormal();
-        double maxN = geomCfg.maxAlongNormal();
-
-        float[] liveAnchor = anchor.resolveCenterAndScale(minN, maxN, screenW, screenH);
-        float startX = liveAnchor != null ? liveAnchor[0] : screenW * 0.5f;
-        float startY = liveAnchor != null ? liveAnchor[1] : screenH - 28.0f;
-        float startScale = liveAnchor != null ? liveAnchor[2] : targetScale * 0.55f;
-
-        float[] startAngles = deriveStartAngles(targetYaw, 10.0f, cameraAngles);
-        float startYaw = startAngles[0];
-        float startPitch = startAngles[1];
-
-        boolean hasExactWorldVertices = anchor.blockPos() != null && anchor.blockFacing() != null && hasWorldCamera
-                && anchor.projectCanonicalToGui(0.5f, 0.5f, (float) ((minN + maxN) * 0.5), screenW, screenH) != null;
-
-        List<ProceduralMeshSpec.Tri> tris = new ArrayList<>(512);
-        List<GizmoOverlaySubmission.GizmoPrimitive> gizmos = new ArrayList<>();
-        List<SoundCue> sounds = new ArrayList<>(4);
-
-        switch (style) {
-            case SPIN_FLY_IN -> buildPanelSpinFlyIn(tris, sounds, shaded, screenW, screenH,
-                    hasExactWorldVertices, thickness, minN, maxN, t,
-                    startX, startY, startScale, startYaw, startPitch,
-                    targetX, targetY, targetScale, targetYaw, targetPitch);
-            case TWIST_PRETZEL -> buildPanelTwistPretzel(tris, sounds, shaded, screenW, screenH,
-                    hasExactWorldVertices, thickness, minN, maxN, t,
-                    startX, startY, startScale, startYaw, startPitch,
-                    targetX, targetY, targetScale, targetYaw, targetPitch);
-            case TOUHOU_SHIKIGAMI -> buildPanelTouhouShikigami(tris, gizmos, sounds, shaded, screenW, screenH,
-                    hasExactWorldVertices, thickness, minN, maxN, t,
-                    startX, startY, startScale, startYaw, startPitch,
-                    targetX, targetY, targetScale, targetYaw, targetPitch);
-            case CORNER_STEP_IN -> buildPanelCornerStepIn(tris, sounds, shaded, screenW, screenH,
-                    hasExactWorldVertices, thickness, minN, maxN, t,
-                    startX, startY, startScale, startYaw, startPitch,
-                    targetX, targetY, targetScale, targetYaw, targetPitch);
-            case VANISH_AND_CRASH_IN -> buildPanelVanishAndCrash(tris, sounds, shaded, screenW, screenH,
-                    hasExactWorldVertices, thickness, minN, maxN, t,
-                    startX, startY, startScale, startYaw, startPitch,
-                    targetX, targetY, targetScale, targetYaw, targetPitch);
-            case ENDERMAN_TELEPORT -> buildPanelEndermanTeleport(tris, sounds, shaded, screenW, screenH,
-                    hasExactWorldVertices, thickness, minN, maxN, t,
-                    startX, startY, startScale, startYaw, startPitch,
-                    targetX, targetY, targetScale, targetYaw, targetPitch);
-        }
-
-        Viewport3DRequest vp = buildFullscreenOverlayRequest(screenW, screenH, "fp_panel_entrance", tris, gizmos);
-        return new FrameOutput(vp, tris, gizmos, sounds, drainWorldParticles(), t, active, shouldTriggerGenie(t));
+        Pose target = new Pose(targetX, targetY, targetScale, targetYaw, targetPitch);
+        if (!target.valid(screenW, screenH) || !Float.isFinite(frameT)) return emptyFrame(frameT);
+        var mesh = new PaintEntranceMesh.Panel(screenH, shaded, thickness, depthOffset);
+        return new EntranceFrame(screenW, mesh, target, frameT, cameraAngles).render();
     }
 
     /** Holds the panel cleanly locked at its final 3D target pose while the Genie window finishes opening. */
     public FrameOutput evaluatePanelLandedFrame(int screenW, int screenH,
                                                 FreePaintViewportController viewport,
                                                 float thickness, float depthOffset) {
-        if (viewport == null || !viewport.hasValidTarget() || screenW <= 0 || screenH <= 0
-                || !Float.isFinite(viewport.lastTargetScreenX()) || !Float.isFinite(viewport.lastTargetScreenY())
-                || !Float.isFinite(viewport.lastTargetScreenScale())
-                || !Float.isFinite(viewport.yaw()) || !Float.isFinite(viewport.pitch())) {
-            return emptyFrame(1.0f);
-        }
-        PanelConfig geomCfg = PanelConfig.DEFAULT.withGeometry(thickness, depthOffset);
-        double minN = geomCfg.minAlongNormal();
-        double maxN = geomCfg.maxAlongNormal();
-        Mat4 targetMat = buildPanelMatrix(
-                viewport.lastTargetScreenX(), viewport.lastTargetScreenY(), 460.0f,
-                viewport.lastTargetScreenScale(), viewport.yaw(), viewport.pitch(), 0.0f);
-        List<ProceduralMeshSpec.Tri> tris = new ArrayList<>(16);
-        appendRigidPanelTris(tris, screenH, viewport.isShadingEnabled(), targetMat, thickness, minN, maxN, 1f, 1f, 1f, 1f);
-        Viewport3DRequest vp = buildFullscreenOverlayRequest(screenW, screenH, "fp_panel_landed", tris, List.of());
-        return new FrameOutput(vp, tris, List.of(), List.of(), List.of(), 1.0f, active, true);
+        Pose target = Pose.from(viewport);
+        if (target == null || !target.valid(screenW, screenH)) return emptyFrame(1f);
+        var mesh = new PaintEntranceMesh.Panel(screenH, viewport.isShadingEnabled(),
+                thickness, depthOffset);
+        return landedFrame(screenW, mesh, target);
     }
-
-    // =========================================================================
-    // Free Paint Roof — Full-Screen Unclipped API-6 Frame Evaluation
-    // =========================================================================
 
     public FrameOutput evaluateRoofFrame(int screenW, int screenH,
                                          FreePaintRoofViewportController viewport,
@@ -724,92 +617,23 @@ public final class FreePaintEntranceEngine {
                                          float targetYaw, float targetPitch, boolean shaded,
                                          RoofConfig cfg, boolean previewAcCutout, float frameT,
                                          CameraAngles cameraAngles) {
-        if (screenW <= 0 || screenH <= 0
-                || !Float.isFinite(targetX) || !Float.isFinite(targetY)
-                || !Float.isFinite(targetScale) || targetScale <= 1.0f
-                || !Float.isFinite(targetYaw) || !Float.isFinite(targetPitch)
-                || !Float.isFinite(frameT)) {
-            return emptyFrame(frameT);
-        }
-        float t = clamp(frameT, 0.0f, 1.0f);
-        RoofConfig safeCfg = cfg != null ? cfg : RoofConfig.DEFAULT;
-        float pivotY = FreePaintRoofViewportController.pivotY(safeCfg);
-
-        float[] liveAnchor = anchor.resolveRoofCenterAndScale(pivotY, screenW, screenH);
-        float startX = liveAnchor != null ? liveAnchor[0] : screenW * 0.5f;
-        float startY = liveAnchor != null ? liveAnchor[1] : screenH - 28.0f;
-        float startScale = liveAnchor != null ? liveAnchor[2] : targetScale * 0.55f;
-
-        float[] startAngles = deriveStartAngles(targetYaw, 12.0f, cameraAngles);
-        float startYaw = startAngles[0];
-        float startPitch = startAngles[1];
-
-        boolean hasExactWorldVertices = anchor.blockPos() != null && anchor.blockFacing() != null
-                && isHorizontal(anchor.blockFacing()) && hasWorldCamera
-                && anchor.projectCanonicalRoofToGui(FreePaintRoofViewportController.PIVOT_X, pivotY,
-                        FreePaintRoofViewportController.PIVOT_Z, screenW, screenH) != null;
-
-        List<FreePaintRoofGeometry.Quad> quads = FreePaintRoofGeometry.buildQuads(Face.SOUTH, safeCfg, previewAcCutout);
-        List<ProceduralMeshSpec.Tri> tris = new ArrayList<>(1024);
-        List<GizmoOverlaySubmission.GizmoPrimitive> gizmos = new ArrayList<>();
-        List<SoundCue> sounds = new ArrayList<>(4);
-
-        switch (style) {
-            case SPIN_FLY_IN -> buildRoofSpinFlyIn(tris, sounds, shaded, quads, safeCfg, pivotY, screenW, screenH,
-                    hasExactWorldVertices, t,
-                    startX, startY, startScale, startYaw, startPitch,
-                    targetX, targetY, targetScale, targetYaw, targetPitch);
-            case TWIST_PRETZEL -> buildRoofTwistPretzel(tris, sounds, shaded, quads, safeCfg, pivotY, screenW, screenH,
-                    hasExactWorldVertices, t,
-                    startX, startY, startScale, startYaw, startPitch,
-                    targetX, targetY, targetScale, targetYaw, targetPitch);
-            case TOUHOU_SHIKIGAMI -> buildRoofTouhouShikigami(tris, gizmos, sounds, shaded, quads, safeCfg, pivotY,
-                    screenW, screenH, hasExactWorldVertices, t,
-                    startX, startY, startScale, startYaw, startPitch,
-                    targetX, targetY, targetScale, targetYaw, targetPitch);
-            case CORNER_STEP_IN -> buildRoofCornerStepIn(tris, sounds, shaded, quads, safeCfg, pivotY, screenW, screenH,
-                    hasExactWorldVertices, t,
-                    startX, startY, startScale, startYaw, startPitch,
-                    targetX, targetY, targetScale, targetYaw, targetPitch);
-            case VANISH_AND_CRASH_IN -> buildRoofVanishAndCrash(tris, sounds, shaded, quads, safeCfg, pivotY,
-                    screenW, screenH, hasExactWorldVertices, t,
-                    startX, startY, startScale, startYaw, startPitch,
-                    targetX, targetY, targetScale, targetYaw, targetPitch);
-            case ENDERMAN_TELEPORT -> buildRoofEndermanTeleport(tris, sounds, shaded, quads, safeCfg, pivotY,
-                    screenW, screenH, hasExactWorldVertices, t,
-                    startX, startY, startScale, startYaw, startPitch,
-                    targetX, targetY, targetScale, targetYaw, targetPitch);
-        }
-
-        Viewport3DRequest vp = buildFullscreenOverlayRequest(screenW, screenH, "fp_roof_entrance", tris, gizmos);
-        return new FrameOutput(vp, tris, gizmos, sounds, drainWorldParticles(), t, active, shouldTriggerGenie(t));
+        Pose target = new Pose(targetX, targetY, targetScale, targetYaw, targetPitch);
+        if (!target.valid(screenW, screenH) || !Float.isFinite(frameT)) return emptyFrame(frameT);
+        var mesh = new PaintEntranceMesh.Roof(screenH, shaded,
+                cfg != null ? cfg : RoofConfig.DEFAULT, previewAcCutout);
+        return new EntranceFrame(screenW, mesh, target, frameT, cameraAngles).render();
     }
 
     /** Holds the roof cleanly locked at its final 3D target pose while the Genie window finishes opening. */
     public FrameOutput evaluateRoofLandedFrame(int screenW, int screenH,
                                                FreePaintRoofViewportController viewport,
                                                RoofConfig cfg, boolean previewAcCutout) {
-        if (viewport == null || !viewport.hasValidTarget() || screenW <= 0 || screenH <= 0
-                || !Float.isFinite(viewport.lastTargetScreenX()) || !Float.isFinite(viewport.lastTargetScreenY())
-                || !Float.isFinite(viewport.lastTargetScreenScale())
-                || !Float.isFinite(viewport.yaw()) || !Float.isFinite(viewport.pitch())) {
-            return emptyFrame(1.0f);
-        }
-        RoofConfig safeCfg = cfg != null ? cfg : RoofConfig.DEFAULT;
-        float pivotY = FreePaintRoofViewportController.pivotY(safeCfg);
-        Mat4 targetMat = buildRoofMatrix(
-                viewport.lastTargetScreenX(), viewport.lastTargetScreenY(), 460.0f,
-                viewport.lastTargetScreenScale(), viewport.yaw(), viewport.pitch(), 0.0f, pivotY);
-        List<FreePaintRoofGeometry.Quad> quads = FreePaintRoofGeometry.buildQuads(Face.SOUTH, safeCfg, previewAcCutout);
-        List<ProceduralMeshSpec.Tri> tris = new ArrayList<>(quads.size() * 2);
-        appendRigidRoofTris(tris, screenH, viewport.isShadingEnabled(), quads, safeCfg, targetMat, 1f, 1f, 1f, 1f);
-        Viewport3DRequest vp = buildFullscreenOverlayRequest(screenW, screenH, "fp_roof_landed", tris, List.of());
-        return new FrameOutput(vp, tris, List.of(), List.of(), List.of(), 1.0f, active, true);
+        Pose target = Pose.from(viewport);
+        if (target == null || !target.valid(screenW, screenH)) return emptyFrame(1f);
+        var mesh = new PaintEntranceMesh.Roof(screenH, viewport.isShadingEnabled(),
+                cfg != null ? cfg : RoofConfig.DEFAULT, previewAcCutout);
+        return landedFrame(screenW, mesh, target);
     }
-
-    // =========================================================================
-    // Free Paint Omni — Full-Screen Unclipped API-6 Frame Evaluation (All 6 Styles)
-    // =========================================================================
 
     public FrameOutput evaluateOmniFrame(int screenW, int screenH,
                                          FreePaintOmniViewportController viewport,
@@ -833,76 +657,20 @@ public final class FreePaintEntranceEngine {
                                          float targetX, float targetY, float targetScale,
                                          float targetYaw, float targetPitch, boolean shaded,
                                          OmniConfig cfg, float frameT, CameraAngles cameraAngles) {
-        if (screenW <= 0 || screenH <= 0
-                || !Float.isFinite(targetX) || !Float.isFinite(targetY)
-                || !Float.isFinite(targetScale) || targetScale <= 1.0f
-                || !Float.isFinite(targetYaw) || !Float.isFinite(targetPitch)
-                || !Float.isFinite(frameT)) {
-            return emptyFrame(frameT);
-        }
-        float t = clamp(frameT, 0.0f, 1.0f);
-        OmniConfig safeCfg = cfg != null ? cfg : OmniConfig.DEFAULT;
-        float[] liveAnchor = anchor.resolveOmniCenterAndScale(screenW, screenH);
-        float startX = liveAnchor != null ? liveAnchor[0] : screenW * 0.5f;
-        float startY = liveAnchor != null ? liveAnchor[1] : screenH - 28.0f;
-        float startScale = liveAnchor != null ? liveAnchor[2] : targetScale * 0.55f;
-
-        float[] startAngles = deriveStartAngles(targetYaw, 12.0f, cameraAngles);
-        float startYaw = startAngles[0];
-        float startPitch = startAngles[1];
-
-        boolean hasExactWorld = anchor.blockPos() != null && anchor.blockFacing() != null
-                && isHorizontal(anchor.blockFacing()) && hasWorldCamera
-                && anchor.projectCanonicalRoofToGui(0.5f, 0.5f, 0.5f, screenW, screenH) != null;
-
-        List<FreePaintOmniGeometry.Quad> quads = FreePaintOmniGeometry.buildQuads(Face.SOUTH, safeCfg);
-        List<ProceduralMeshSpec.Tri> tris = new ArrayList<>(512);
-        List<GizmoOverlaySubmission.GizmoPrimitive> gizmos = new ArrayList<>();
-        List<SoundCue> sounds = new ArrayList<>(4);
-
-        switch (style) {
-            case SPIN_FLY_IN -> buildOmniSpinFlyIn(tris, sounds, shaded, quads, screenW, screenH, hasExactWorld, t,
-                    startX, startY, startScale, startYaw, startPitch,
-                    targetX, targetY, targetScale, targetYaw, targetPitch);
-            case TWIST_PRETZEL -> buildOmniTwistPretzel(tris, sounds, shaded, quads, screenW, screenH, hasExactWorld, t,
-                    startX, startY, startScale, startYaw, startPitch,
-                    targetX, targetY, targetScale, targetYaw, targetPitch);
-            case TOUHOU_SHIKIGAMI -> buildOmniTouhouShikigami(tris, gizmos, sounds, shaded, quads, screenW, screenH,
-                    hasExactWorld, t, startX, startY, startScale, startYaw, startPitch,
-                    targetX, targetY, targetScale, targetYaw, targetPitch);
-            case CORNER_STEP_IN -> buildOmniCornerStepIn(tris, sounds, shaded, quads, screenW, screenH, hasExactWorld, t,
-                    startX, startY, startScale, startYaw, startPitch,
-                    targetX, targetY, targetScale, targetYaw, targetPitch);
-            case VANISH_AND_CRASH_IN -> buildOmniVanishAndCrash(tris, sounds, shaded, quads, screenW, screenH,
-                    hasExactWorld, t, startX, startY, startScale, startYaw, startPitch,
-                    targetX, targetY, targetScale, targetYaw, targetPitch);
-            case ENDERMAN_TELEPORT -> buildOmniEndermanTeleport(tris, sounds, shaded, quads, screenW, screenH,
-                    hasExactWorld, t, startX, startY, startScale, startYaw, startPitch,
-                    targetX, targetY, targetScale, targetYaw, targetPitch);
-        }
-
-        Viewport3DRequest vp = buildFullscreenOverlayRequest(screenW, screenH, "fp_omni_entrance", tris, gizmos);
-        return new FrameOutput(vp, tris, gizmos, sounds, drainWorldParticles(), t, active, shouldTriggerGenie(t));
+        Pose target = new Pose(targetX, targetY, targetScale, targetYaw, targetPitch);
+        if (!target.valid(screenW, screenH) || !Float.isFinite(frameT)) return emptyFrame(frameT);
+        var mesh = new PaintEntranceMesh.Omni(screenH, shaded, cfg != null ? cfg : OmniConfig.DEFAULT);
+        return new EntranceFrame(screenW, mesh, target, frameT, cameraAngles).render();
     }
 
     public FrameOutput evaluateOmniLandedFrame(int screenW, int screenH,
                                                FreePaintOmniViewportController viewport,
                                                OmniConfig cfg) {
-        if (viewport == null || !viewport.hasValidTarget() || screenW <= 0 || screenH <= 0
-                || !Float.isFinite(viewport.lastTargetScreenX()) || !Float.isFinite(viewport.lastTargetScreenY())
-                || !Float.isFinite(viewport.lastTargetScreenScale())
-                || !Float.isFinite(viewport.yaw()) || !Float.isFinite(viewport.pitch())) {
-            return emptyFrame(1.0f);
-        }
-        OmniConfig safeCfg = cfg != null ? cfg : OmniConfig.DEFAULT;
-        Mat4 targetMat = buildPanelMatrix(
-                viewport.lastTargetScreenX(), viewport.lastTargetScreenY(), 460.0f,
-                viewport.lastTargetScreenScale(), viewport.yaw(), viewport.pitch(), 0.0f);
-        List<FreePaintOmniGeometry.Quad> quads = FreePaintOmniGeometry.buildQuads(Face.SOUTH, safeCfg);
-        List<ProceduralMeshSpec.Tri> tris = new ArrayList<>(quads.size() * 2);
-        appendRigidOmniTris(tris, screenH, viewport.isShadingEnabled(), quads, targetMat, 1f, 1f, 1f, 1f);
-        Viewport3DRequest vp = buildFullscreenOverlayRequest(screenW, screenH, "fp_omni_landed", tris, List.of());
-        return new FrameOutput(vp, tris, List.of(), List.of(), List.of(), 1.0f, active, true);
+        Pose target = Pose.from(viewport);
+        if (target == null || !target.valid(screenW, screenH)) return emptyFrame(1f);
+        var mesh = new PaintEntranceMesh.Omni(screenH, viewport.isShadingEnabled(),
+                cfg != null ? cfg : OmniConfig.DEFAULT);
+        return landedFrame(screenW, mesh, target);
     }
 
     private FrameOutput emptyFrame(float frameT) {
@@ -923,7 +691,7 @@ public final class FreePaintEntranceEngine {
                     case NORTH -> 180.0f;
                     default -> -90.0f;
                 };
-                startYaw = FreePaintViewportController.wrapDeg(faceYaw - cam.camYRotDeg() + 180.0f);
+                startYaw = PaintViewport.wrapDeg(faceYaw - cam.camYRotDeg() + 180.0f);
             } else {
                 startYaw = 0.0f;
             }
@@ -960,891 +728,390 @@ public final class FreePaintEntranceEngine {
         return ++overlayRevSeq;
     }
 
-    // =========================================================================
-    // Panel 6 Styles (Verbatim from original FreePaintEntranceAnimator)
-    // =========================================================================
+    private record Pose(float x, float y, float scale, float yaw, float pitch) {
+        static Pose from(PaintViewport viewport) {
+            if (viewport == null || !viewport.hasValidTarget()) return null;
+            return new Pose(viewport.lastTargetScreenX(), viewport.lastTargetScreenY(),
+                    viewport.lastTargetScreenScale(), viewport.yaw(), viewport.pitch());
+        }
 
-    private void evalStartVertex(float lx, float ly, float lz, int screenW, int screenH,
-                                 boolean exactWorld, double[] fallbackMat16, MutableVec3 out) {
-        if (exactWorld) {
-            Vec proj = anchor.projectCanonicalToGui(lx, ly, lz, screenW, screenH);
-            if (proj != null) {
-                out.set(proj);
+        boolean valid(int width, int height) {
+            return width > 0 && height > 0 && Float.isFinite(x) && Float.isFinite(y)
+                    && Float.isFinite(scale) && scale > 1f && Float.isFinite(yaw) && Float.isFinite(pitch);
+        }
+
+        Mat4 matrix(PaintEntranceMesh mesh) {
+            return mesh.matrix(x, y, scale, yaw, pitch, 0f);
+        }
+    }
+
+    private FrameOutput landedFrame(int width, PaintEntranceMesh mesh, Pose target) {
+        mesh.rigid(target.matrix(mesh));
+        var viewport = buildFullscreenOverlayRequest(width, mesh.height, mesh.profile.id + "_landed",
+                mesh.triangles, List.of());
+        return new FrameOutput(viewport, mesh.triangles, List.of(), List.of(), List.of(), 1f, active, true);
+    }
+
+    /** All six styles animate the same pair of poses regardless of the canvas type. */
+    private final class EntranceFrame {
+        private final int screenW, screenH;
+        private final PaintEntranceMesh mesh;
+        private final Profile profile;
+        private final Pose start, target;
+        private final float t;
+        private final boolean exactWorld;
+        private final List<GizmoOverlaySubmission.GizmoPrimitive> gizmos = new ArrayList<>();
+        private final List<SoundCue> sounds = new ArrayList<>(4);
+
+        EntranceFrame(int width, PaintEntranceMesh mesh, Pose target, float progress, CameraAngles cameraAngles) {
+            this.mesh = mesh;
+            this.profile = mesh.profile;
+            this.screenW = width;
+            this.screenH = mesh.height;
+            this.target = target;
+            this.t = clamp(progress, 0f, 1f);
+            float[] origin = mesh.center(anchor, width);
+            float[] angles = deriveStartAngles(target.yaw, profile == Profile.PANEL ? 10f : 12f, cameraAngles);
+            this.start = new Pose(origin != null ? origin[0] : width * 0.5f,
+                    origin != null ? origin[1] : screenH - 28f,
+                    origin != null ? origin[2] : target.scale * 0.55f, angles[0], angles[1]);
+            // A hit without a block still has a center, but no local-to-world basis for vertex projection.
+            this.exactWorld = origin != null && anchor.blockPos() != null && anchor.blockFacing() != null
+                    && (profile == Profile.PANEL || isHorizontal(anchor.blockFacing()));
+        }
+
+        FrameOutput render() {
+            switch (style) {
+                case SPIN_FLY_IN -> spinFlyIn();
+                case TWIST_PRETZEL -> twistPretzel();
+                case TOUHOU_SHIKIGAMI -> touhouShikigami();
+                case CORNER_STEP_IN -> cornerStepIn();
+                case VANISH_AND_CRASH_IN -> vanishAndCrash();
+                case ENDERMAN_TELEPORT -> endermanTeleport();
+            }
+            var viewport = buildFullscreenOverlayRequest(screenW, screenH, profile.id + "_entrance",
+                    mesh.triangles, gizmos);
+            return new FrameOutput(viewport, mesh.triangles, gizmos, sounds, drainWorldParticles(),
+                    t, active, shouldTriggerGenie(t));
+        }
+
+        private void startVertex(float x, float y, float z, double[] fallback, MutableVec3 out) {
+            Vec projected = exactWorld ? mesh.project(anchor, screenW, x, y, z) : null;
+            if (projected != null) out.set(projected);
+            else transformMat4(fallback, x, y, z, out);
+        }
+
+        private void morphFromWorld(Mat4 pose, float until) {
+            if (!exactWorld || t >= until) {
+                mesh.rigid(pose);
                 return;
             }
-        }
-        transformMat4(fallbackMat16, lx, ly, lz, out);
-    }
-
-    private void buildPanelSpinFlyIn(List<ProceduralMeshSpec.Tri> out, List<SoundCue> sounds,
-                                     boolean shaded, int screenW, int screenH,
-                                     boolean exactWorld, float thickness, double minN, double maxN, float t,
-                                     float sx, float sy, float sScale, float sYaw, float sPitch,
-                                     float tx, float ty, float tScale, float tYaw, float tPitch) {
-        if (!startSfxPlayed) {
-            startSfxPlayed = true;
-            sounds.add(new SoundCue(SfxKind.PLAYER_ATTACK_SWEEP, 1.45f, 0.20f));
-        }
-        float moveT = easeOutCubic(t);
-        float ctrlX = (sx + tx) * 0.5f + spinDir * 48.0f;
-        float ctrlY = Math.min(sy, ty) - 46.0f;
-        float cx = quadBezier(sx, ctrlX, tx, moveT);
-        float cy = quadBezier(sy, ctrlY, ty, moveT);
-        float swoop = (float) Math.sin(Math.PI * t);
-        float curScale = lerp(easeOutBack(t, 1.15f), sScale, tScale) * (1.0f + 0.18f * swoop);
-
-        float spinT = easeInOutCubic(t);
-        float curYaw = lerp(spinT, sYaw, tYaw + spinDir * 360.0f);
-        float curPitch = lerp(spinT, sPitch, tPitch) + swoop * 18.0f;
-        float curRoll = swoop * spinDir * 20.0f;
-
-        Mat4 animMat = buildPanelMatrix(cx, cy, 460.0f, curScale, curYaw, curPitch, curRoll);
-        if (exactWorld && t < 0.22f) {
-            float blend = smoothstep(0.0f, 0.22f, t);
-            double[] fallbackStart = buildPanelMatrix(sx, sy, 460.0f, sScale, sYaw, sPitch, 0.0f).toColumnMajor();
-            double[] animArr = animMat.toColumnMajor();
-            MutableVec3 pWorld = new MutableVec3(), pAnim = new MutableVec3();
-            VertexDeformer morph = (lx, ly, lz, vOut) -> {
-                evalStartVertex(lx, ly, lz, screenW, screenH, true, fallbackStart, pWorld);
-                transformMat4(animArr, lx, ly, lz, pAnim);
-                vOut.set(pWorld).lerp(pAnim, blend);
-            };
-            appendDeformedPanelTris(out, screenH, shaded, morph, 4, 4, thickness, minN, maxN, 1f, 1f, 1f, 1f);
-        } else {
-            appendRigidPanelTris(out, screenH, shaded, animMat, thickness, minN, maxN, 1f, 1f, 1f, 1f);
-        }
-    }
-
-    private void buildPanelTwistPretzel(List<ProceduralMeshSpec.Tri> out, List<SoundCue> sounds,
-                                        boolean shaded, int screenW, int screenH,
-                                        boolean exactWorld, float thickness, double minN, double maxN, float t,
-                                        float sx, float sy, float sScale, float sYaw, float sPitch,
-                                        float tx, float ty, float tScale, float tYaw, float tPitch) {
-        if (!startSfxPlayed) {
-            startSfxPlayed = true;
-            sounds.add(new SoundCue(SfxKind.WOOL_PLACE, 1.25f, 0.25f));
-        }
-        if (!landSfxPlayed && t >= 0.78f) {
-            landSfxPlayed = true;
-            sounds.add(new SoundCue(SfxKind.SLIME_JUMP_SMALL, 1.35f, 0.22f));
-        }
-        float moveT = easeInOutCubic(t);
-        float cx = lerp(moveT, sx, tx);
-        float cy = lerp(moveT, sy, ty) - (float) Math.sin(Math.PI * t) * 24.0f;
-        float curScale = lerp(easeOutCubic(t), sScale, tScale);
-        float curYaw = lerp(moveT, sYaw, tYaw) + (float) Math.sin(Math.PI * t) * spinDir * 42.0f;
-        float curPitch = lerp(moveT, sPitch, tPitch);
-
-        float twistDeg;
-        if (t < 0.74f) {
-            float u = t / 0.74f;
-            twistDeg = spinDir * 540.0f * (float) Math.pow(Math.sin(Math.PI * u), 1.35);
-        } else {
-            float u = (t - 0.74f) / 0.26f;
-            twistDeg = -spinDir * 28.0f * (float) Math.sin(Math.PI * u) * (1.0f - u);
-        }
-        float twistRad = (float) Math.toRadians(twistDeg);
-        float twistNorm = Math.min(1.0f, Math.abs(twistDeg) / 540.0f);
-        float midZ = (float) ((minN + maxN) * 0.5);
-
-        double[] baseArr = buildPanelMatrix(cx, cy, 460.0f, curScale, curYaw, curPitch, 0.0f).toColumnMajor();
-        double[] fallbackStart = buildPanelMatrix(sx, sy, 460.0f, sScale, sYaw, sPitch, 0.0f).toColumnMajor();
-        float worldBlend = exactWorld ? smoothstep(0.0f, 0.20f, t) : 1.0f;
-        MutableVec3 pWorld = new MutableVec3();
-
-        VertexDeformer pretzel = (lx, ly, lz, vOut) -> {
-            float dx = lx - 0.5f, dy = ly - 0.5f, dz = lz - midZ;
-            float waist = 1.0f - 0.34f * twistNorm * (float) Math.sin(Math.PI * clamp(ly, 0.0f, 1.0f));
-            float angle = dy * twistRad;
-            float cos = (float) Math.cos(angle), sin = (float) Math.sin(angle);
-            float rx = (dx * cos - dz * sin) * waist;
-            float rz = (dx * sin + dz * cos) * waist;
-            float ry = dy * (1.0f + 0.14f * twistNorm);
-            transformMat4(baseArr, 0.5f + rx, 0.5f + ry, midZ + rz, vOut);
-            if (worldBlend < 0.999f) {
-                evalStartVertex(lx, ly, lz, screenW, screenH, true, fallbackStart, pWorld);
-                vOut.lerp(pWorld, 1.0f - worldBlend);
-            }
-        };
-        appendDeformedPanelTris(out, screenH, shaded, pretzel, 14, 14, thickness, minN, maxN, 1f, 1f, 1f, 1f);
-    }
-
-    private void buildPanelTouhouShikigami(List<ProceduralMeshSpec.Tri> out,
-                                           List<GizmoOverlaySubmission.GizmoPrimitive> gizmos,
-                                           List<SoundCue> sounds,
-                                           boolean shaded, int screenW, int screenH,
-                                           boolean exactWorld, float thickness, double minN, double maxN, float t,
-                                           float sx, float sy, float sScale, float sYaw, float sPitch,
-                                           float tx, float ty, float tScale, float tYaw, float tPitch) {
-        if (!startSfxPlayed) {
-            startSfxPlayed = true;
-            sounds.add(new SoundCue(SfxKind.AMETHYST_BLOCK_CHIME, 1.45f, 0.40f));
-        }
-        if (!landSfxPlayed && t >= 0.72f) {
-            landSfxPlayed = true;
-            sounds.add(new SoundCue(SfxKind.EXPERIENCE_ORB_PICKUP, 1.65f, 0.25f));
+            float blend = smoothstep(0f, until, t);
+            double[] fallback = start.matrix(mesh).toColumnMajor();
+            double[] matrix = pose.toColumnMajor();
+            MutableVec3 animated = new MutableVec3();
+            mesh.deform((x, y, z, vertex) -> {
+                startVertex(x, y, z, fallback, vertex);
+                transformMat4(matrix, x, y, z, animated);
+                vertex.lerp(animated, blend);
+            }, profile.morph);
         }
 
-        int trailCount = 6;
-        for (int k = trailCount; k >= 1; k--) {
-            float sampleT = t - k * 0.028f;
-            if (sampleT <= 0.0f || sampleT >= 0.96f) continue;
-            float alpha = (1.0f - k / (float) (trailCount + 1)) * 0.42f * (1.0f - smoothstep(0.80f, 1.0f, t));
-            if (alpha <= 0.02f) continue;
-            Mat4 trailMat = shikigamiPose(sampleT, sx, sy, sScale, sYaw, sPitch, tx, ty, tScale, tYaw, tPitch);
-            float gold = (k & 1) == 0 ? 1.0f : 0.72f;
-            appendRigidPanelTris(out, screenH, shaded, trailMat, thickness, minN, maxN, gold, 0.92f, 1.0f, alpha);
-        }
-
-        if (t > 0.46f) {
-            float ringT = (t - 0.46f) / 0.54f;
-            appendMagicCircleGizmos(gizmos, screenH, tx, ty, 430.0f,
-                    tScale * (0.45f + 0.72f * easeOutCubic(ringT)),
-                    spinDir * ringT * 140.0f, 1.0f - smoothstep(0.55f, 1.0f, ringT));
-        }
-
-        Mat4 mainMat = shikigamiPose(t, sx, sy, sScale, sYaw, sPitch, tx, ty, tScale, tYaw, tPitch);
-        if (exactWorld && t < 0.16f) {
-            float blend = smoothstep(0.0f, 0.16f, t);
-            double[] fallbackStart = buildPanelMatrix(sx, sy, 460.0f, sScale, sYaw, sPitch, 0.0f).toColumnMajor();
-            double[] mainArr = mainMat.toColumnMajor();
-            MutableVec3 pWorld = new MutableVec3(), pMain = new MutableVec3();
-            VertexDeformer morph = (lx, ly, lz, vOut) -> {
-                evalStartVertex(lx, ly, lz, screenW, screenH, true, fallbackStart, pWorld);
-                transformMat4(mainArr, lx, ly, lz, pMain);
-                vOut.set(pWorld).lerp(pMain, blend);
-            };
-            appendDeformedPanelTris(out, screenH, shaded, morph, 4, 4, thickness, minN, maxN, 1f, 1f, 1f, 1f);
-        } else {
-            appendRigidPanelTris(out, screenH, shaded, mainMat, thickness, minN, maxN, 1f, 1f, 1f, 1f);
-        }
-    }
-
-    private Mat4 shikigamiPose(float t, float sx, float sy, float sScale, float sYaw, float sPitch,
-                               float tx, float ty, float tScale, float tYaw, float tPitch) {
-        float u = easeOutCubic(t);
-        float baseX = lerp(u, sx, tx), baseY = lerp(u, sy, ty);
-        float spiralRadius = (1.0f - u) * (1.0f - u) * 76.0f * (float) Math.sin(Math.PI * Math.min(1.0f, t * 1.15f));
-        float spiralAngle = spinDir * (float) (t * Math.PI * 3.2);
-        float cx = baseX + (float) Math.cos(spiralAngle) * spiralRadius;
-        float cy = baseY + (float) Math.sin(spiralAngle) * spiralRadius * 0.72f;
-        float scale = lerp(easeOutCubic(t), sScale, tScale);
-        float rollT = easeOutQuart(t);
-        float curRoll = spinDir * (1.0f - rollT) * 1080.0f;
-        float env = (float) Math.sin(Math.PI * t);
-        float curYaw = lerp(rollT, sYaw, tYaw) + (float) Math.cos(spiralAngle) * env * 38.0f;
-        float curPitch = lerp(rollT, sPitch, tPitch) + (float) Math.sin(spiralAngle) * env * 34.0f;
-        return buildPanelMatrix(cx, cy, 460.0f, scale, curYaw, curPitch, curRoll);
-    }
-
-    private void buildPanelCornerStepIn(List<ProceduralMeshSpec.Tri> out, List<SoundCue> sounds,
-                                        boolean shaded, int screenW, int screenH,
-                                        boolean exactWorld, float thickness, double minN, double maxN, float t,
-                                        float sx, float sy, float sScale, float sYaw, float sPitch,
-                                        float tx, float ty, float tScale, float tYaw, float tPitch) {
-        double[] fallbackStartMat = buildPanelMatrix(sx, sy, 460.0f, sScale, sYaw, sPitch, 0.0f).toColumnMajor();
-        double[] targetMat = buildPanelMatrix(tx, ty, 460.0f, tScale, tYaw, tPitch, 0.0f).toColumnMajor();
-
-        float fMinN = (float) minN, fMaxN = (float) maxN;
-        float zSpan = Math.max(1e-4f, fMaxN - fMinN);
-        float[][] cornerUV = {{0f, 0f}, {1f, 0f}, {1f, 1f}, {0f, 1f}};
-
-        float[] delays = new float[4], durs = new float[4];
-        fillCornerTimings(delays, durs);
-
-        MutableVec3[] curBack = new MutableVec3[4], curFront = new MutableVec3[4];
-        MutableVec3 b0 = new MutableVec3(), f0 = new MutableVec3();
-        MutableVec3 b1 = new MutableVec3(), f1 = new MutableVec3();
-        for (int i = 0; i < 4; i++) {
-            float u = clamp((t - delays[i]) / durs[i], 0.0f, 1.0f);
-            if (!cornerTapPlayed[i] && u >= 0.85f) {
-                cornerTapPlayed[i] = true;
-                int order = delays[i] == 0.0f ? 0 : delays[i] < 0.20f ? 1 : delays[i] < 0.30f ? 2 : 3;
-                sounds.add(new SoundCue(SfxKind.WOODEN_BUTTON_CLICK_ON, 0.95f + order * 0.16f, 0.18f));
-            }
-            float ease = easeOutBack(u, 1.25f);
-            float hopY = -(float) Math.sin(Math.PI * u) * 26.0f;
-            float cx = cornerUV[i][0], cy = cornerUV[i][1];
-
-            evalStartVertex(cx, cy, fMinN, screenW, screenH, exactWorld, fallbackStartMat, b0);
-            evalStartVertex(cx, cy, fMaxN, screenW, screenH, exactWorld, fallbackStartMat, f0);
-            transformMat4(targetMat, cx, cy, fMinN, b1);
-            transformMat4(targetMat, cx, cy, fMaxN, f1);
-
-            curBack[i] = new MutableVec3().set(b0).lerp(b1, ease);
-            curBack[i].y += hopY;
-            curFront[i] = new MutableVec3().set(f0).lerp(f1, ease);
-            curFront[i].y += hopY;
-        }
-
-        VertexDeformer cornerStep = (lx, ly, lz, vOut) -> {
-            float u = clamp(lx, 0.0f, 1.0f), v = clamp(ly, 0.0f, 1.0f);
-            float w = clamp((lz - fMinN) / zSpan, 0.0f, 1.0f);
-            float w00 = (1f - u) * (1f - v), w10 = u * (1f - v), w11 = u * v, w01 = (1f - u) * v;
-            float bx = curBack[0].x * w00 + curBack[1].x * w10 + curBack[2].x * w11 + curBack[3].x * w01;
-            float by = curBack[0].y * w00 + curBack[1].y * w10 + curBack[2].y * w11 + curBack[3].y * w01;
-            float bz = curBack[0].z * w00 + curBack[1].z * w10 + curBack[2].z * w11 + curBack[3].z * w01;
-            float fx = curFront[0].x * w00 + curFront[1].x * w10 + curFront[2].x * w11 + curFront[3].x * w01;
-            float fy = curFront[0].y * w00 + curFront[1].y * w10 + curFront[2].y * w11 + curFront[3].y * w01;
-            float fz = curFront[0].z * w00 + curFront[1].z * w10 + curFront[2].z * w11 + curFront[3].z * w01;
-            vOut.set(lerp(w, bx, fx), lerp(w, by, fy), lerp(w, bz, fz));
-        };
-        appendDeformedPanelTris(out, screenH, shaded, cornerStep, 8, 8, thickness, minN, maxN, 1f, 1f, 1f, 1f);
-    }
-
-    private void buildPanelVanishAndCrash(List<ProceduralMeshSpec.Tri> out, List<SoundCue> sounds,
-                                          boolean shaded, int screenW, int screenH,
-                                          boolean exactWorld, float thickness, double minN, double maxN, float t,
-                                          float sx, float sy, float sScale, float sYaw, float sPitch,
-                                          float tx, float ty, float tScale, float tYaw, float tPitch) {
-        if (t < 0.16f) {
+        private void spinFlyIn() {
             if (!startSfxPlayed) {
                 startSfxPlayed = true;
-                sounds.add(new SoundCue(SfxKind.CHICKEN_EGG, 1.55f, 0.25f));
+                sounds.add(new SoundCue(SfxKind.PLAYER_ATTACK_SWEEP, 1.45f, 0.20f));
             }
-            float u = t / 0.16f;
-            float squashX = 1.0f + 0.35f * (float) Math.sin(Math.PI * u);
-            float squashY = Math.max(0.02f, 1.0f - u * u);
-            double[] fallback = buildPanelMatrix(sx, sy, 460.0f, sScale, sYaw, sPitch, 0.0f).toColumnMajor();
-            VertexDeformer vanish = (lx, ly, lz, vOut) -> {
-                evalStartVertex(lx, ly, lz, screenW, screenH, exactWorld, fallback, vOut);
-                vOut.x = sx + (vOut.x - sx) * squashX;
-                vOut.y = sy + (vOut.y - sy) * squashY;
+            float moveT = easeOutCubic(t);
+            float ctrlX = (start.x + target.x) * 0.5f + spinDir * 48.0f;
+            float ctrlY = Math.min(start.y, target.y) - 46.0f;
+            float cx = quadBezier(start.x, ctrlX, target.x, moveT);
+            float cy = quadBezier(start.y, ctrlY, target.y, moveT);
+            float swoop = (float) Math.sin(Math.PI * t);
+            float curScale = lerp(easeOutBack(t, 1.15f), start.scale, target.scale) * (1.0f + 0.18f * swoop);
+
+            float spinT = easeInOutCubic(t);
+            float curYaw = lerp(spinT, start.yaw, target.yaw + spinDir * 360.0f);
+            float curPitch = lerp(spinT, start.pitch, target.pitch) + swoop * 18.0f;
+            float curRoll = swoop * spinDir * 20.0f;
+
+            Mat4 animMat = mesh.matrix(cx, cy, curScale, curYaw, curPitch, curRoll);
+            morphFromWorld(animMat, 0.22f);
+        }
+
+        private void twistPretzel() {
+            if (!startSfxPlayed) {
+                startSfxPlayed = true;
+                sounds.add(new SoundCue(SfxKind.WOOL_PLACE, 1.25f, 0.25f));
+            }
+            if (!landSfxPlayed && t >= 0.78f) {
+                landSfxPlayed = true;
+                sounds.add(new SoundCue(SfxKind.SLIME_JUMP_SMALL, 1.35f, 0.22f));
+            }
+            float moveT = easeInOutCubic(t);
+            float cx = lerp(moveT, start.x, target.x);
+            float cy = lerp(moveT, start.y, target.y) - (float) Math.sin(Math.PI * t) * 24.0f;
+            float curScale = lerp(easeOutCubic(t), start.scale, target.scale);
+            float curYaw = lerp(moveT, start.yaw, target.yaw) + (float) Math.sin(Math.PI * t) * spinDir * 42.0f;
+            float curPitch = lerp(moveT, start.pitch, target.pitch);
+
+            float twistDeg;
+            if (t < 0.74f) {
+                float u = t / 0.74f;
+                twistDeg = spinDir * 540.0f * (float) Math.pow(Math.sin(Math.PI * u), 1.35);
+            } else {
+                float u = (t - 0.74f) / 0.26f;
+                twistDeg = -spinDir * 28.0f * (float) Math.sin(Math.PI * u) * (1.0f - u);
+            }
+            float twistRad = (float) Math.toRadians(twistDeg);
+            float twistNorm = Math.min(1.0f, Math.abs(twistDeg) / 540.0f);
+            boolean alongX = profile == Profile.ROOF;
+            float midZ = mesh.centerZ();
+            float pinch = profile == Profile.OMNI ? 0.30f : 0.34f;
+
+            double[] baseArr = mesh.matrix(cx, cy, curScale, curYaw, curPitch, 0.0f).toColumnMajor();
+            double[] fallbackStart = start.matrix(mesh).toColumnMajor();
+            float worldBlend = exactWorld ? smoothstep(0.0f, 0.20f, t) : 1.0f;
+            MutableVec3 pWorld = new MutableVec3();
+
+            VertexDeformer pretzel = (lx, ly, lz, vOut) -> {
+                // The roof twists along its length. The upright panel and block twist around Y.
+                float dx = lx - 0.5f, dy = ly - mesh.pivotY, dz = lz - midZ;
+                float axial = alongX ? dx : dy;
+                float radial = alongX ? dy : dx;
+                float height = clamp(alongX ? lx : ly, 0f, 1f);
+                float waist = 1f - pinch * twistNorm * (float) Math.sin(Math.PI * height);
+                float angle = axial * twistRad;
+                float cos = (float) Math.cos(angle), sin = (float) Math.sin(angle);
+                float rotated = (radial * cos - dz * sin) * waist;
+                float depth = (radial * sin + dz * cos) * waist;
+                float stretched = axial * (1f + 0.14f * twistNorm);
+                transformMat4(baseArr, 0.5f + (alongX ? stretched : rotated),
+                        mesh.pivotY + (alongX ? rotated : stretched), midZ + depth, vOut);
+                if (worldBlend < 0.999f) {
+                    startVertex(lx, ly, lz, fallbackStart, pWorld);
+                    vOut.lerp(pWorld, 1.0f - worldBlend);
+                }
             };
-            appendDeformedPanelTris(out, screenH, shaded, vanish, 3, 3, thickness, minN, maxN, 1f, 1f, 1f, 1f - u * 0.4f);
-            return;
-        }
-        if (t < 0.32f) return;
-
-        float[] crash = computeCrashPose(t, screenW, screenH, tx, ty, tScale, tYaw, tPitch, 1.2f, 1.1f, sounds);
-        Mat4 mat = buildScaledPanelMatrix(
-                crash[0], crash[1], 460.0f,
-                tScale * crash[5], tScale * crash[6], tScale,
-                crash[2], crash[3], crash[4]);
-        appendRigidPanelTris(out, screenH, shaded, mat, thickness, minN, maxN, 1f, 1f, 1f, 1f);
-    }
-
-    private void buildPanelEndermanTeleport(List<ProceduralMeshSpec.Tri> out, List<SoundCue> sounds,
-                                             boolean shaded, int screenW, int screenH,
-                                             boolean exactWorld, float thickness, double minN, double maxN, float t,
-                                             float sx, float sy, float sScale, float sYaw, float sPitch,
-                                             float tx, float ty, float tScale, float tYaw, float tPitch) {
-        if (!startSfxPlayed) {
-            startSfxPlayed = true;
-            sounds.add(new SoundCue(SfxKind.ENDERMAN_TELEPORT, 1.08f, 0.45f));
-        }
-        if (!midSfxPlayed && t >= 0.50f) {
-            midSfxPlayed = true;
-            sounds.add(new SoundCue(SfxKind.ENDERMAN_TELEPORT, 0.90f, 0.48f));
-        }
-        if (!particlesSeeded) {
-            particlesSeeded = true;
-            seedEndermanParticles(sx, sy, tx, ty, sScale, tScale, activeRng);
+            mesh.deform(pretzel, profile.twist);
         }
 
-        if (t < 0.28f) {
-            float u = t / 0.28f;
-            float jitterX = ((float) Math.sin(t * 210.0) * 6.0f) * u;
-            float scaleX = Math.max(0.04f, 1.0f - u * 0.92f);
-            float scaleY = 1.0f + u * 0.75f;
-            double[] fallback = buildPanelMatrix(sx, sy, 460.0f, sScale, sYaw, sPitch, 0.0f).toColumnMajor();
-            VertexDeformer vanish = (lx, ly, lz, vOut) -> {
-                evalStartVertex(lx, ly, lz, screenW, screenH, exactWorld, fallback, vOut);
-                vOut.x = sx + jitterX + (vOut.x - sx) * scaleX;
-                vOut.y = sy + (vOut.y - sy) * scaleY;
-            };
-            appendDeformedPanelTris(out, screenH, shaded, vanish, 3, 3, thickness, minN, maxN,
-                    lerp(u, 1.0f, 0.85f), lerp(u, 1.0f, 0.35f), 1.0f, 1.0f - u * 0.7f);
-        } else if (t >= 0.50f) {
-            float u = (t - 0.50f) / 0.50f;
-            float ease = easeOutBack(u, 1.15f);
-            float jitterX = (1.0f - u) * (1.0f - u) * (float) Math.sin(t * 190.0) * 8.0f;
-            float scaleX = lerp(ease, 0.08f, 1.0f);
-            float scaleY = lerp(easeOutCubic(u), 1.65f, 1.0f);
-            float flash = 1.0f - smoothstep(0.0f, 0.55f, u);
-            Mat4 mat = buildScaledPanelMatrix(
-                    tx + jitterX, ty, 460.0f,
-                    tScale * scaleX, tScale * scaleY, tScale,
-                    tYaw, tPitch, 0.0f);
-            appendRigidPanelTris(out, screenH, shaded, mat, thickness, minN, maxN,
-                    lerp(flash, 1.0f, 0.88f), lerp(flash, 1.0f, 0.40f), 1.0f, clamp(u * 2.4f, 0.25f, 1.0f));
+        private void touhouShikigami() {
+            if (!startSfxPlayed) {
+                startSfxPlayed = true;
+                sounds.add(new SoundCue(SfxKind.AMETHYST_BLOCK_CHIME, 1.45f, 0.40f));
+            }
+            if (!landSfxPlayed && t >= 0.72f) {
+                landSfxPlayed = true;
+                sounds.add(new SoundCue(SfxKind.EXPERIENCE_ORB_PICKUP, 1.65f, 0.25f));
+            }
+
+            int trailCount = 6;
+            for (int k = trailCount; k >= 1; k--) {
+                float sampleT = t - k * 0.028f;
+                if (sampleT <= 0.0f || sampleT >= 0.96f) continue;
+                float alpha = (1.0f - k / (float) (trailCount + 1)) * 0.42f * (1.0f - smoothstep(0.80f, 1.0f, t));
+                if (alpha <= 0.02f) continue;
+                Mat4 trailMat = shikigamiPose(sampleT);
+                float gold = (k & 1) == 0 ? 1.0f : 0.72f;
+                mesh.rigid(trailMat, gold, 0.92f, 1.0f, alpha);
+            }
+
+            if (t > 0.46f) {
+                float ringT = (t - 0.46f) / 0.54f;
+                appendMagicCircleGizmos(gizmos, screenH, target.x, target.y, 430.0f,
+                        target.scale * (profile.ringRadius + profile.ringGrowth * easeOutCubic(ringT)),
+                        spinDir * ringT * 140.0f, 1.0f - smoothstep(0.55f, 1.0f, ringT));
+            }
+
+            morphFromWorld(shikigamiPose(t), 0.16f);
         }
 
-        appendPortalParticleTris(out, screenH, t);
-    }
+        private Mat4 shikigamiPose(float t) {
+            float u = easeOutCubic(t);
+            float baseX = lerp(u, start.x, target.x), baseY = lerp(u, start.y, target.y);
+            float spiralRadius = (1.0f - u) * (1.0f - u) * 76.0f * (float) Math.sin(Math.PI * Math.min(1.0f, t * 1.15f));
+            float spiralAngle = spinDir * (float) (t * Math.PI * 3.2);
+            float cx = baseX + (float) Math.cos(spiralAngle) * spiralRadius;
+            float cy = baseY + (float) Math.sin(spiralAngle) * spiralRadius * 0.72f;
+            float scale = lerp(easeOutCubic(t), start.scale, target.scale);
+            float rollT = easeOutQuart(t);
+            float curRoll = spinDir * (1.0f - rollT) * 1080.0f;
+            float env = (float) Math.sin(Math.PI * t);
+            float curYaw = lerp(rollT, start.yaw, target.yaw) + (float) Math.cos(spiralAngle) * env * 38.0f;
+            float curPitch = lerp(rollT, start.pitch, target.pitch) + (float) Math.sin(spiralAngle) * env * 34.0f;
+            return mesh.matrix(cx, cy, scale, curYaw, curPitch, curRoll);
+        }
 
-    // =========================================================================
-    // Roof 6 Styles (Verbatim from original FreePaintEntranceAnimator)
-    // =========================================================================
+        private void cornerStepIn() {
+            var bounds = mesh.bounds();
+            if (bounds == null) return;
+            double[] fallback = start.matrix(mesh).toColumnMajor();
+            double[] landing = target.matrix(mesh).toColumnMajor();
 
-    private void evalStartRoofVertex(float lx, float ly, float lz, int screenW, int screenH,
-                                     boolean exactWorld, double[] fallbackMat16, MutableVec3 out) {
-        if (exactWorld) {
-            Vec proj = anchor.projectCanonicalRoofToGui(lx, ly, lz, screenW, screenH);
-            if (proj != null) {
-                out.set(proj);
+            // Step around XY for the panel and XZ for the two freestanding shapes.
+            boolean panel = profile == Profile.PANEL;
+            float minU = bounds.minX(), maxU = bounds.maxX();
+            float minV = panel ? bounds.minY() : bounds.minZ();
+            float maxV = panel ? bounds.maxY() : bounds.maxZ();
+            float minW = panel ? bounds.minZ() : bounds.minY();
+            float maxW = panel ? bounds.maxZ() : bounds.maxY();
+            float spanU = Math.max(1e-4f, maxU - minU);
+            float spanV = Math.max(1e-4f, maxV - minV);
+            float spanW = Math.max(1e-4f, maxW - minW);
+
+            float[] delays = new float[4], durs = new float[4];
+            fillCornerTimings(delays, durs);
+            MutableVec3[] lower = new MutableVec3[4], upper = new MutableVec3[4];
+            MutableVec3 end = new MutableVec3();
+            for (int i = 0; i < 4; i++) {
+                float u = clamp((t - delays[i]) / durs[i], 0f, 1f);
+                if (!cornerTapPlayed[i] && u >= 0.85f) {
+                    cornerTapPlayed[i] = true;
+                    int order = delays[i] == 0f ? 0 : delays[i] < 0.20f ? 1 : delays[i] < 0.30f ? 2 : 3;
+                    sounds.add(new SoundCue(SfxKind.WOODEN_BUTTON_CLICK_ON, 0.95f + order * 0.16f, 0.18f));
+                }
+                float ease = easeOutBack(u, 1.25f);
+                float hopY = -(float) Math.sin(Math.PI * u) * 26f;
+                float x = i == 1 || i == 2 ? maxU : minU;
+                float v = i >= 2 ? maxV : minV;
+                lower[i] = corner(x, panel ? v : minW, panel ? minW : v, fallback, landing, end, ease, hopY);
+                upper[i] = corner(x, panel ? v : maxW, panel ? maxW : v, fallback, landing, end, ease, hopY);
+            }
+
+            MutableVec3 high = new MutableVec3();
+            mesh.deform((x, y, z, out) -> {
+                float u = clamp((x - minU) / spanU, 0f, 1f);
+                float v = clamp(((panel ? y : z) - minV) / spanV, 0f, 1f);
+                float w = clamp(((panel ? z : y) - minW) / spanW, 0f, 1f);
+                interpolateCorners(lower, u, v, out);
+                interpolateCorners(upper, u, v, high);
+                out.lerp(high, w);
+            }, profile.step);
+        }
+
+        private MutableVec3 corner(float x, float y, float z, double[] fallback, double[] landing,
+                                   MutableVec3 end, float ease, float hopY) {
+            MutableVec3 vertex = new MutableVec3();
+            startVertex(x, y, z, fallback, vertex);
+            transformMat4(landing, x, y, z, end);
+            vertex.lerp(end, ease);
+            vertex.y += hopY;
+            return vertex;
+        }
+
+        private static void interpolateCorners(MutableVec3[] corners, float u, float v, MutableVec3 out) {
+            float a = (1f - u) * (1f - v), b = u * (1f - v), c = u * v, d = (1f - u) * v;
+            out.set(corners[0].x * a + corners[1].x * b + corners[2].x * c + corners[3].x * d,
+                    corners[0].y * a + corners[1].y * b + corners[2].y * c + corners[3].y * d,
+                    corners[0].z * a + corners[1].z * b + corners[2].z * c + corners[3].z * d);
+        }
+
+        private void vanishAndCrash() {
+            if (t < 0.16f) {
+                if (!startSfxPlayed) {
+                    startSfxPlayed = true;
+                    sounds.add(new SoundCue(SfxKind.CHICKEN_EGG, 1.55f, 0.25f));
+                }
+                float u = t / 0.16f;
+                float squashX = 1.0f + 0.35f * (float) Math.sin(Math.PI * u);
+                float squashY = Math.max(0.02f, 1.0f - u * u);
+                double[] fallback = start.matrix(mesh).toColumnMajor();
+                VertexDeformer vanish = (lx, ly, lz, vOut) -> {
+                    startVertex(lx, ly, lz, fallback, vOut);
+                    vOut.x = start.x + (vOut.x - start.x) * squashX;
+                    vOut.y = start.y + (vOut.y - start.y) * squashY;
+                };
+                mesh.deform(vanish, profile.vanish, 1f, 1f, 1f, 1f - u * 0.4f);
                 return;
             }
-        }
-        transformMat4(fallbackMat16, lx, ly, lz, out);
-    }
+            if (t < 0.32f) return;
 
-    private void buildRoofSpinFlyIn(List<ProceduralMeshSpec.Tri> out, List<SoundCue> sounds,
-                                    boolean shaded, List<FreePaintRoofGeometry.Quad> quads,
-                                    RoofConfig cfg, float pivotY, int screenW, int screenH,
-                                    boolean exactWorld, float t,
-                                    float sx, float sy, float sScale, float sYaw, float sPitch,
-                                    float tx, float ty, float tScale, float tYaw, float tPitch) {
-        if (!startSfxPlayed) {
-            startSfxPlayed = true;
-            sounds.add(new SoundCue(SfxKind.PLAYER_ATTACK_SWEEP, 1.45f, 0.20f));
-        }
-        float moveT = easeOutCubic(t);
-        float ctrlX = (sx + tx) * 0.5f + spinDir * 48.0f;
-        float ctrlY = Math.min(sy, ty) - 46.0f;
-        float cx = quadBezier(sx, ctrlX, tx, moveT);
-        float cy = quadBezier(sy, ctrlY, ty, moveT);
-        float swoop = (float) Math.sin(Math.PI * t);
-        float curScale = lerp(easeOutBack(t, 1.15f), sScale, tScale) * (1.0f + 0.18f * swoop);
-
-        float spinT = easeInOutCubic(t);
-        float curYaw = lerp(spinT, sYaw, tYaw + spinDir * 360.0f);
-        float curPitch = lerp(spinT, sPitch, tPitch) + swoop * 18.0f;
-        float curRoll = swoop * spinDir * 20.0f;
-
-        Mat4 animMat = buildRoofMatrix(cx, cy, 460.0f, curScale, curYaw, curPitch, curRoll, pivotY);
-        if (exactWorld && t < 0.22f) {
-            float blend = smoothstep(0.0f, 0.22f, t);
-            double[] fallbackStart = buildRoofMatrix(sx, sy, 460.0f, sScale, sYaw, sPitch, 0.0f, pivotY).toColumnMajor();
-            double[] animArr = animMat.toColumnMajor();
-            MutableVec3 pWorld = new MutableVec3(), pAnim = new MutableVec3();
-            VertexDeformer morph = (lx, ly, lz, vOut) -> {
-                evalStartRoofVertex(lx, ly, lz, screenW, screenH, true, fallbackStart, pWorld);
-                transformMat4(animArr, lx, ly, lz, pAnim);
-                vOut.set(pWorld).lerp(pAnim, blend);
-            };
-            appendDeformedRoofTris(out, screenH, shaded, quads, cfg, morph, 2, 2, 1f, 1f, 1f, 1f);
-        } else {
-            appendRigidRoofTris(out, screenH, shaded, quads, cfg, animMat, 1f, 1f, 1f, 1f);
-        }
-    }
-
-    private void buildRoofTwistPretzel(List<ProceduralMeshSpec.Tri> out, List<SoundCue> sounds,
-                                       boolean shaded, List<FreePaintRoofGeometry.Quad> quads,
-                                       RoofConfig cfg, float pivotY, int screenW, int screenH,
-                                       boolean exactWorld, float t,
-                                       float sx, float sy, float sScale, float sYaw, float sPitch,
-                                       float tx, float ty, float tScale, float tYaw, float tPitch) {
-        if (!startSfxPlayed) {
-            startSfxPlayed = true;
-            sounds.add(new SoundCue(SfxKind.WOOL_PLACE, 1.25f, 0.25f));
-        }
-        if (!landSfxPlayed && t >= 0.78f) {
-            landSfxPlayed = true;
-            sounds.add(new SoundCue(SfxKind.SLIME_JUMP_SMALL, 1.35f, 0.22f));
-        }
-        float moveT = easeInOutCubic(t);
-        float cx = lerp(moveT, sx, tx);
-        float cy = lerp(moveT, sy, ty) - (float) Math.sin(Math.PI * t) * 24.0f;
-        float curScale = lerp(easeOutCubic(t), sScale, tScale);
-        float curYaw = lerp(moveT, sYaw, tYaw) + (float) Math.sin(Math.PI * t) * spinDir * 42.0f;
-        float curPitch = lerp(moveT, sPitch, tPitch);
-
-        float twistDeg;
-        if (t < 0.74f) {
-            float u = t / 0.74f;
-            twistDeg = spinDir * 540.0f * (float) Math.pow(Math.sin(Math.PI * u), 1.35);
-        } else {
-            float u = (t - 0.74f) / 0.26f;
-            twistDeg = -spinDir * 28.0f * (float) Math.sin(Math.PI * u) * (1.0f - u);
-        }
-        float twistRad = (float) Math.toRadians(twistDeg);
-        float twistNorm = Math.min(1.0f, Math.abs(twistDeg) / 540.0f);
-
-        double[] baseArr = buildRoofMatrix(cx, cy, 460.0f, curScale, curYaw, curPitch, 0.0f, pivotY).toColumnMajor();
-        double[] fallbackStart = buildRoofMatrix(sx, sy, 460.0f, sScale, sYaw, sPitch, 0.0f, pivotY).toColumnMajor();
-        float worldBlend = exactWorld ? smoothstep(0.0f, 0.20f, t) : 1.0f;
-        MutableVec3 pWorld = new MutableVec3();
-
-        VertexDeformer pretzel = (lx, ly, lz, vOut) -> {
-            float dx = lx - FreePaintRoofViewportController.PIVOT_X;
-            float dy = ly - pivotY;
-            float dz = lz - FreePaintRoofViewportController.PIVOT_Z;
-            float waist = 1.0f - 0.34f * twistNorm * (float) Math.sin(Math.PI * clamp(lx, 0.0f, 1.0f));
-            float angle = dx * twistRad;
-            float cos = (float) Math.cos(angle), sin = (float) Math.sin(angle);
-            float ry = (dy * cos - dz * sin) * waist;
-            float rz = (dy * sin + dz * cos) * waist;
-            float rx = dx * (1.0f + 0.14f * twistNorm);
-            transformMat4(baseArr,
-                    FreePaintRoofViewportController.PIVOT_X + rx,
-                    pivotY + ry,
-                    FreePaintRoofViewportController.PIVOT_Z + rz,
-                    vOut);
-            if (worldBlend < 0.999f) {
-                evalStartRoofVertex(lx, ly, lz, screenW, screenH, true, fallbackStart, pWorld);
-                vOut.lerp(pWorld, 1.0f - worldBlend);
-            }
-        };
-        appendDeformedRoofTris(out, screenH, shaded, quads, cfg, pretzel, 10, 4, 1f, 1f, 1f, 1f);
-    }
-
-    private void buildRoofTouhouShikigami(List<ProceduralMeshSpec.Tri> out,
-                                          List<GizmoOverlaySubmission.GizmoPrimitive> gizmos,
-                                          List<SoundCue> sounds,
-                                          boolean shaded, List<FreePaintRoofGeometry.Quad> quads,
-                                          RoofConfig cfg, float pivotY, int screenW, int screenH,
-                                          boolean exactWorld, float t,
-                                          float sx, float sy, float sScale, float sYaw, float sPitch,
-                                          float tx, float ty, float tScale, float tYaw, float tPitch) {
-        if (!startSfxPlayed) {
-            startSfxPlayed = true;
-            sounds.add(new SoundCue(SfxKind.AMETHYST_BLOCK_CHIME, 1.45f, 0.40f));
-        }
-        if (!landSfxPlayed && t >= 0.72f) {
-            landSfxPlayed = true;
-            sounds.add(new SoundCue(SfxKind.EXPERIENCE_ORB_PICKUP, 1.65f, 0.25f));
+            mesh.rigid(crashPose());
         }
 
-        int trailCount = 6;
-        for (int k = trailCount; k >= 1; k--) {
-            float sampleT = t - k * 0.028f;
-            if (sampleT <= 0.0f || sampleT >= 0.96f) continue;
-            float alpha = (1.0f - k / (float) (trailCount + 1)) * 0.42f * (1.0f - smoothstep(0.80f, 1.0f, t));
-            if (alpha <= 0.02f) continue;
-            Mat4 trailMat = roofShikigamiPose(sampleT, pivotY, sx, sy, sScale, sYaw, sPitch, tx, ty, tScale, tYaw, tPitch);
-            float gold = (k & 1) == 0 ? 1.0f : 0.72f;
-            appendRigidRoofTris(out, screenH, shaded, quads, cfg, trailMat, gold, 0.92f, 1.0f, alpha);
-        }
-
-        if (t > 0.46f) {
-            float ringT = (t - 0.46f) / 0.54f;
-            appendMagicCircleGizmos(gizmos, screenH, tx, ty, 430.0f,
-                    tScale * (0.58f + 0.82f * easeOutCubic(ringT)),
-                    spinDir * ringT * 140.0f, 1.0f - smoothstep(0.55f, 1.0f, ringT));
-        }
-
-        Mat4 mainMat = roofShikigamiPose(t, pivotY, sx, sy, sScale, sYaw, sPitch, tx, ty, tScale, tYaw, tPitch);
-        if (exactWorld && t < 0.16f) {
-            float blend = smoothstep(0.0f, 0.16f, t);
-            double[] fallbackStart = buildRoofMatrix(sx, sy, 460.0f, sScale, sYaw, sPitch, 0.0f, pivotY).toColumnMajor();
-            double[] mainArr = mainMat.toColumnMajor();
-            MutableVec3 pWorld = new MutableVec3(), pMain = new MutableVec3();
-            VertexDeformer morph = (lx, ly, lz, vOut) -> {
-                evalStartRoofVertex(lx, ly, lz, screenW, screenH, true, fallbackStart, pWorld);
-                transformMat4(mainArr, lx, ly, lz, pMain);
-                vOut.set(pWorld).lerp(pMain, blend);
-            };
-            appendDeformedRoofTris(out, screenH, shaded, quads, cfg, morph, 2, 2, 1f, 1f, 1f, 1f);
-        } else {
-            appendRigidRoofTris(out, screenH, shaded, quads, cfg, mainMat, 1f, 1f, 1f, 1f);
-        }
-    }
-
-    private Mat4 roofShikigamiPose(float t, float pivotY,
-                                   float sx, float sy, float sScale, float sYaw, float sPitch,
-                                   float tx, float ty, float tScale, float tYaw, float tPitch) {
-        float u = easeOutCubic(t);
-        float baseX = lerp(u, sx, tx), baseY = lerp(u, sy, ty);
-        float spiralRadius = (1.0f - u) * (1.0f - u) * 76.0f * (float) Math.sin(Math.PI * Math.min(1.0f, t * 1.15f));
-        float spiralAngle = spinDir * (float) (t * Math.PI * 3.2);
-        float cx = baseX + (float) Math.cos(spiralAngle) * spiralRadius;
-        float cy = baseY + (float) Math.sin(spiralAngle) * spiralRadius * 0.72f;
-        float scale = lerp(easeOutCubic(t), sScale, tScale);
-        float rollT = easeOutQuart(t);
-        float curRoll = spinDir * (1.0f - rollT) * 1080.0f;
-        float env = (float) Math.sin(Math.PI * t);
-        float curYaw = lerp(rollT, sYaw, tYaw) + (float) Math.cos(spiralAngle) * env * 38.0f;
-        float curPitch = lerp(rollT, sPitch, tPitch) + (float) Math.sin(spiralAngle) * env * 34.0f;
-        return buildRoofMatrix(cx, cy, 460.0f, scale, curYaw, curPitch, curRoll, pivotY);
-    }
-
-    private void buildRoofCornerStepIn(List<ProceduralMeshSpec.Tri> out, List<SoundCue> sounds,
-                                       boolean shaded, List<FreePaintRoofGeometry.Quad> quads,
-                                       RoofConfig cfg, float pivotY, int screenW, int screenH,
-                                       boolean exactWorld, float t,
-                                       float sx, float sy, float sScale, float sYaw, float sPitch,
-                                       float tx, float ty, float tScale, float tYaw, float tPitch) {
-        if (quads.isEmpty()) return;
-        double[] fallbackStartMat = buildRoofMatrix(sx, sy, 460.0f, sScale, sYaw, sPitch, 0.0f, pivotY).toColumnMajor();
-        double[] targetMat = buildRoofMatrix(tx, ty, 460.0f, tScale, tYaw, tPitch, 0.0f, pivotY).toColumnMajor();
-
-        float minX = Float.POSITIVE_INFINITY, maxX = Float.NEGATIVE_INFINITY;
-        float minY = Float.POSITIVE_INFINITY, maxY = Float.NEGATIVE_INFINITY;
-        float minZ = Float.POSITIVE_INFINITY, maxZ = Float.NEGATIVE_INFINITY;
-        for (var q : quads) {
-            minX = Math.min(minX, Math.min(Math.min(q.x0(), q.x1()), Math.min(q.x2(), q.x3())));
-            maxX = Math.max(maxX, Math.max(Math.max(q.x0(), q.x1()), Math.max(q.x2(), q.x3())));
-            minY = Math.min(minY, Math.min(Math.min(q.y0(), q.y1()), Math.min(q.y2(), q.y3())));
-            maxY = Math.max(maxY, Math.max(Math.max(q.y0(), q.y1()), Math.max(q.y2(), q.y3())));
-            minZ = Math.min(minZ, Math.min(Math.min(q.z0(), q.z1()), Math.min(q.z2(), q.z3())));
-            maxZ = Math.max(maxZ, Math.max(Math.max(q.z0(), q.z1()), Math.max(q.z2(), q.z3())));
-        }
-        float xSpan = Math.max(1e-4f, maxX - minX);
-        float ySpan = Math.max(1e-4f, maxY - minY);
-        float zSpan = Math.max(1e-4f, maxZ - minZ);
-        final float fMinX = minX, fMinY = minY, fMinZ = minZ;
-
-        // 4 plan-view corners: 0=(minX,minZ), 1=(maxX,minZ), 2=(maxX,maxZ), 3=(minX,maxZ)
-        float[][] cornerXZ = {{minX, minZ}, {maxX, minZ}, {maxX, maxZ}, {minX, maxZ}};
-        float[] delays = new float[4], durs = new float[4];
-        fillCornerTimings(delays, durs);
-
-        MutableVec3[] curBot = new MutableVec3[4], curTop = new MutableVec3[4];
-        MutableVec3 b0 = new MutableVec3(), t0 = new MutableVec3();
-        MutableVec3 b1 = new MutableVec3(), t1 = new MutableVec3();
-        for (int i = 0; i < 4; i++) {
-            float u = clamp((t - delays[i]) / durs[i], 0.0f, 1.0f);
-            if (!cornerTapPlayed[i] && u >= 0.85f) {
-                cornerTapPlayed[i] = true;
-                int order = delays[i] == 0.0f ? 0 : delays[i] < 0.20f ? 1 : delays[i] < 0.30f ? 2 : 3;
-                sounds.add(new SoundCue(SfxKind.WOODEN_BUTTON_CLICK_ON, 0.95f + order * 0.16f, 0.18f));
-            }
-            float ease = easeOutBack(u, 1.25f);
-            float hopY = -(float) Math.sin(Math.PI * u) * 26.0f;
-            float cx = cornerXZ[i][0], cz = cornerXZ[i][1];
-
-            evalStartRoofVertex(cx, minY, cz, screenW, screenH, exactWorld, fallbackStartMat, b0);
-            evalStartRoofVertex(cx, maxY, cz, screenW, screenH, exactWorld, fallbackStartMat, t0);
-            transformMat4(targetMat, cx, minY, cz, b1);
-            transformMat4(targetMat, cx, maxY, cz, t1);
-
-            curBot[i] = new MutableVec3().set(b0).lerp(b1, ease);
-            curBot[i].y += hopY;
-            curTop[i] = new MutableVec3().set(t0).lerp(t1, ease);
-            curTop[i].y += hopY;
-        }
-
-        VertexDeformer cornerStep = (lx, ly, lz, vOut) -> {
-            float u = clamp((lx - fMinX) / xSpan, 0.0f, 1.0f);
-            float w = clamp((ly - fMinY) / ySpan, 0.0f, 1.0f);
-            float v = clamp((lz - fMinZ) / zSpan, 0.0f, 1.0f);
-            float w00 = (1f - u) * (1f - v), w10 = u * (1f - v), w11 = u * v, w01 = (1f - u) * v;
-            float bx = curBot[0].x * w00 + curBot[1].x * w10 + curBot[2].x * w11 + curBot[3].x * w01;
-            float by = curBot[0].y * w00 + curBot[1].y * w10 + curBot[2].y * w11 + curBot[3].y * w01;
-            float bz = curBot[0].z * w00 + curBot[1].z * w10 + curBot[2].z * w11 + curBot[3].z * w01;
-            float txp = curTop[0].x * w00 + curTop[1].x * w10 + curTop[2].x * w11 + curTop[3].x * w01;
-            float typ = curTop[0].y * w00 + curTop[1].y * w10 + curTop[2].y * w11 + curTop[3].y * w01;
-            float tzp = curTop[0].z * w00 + curTop[1].z * w10 + curTop[2].z * w11 + curTop[3].z * w01;
-            vOut.set(lerp(w, bx, txp), lerp(w, by, typ), lerp(w, bz, tzp));
-        };
-        appendDeformedRoofTris(out, screenH, shaded, quads, cfg, cornerStep, 4, 2, 1f, 1f, 1f, 1f);
-    }
-
-    private void buildRoofVanishAndCrash(List<ProceduralMeshSpec.Tri> out, List<SoundCue> sounds,
-                                         boolean shaded, List<FreePaintRoofGeometry.Quad> quads,
-                                         RoofConfig cfg, float pivotY, int screenW, int screenH,
-                                         boolean exactWorld, float t,
-                                         float sx, float sy, float sScale, float sYaw, float sPitch,
-                                         float tx, float ty, float tScale, float tYaw, float tPitch) {
-        if (t < 0.16f) {
+        private void endermanTeleport() {
             if (!startSfxPlayed) {
                 startSfxPlayed = true;
-                sounds.add(new SoundCue(SfxKind.CHICKEN_EGG, 1.55f, 0.25f));
+                sounds.add(new SoundCue(SfxKind.ENDERMAN_TELEPORT, 1.08f, 0.45f));
             }
-            float u = t / 0.16f;
-            float squashX = 1.0f + 0.35f * (float) Math.sin(Math.PI * u);
-            float squashY = Math.max(0.02f, 1.0f - u * u);
-            double[] fallback = buildRoofMatrix(sx, sy, 460.0f, sScale, sYaw, sPitch, 0.0f, pivotY).toColumnMajor();
-            VertexDeformer vanish = (lx, ly, lz, vOut) -> {
-                evalStartRoofVertex(lx, ly, lz, screenW, screenH, exactWorld, fallback, vOut);
-                vOut.x = sx + (vOut.x - sx) * squashX;
-                vOut.y = sy + (vOut.y - sy) * squashY;
-            };
-            appendDeformedRoofTris(out, screenH, shaded, quads, cfg, vanish, 2, 2, 1f, 1f, 1f, 1f - u * 0.4f);
-            return;
-        }
-        if (t < 0.32f) return;
-
-        float[] crash = computeCrashPose(t, screenW, screenH, tx, ty, tScale, tYaw, tPitch, 1.35f, 1.25f, sounds);
-        Mat4 mat = buildScaledRoofMatrix(
-                crash[0], crash[1], 460.0f,
-                tScale * crash[5], tScale * crash[6], tScale,
-                crash[2], crash[3], crash[4], pivotY);
-        appendRigidRoofTris(out, screenH, shaded, quads, cfg, mat, 1f, 1f, 1f, 1f);
-    }
-
-    private void buildRoofEndermanTeleport(List<ProceduralMeshSpec.Tri> out, List<SoundCue> sounds,
-                                           boolean shaded, List<FreePaintRoofGeometry.Quad> quads,
-                                           RoofConfig cfg, float pivotY, int screenW, int screenH,
-                                           boolean exactWorld, float t,
-                                           float sx, float sy, float sScale, float sYaw, float sPitch,
-                                           float tx, float ty, float tScale, float tYaw, float tPitch) {
-        if (!startSfxPlayed) {
-            startSfxPlayed = true;
-            sounds.add(new SoundCue(SfxKind.ENDERMAN_TELEPORT, 1.08f, 0.45f));
-        }
-        if (!midSfxPlayed && t >= 0.50f) {
-            midSfxPlayed = true;
-            sounds.add(new SoundCue(SfxKind.ENDERMAN_TELEPORT, 0.90f, 0.48f));
-        }
-        if (!particlesSeeded) {
-            particlesSeeded = true;
-            seedEndermanParticles(sx, sy, tx, ty, sScale, tScale, activeRng);
-        }
-
-        if (t < 0.28f) {
-            float u = t / 0.28f;
-            float jitterX = ((float) Math.sin(t * 210.0) * 6.0f) * u;
-            float scaleX = Math.max(0.04f, 1.0f - u * 0.92f);
-            float scaleY = 1.0f + u * 0.75f;
-            double[] fallback = buildRoofMatrix(sx, sy, 460.0f, sScale, sYaw, sPitch, 0.0f, pivotY).toColumnMajor();
-            VertexDeformer vanish = (lx, ly, lz, vOut) -> {
-                evalStartRoofVertex(lx, ly, lz, screenW, screenH, exactWorld, fallback, vOut);
-                vOut.x = sx + jitterX + (vOut.x - sx) * scaleX;
-                vOut.y = sy + (vOut.y - sy) * scaleY;
-            };
-            appendDeformedRoofTris(out, screenH, shaded, quads, cfg, vanish, 2, 2,
-                    lerp(u, 1.0f, 0.85f), lerp(u, 1.0f, 0.35f), 1.0f, 1.0f - u * 0.7f);
-        } else if (t >= 0.50f) {
-            float u = (t - 0.50f) / 0.50f;
-            float ease = easeOutBack(u, 1.15f);
-            float jitterX = (1.0f - u) * (1.0f - u) * (float) Math.sin(t * 190.0) * 8.0f;
-            float scaleX = lerp(ease, 0.08f, 1.0f);
-            float scaleY = lerp(easeOutCubic(u), 1.65f, 1.0f);
-            float flash = 1.0f - smoothstep(0.0f, 0.55f, u);
-            Mat4 mat = buildScaledRoofMatrix(
-                    tx + jitterX, ty, 460.0f,
-                    tScale * scaleX, tScale * scaleY, tScale,
-                    tYaw, tPitch, 0.0f, pivotY);
-            appendRigidRoofTris(out, screenH, shaded, quads, cfg, mat,
-                    lerp(flash, 1.0f, 0.88f), lerp(flash, 1.0f, 0.40f), 1.0f, clamp(u * 2.4f, 0.25f, 1.0f));
-        }
-
-        appendPortalParticleTris(out, screenH, t);
-    }
-
-    // =========================================================================
-    // Omni 6 Styles (Reusing canonical cuboid transform & shared effects)
-    // =========================================================================
-
-    private void buildOmniSpinFlyIn(List<ProceduralMeshSpec.Tri> out, List<SoundCue> sounds,
-                                    boolean shaded, List<FreePaintOmniGeometry.Quad> quads,
-                                    int screenW, int screenH, boolean exactWorld, float t,
-                                    float sx, float sy, float sScale, float sYaw, float sPitch,
-                                    float tx, float ty, float tScale, float tYaw, float tPitch) {
-        if (!startSfxPlayed) { startSfxPlayed = true; sounds.add(new SoundCue(SfxKind.PLAYER_ATTACK_SWEEP, 1.45f, 0.20f)); }
-        float moveT = easeOutCubic(t);
-        float cx = quadBezier(sx, (sx + tx) * 0.5f + spinDir * 48.0f, tx, moveT);
-        float cy = quadBezier(sy, Math.min(sy, ty) - 46.0f, ty, moveT);
-        float swoop = (float) Math.sin(Math.PI * t);
-        float curScale = lerp(easeOutBack(t, 1.15f), sScale, tScale) * (1.0f + 0.18f * swoop);
-        float spinT = easeInOutCubic(t);
-        Mat4 animMat = buildPanelMatrix(cx, cy, 460.0f, curScale,
-                lerp(spinT, sYaw, tYaw + spinDir * 360.0f),
-                lerp(spinT, sPitch, tPitch) + swoop * 18.0f,
-                swoop * spinDir * 20.0f);
-        if (exactWorld && t < 0.22f) {
-            float blend = smoothstep(0.0f, 0.22f, t);
-            double[] fb = buildPanelMatrix(sx, sy, 460.0f, sScale, sYaw, sPitch, 0.0f).toColumnMajor();
-            double[] aa = animMat.toColumnMajor();
-            MutableVec3 pw = new MutableVec3(), pa = new MutableVec3();
-            VertexDeformer morph = (lx, ly, lz, vOut) -> {
-                evalStartRoofVertex(lx, ly, lz, screenW, screenH, true, fb, pw);
-                transformMat4(aa, lx, ly, lz, pa);
-                vOut.set(pw).lerp(pa, blend);
-            };
-            appendDeformedOmniTris(out, screenH, shaded, quads, morph, 2, 2, 1f, 1f, 1f, 1f);
-        } else {
-            appendRigidOmniTris(out, screenH, shaded, quads, animMat, 1f, 1f, 1f, 1f);
-        }
-    }
-
-    private void buildOmniTwistPretzel(List<ProceduralMeshSpec.Tri> out, List<SoundCue> sounds,
-                                       boolean shaded, List<FreePaintOmniGeometry.Quad> quads,
-                                       int screenW, int screenH, boolean exactWorld, float t,
-                                       float sx, float sy, float sScale, float sYaw, float sPitch,
-                                       float tx, float ty, float tScale, float tYaw, float tPitch) {
-        if (!startSfxPlayed) { startSfxPlayed = true; sounds.add(new SoundCue(SfxKind.WOOL_PLACE, 1.25f, 0.25f)); }
-        if (!landSfxPlayed && t >= 0.78f) { landSfxPlayed = true; sounds.add(new SoundCue(SfxKind.SLIME_JUMP_SMALL, 1.35f, 0.22f)); }
-        float moveT = easeInOutCubic(t);
-        float cx = lerp(moveT, sx, tx);
-        float cy = lerp(moveT, sy, ty) - (float) Math.sin(Math.PI * t) * 24.0f;
-        float curScale = lerp(easeOutCubic(t), sScale, tScale);
-        float curYaw = lerp(moveT, sYaw, tYaw) + (float) Math.sin(Math.PI * t) * spinDir * 42.0f;
-        float curPitch = lerp(moveT, sPitch, tPitch);
-        float twistDeg = (t < 0.74f)
-                ? spinDir * 540.0f * (float) Math.pow(Math.sin(Math.PI * (t / 0.74f)), 1.35)
-                : -spinDir * 28.0f * (float) Math.sin(Math.PI * ((t - 0.74f) / 0.26f)) * (1.0f - (t - 0.74f) / 0.26f);
-        float twistRad = (float) Math.toRadians(twistDeg);
-        float twistNorm = Math.min(1.0f, Math.abs(twistDeg) / 540.0f);
-        double[] baseArr = buildPanelMatrix(cx, cy, 460.0f, curScale, curYaw, curPitch, 0.0f).toColumnMajor();
-        double[] fb = buildPanelMatrix(sx, sy, 460.0f, sScale, sYaw, sPitch, 0.0f).toColumnMajor();
-        float worldBlend = exactWorld ? smoothstep(0.0f, 0.20f, t) : 1.0f;
-        MutableVec3 pw = new MutableVec3();
-        VertexDeformer pretzel = (lx, ly, lz, vOut) -> {
-            float dx = lx - 0.5f, dy = ly - 0.5f, dz = lz - 0.5f;
-            float waist = 1.0f - 0.30f * twistNorm * (float) Math.sin(Math.PI * clamp(ly, 0.0f, 1.0f));
-            float ang = dy * twistRad;
-            float cos = (float) Math.cos(ang), sin = (float) Math.sin(ang);
-            transformMat4(baseArr, 0.5f + (dx * cos - dz * sin) * waist,
-                    0.5f + dy * (1.0f + 0.14f * twistNorm),
-                    0.5f + (dx * sin + dz * cos) * waist, vOut);
-            if (worldBlend < 0.999f) {
-                evalStartRoofVertex(lx, ly, lz, screenW, screenH, true, fb, pw);
-                vOut.lerp(pw, 1.0f - worldBlend);
+            if (!midSfxPlayed && t >= 0.50f) {
+                midSfxPlayed = true;
+                sounds.add(new SoundCue(SfxKind.ENDERMAN_TELEPORT, 0.90f, 0.48f));
             }
-        };
-        appendDeformedOmniTris(out, screenH, shaded, quads, pretzel, 6, 6, 1f, 1f, 1f, 1f);
-    }
-
-    private void buildOmniTouhouShikigami(List<ProceduralMeshSpec.Tri> out,
-                                          List<GizmoOverlaySubmission.GizmoPrimitive> gizmos,
-                                          List<SoundCue> sounds, boolean shaded,
-                                          List<FreePaintOmniGeometry.Quad> quads,
-                                          int screenW, int screenH, boolean exactWorld, float t,
-                                          float sx, float sy, float sScale, float sYaw, float sPitch,
-                                          float tx, float ty, float tScale, float tYaw, float tPitch) {
-        if (!startSfxPlayed) { startSfxPlayed = true; sounds.add(new SoundCue(SfxKind.AMETHYST_BLOCK_CHIME, 1.45f, 0.40f)); }
-        if (!landSfxPlayed && t >= 0.72f) { landSfxPlayed = true; sounds.add(new SoundCue(SfxKind.EXPERIENCE_ORB_PICKUP, 1.65f, 0.25f)); }
-        for (int k = 6; k >= 1; k--) {
-            float st = t - k * 0.028f;
-            if (st <= 0.0f || st >= 0.96f) continue;
-            float alpha = (1.0f - k / 7.0f) * 0.42f * (1.0f - smoothstep(0.80f, 1.0f, t));
-            if (alpha <= 0.02f) continue;
-            Mat4 trailMat = shikigamiPose(st, sx, sy, sScale, sYaw, sPitch, tx, ty, tScale, tYaw, tPitch);
-            appendRigidOmniTris(out, screenH, shaded, quads, trailMat, (k & 1) == 0 ? 1.0f : 0.72f, 0.92f, 1.0f, alpha);
-        }
-        if (t > 0.46f) {
-            float ringT = (t - 0.46f) / 0.54f;
-            appendMagicCircleGizmos(gizmos, screenH, tx, ty, 430.0f,
-                    tScale * (0.50f + 0.76f * easeOutCubic(ringT)),
-                    spinDir * ringT * 140.0f, 1.0f - smoothstep(0.55f, 1.0f, ringT));
-        }
-        Mat4 mainMat = shikigamiPose(t, sx, sy, sScale, sYaw, sPitch, tx, ty, tScale, tYaw, tPitch);
-        if (exactWorld && t < 0.16f) {
-            float blend = smoothstep(0.0f, 0.16f, t);
-            double[] fb = buildPanelMatrix(sx, sy, 460.0f, sScale, sYaw, sPitch, 0.0f).toColumnMajor();
-            double[] ma = mainMat.toColumnMajor();
-            MutableVec3 pw = new MutableVec3(), pm = new MutableVec3();
-            VertexDeformer morph = (lx, ly, lz, vOut) -> {
-                evalStartRoofVertex(lx, ly, lz, screenW, screenH, true, fb, pw);
-                transformMat4(ma, lx, ly, lz, pm);
-                vOut.set(pw).lerp(pm, blend);
-            };
-            appendDeformedOmniTris(out, screenH, shaded, quads, morph, 2, 2, 1f, 1f, 1f, 1f);
-        } else {
-            appendRigidOmniTris(out, screenH, shaded, quads, mainMat, 1f, 1f, 1f, 1f);
-        }
-    }
-
-    private void buildOmniCornerStepIn(List<ProceduralMeshSpec.Tri> out, List<SoundCue> sounds,
-                                       boolean shaded, List<FreePaintOmniGeometry.Quad> quads,
-                                       int screenW, int screenH, boolean exactWorld, float t,
-                                       float sx, float sy, float sScale, float sYaw, float sPitch,
-                                       float tx, float ty, float tScale, float tYaw, float tPitch) {
-        if (quads.isEmpty()) return;
-        double[] fbMat = buildPanelMatrix(sx, sy, 460.0f, sScale, sYaw, sPitch, 0.0f).toColumnMajor();
-        double[] tgtMat = buildPanelMatrix(tx, ty, 460.0f, tScale, tYaw, tPitch, 0.0f).toColumnMajor();
-        float minX = Float.POSITIVE_INFINITY, maxX = Float.NEGATIVE_INFINITY;
-        float minY = Float.POSITIVE_INFINITY, maxY = Float.NEGATIVE_INFINITY;
-        float minZ = Float.POSITIVE_INFINITY, maxZ = Float.NEGATIVE_INFINITY;
-        for (var q : quads) {
-            minX = Math.min(minX, Math.min(Math.min(q.x0(), q.x1()), Math.min(q.x2(), q.x3())));
-            maxX = Math.max(maxX, Math.max(Math.max(q.x0(), q.x1()), Math.max(q.x2(), q.x3())));
-            minY = Math.min(minY, Math.min(Math.min(q.y0(), q.y1()), Math.min(q.y2(), q.y3())));
-            maxY = Math.max(maxY, Math.max(Math.max(q.y0(), q.y1()), Math.max(q.y2(), q.y3())));
-            minZ = Math.min(minZ, Math.min(Math.min(q.z0(), q.z1()), Math.min(q.z2(), q.z3())));
-            maxZ = Math.max(maxZ, Math.max(Math.max(q.z0(), q.z1()), Math.max(q.z2(), q.z3())));
-        }
-        float xSpan = Math.max(1e-4f, maxX - minX), ySpan = Math.max(1e-4f, maxY - minY), zSpan = Math.max(1e-4f, maxZ - minZ);
-        final float fMinX = minX, fMinY = minY, fMinZ = minZ;
-        float[][] cornerXZ = {{minX, minZ}, {maxX, minZ}, {maxX, maxZ}, {minX, maxZ}};
-        float[] delays = new float[4], durs = new float[4];
-        fillCornerTimings(delays, durs);
-        MutableVec3[] curBot = new MutableVec3[4], curTop = new MutableVec3[4];
-        MutableVec3 b0 = new MutableVec3(), t0 = new MutableVec3(), b1 = new MutableVec3(), t1 = new MutableVec3();
-        for (int i = 0; i < 4; i++) {
-            float u = clamp((t - delays[i]) / durs[i], 0.0f, 1.0f);
-            if (!cornerTapPlayed[i] && u >= 0.85f) {
-                cornerTapPlayed[i] = true;
-                int order = delays[i] == 0.0f ? 0 : delays[i] < 0.20f ? 1 : delays[i] < 0.30f ? 2 : 3;
-                sounds.add(new SoundCue(SfxKind.WOODEN_BUTTON_CLICK_ON, 0.95f + order * 0.16f, 0.18f));
+            if (!particlesSeeded) {
+                particlesSeeded = true;
+                seedEndermanParticles(start.x, start.y, target.x, target.y, start.scale, target.scale, activeRng);
             }
-            float ease = easeOutBack(u, 1.25f);
-            float hopY = -(float) Math.sin(Math.PI * u) * 26.0f;
-            float cx = cornerXZ[i][0], cz = cornerXZ[i][1];
-            evalStartRoofVertex(cx, minY, cz, screenW, screenH, exactWorld, fbMat, b0);
-            evalStartRoofVertex(cx, maxY, cz, screenW, screenH, exactWorld, fbMat, t0);
-            transformMat4(tgtMat, cx, minY, cz, b1);
-            transformMat4(tgtMat, cx, maxY, cz, t1);
-            curBot[i] = new MutableVec3().set(b0).lerp(b1, ease); curBot[i].y += hopY;
-            curTop[i] = new MutableVec3().set(t0).lerp(t1, ease); curTop[i].y += hopY;
-        }
-        VertexDeformer cornerStep = (lx, ly, lz, vOut) -> {
-            float u = clamp((lx - fMinX) / xSpan, 0.0f, 1.0f);
-            float w = clamp((ly - fMinY) / ySpan, 0.0f, 1.0f);
-            float v = clamp((lz - fMinZ) / zSpan, 0.0f, 1.0f);
-            float w00 = (1f - u) * (1f - v), w10 = u * (1f - v), w11 = u * v, w01 = (1f - u) * v;
-            float bx = curBot[0].x * w00 + curBot[1].x * w10 + curBot[2].x * w11 + curBot[3].x * w01;
-            float by = curBot[0].y * w00 + curBot[1].y * w10 + curBot[2].y * w11 + curBot[3].y * w01;
-            float bz = curBot[0].z * w00 + curBot[1].z * w10 + curBot[2].z * w11 + curBot[3].z * w01;
-            float txp = curTop[0].x * w00 + curTop[1].x * w10 + curTop[2].x * w11 + curTop[3].x * w01;
-            float typ = curTop[0].y * w00 + curTop[1].y * w10 + curTop[2].y * w11 + curTop[3].y * w01;
-            float tzp = curTop[0].z * w00 + curTop[1].z * w10 + curTop[2].z * w11 + curTop[3].z * w01;
-            vOut.set(lerp(w, bx, txp), lerp(w, by, typ), lerp(w, bz, tzp));
-        };
-        appendDeformedOmniTris(out, screenH, shaded, quads, cornerStep, 4, 4, 1f, 1f, 1f, 1f);
-    }
 
-    private void buildOmniVanishAndCrash(List<ProceduralMeshSpec.Tri> out, List<SoundCue> sounds,
-                                         boolean shaded, List<FreePaintOmniGeometry.Quad> quads,
-                                         int screenW, int screenH, boolean exactWorld, float t,
-                                         float sx, float sy, float sScale, float sYaw, float sPitch,
-                                         float tx, float ty, float tScale, float tYaw, float tPitch) {
-        if (t < 0.16f) {
-            if (!startSfxPlayed) { startSfxPlayed = true; sounds.add(new SoundCue(SfxKind.CHICKEN_EGG, 1.55f, 0.25f)); }
-            float u = t / 0.16f;
-            float squashX = 1.0f + 0.35f * (float) Math.sin(Math.PI * u);
-            float squashY = Math.max(0.02f, 1.0f - u * u);
-            double[] fb = buildPanelMatrix(sx, sy, 460.0f, sScale, sYaw, sPitch, 0.0f).toColumnMajor();
-            VertexDeformer vanish = (lx, ly, lz, vOut) -> {
-                evalStartRoofVertex(lx, ly, lz, screenW, screenH, exactWorld, fb, vOut);
-                vOut.x = sx + (vOut.x - sx) * squashX;
-                vOut.y = sy + (vOut.y - sy) * squashY;
-            };
-            appendDeformedOmniTris(out, screenH, shaded, quads, vanish, 2, 2, 1f, 1f, 1f, 1f - u * 0.4f);
-            return;
-        }
-        if (t < 0.32f) return;
-        float[] crash = computeCrashPose(t, screenW, screenH, tx, ty, tScale, tYaw, tPitch, 1.25f, 1.15f, sounds);
-        Mat4 mat = buildScaledPanelMatrix(crash[0], crash[1], 460.0f,
-                tScale * crash[5], tScale * crash[6], tScale, crash[2], crash[3], crash[4]);
-        appendRigidOmniTris(out, screenH, shaded, quads, mat, 1f, 1f, 1f, 1f);
-    }
+            if (t < 0.28f) {
+                float u = t / 0.28f;
+                float jitterX = ((float) Math.sin(t * 210.0) * 6.0f) * u;
+                float scaleX = Math.max(0.04f, 1.0f - u * 0.92f);
+                float scaleY = 1.0f + u * 0.75f;
+                double[] fallback = start.matrix(mesh).toColumnMajor();
+                VertexDeformer vanish = (lx, ly, lz, vOut) -> {
+                    startVertex(lx, ly, lz, fallback, vOut);
+                    vOut.x = start.x + jitterX + (vOut.x - start.x) * scaleX;
+                    vOut.y = start.y + (vOut.y - start.y) * scaleY;
+                };
+                mesh.deform(vanish, profile.vanish,
+                        lerp(u, 1.0f, 0.85f), lerp(u, 1.0f, 0.35f), 1.0f, 1.0f - u * 0.7f);
+            } else if (t >= 0.50f) {
+                float u = (t - 0.50f) / 0.50f;
+                float ease = easeOutBack(u, 1.15f);
+                float jitterX = (1.0f - u) * (1.0f - u) * (float) Math.sin(t * 190.0) * 8.0f;
+                float scaleX = lerp(ease, 0.08f, 1.0f);
+                float scaleY = lerp(easeOutCubic(u), 1.65f, 1.0f);
+                float flash = 1.0f - smoothstep(0.0f, 0.55f, u);
+                Mat4 mat = mesh.scaledMatrix(
+                        target.x + jitterX, target.y,
+                        target.scale * scaleX, target.scale * scaleY, target.scale,
+                        target.yaw, target.pitch, 0.0f);
+                mesh.rigid(mat,
+                        lerp(flash, 1.0f, 0.88f), lerp(flash, 1.0f, 0.40f), 1.0f, clamp(u * 2.4f, 0.25f, 1.0f));
+            }
 
-    private void buildOmniEndermanTeleport(List<ProceduralMeshSpec.Tri> out, List<SoundCue> sounds,
-                                           boolean shaded, List<FreePaintOmniGeometry.Quad> quads,
-                                           int screenW, int screenH, boolean exactWorld, float t,
-                                           float sx, float sy, float sScale, float sYaw, float sPitch,
-                                           float tx, float ty, float tScale, float tYaw, float tPitch) {
-        if (!startSfxPlayed) { startSfxPlayed = true; sounds.add(new SoundCue(SfxKind.ENDERMAN_TELEPORT, 1.08f, 0.45f)); }
-        if (!midSfxPlayed && t >= 0.50f) { midSfxPlayed = true; sounds.add(new SoundCue(SfxKind.ENDERMAN_TELEPORT, 0.90f, 0.48f)); }
-        if (!particlesSeeded) { particlesSeeded = true; seedEndermanParticles(sx, sy, tx, ty, sScale, tScale, activeRng); }
-        if (t < 0.28f) {
-            float u = t / 0.28f;
-            float jitterX = ((float) Math.sin(t * 210.0) * 6.0f) * u;
-            float scaleX = Math.max(0.04f, 1.0f - u * 0.92f), scaleY = 1.0f + u * 0.75f;
-            double[] fb = buildPanelMatrix(sx, sy, 460.0f, sScale, sYaw, sPitch, 0.0f).toColumnMajor();
-            VertexDeformer vanish = (lx, ly, lz, vOut) -> {
-                evalStartRoofVertex(lx, ly, lz, screenW, screenH, exactWorld, fb, vOut);
-                vOut.x = sx + jitterX + (vOut.x - sx) * scaleX;
-                vOut.y = sy + (vOut.y - sy) * scaleY;
-            };
-            appendDeformedOmniTris(out, screenH, shaded, quads, vanish, 2, 2,
-                    lerp(u, 1.0f, 0.85f), lerp(u, 1.0f, 0.35f), 1.0f, 1.0f - u * 0.7f);
-        } else if (t >= 0.50f) {
-            float u = (t - 0.50f) / 0.50f;
-            float ease = easeOutBack(u, 1.15f);
-            float jitterX = (1.0f - u) * (1.0f - u) * (float) Math.sin(t * 190.0) * 8.0f;
-            float scaleX = lerp(ease, 0.08f, 1.0f), scaleY = lerp(easeOutCubic(u), 1.65f, 1.0f);
-            float flash = 1.0f - smoothstep(0.0f, 0.55f, u);
-            Mat4 mat = buildScaledPanelMatrix(tx + jitterX, ty, 460.0f,
-                    tScale * scaleX, tScale * scaleY, tScale, tYaw, tPitch, 0.0f);
-            appendRigidOmniTris(out, screenH, shaded, quads, mat,
-                    lerp(flash, 1.0f, 0.88f), lerp(flash, 1.0f, 0.40f), 1.0f, clamp(u * 2.4f, 0.25f, 1.0f));
+            appendPortalParticleTris(mesh.triangles, screenH, t);
         }
-        appendPortalParticleTris(out, screenH, t);
+
+        private Mat4 crashPose() {
+            float u = (t - 0.32f) / 0.68f;
+            float offX, offY;
+            switch (crashEdge) {
+                case 0 -> { offX = target.x + spinDir * 45.0f; offY = -target.scale * profile.crashSide; }
+                case 1 -> { offX = -target.scale * profile.crashSide; offY = target.y - 70.0f; }
+                case 2 -> { offX = screenW + target.scale * profile.crashSide; offY = target.y - 70.0f; }
+                default -> { offX = target.x + spinDir * 60.0f; offY = screenH + target.scale * profile.crashBottom; }
+            }
+            float cx, cy, curYaw, curPitch, curRoll, sxMul = 1.0f, syMul = 1.0f;
+            if (u < 0.56f) {
+                float f = u / 0.56f;
+                cx = lerp(easeOutQuad(f), offX, target.x);
+                cy = (crashEdge == 3) ? quadBezier(offY, target.y - 90.0f, target.y, f) : lerp(f * f, offY, target.y);
+                curYaw = target.yaw + spinDir * (1.0f - f) * 430.0f;
+                curPitch = target.pitch + (1.0f - f) * 280.0f;
+                curRoll = spinDir * (1.0f - f) * 510.0f;
+            } else {
+                if (!landSfxPlayed) {
+                    landSfxPlayed = true;
+                    sounds.add(new SoundCue(SfxKind.PLAYER_SMALL_FALL, 1.08f, 0.36f));
+                }
+                float b = (u - 0.56f) / 0.44f;
+                float bounce = (float) Math.abs(Math.sin(b * Math.PI * 2.0)) * (1.0f - b) * (1.0f - b);
+                float impactSquash = (float) Math.exp(-b * 7.5) * (float) Math.cos(b * Math.PI * 4.0);
+                cx = target.x + (float) Math.sin(b * Math.PI * 5.0) * (1.0f - b) * 4.0f;
+                cy = target.y - bounce * 36.0f;
+                sxMul = 1.0f + 0.20f * Math.max(0.0f, impactSquash);
+                syMul = 1.0f - 0.18f * Math.max(0.0f, impactSquash);
+                float recover = smoothstep(0.0f, 1.0f, b);
+                curYaw = lerp(recover, target.yaw + spinDir * 35.0f, target.yaw);
+                curPitch = lerp(recover, target.pitch - 28.0f, target.pitch);
+                curRoll = lerp(recover, spinDir * 24.0f, 0.0f);
+            }
+            return mesh.scaledMatrix(cx, cy, target.scale * sxMul, target.scale * syMul, target.scale,
+                    curYaw, curPitch, curRoll);
+        }
     }
 
     private void fillCornerTimings(float[] delays, float[] durs) {
@@ -1863,45 +1130,6 @@ public final class FreePaintEntranceEngine {
                 durs[i] = 0.52f;
             }
         }
-    }
-
-    private float[] computeCrashPose(float t, int screenW, int screenH,
-                                     float tx, float ty, float tScale, float tYaw, float tPitch,
-                                     float sideMul, float botMul, List<SoundCue> sounds) {
-        float u = (t - 0.32f) / 0.68f;
-        float offX, offY;
-        switch (crashEdge) {
-            case 0 -> { offX = tx + spinDir * 45.0f; offY = -tScale * sideMul; }
-            case 1 -> { offX = -tScale * sideMul; offY = ty - 70.0f; }
-            case 2 -> { offX = screenW + tScale * sideMul; offY = ty - 70.0f; }
-            default -> { offX = tx + spinDir * 60.0f; offY = screenH + tScale * botMul; }
-        }
-        float cx, cy, curYaw, curPitch, curRoll, sxMul = 1.0f, syMul = 1.0f;
-        if (u < 0.56f) {
-            float f = u / 0.56f;
-            cx = lerp(easeOutQuad(f), offX, tx);
-            cy = (crashEdge == 3) ? quadBezier(offY, ty - 90.0f, ty, f) : lerp(f * f, offY, ty);
-            curYaw = tYaw + spinDir * (1.0f - f) * 430.0f;
-            curPitch = tPitch + (1.0f - f) * 280.0f;
-            curRoll = spinDir * (1.0f - f) * 510.0f;
-        } else {
-            if (!landSfxPlayed) {
-                landSfxPlayed = true;
-                sounds.add(new SoundCue(SfxKind.PLAYER_SMALL_FALL, 1.08f, 0.36f));
-            }
-            float b = (u - 0.56f) / 0.44f;
-            float bounce = (float) Math.abs(Math.sin(b * Math.PI * 2.0)) * (1.0f - b) * (1.0f - b);
-            float impactSquash = (float) Math.exp(-b * 7.5) * (float) Math.cos(b * Math.PI * 4.0);
-            cx = tx + (float) Math.sin(b * Math.PI * 5.0) * (1.0f - b) * 4.0f;
-            cy = ty - bounce * 36.0f;
-            sxMul = 1.0f + 0.20f * Math.max(0.0f, impactSquash);
-            syMul = 1.0f - 0.18f * Math.max(0.0f, impactSquash);
-            float recover = smoothstep(0.0f, 1.0f, b);
-            curYaw = lerp(recover, tYaw + spinDir * 35.0f, tYaw);
-            curPitch = lerp(recover, tPitch - 28.0f, tPitch);
-            curRoll = lerp(recover, spinDir * 24.0f, 0.0f);
-        }
-        return new float[]{cx, cy, curYaw, curPitch, curRoll, sxMul, syMul};
     }
 
     /**
@@ -2066,10 +1294,6 @@ public final class FreePaintEntranceEngine {
         }
     }
 
-    // =========================================================================
-    // Shared Rigid & Subdivided Deformed Mesh Builders (100% Pure Java + Mat4 + API-6)
-    // =========================================================================
-
     public static Mat4 buildPanelMatrix(float cx, float cy, float cz, float scale,
                                         float yawDeg, float pitchDeg, float rollDeg) {
         return buildScaledPanelMatrix(cx, cy, cz, scale, scale, scale, yawDeg, pitchDeg, rollDeg);
@@ -2078,12 +1302,7 @@ public final class FreePaintEntranceEngine {
     public static Mat4 buildScaledPanelMatrix(float cx, float cy, float cz,
                                               float scaleX, float scaleY, float scaleZ,
                                               float yawDeg, float pitchDeg, float rollDeg) {
-        return Mat4.translation(cx, cy, cz)
-                .mul(Mat4.scale(scaleX, -scaleY, scaleZ))
-                .mul(Mat4.rotationZ(Math.toRadians(rollDeg)))
-                .mul(Mat4.rotationX(Math.toRadians(pitchDeg)))
-                .mul(Mat4.rotationY(Math.toRadians(yawDeg)))
-                .mul(Mat4.translation(-0.5, -0.5, -0.5));
+        return scaledMatrix(cx, cy, cz, scaleX, scaleY, scaleZ, yawDeg, pitchDeg, rollDeg, 0.5, 0.5, 0.5);
     }
 
     public static Mat4 buildRoofMatrix(float cx, float cy, float cz, float scale,
@@ -2094,15 +1313,19 @@ public final class FreePaintEntranceEngine {
     public static Mat4 buildScaledRoofMatrix(float cx, float cy, float cz,
                                              float scaleX, float scaleY, float scaleZ,
                                              float yawDeg, float pitchDeg, float rollDeg, float pivotY) {
+        return scaledMatrix(cx, cy, cz, scaleX, scaleY, scaleZ, yawDeg, pitchDeg, rollDeg,
+                FreePaintRoofViewportController.PIVOT_X, pivotY, FreePaintRoofViewportController.PIVOT_Z);
+    }
+
+    private static Mat4 scaledMatrix(float cx, float cy, float cz, float scaleX, float scaleY, float scaleZ,
+                                     float yawDeg, float pitchDeg, float rollDeg,
+                                     double pivotX, double pivotY, double pivotZ) {
         return Mat4.translation(cx, cy, cz)
                 .mul(Mat4.scale(scaleX, -scaleY, scaleZ))
                 .mul(Mat4.rotationZ(Math.toRadians(rollDeg)))
                 .mul(Mat4.rotationX(Math.toRadians(pitchDeg)))
                 .mul(Mat4.rotationY(Math.toRadians(yawDeg)))
-                .mul(Mat4.translation(
-                        -FreePaintRoofViewportController.PIVOT_X,
-                        -pivotY,
-                        -FreePaintRoofViewportController.PIVOT_Z));
+                .mul(Mat4.translation(-pivotX, -pivotY, -pivotZ));
     }
 
     public static void appendRigidPanelTris(List<ProceduralMeshSpec.Tri> out, int screenH, boolean shaded,
@@ -2165,156 +1388,93 @@ public final class FreePaintEntranceEngine {
                                            boolean shaded, List<FreePaintRoofGeometry.Quad> quads,
                                            RoofConfig cfg, Mat4 mat,
                                            float rMul, float gMul, float bMul, float alpha) {
-        int a = Math.round(clamp(alpha, 0.0f, 1.0f) * 255.0f);
-        if (a <= 0) return;
-        boolean trans = a < 255;
-        RoofConfig safeCfg = cfg != null ? cfg : RoofConfig.DEFAULT;
-        int edgeRgb = safeCfg.edgeColorRgb(), gutterRgb = safeCfg.gutterColorRgb();
-        double[] m = mat.toColumnMajor();
-        MutableVec3 p0 = new MutableVec3(), p1 = new MutableVec3(), p2 = new MutableVec3(), p3 = new MutableVec3();
-        for (var q : quads) {
-            String matId;
-            float cr = 1f, cg = 1f, cb = 1f;
-            if (q.kind() == FreePaintRoofGeometry.QuadKind.SLOT_TEXTURE && q.slot() != null) {
-                matId = FreePaintRoofViewportController.roofPreviewMaterialId(q.slot());
-            } else if (q.kind() == FreePaintRoofGeometry.QuadKind.GUTTER_SOLID) {
-                matId = "solid";
-                cr = ((gutterRgb >>> 16) & 0xFF) / 255f;
-                cg = ((gutterRgb >>> 8) & 0xFF) / 255f;
-                cb = (gutterRgb & 0xFF) / 255f;
-            } else {
-                matId = "solid";
-                cr = ((edgeRgb >>> 16) & 0xFF) / 255f;
-                cg = ((edgeRgb >>> 8) & 0xFF) / 255f;
-                cb = (edgeRgb & 0xFF) / 255f;
-            }
-            float shade = FreePaintRoofViewportController.computeShade(q.nx(), q.ny(), q.nz(), shaded);
-            int argb = packArgb(a, cr * shade * rMul, cg * shade * gMul, cb * shade * bMul);
-            transformMat4(m, q.x0(), q.y0(), q.z0(), p0);
-            transformMat4(m, q.x1(), q.y1(), q.z1(), p1);
-            transformMat4(m, q.x2(), q.y2(), q.z2(), p2);
-            transformMat4(m, q.x3(), q.y3(), q.z3(), p3);
-            emitScreenQuad(out, screenH, p0, q.u0(), q.v0(), p1, q.u1(), q.v1(),
-                    p2, q.u2(), q.v2(), p3, q.u3(), q.v3(), matId, argb, trans, false);
-        }
+        appendQuads(out, screenH, shaded, quads, cfg != null ? cfg : RoofConfig.DEFAULT,
+                mat, null, 0, 0, rMul, gMul, bMul, alpha);
     }
 
     public static void appendDeformedRoofTris(List<ProceduralMeshSpec.Tri> out, int screenH,
                                               boolean shaded, List<FreePaintRoofGeometry.Quad> quads,
                                               RoofConfig cfg, VertexDeformer deformer, int segsU, int segsV,
                                               float rMul, float gMul, float bMul, float alpha) {
-        int a = Math.round(clamp(alpha, 0.0f, 1.0f) * 255.0f);
-        if (a <= 0) return;
-        boolean trans = a < 255;
-        RoofConfig safeCfg = cfg != null ? cfg : RoofConfig.DEFAULT;
-        int edgeRgb = safeCfg.edgeColorRgb(), gutterRgb = safeCfg.gutterColorRgb();
-        MutableVec3 p00 = new MutableVec3(), p01 = new MutableVec3(), p11 = new MutableVec3(), p10 = new MutableVec3();
-        for (var q : quads) {
-            boolean isTextured = q.kind() == FreePaintRoofGeometry.QuadKind.SLOT_TEXTURE && q.slot() != null;
-            String matId;
-            float cr = 1f, cg = 1f, cb = 1f;
-            if (isTextured) {
-                matId = FreePaintRoofViewportController.roofPreviewMaterialId(q.slot());
-            } else if (q.kind() == FreePaintRoofGeometry.QuadKind.GUTTER_SOLID) {
-                matId = "solid";
-                cr = ((gutterRgb >>> 16) & 0xFF) / 255f;
-                cg = ((gutterRgb >>> 8) & 0xFF) / 255f;
-                cb = (gutterRgb & 0xFF) / 255f;
-            } else {
-                matId = "solid";
-                cr = ((edgeRgb >>> 16) & 0xFF) / 255f;
-                cg = ((edgeRgb >>> 8) & 0xFF) / 255f;
-                cb = (edgeRgb & 0xFF) / 255f;
-            }
-            float shade = FreePaintRoofViewportController.computeShade(q.nx(), q.ny(), q.nz(), shaded);
-            int argb = packArgb(a, cr * shade * rMul, cg * shade * gMul, cb * shade * bMul);
-            int su = isTextured ? segsU : Math.max(2, segsU / 3);
-            int sv = isTextured ? segsV : Math.max(1, segsV / 2);
-            for (int iy = 0; iy < sv; iy++) {
-                float fv0 = (float) iy / sv, fv1 = (float) (iy + 1) / sv;
-                for (int ix = 0; ix < su; ix++) {
-                    float fu0 = (float) ix / su, fu1 = (float) (ix + 1) / su;
-                    evalRoofQuadDeformed(q, fu0, fv0, deformer, p00);
-                    evalRoofQuadDeformed(q, fu0, fv1, deformer, p01);
-                    evalRoofQuadDeformed(q, fu1, fv1, deformer, p11);
-                    evalRoofQuadDeformed(q, fu1, fv0, deformer, p10);
-                    float u00 = bilerp(q.u0(), q.u3(), q.u1(), q.u2(), fu0, fv0);
-                    float v00 = bilerp(q.v0(), q.v3(), q.v1(), q.v2(), fu0, fv0);
-                    float u01 = bilerp(q.u0(), q.u3(), q.u1(), q.u2(), fu0, fv1);
-                    float v01 = bilerp(q.v0(), q.v3(), q.v1(), q.v2(), fu0, fv1);
-                    float u11 = bilerp(q.u0(), q.u3(), q.u1(), q.u2(), fu1, fv1);
-                    float v11 = bilerp(q.v0(), q.v3(), q.v1(), q.v2(), fu1, fv1);
-                    float u10 = bilerp(q.u0(), q.u3(), q.u1(), q.u2(), fu1, fv0);
-                    float v10 = bilerp(q.v0(), q.v3(), q.v1(), q.v2(), fu1, fv0);
-                    emitScreenQuad(out, screenH, p00, u00, v00, p01, u01, v01, p11, u11, v11, p10, u10, v10,
-                            matId, argb, trans, !trans);
-                }
-            }
-        }
+        appendQuads(out, screenH, shaded, quads, cfg != null ? cfg : RoofConfig.DEFAULT,
+                null, deformer, segsU, segsV, rMul, gMul, bMul, alpha);
     }
 
     public static void appendRigidOmniTris(List<ProceduralMeshSpec.Tri> out, int screenH,
                                            boolean shaded, List<FreePaintOmniGeometry.Quad> quads,
                                            Mat4 mat, float rMul, float gMul, float bMul, float alpha) {
-        int a = Math.round(clamp(alpha, 0.0f, 1.0f) * 255.0f);
-        if (a <= 0) return;
-        boolean trans = a < 255;
-        double[] m = mat.toColumnMajor();
-        MutableVec3 p0 = new MutableVec3(), p1 = new MutableVec3(), p2 = new MutableVec3(), p3 = new MutableVec3();
-        for (var q : quads) {
-            float shade = shaded ? FreePaintOmniViewportController.faceShade(q.face()) : 1.0f;
-            int argb = packArgb(a, shade * rMul, shade * gMul, shade * bMul);
-            transformMat4(m, q.x0(), q.y0(), q.z0(), p0);
-            transformMat4(m, q.x1(), q.y1(), q.z1(), p1);
-            transformMat4(m, q.x2(), q.y2(), q.z2(), p2);
-            transformMat4(m, q.x3(), q.y3(), q.z3(), p3);
-            emitScreenQuad(out, screenH, p0, q.u0(), q.v0(), p1, q.u1(), q.v1(),
-                    p2, q.u2(), q.v2(), p3, q.u3(), q.v3(),
-                    FreePaintOmniViewportController.omniPreviewMaterialId(q.face()), argb, trans, false);
-        }
+        appendQuads(out, screenH, shaded, quads, null,
+                mat, null, 0, 0, rMul, gMul, bMul, alpha);
     }
 
     public static void appendDeformedOmniTris(List<ProceduralMeshSpec.Tri> out, int screenH,
                                               boolean shaded, List<FreePaintOmniGeometry.Quad> quads,
                                               VertexDeformer deformer, int segsU, int segsV,
                                               float rMul, float gMul, float bMul, float alpha) {
-        int a = Math.round(clamp(alpha, 0.0f, 1.0f) * 255.0f);
+        appendQuads(out, screenH, shaded, quads, null,
+                null, deformer, segsU, segsV, rMul, gMul, bMul, alpha);
+    }
+
+    private static void appendQuads(List<ProceduralMeshSpec.Tri> out, int screenH, boolean shaded,
+                                    List<? extends PaintQuad> quads, RoofConfig roof, Mat4 mat,
+                                    VertexDeformer deformer, int segsU, int segsV,
+                                    float rMul, float gMul, float bMul, float alpha) {
+        int a = Math.round(clamp(alpha, 0f, 1f) * 255f);
         if (a <= 0) return;
         boolean trans = a < 255;
+        double[] matrix = mat != null ? mat.toColumnMajor() : null;
         MutableVec3 p00 = new MutableVec3(), p01 = new MutableVec3(), p11 = new MutableVec3(), p10 = new MutableVec3();
         for (var q : quads) {
-            float shade = shaded ? FreePaintOmniViewportController.faceShade(q.face()) : 1.0f;
-            int argb = packArgb(a, shade * rMul, shade * gMul, shade * bMul);
-            String matId = FreePaintOmniViewportController.omniPreviewMaterialId(q.face());
-            for (int iy = 0; iy < segsV; iy++) {
-                float fv0 = (float) iy / segsV, fv1 = (float) (iy + 1) / segsV;
-                for (int ix = 0; ix < segsU; ix++) {
-                    float fu0 = (float) ix / segsU, fu1 = (float) (ix + 1) / segsU;
-                    evalOmniQuadDeformed(q, fu0, fv0, deformer, p00);
-                    evalOmniQuadDeformed(q, fu0, fv1, deformer, p01);
-                    evalOmniQuadDeformed(q, fu1, fv1, deformer, p11);
-                    evalOmniQuadDeformed(q, fu1, fv0, deformer, p10);
-                    float u00 = bilerp(q.u0(), q.u3(), q.u1(), q.u2(), fu0, fv0);
-                    float v00 = bilerp(q.v0(), q.v3(), q.v1(), q.v2(), fu0, fv0);
-                    float u01 = bilerp(q.u0(), q.u3(), q.u1(), q.u2(), fu0, fv1);
-                    float v01 = bilerp(q.v0(), q.v3(), q.v1(), q.v2(), fu0, fv1);
-                    float u11 = bilerp(q.u0(), q.u3(), q.u1(), q.u2(), fu1, fv1);
-                    float v11 = bilerp(q.v0(), q.v3(), q.v1(), q.v2(), fu1, fv1);
-                    float u10 = bilerp(q.u0(), q.u3(), q.u1(), q.u2(), fu1, fv0);
-                    float v10 = bilerp(q.v0(), q.v3(), q.v1(), q.v2(), fu1, fv0);
-                    emitScreenQuad(out, screenH, p00, u00, v00, p01, u01, v01, p11, u11, v11, p10, u10, v10,
-                            matId, argb, trans, !trans);
+            String material;
+            float shade;
+            int rgb = 0xFFFFFF;
+            int su = segsU, sv = segsV;
+            if (q instanceof FreePaintRoofGeometry.Quad part) {
+                shade = FreePaintRoofViewportController.computeShade(q.nx(), q.ny(), q.nz(), shaded);
+                if (part.kind() == FreePaintRoofGeometry.QuadKind.SLOT_TEXTURE && part.slot() != null) {
+                    material = FreePaintRoofViewportController.roofPreviewMaterialId(part.slot());
+                } else {
+                    material = "solid";
+                    rgb = part.kind() == FreePaintRoofGeometry.QuadKind.GUTTER_SOLID
+                            ? roof.gutterColorRgb() : roof.edgeColorRgb();
+                    su = Math.max(2, segsU / 3);
+                    sv = Math.max(1, segsV / 2);
+                }
+            } else {
+                PaintFace face = ((FreePaintOmniGeometry.Quad) q).face();
+                material = FreePaintOmniViewportController.omniPreviewMaterialId(face);
+                shade = shaded ? FreePaintOmniViewportController.faceShade(face) : 1f;
+            }
+            int argb = packArgb(a, ((rgb >>> 16) & 255) / 255f * shade * rMul,
+                    ((rgb >>> 8) & 255) / 255f * shade * gMul, (rgb & 255) / 255f * shade * bMul);
+            if (matrix != null) {
+                transformMat4(matrix, q.x0(), q.y0(), q.z0(), p00);
+                transformMat4(matrix, q.x1(), q.y1(), q.z1(), p01);
+                transformMat4(matrix, q.x2(), q.y2(), q.z2(), p11);
+                transformMat4(matrix, q.x3(), q.y3(), q.z3(), p10);
+                emitScreenQuad(out, screenH, p00, q.u0(), q.v0(), p01, q.u1(), q.v1(),
+                        p11, q.u2(), q.v2(), p10, q.u3(), q.v3(), material, argb, trans, false);
+                continue;
+            }
+            for (int iy = 0; iy < sv; iy++) {
+                float v0 = (float) iy / sv, v1 = (float) (iy + 1) / sv;
+                for (int ix = 0; ix < su; ix++) {
+                    float u0 = (float) ix / su, u1 = (float) (ix + 1) / su;
+                    deformPoint(q, u0, v0, deformer, p00);
+                    deformPoint(q, u0, v1, deformer, p01);
+                    deformPoint(q, u1, v1, deformer, p11);
+                    deformPoint(q, u1, v0, deformer, p10);
+                    emitScreenQuad(out, screenH,
+                            p00, q.u(u0, v0), q.v(u0, v0), p01, q.u(u0, v1), q.v(u0, v1),
+                            p11, q.u(u1, v1), q.v(u1, v1), p10, q.u(u1, v0), q.v(u1, v0),
+                            material, argb, trans, !trans);
                 }
             }
         }
     }
 
-    private static void evalOmniQuadDeformed(FreePaintOmniGeometry.Quad q, float u, float v,
-                                             VertexDeformer deformer, MutableVec3 out) {
-        float lx = bilerp(q.x0(), q.x3(), q.x1(), q.x2(), u, v);
-        float ly = bilerp(q.y0(), q.y3(), q.y1(), q.y2(), u, v);
-        float lz = bilerp(q.z0(), q.z3(), q.z1(), q.z2(), u, v);
-        deformer.deform(lx, ly, lz, out);
+    private static void deformPoint(PaintQuad quad, float u, float v, VertexDeformer deformer, MutableVec3 out) {
+        deformer.deform(quad.x(u, v), quad.y(u, v), quad.z(u, v), out);
     }
 
     private static void emitScreenQuad(List<ProceduralMeshSpec.Tri> out, int screenH,
@@ -2370,19 +1530,6 @@ public final class FreePaintEntranceEngine {
                 (float) lerpDouble(v, topZ, botZ), out);
     }
 
-    private static void evalRoofQuadDeformed(FreePaintRoofGeometry.Quad q, float u, float v,
-                                             VertexDeformer deformer, MutableVec3 out) {
-        // Quad vertex order: 0=TL(u=0,v=0), 1=BL(u=0,v=1), 2=BR(u=1,v=1), 3=TR(u=1,v=0)
-        float lx = bilerp(q.x0(), q.x3(), q.x1(), q.x2(), u, v);
-        float ly = bilerp(q.y0(), q.y3(), q.y1(), q.y2(), u, v);
-        float lz = bilerp(q.z0(), q.z3(), q.z1(), q.z2(), u, v);
-        deformer.deform(lx, ly, lz, out);
-    }
-
-    private static float bilerp(float tl, float tr, float bl, float br, float u, float v) {
-        return lerp(v, lerp(u, tl, tr), lerp(u, bl, br));
-    }
-
     private static int packArgb(int a, float r, float g, float b) {
         int cr = clampInt(Math.round(r * 255.0f), 0, 255);
         int cg = clampInt(Math.round(g * 255.0f), 0, 255);
@@ -2401,8 +1548,6 @@ public final class FreePaintEntranceEngine {
     private static boolean isHorizontal(Face f) {
         return f == Face.NORTH || f == Face.SOUTH || f == Face.EAST || f == Face.WEST;
     }
-
-    // ---- Easing Curves & Scalar Math (Verbatim) ----
 
     private static float easeInQuad(float t) { return t * t; }
     private static float easeOutQuad(float t) { return 1.0f - (1.0f - t) * (1.0f - t); }

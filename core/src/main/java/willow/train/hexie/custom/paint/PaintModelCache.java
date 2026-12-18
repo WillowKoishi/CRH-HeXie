@@ -88,6 +88,16 @@ public final class PaintModelCache {
         }
 
         public Model resolve(Key key) {
+            return resolveWith(key, available);
+        }
+
+        /** A live train can bind an exact visual fallback at the final texture address.
+         * This changes only whether the mesh can already use the final UVs and material. */
+        public Model resolve(Key key, Predicate<String> fallback) {
+            return resolveWith(key, hash -> available.test(hash) || fallback.test(hash));
+        }
+
+        private Model resolveWith(Key key, Predicate<String> available) {
             Model model = used.get(key);
             if (model != null) return model;
             model = models.get(key);

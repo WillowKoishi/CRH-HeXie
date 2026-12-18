@@ -38,8 +38,46 @@ final class HexiePostProcess {
         }
         """;
 
-    // Shared Continuous Physical Rayleigh/Mie Sky Dome (used by both Opaque Reflection Snapshot and Final Composite!)
+    private static final String DITHER_GLSL = """
+        float ign(vec2 px) {
+            return fract(52.9829189 * fract(dot(px, vec2(0.06711056, 0.00583715))));
+        }
+
+        """;
+
+    // Resolve the background once, before translucent materials draw into the scene.
     private static final String PHYSICAL_SKY_GLSL = """
+        // Reconstruct the half-size cloud texture only on sky pixels. The four
+        // bilinear taps cancel the visible grid of the stratified ray samples.
+        vec4 sampleClouds(vec2 uv) {
+            vec2 halfStep = 0.5 / vec2(textureSize(u_Clouds, 0));
+            return (texture(u_Clouds, uv + halfStep) + texture(u_Clouds, uv - halfStep)
+                  + texture(u_Clouds, uv + vec2(halfStep.x, -halfStep.y))
+                  + texture(u_Clouds, uv + vec2(-halfStep.x, halfStep.y))) * 0.25;
+        }
+
+        float starHash(vec3 p) {
+            p = fract(p * vec3(443.8975, 397.2973, 491.1871));
+            p += dot(p, p.yxz + 19.19);
+            return fract((p.x + p.y) * p.z);
+        }
+
+        // Crisp procedural stars (rendered separately so clouds cleanly occlude stars!)
+        vec3 evalStars(vec3 dir) {
+            float rain = u_Weather.x;
+            float sunY = u_Weather.z;
+            float h = clamp(dir.y, -1.0, 1.0);
+            float night = (1.0 - smoothstep(-0.16, 0.04, sunY)) * (1.0 - rain * 0.9) * smoothstep(0.04, 0.24, h);
+            if (night <= 0.01) return vec3(0.0);
+            vec3 cell = floor(dir * 260.0);
+            float r = starHash(cell);
+            if (r > 0.9965) {
+                float bright = (r - 0.9965) / 0.0035;
+                return vec3(0.82, 0.88, 1.0) * (bright * bright * night * 0.85);
+            }
+            return vec3(0.0);
+        }
+
         vec3 evalPhysicalSky(vec3 dir) {
             float rain = u_Weather.x;
             float sunY = u_Weather.z;
@@ -63,9 +101,9 @@ final class HexiePostProcess {
             if (sunGlowVis > 0.001) {
                 vec3 clampedSun = normalize(vec3(realSun.x, max(realSun.y, -0.06), realSun.z));
                 float sunDot = max(0.0, dot(dir, clampedSun));
-                float lowSun = smoothstep(0.45, 0.04, sunY);
+                float lowSun = (1.0 - smoothstep(0.04, 0.45, sunY));
                 vec3 glowTint = mix(vec3(1.30, 1.25, 1.15), vec3(1.95, 0.92, 0.36), lowSun * lowSun);
-                float postSunset = smoothstep(0.03, -0.10, sunY);
+                float postSunset = (1.0 - smoothstep(-0.10, 0.03, sunY));
                 glowTint = mix(glowTint, vec3(1.25, 0.48, 0.38), postSunset);
                 float mieWide = pow(sunDot, 2.4) * mix(0.20, 0.44, lowSun)
                               + pow(sunDot, 14.0) * mix(0.38, 0.62, lowSun)
@@ -99,30 +137,39 @@ final class HexiePostProcess {
         uniform vec3 u_SkyZenith;
         uniform vec3 u_SkyHorizon;
         uniform vec4 u_Weather;
-        uniform int u_SkipAerial;
         uniform int u_SkyEnabled;
         uniform int u_HasClouds;
         layout(location = 0) out vec4 outColor;
         layout(location = 1) out float outDepth;
-        """ + PHYSICAL_SKY_GLSL + """
+        """ + DITHER_GLSL + PHYSICAL_SKY_GLSL + """
         void main() {
             ivec2 fullSz = textureSize(u_Depth, 0);
             ivec2 px = clamp(ivec2(gl_FragCoord.xy), ivec2(0), fullSz - ivec2(1));
             float d = texelFetch(u_Depth, px, 0).r;
             outDepth = d;
-            if (d >= 0.99996 && u_SkyEnabled != 0 && u_SkipAerial == 0) {
+            // Depth values close to the clear value can still belong to a distant model.
+            if (d >= 1.0 && u_SkyEnabled != 0) {
                 vec4 farPt = u_InvViewProj * vec4(v_Uv * 2.0 - 1.0, 0.999, 1.0);
                 vec3 viewDir = normalize(farPt.xyz / farPt.w);
                 vec3 skyCol = evalPhysicalSky(viewDir);
+                vec3 stars = evalStars(viewDir);
                 if (u_HasClouds != 0) {
-                    vec4 cloud = texture(u_Clouds, v_Uv);
-                    skyCol = skyCol * cloud.a + cloud.rgb;
+                    vec4 cloud = sampleClouds(v_Uv);
+                    skyCol = (skyCol + stars * (cloud.a * cloud.a)) * cloud.a + cloud.rgb;
+                } else {
+                    skyCol += stars;
                 }
-                vec3 excess = max(skyCol - vec3(0.72), vec3(0.0));
-                vec3 comp = min(skyCol, vec3(0.72)) + excess * (0.28 / (excess + vec3(0.28)));
-                outColor = vec4(pow(clamp(comp, 0.0, 1.0), vec3(1.0 / 2.2)), 1.0);
+                // Use one scale for all channels. Compressing them separately
+                // loses sunset hues when the 8-bit snapshot is expanded again.
+                float peak = max(skyCol.r, max(skyCol.g, skyCol.b));
+                if (peak > 0.72) {
+                    float excess = peak - 0.72;
+                    skyCol *= (0.72 + excess * (0.28 / (excess + 0.28))) / peak;
+                }
+                vec3 encoded = pow(max(skyCol, vec3(0.0)), vec3(1.0 / 2.2));
+                outColor = vec4(encoded + (ign(gl_FragCoord.xy) - 0.5) / 255.0, 1.0);
             } else {
-                outColor = vec4(texelFetch(u_Color, px, 0).rgb, 1.0);
+                outColor = texelFetch(u_Color, px, 0);
             }
         }
         """;
@@ -143,10 +190,6 @@ final class HexiePostProcess {
         uniform float u_Time;
         uniform int u_CloudMode;  // 1 = Fast, 2 = Volumetric
         layout(location = 0) out vec4 fragColor; // rgb = linear cloud scatter, a = transmittance (1 = clear sky)
-
-        float ign(vec2 px) {
-            return fract(52.9829189 * fract(dot(px, vec2(0.06711056, 0.00583715))));
-        }
 
         // Hardware bilinear lookup with Hermite smoothstepped UV -> C1-smooth value noise (zero linear grid artifacts, ~6x faster than ALU hash21!)
         float noise2(vec2 p) {
@@ -191,14 +234,16 @@ final class HexiePostProcess {
         float cumulusDensity(vec2 xz, float h, float coverage, float time) {
             vec2 wind = vec2(time * 0.0065, time * 0.0022);
             vec2 p = xz * 0.00285 + wind;
-            float macro = fbm4(p);
-            float detail = fbm3(p * 4.2 - wind * 1.8);
-            float fine = fbm2(p * 11.5 + wind * 2.4);
-            float billow = macro - (1.0 - detail) * 0.36 - (1.0 - fine) * 0.08;
-            // Flat cloud base, finely sculpted billowing cumulus tops
-            float hShape = smoothstep(0.0, 0.14, h) * smoothstep(1.0, 0.22, h);
+            float hShape = smoothstep(0.0, 0.14, h) * (1.0 - smoothstep(0.22, 1.0, h));
             float thresh = mix(0.50, 0.26, coverage);
-            return smoothstep(thresh, thresh + 0.12, billow * (0.82 + 0.36 * hShape)) * hShape;
+            float scale = 0.82 + 0.36 * hShape;
+            // Each finer octave can only subtract density. Skip it in clear air.
+            float billow = fbm4(p);
+            if (billow * scale <= thresh) return 0.0;
+            billow -= (1.0 - fbm3(p * 4.2 - wind * 1.8)) * 0.36;
+            if (billow * scale <= thresh) return 0.0;
+            billow -= (1.0 - fbm2(p * 11.5 + wind * 2.4)) * 0.08;
+            return smoothstep(thresh, thresh + 0.12, billow * scale) * hShape;
         }
 
         // Fast 2-octave self-shadow optical depth lookup (keeps crisp sunlit tops at 1/3 ALU cost)
@@ -206,7 +251,7 @@ final class HexiePostProcess {
             vec2 wind = vec2(time * 0.0065, time * 0.0022);
             vec2 p = xz * 0.00225 + wind;
             float macro = fbm2(p);
-            float hShape = smoothstep(0.0, 0.16, h) * smoothstep(1.0, 0.24, h);
+            float hShape = smoothstep(0.0, 0.16, h) * (1.0 - smoothstep(0.24, 1.0, h));
             float thresh = mix(0.50, 0.25, coverage);
             return smoothstep(thresh, thresh + 0.22, macro * (0.82 + 0.34 * hShape)) * hShape;
         }
@@ -278,16 +323,27 @@ final class HexiePostProcess {
             float t1 = min(TOP_H * invY, 3200.0);
 
             if (u_CloudMode >= 2 && t1 > t0) {
-                const int STEPS = 16;
-                float dt = (t1 - t0) / float(STEPS);
-                float jitter = ign(gl_FragCoord.xy);
+                // Keep the short ray at 16 samples. A smoothly varying stride
+                // reduces banding on long grazing rays without popping between counts.
+                const int MAX_STEPS = 24;
+                float span = t1 - t0;
+                float stride = clamp(34.0 / span, 1.0 / float(MAX_STEPS), 1.0 / 16.0);
+                // Each reconstructed 2x2 footprint covers all four quarter intervals.
+                vec2 tile = mod(floor(gl_FragCoord.xy), 2.0);
+                float jitter = 0.125 + dot(tile, vec2(0.5, 0.25));
                 vec3 sunStepDir = activeDir / max(abs(activeDir.y), 0.25);
 
-                for (int i = 0; i < STEPS; i++) {
-                    if (trans < 0.03) break;
-                    float t = t0 + (float(i) + jitter) * dt;
+                for (int i = 0; i < MAX_STEPS; i++) {
+                    float q = (float(i) + jitter) * stride;
+                    if (trans < 0.03 || q >= 1.0) break;
+                    // Concentrate samples at the dense base. The derivative of the
+                    // distance curve supplies each sample's physical optical length.
+                    float t = t0 + span * q * (0.75 + 0.25 * q);
+                    float dt = span * stride * (0.75 + 0.5 * q);
                     vec3 pos = u_CamPos + viewDir * t;
                     float h = clamp((viewDir.y * t - BASE_H) / (TOP_H - BASE_H), 0.0, 1.0);
+                    // Above this height hShape stays below the 0.004 cutoff.
+                    if (h > 0.972) break;
                     float dens = cumulusDensity(pos.xz, h, coverage, u_Time);
                     if (dens > 0.004) {
                         vec2 sPos1 = pos.xz + sunStepDir.xz * 28.0;
@@ -426,14 +482,14 @@ final class HexiePostProcess {
         }
         """;
 
-    // Unified Crisp Realistic Composite: Physical Rayleigh/Mie Sky + Clouds + Aerial Haze + Bloom + PBR Neutral Tone
+    // Post-process the final blended color. Glass and particles may leave depth at the clear value.
     private static final String COMPOSITE_FS = """
         #version 450 core
         in vec2 v_Uv;
         uniform sampler2D u_Color;
         uniform sampler2D u_Depth;
         uniform sampler2D u_Bloom;
-        uniform sampler2D u_Clouds;
+        uniform sampler2D u_Background;
         uniform mat4 u_InvViewProj;
         uniform vec3 u_RealSunDir;
         uniform vec3 u_SunColor;
@@ -444,46 +500,16 @@ final class HexiePostProcess {
         uniform float u_FogFar;
         uniform int u_SkipAerial;
         uniform int u_SkyEnabled;
-        uniform int u_HasClouds;
         uniform int u_PostEnabled;
         layout(location = 0) out vec4 fragColor;
 
-        float ign(vec2 px) {
-            return fract(52.9829189 * fract(dot(px, vec2(0.06711056, 0.00583715))));
-        }
-
-        float starHash(vec3 p) {
-            p = fract(p * vec3(443.8975, 397.2973, 491.1871));
-            p += dot(p, p.yxz + 19.19);
-            return fract((p.x + p.y) * p.z);
-        }
-
-        // Continuous Day -> Golden Hour -> Civil/Nautical Twilight -> Moonlit Starry Night sky dome (ZERO dusk/dawn pop!)
-        """ + PHYSICAL_SKY_GLSL + """
-
-        // Crisp procedural stars (rendered separately so clouds cleanly occlude stars!)
-        vec3 evalStars(vec3 dir) {
-            float rain = u_Weather.x;
-            float sunY = u_Weather.z;
-            float h = clamp(dir.y, -1.0, 1.0);
-            float night = smoothstep(0.04, -0.16, sunY) * (1.0 - rain * 0.9) * smoothstep(0.04, 0.24, h);
-            if (night <= 0.01) return vec3(0.0);
-            vec3 cell = floor(dir * 260.0);
-            float r = starHash(cell);
-            if (r > 0.9965) {
-                float bright = (r - 0.9965) / 0.0035;
-                return vec3(0.82, 0.88, 1.0) * (bright * bright * night * 0.85);
-            }
-            return vec3(0.0);
-        }
-
-        // C1-continuous Khronos PBR Neutral tonemapper (gentle C=0.002 toe preserves dark shadowed masonry detail!)
-        vec3 pbrNeutralToneMap(vec3 color) {
+        """ + DITHER_GLSL + """
+        // PBR Neutral, with a continuous toe at twice the black level.
+        vec3 pbrNeutralToneMap(vec3 color, float toe) {
             const float startCompression = 0.80;
             const float desaturation = 0.14;
             float x = min(color.r, min(color.g, color.b));
-            // For toe C = 0.002, T = 2*C = 0.004, k = 1/(4*C) = 125.0 => exact C1 continuity at x = 0.004 without crushing shadows!
-            float offset = x < 0.004 ? x - 125.0 * x * x : 0.002;
+            float offset = x < 2.0 * toe ? x - (0.25 / toe) * x * x : toe;
             color = max(color - offset, vec3(0.0));
             float peak = max(color.r, max(color.g, color.b));
             if (peak < startCompression) return color;
@@ -495,24 +521,20 @@ final class HexiePostProcess {
         }
 
         void main() {
-            vec3 sceneSrgb = texture(u_Color, v_Uv).rgb;
-            float depth = texture(u_Depth, v_Uv).r;
+            ivec2 px = ivec2(gl_FragCoord.xy);
+            vec3 sceneSrgb = texelFetch(u_Color, px, 0).rgb;
+            float depth = texelFetch(u_Depth, px, 0).r;
             vec3 lin = pow(max(sceneSrgb, vec3(0.0)), vec3(2.2));
 
-            bool isSky = depth >= 0.99996;
-            if (isSky && u_SkyEnabled != 0 && u_SkipAerial == 0) {
-                vec4 farPt = u_InvViewProj * vec4(v_Uv * 2.0 - 1.0, 0.999, 1.0);
-                vec3 viewDir = normalize(farPt.xyz / farPt.w);
-                vec3 skyCol = evalPhysicalSky(viewDir);
-                vec3 stars = evalStars(viewDir);
-                if (u_HasClouds != 0) {
-                    vec4 cloud = texture(u_Clouds, v_Uv);
-                    // Thick clouds smoothly block stars (pow(cloud.a, 3.0)) so stars never shine through cloud interiors!
-                    skyCol = (skyCol + stars * (cloud.a * cloud.a)) * cloud.a + cloud.rgb;
-                } else {
-                    skyCol += stars;
+            bool isSky = depth >= 1.0;
+            // Only undo the snapshot highlight compression on untouched background.
+            // Never replace a pixel just because the layer above it did not write depth.
+            if (isSky && u_SkyEnabled != 0) {
+                float peak = max(lin.r, max(lin.g, lin.b));
+                if (peak > 0.72 && all(equal(sceneSrgb, texelFetch(u_Background, px, 0).rgb))) {
+                    float excess = peak - 0.72;
+                    lin *= (0.72 + excess * (0.28 / max(1.0 - peak, 0.01))) / peak;
                 }
-                lin = skyCol;
             } else if (!isSky && u_PostEnabled != 0 && u_SkipAerial == 0 && u_PostParams.x > 0.001) {
                 // C2-smooth Atmospheric Aerial Perspective & Misty Night Horizon (ZERO circular distance ring!)
                 vec4 clip = vec4(v_Uv * 2.0 - 1.0, depth * 2.0 - 1.0, 1.0);
@@ -545,9 +567,9 @@ final class HexiePostProcess {
                         if (sunHazeVis > 0.001) {
                             vec3 clampedSun = normalize(vec3(realSun.x, max(realSun.y, -0.04), realSun.z));
                             float sunDot = max(0.0, dot(viewDir, clampedSun));
-                            float lowSun = smoothstep(0.45, 0.04, sunY);
+                            float lowSun = (1.0 - smoothstep(0.04, 0.45, sunY));
                             vec3 hazeTint = mix(vec3(1.30, 1.25, 1.15), vec3(1.90, 0.92, 0.38), lowSun * lowSun);
-                            hazeTint = mix(hazeTint, vec3(1.15, 0.46, 0.36), smoothstep(0.03, -0.10, sunY));
+                            hazeTint = mix(hazeTint, vec3(1.15, 0.46, 0.36), (1.0 - smoothstep(-0.10, 0.03, sunY)));
                             float mie = (pow(sunDot, 2.5) * mix(0.18, 0.38, lowSun)
                                        + pow(sunDot, 12.0) * mix(0.28, 0.52, lowSun)) * clearSky * sunHazeVis;
                             scatterCol += hazeTint * (mie * mix(0.30, 0.85, dayFactor));
@@ -576,16 +598,21 @@ final class HexiePostProcess {
                     float purkinje = nightAmt * (1.0 - smoothstep(0.06, 0.28, pxLum)) * (1.0 - warmth * 0.85) * 0.48;
                     lin = mix(lin, vec3(pxLum) * vec3(0.86, 0.94, 1.12), purkinje);
                 }
-                vec3 mapped = pbrNeutralToneMap(lin);
+                // Keep dark wheel, suspension and interior surfaces distinguishable
+                // without raising black, recoloring highlights or changing the sky.
+                float peak = max(lin.r, max(lin.g, lin.b));
+                float shadow = isSky ? 0.0 : 1.0 - smoothstep(0.008, 0.148, peak);
+                lin *= 1.0 + (0.22 + 0.22 * nightAmt) * shadow;
+                vec3 mapped = pbrNeutralToneMap(lin, mix(0.002, 0.00055, shadow));
                 float lum = dot(mapped, vec3(0.2126, 0.7152, 0.0722));
                 float satMask = 1.0 - smoothstep(0.68, 0.98, max(mapped.r, max(mapped.g, mapped.b)));
                 float vibScale = mix(1.0, u_PostParams.w * mix(1.0, 1.04, u_Weather.w), satMask);
                 mapped = max(mix(vec3(lum), mapped, vibScale), vec3(0.0));
                 vec3 srgb = pow(clamp(mapped, 0.0, 1.0), vec3(1.0 / 2.2));
-                srgb += (ign(gl_FragCoord.xy) - 0.5) / 255.0;
+                if (!isSky || u_SkyEnabled == 0) srgb += (ign(gl_FragCoord.xy) - 0.5) / 255.0;
                 fragColor = vec4(clamp(srgb, 0.0, 1.0), 1.0);
             } else {
-                vec3 srgb = pow(clamp(pbrNeutralToneMap(lin), 0.0, 1.0), vec3(1.0 / 2.2));
+                vec3 srgb = pow(clamp(pbrNeutralToneMap(lin, 0.002), 0.0, 1.0), vec3(1.0 / 2.2));
                 fragColor = vec4(srgb, 1.0);
             }
         }
@@ -595,20 +622,20 @@ final class HexiePostProcess {
     private static int dummyVao, noiseTex;
     private static int opaqueSnapProg, cloudProg, bloomPrefilterProg, bloomDownProg, bloomUpProg, compositeProg;
     private static int locSnapColor, locSnapDepth, locSnapClouds, locSnapInvVp, locSnapSunDir, locSnapSkyZenith,
-            locSnapSkyHorizon, locSnapWeather, locSnapSkipAerial, locSnapSkyEnabled, locSnapHasClouds;
+            locSnapSkyHorizon, locSnapWeather, locSnapSkyEnabled, locSnapHasClouds;
     private static int locCloudDepth, locCloudNoise, locCloudInvVp, locCloudCamPos, locCloudSunDir, locCloudSunCol;
     private static int locCloudSkyZenith, locCloudSkyHorizon, locCloudWeather, locCloudTime, locCloudMode;
     private static int locPreSrc, locPreTexel, locPreThresh, locPreKnee;
     private static int locDownSrc, locDownTexel;
     private static int locUpSrc, locUpTexel;
-    private static int locCompColor, locCompDepth, locCompBloom, locCompClouds, locCompInvVp;
+    private static int locCompColor, locCompDepth, locCompBloom, locCompBackground, locCompInvVp;
     private static int locCompSunDir, locCompSunCol, locCompSkyZenith, locCompSkyHorizon, locCompWeather;
-    private static int locCompPostParams, locCompFogFar, locCompSkipAerial, locCompSkyEnabled, locCompHasClouds, locCompPostEnabled;
+    private static int locCompPostParams, locCompFogFar, locCompSkipAerial, locCompSkyEnabled, locCompPostEnabled;
 
     private static int width, height;
     private static int opaqueFbo, opaqueColorTex, opaqueDepthTex, opaqueW, opaqueH;
     private static int cloudFbo, cloudTex, cloudW, cloudH;
-    private static boolean cloudRenderedThisFrame;
+    private static boolean skyRenderedThisFrame;
     private static int postFbo, postColorTex;
     private static final int[] bloomFbo = new int[BLOOM_LEVELS];
     private static final int[] bloomTex = new int[BLOOM_LEVELS];
@@ -624,7 +651,7 @@ final class HexiePostProcess {
     private HexiePostProcess() {}
 
     static void beginFrame() {
-        cloudRenderedThisFrame = false;
+        skyRenderedThisFrame = false;
         ForwardLight.endFrameSamplers();
         ForwardLight.clearSsrSnapshot();
     }
@@ -652,12 +679,17 @@ final class HexiePostProcess {
         glDrawArrays(GL_TRIANGLES, 0, 3);
     }
 
-    /** Captures full-res 1:1 opaque color (with physical sky + volumetric clouds) & R32F depth right before translucent water and windows render. */
+    /** Draws the background before glass, water, weather and particles. Shares the same result with SSR. */
     static void captureOpaqueSnapshot(Camera camera, Matrix4f modelView, Matrix4f projection, RenderSettings settings) {
-        if (initFailed || !ForwardLight.supportsGpuForward() || !ForwardLight.isActive()) return;
+        if (initFailed || settings == null || !ForwardLight.supportsGpuForward() || !ForwardLight.isActive()) return;
         var mc = Minecraft.getInstance();
         if (mc == null || mc.getMainRenderTarget() == null) return;
+        Camera cam = camera != null ? camera : (mc.gameRenderer != null ? mc.gameRenderer.getMainCamera() : null);
+        boolean reflections = settings.get(RenderSettings.Field.REFLECTION_QUALITY) >= 2;
+        boolean skyEnabled = settings.get(RenderSettings.Field.SKY_ENABLED) != 0 && !skipAerial(mc, cam);
+        if (!reflections && !skyEnabled) return;
         RenderTarget mainTarget = mc.getMainRenderTarget();
+        if (mainTarget.frameBufferId == 0) return;
         int w = mainTarget.width, h = mainTarget.height;
         int mainColor = mainTarget.getColorTextureId();
         int mainDepth = mainTarget.getDepthTextureId();
@@ -668,7 +700,6 @@ final class HexiePostProcess {
         SCRATCH_VP.get(SCRATCH_MAT);
         SCRATCH_INV_VP.set(SCRATCH_VP).invert();
         SCRATCH_INV_VP.get(SCRATCH_INV_MAT);
-        Camera cam = camera != null ? camera : (mc.gameRenderer != null ? mc.gameRenderer.getMainCamera() : null);
         double camX = cam != null ? cam.getPosition().x : 0.0;
         double camY = cam != null ? cam.getPosition().y : 64.0;
         double camZ = cam != null ? cam.getPosition().z : 0.0;
@@ -678,12 +709,7 @@ final class HexiePostProcess {
 
         ForwardLight.Sun sun = ForwardLight.currentSun();
         ForwardLight.Atmosphere atmo = ForwardLight.currentAtmosphere();
-        boolean skyEnabled = settings != null && settings.get(RenderSettings.Field.SKY_ENABLED) != 0;
-        boolean skipAerial = cam != null && cam.getFluidInCamera() != FogType.NONE;
-        if (mc.level != null && !mc.level.dimensionType().hasSkyLight()) {
-            skipAerial = true;
-        }
-        int cloudMode = (skyEnabled && !skipAerial && settings != null)
+        int cloudMode = skyEnabled
                 ? Math.clamp(settings.get(RenderSettings.Field.CLOUDS), 0, 2) : 0;
         Vec realSun = atmo.realSunDir(), sc = sun.color();
         Vec sz = atmo.skyZenith(), sh = atmo.skyHorizon();
@@ -699,11 +725,9 @@ final class HexiePostProcess {
             RenderSystem.colorMask(true, true, true, true);
             GlStateManager._glBindVertexArray(dummyVao);
 
-            // Render volumetric clouds ONCE here so both reflections AND final composite share the exact same cloud pass!
             if (cloudMode > 0) {
                 renderCloudsPass(mainDepth, SCRATCH_INV_MAT, wrapCamX, (float) camY, wrapCamZ,
                         realSun, sc, sz, sh, atmo, timeSec, cloudMode);
-                cloudRenderedThisFrame = true;
             }
 
             GlStateManager._glBindFramebuffer(GL_FRAMEBUFFER, opaqueFbo);
@@ -720,24 +744,30 @@ final class HexiePostProcess {
             glUniform3f(locSnapSkyZenith, (float) sz.x(), (float) sz.y(), (float) sz.z());
             glUniform3f(locSnapSkyHorizon, (float) sh.x(), (float) sh.y(), (float) sh.z());
             glUniform4f(locSnapWeather, atmo.rain(), atmo.wetness(), atmo.sunElevation(), atmo.dayFactor());
-            glUniform1i(locSnapSkipAerial, skipAerial ? 1 : 0);
             glUniform1i(locSnapSkyEnabled, skyEnabled ? 1 : 0);
             glUniform1i(locSnapHasClouds, cloudMode > 0 ? 1 : 0);
             glDrawArrays(GL_TRIANGLES, 0, 3);
+            if (skyEnabled) {
+                // The depth attachment must stay untouched for later geometry.
+                glBlitNamedFramebuffer(opaqueFbo, mainTarget.frameBufferId,
+                        0, 0, w, h, 0, 0, w, h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+                skyRenderedThisFrame = true;
+            }
         } finally {
             restoreMainRenderState(mainTarget);
         }
 
+        if (!reflections) return;
         ForwardLight.publishSsrSnapshot(opaqueColorTex, opaqueDepthTex, SCRATCH_MAT, SCRATCH_INV_MAT,
                 projection.m22(), projection.m32(), opaqueW, opaqueH,
                 wrapCamX, (float) camY, wrapCamZ, timeSec);
     }
 
-    /** Runs Physical Sky + Half-Res Volumetric Clouds + 5-Level Mip Bloom + Aerial Perspective + PBR Neutral Composite. */
+    /** Applies bloom, aerial perspective and tone mapping after translucent geometry. */
     static void applyPostProcess(Camera camera, Matrix4f modelView, Matrix4f projection, RenderSettings settings) {
         ForwardLight.endFrameSamplers();
         if (initFailed || !ForwardLight.supportsGpuForward() || !ForwardLight.isActive() || settings == null) return;
-        boolean skyEnabled = settings.get(RenderSettings.Field.SKY_ENABLED) != 0;
+        boolean skyEnabled = skyRenderedThisFrame;
         boolean postEnabled = settings.get(RenderSettings.Field.POST_PROCESS) != 0;
         if (!skyEnabled && !postEnabled) return;
 
@@ -757,24 +787,13 @@ final class HexiePostProcess {
 
         ForwardLight.Sun sun = ForwardLight.currentSun();
         ForwardLight.Atmosphere atmo = ForwardLight.currentAtmosphere();
-        boolean skipAerial = camera != null && camera.getFluidInCamera() != FogType.NONE;
-        if (mc.level != null && !mc.level.dimensionType().hasSkyLight()) {
-            skipAerial = true;
-        }
-        int cloudMode = (skyEnabled && !skipAerial) ? Math.clamp(settings.get(RenderSettings.Field.CLOUDS), 0, 2) : 0;
+        boolean skipAerial = skipAerial(mc, camera);
         float fogDensity = Math.clamp(settings.get(RenderSettings.Field.FOG_DENSITY), 0, 200) / 100.0f;
         float bloomUser = Math.clamp(settings.get(RenderSettings.Field.BLOOM_STRENGTH), 0, 200) / 100.0f;
         float bloomStrength = postEnabled ? (0.16f - 0.05f * atmo.dayFactor()) * bloomUser : 0f;
         float exposure = Math.clamp(settings.get(RenderSettings.Field.EXPOSURE), 50, 160) / 100.0f;
         float vibrance = Math.clamp(settings.get(RenderSettings.Field.VIBRANCE), 50, 150) / 100.0f;
         float fogFar = mc.options != null ? Math.max(96.0f, mc.options.getEffectiveRenderDistance() * 16.0f) : 192.0f;
-        float timeSec = (float) ((System.nanoTime() - START_NANOS) * 1e-9);
-        double camX = camera != null ? camera.getPosition().x : 0.0;
-        double camY = camera != null ? camera.getPosition().y : 64.0;
-        double camZ = camera != null ? camera.getPosition().z : 0.0;
-        float wrapCamX = (float) (camX - Math.floor(camX / 8192.0) * 8192.0);
-        float wrapCamZ = (float) (camZ - Math.floor(camZ / 8192.0) * 8192.0);
-
         Vec realSun = atmo.realSunDir(), sc = sun.color();
         Vec sz = atmo.skyZenith(), sh = atmo.skyHorizon();
 
@@ -787,13 +806,6 @@ final class HexiePostProcess {
             RenderSystem.disableScissor();
             RenderSystem.colorMask(true, true, true, true);
             GlStateManager._glBindVertexArray(dummyVao);
-
-            // Pass 0: Half-Res Procedural Volumetric Cumulus & Cirrus Clouds (reuses cloudTex if already rendered during opaque snapshot!)
-            if (cloudMode > 0 && !cloudRenderedThisFrame) {
-                renderCloudsPass(mainDepth, SCRATCH_MAT, wrapCamX, (float) camY, wrapCamZ,
-                        realSun, sc, sz, sh, atmo, timeSec, cloudMode);
-                cloudRenderedThisFrame = true;
-            }
 
             // Passes 1-3: Karis-Weighted Mip Bloom (skipped cleanly when bloomStrength == 0)
             if (bloomStrength > 1e-4f) {
@@ -840,11 +852,11 @@ final class HexiePostProcess {
             bindTex2D(0, mainColor);
             bindTex2D(1, mainDepth);
             bindTex2D(2, bloomTex[0]);
-            bindTex2D(3, cloudTex);
+            bindTex2D(3, opaqueColorTex);
             glUniform1i(locCompColor, 0);
             glUniform1i(locCompDepth, 1);
             glUniform1i(locCompBloom, 2);
-            glUniform1i(locCompClouds, 3);
+            glUniform1i(locCompBackground, 3);
             glUniformMatrix4fv(locCompInvVp, false, SCRATCH_MAT);
             glUniform3f(locCompSunDir, (float) realSun.x(), (float) realSun.y(), (float) realSun.z());
             glUniform3f(locCompSunCol, (float) sc.x(), (float) sc.y(), (float) sc.z());
@@ -855,7 +867,6 @@ final class HexiePostProcess {
             glUniform1f(locCompFogFar, fogFar);
             glUniform1i(locCompSkipAerial, skipAerial ? 1 : 0);
             glUniform1i(locCompSkyEnabled, skyEnabled ? 1 : 0);
-            glUniform1i(locCompHasClouds, cloudMode > 0 ? 1 : 0);
             glUniform1i(locCompPostEnabled, postEnabled ? 1 : 0);
             glDrawArrays(GL_TRIANGLES, 0, 3);
 
@@ -866,18 +877,27 @@ final class HexiePostProcess {
         }
     }
 
+    private static boolean skipAerial(Minecraft mc, Camera camera) {
+        return (camera != null && camera.getFluidInCamera() != FogType.NONE)
+                || (mc.level != null && !mc.level.dimensionType().hasSkyLight());
+    }
+
+    static boolean canDrawClouds(Minecraft mc, RenderSettings settings) {
+        RenderTarget target = mc.getMainRenderTarget();
+        return skyRenderedThisFrame && settings.get(RenderSettings.Field.CLOUDS) > 0
+                && target != null && width == target.width && height == target.height;
+    }
+
     private static boolean ensureResources(int targetW, int targetH) {
         if (!GL.getCapabilities().OpenGL45) {
             initFailed = true;
             return false;
         }
         if (dummyVao == 0) {
-            opaqueSnapProg = linkProgram("post_opaque_snap", FULLSCREEN_VS, OPAQUE_SNAP_FS);
-            cloudProg = linkProgram("post_cloud", FULLSCREEN_VS, CLOUD_FS);
+            linkSkyPrograms();
             bloomPrefilterProg = linkProgram("post_bloom_prefilter", FULLSCREEN_VS, BLOOM_PREFILTER_FS);
             bloomDownProg = linkProgram("post_bloom_down", FULLSCREEN_VS, BLOOM_DOWN_FS);
             bloomUpProg = linkProgram("post_bloom_up", FULLSCREEN_VS, BLOOM_UP_FS);
-            compositeProg = linkProgram("post_composite", FULLSCREEN_VS, COMPOSITE_FS);
             if (opaqueSnapProg == 0 || cloudProg == 0 || bloomPrefilterProg == 0 || bloomDownProg == 0
                     || bloomUpProg == 0 || compositeProg == 0) {
                 LOGGER.warn("Failed to link HeXie post-processing shaders; disabling post-processing");
@@ -895,7 +915,6 @@ final class HexiePostProcess {
             locSnapSkyZenith = glGetUniformLocation(opaqueSnapProg, "u_SkyZenith");
             locSnapSkyHorizon = glGetUniformLocation(opaqueSnapProg, "u_SkyHorizon");
             locSnapWeather = glGetUniformLocation(opaqueSnapProg, "u_Weather");
-            locSnapSkipAerial = glGetUniformLocation(opaqueSnapProg, "u_SkipAerial");
             locSnapSkyEnabled = glGetUniformLocation(opaqueSnapProg, "u_SkyEnabled");
             locSnapHasClouds = glGetUniformLocation(opaqueSnapProg, "u_HasClouds");
             locCloudDepth = glGetUniformLocation(cloudProg, "u_Depth");
@@ -920,7 +939,7 @@ final class HexiePostProcess {
             locCompColor = glGetUniformLocation(compositeProg, "u_Color");
             locCompDepth = glGetUniformLocation(compositeProg, "u_Depth");
             locCompBloom = glGetUniformLocation(compositeProg, "u_Bloom");
-            locCompClouds = glGetUniformLocation(compositeProg, "u_Clouds");
+            locCompBackground = glGetUniformLocation(compositeProg, "u_Background");
             locCompInvVp = glGetUniformLocation(compositeProg, "u_InvViewProj");
             locCompSunDir = glGetUniformLocation(compositeProg, "u_RealSunDir");
             locCompSunCol = glGetUniformLocation(compositeProg, "u_SunColor");
@@ -931,7 +950,6 @@ final class HexiePostProcess {
             locCompFogFar = glGetUniformLocation(compositeProg, "u_FogFar");
             locCompSkipAerial = glGetUniformLocation(compositeProg, "u_SkipAerial");
             locCompSkyEnabled = glGetUniformLocation(compositeProg, "u_SkyEnabled");
-            locCompHasClouds = glGetUniformLocation(compositeProg, "u_HasClouds");
             locCompPostEnabled = glGetUniformLocation(compositeProg, "u_PostEnabled");
         }
         if (width == targetW && height == targetH && opaqueFbo != 0 && cloudFbo != 0 && postFbo != 0 && bloomFbo[0] != 0) {
@@ -956,8 +974,8 @@ final class HexiePostProcess {
         }
 
         // 2. Half-res Volumetric Cloud FBO (RGBA16F: linear rgb + transmittance a; crisp smoothstepped clouds!)
-        cloudW = Math.max(1, targetW / 2);
-        cloudH = Math.max(1, targetH / 2);
+        cloudW = Math.max(1, (targetW + 1) / 2);
+        cloudH = Math.max(1, (targetH + 1) / 2);
         cloudTex = createTex2D(GL_RGBA16F, cloudW, cloudH, GL_LINEAR);
         cloudFbo = glCreateFramebuffers();
         glNamedFramebufferTexture(cloudFbo, GL_COLOR_ATTACHMENT0, cloudTex, 0);
@@ -1006,14 +1024,21 @@ final class HexiePostProcess {
         return tex;
     }
 
+    // Keep the updated sky programs live through the resource load to avoid
+    // compiling on first visibility or adding a second set of binaries on disk.
+    private static void linkSkyPrograms() {
+        if (opaqueSnapProg == 0) opaqueSnapProg = ShaderBinaryCache.linkResidentVertexFragment("post_opaque_snap", FULLSCREEN_VS, OPAQUE_SNAP_FS);
+        if (cloudProg == 0) cloudProg = ShaderBinaryCache.linkResidentVertexFragment("post_cloud", FULLSCREEN_VS, CLOUD_FS);
+        if (compositeProg == 0) compositeProg = ShaderBinaryCache.linkResidentVertexFragment("post_composite", FULLSCREEN_VS, COMPOSITE_FS);
+    }
+
     static void prewarmPrograms() {
-        if (!ShaderBinaryCache.isBinaryCacheSupported() || !GL.getCapabilities().OpenGL45) return;
-        ShaderBinaryCache.prewarmVertexFragment("post_opaque_snap", FULLSCREEN_VS, OPAQUE_SNAP_FS);
-        ShaderBinaryCache.prewarmVertexFragment("post_cloud", FULLSCREEN_VS, CLOUD_FS);
+        if (!GL.getCapabilities().OpenGL45 || initFailed) return;
+        linkSkyPrograms();
+        if (!ShaderBinaryCache.isBinaryCacheSupported()) return;
         ShaderBinaryCache.prewarmVertexFragment("post_bloom_prefilter", FULLSCREEN_VS, BLOOM_PREFILTER_FS);
         ShaderBinaryCache.prewarmVertexFragment("post_bloom_down", FULLSCREEN_VS, BLOOM_DOWN_FS);
         ShaderBinaryCache.prewarmVertexFragment("post_bloom_up", FULLSCREEN_VS, BLOOM_UP_FS);
-        ShaderBinaryCache.prewarmVertexFragment("post_composite", FULLSCREEN_VS, COMPOSITE_FS);
     }
 
     private static int linkProgram(String name, String vsSrc, String fsSrc) {
@@ -1071,6 +1096,7 @@ final class HexiePostProcess {
     }
 
     private static void disposeRenderTargets() {
+        skyRenderedThisFrame = false;
         ForwardLight.clearSsrSnapshot();
         if (opaqueFbo != 0) glDeleteFramebuffers(opaqueFbo);
         if (opaqueColorTex != 0) glDeleteTextures(opaqueColorTex);

@@ -11,12 +11,12 @@ import willow.train.hexie.base.spatial.model.Vec;
 import willow.train.hexie.render.DeformedMeshSubmission;
 
 /**
- * Pure-Java verbatim port of legacy {@code CableDeformation} and {@code CableCurveSampling}.
+ * Pure-Java implementation of legacy {@code CableDeformation} and {@code CableCurveSampling}.
  * Transports authored cable rings, cross sections, and normals between moving sockets:
  * slack adjusts sag amplitude via 12 doublings + 23 bisections on the ring-center polygon length,
  * and only spans exceeding rest length stretch the cable.
  */
-public final class CableDeformation {
+public final class CableDeformation implements MeshDeformation {
     private static final double EPSILON = 1e-6;
     private static final int SEGMENTS = 128;
 
@@ -44,6 +44,7 @@ public final class CableDeformation {
         private final Endpoint start;
         private final Endpoint end;
         private final Vec sag;
+        private final boolean explicitRings;
         private final ConcurrentHashMap<VertexKey, Binding> bindings = new ConcurrentHashMap<>();
 
         public RestShape(List<Vec> centers, Vec referenceUp) {
@@ -71,10 +72,11 @@ public final class CableDeformation {
                 sum = sum.add(positions[i].subtract(chordPoint));
             }
             sag = unit(sum, referenceDown(start, end));
+            explicitRings = rings.stream().anyMatch(r -> !r.vertices().isEmpty());
             for (int i = 0; i < rings.size(); i++) {
                 for (Vec vertex : rings.get(i).vertices()) {
                     bindings.put(VertexKey.of(vertex.x(), vertex.y(), vertex.z()),
-                            bindAt(path.fractions[i], vertex.x(), vertex.y(), vertex.z()));
+                            bindAt(i, path.fractions[i], vertex.x(), vertex.y(), vertex.z()));
                 }
             }
         }
@@ -85,7 +87,10 @@ public final class CableDeformation {
         public Vec sagDirection() { return sag; }
 
         private Binding bind(double x, double y, double z) {
-            return bindings.computeIfAbsent(VertexKey.of(x, y, z), ignored -> {
+            VertexKey key = VertexKey.of(x, y, z);
+            Binding present = bindings.get(key);
+            if (present != null) return present;
+            return bindings.computeIfAbsent(key, ignored -> {
                 double best = Double.POSITIVE_INFINITY;
                 double fraction = 0.0;
                 Vec point = new Vec(x, y, z);
@@ -102,14 +107,15 @@ public final class CableDeformation {
                         fraction = path.fractions[i] + t * (path.fractions[i + 1] - path.fractions[i]);
                     }
                 }
-                return bindAt(fraction, x, y, z);
+                return bindAt(-1, fraction, x, y, z);
             });
         }
 
-        private Binding bindAt(double fraction, double x, double y, double z) {
+        private Binding bindAt(int ring, double fraction, double x, double y, double z) {
             Vec center = path.center(fraction);
-            Vec offset = path.rotation(fraction).conjugate().rotate(new Vec(x, y, z).subtract(center));
-            return new Binding(fraction, offset.x(), offset.y(), offset.z());
+            Quat rotation = path.rotation(fraction);
+            Vec offset = rotation.conjugate().rotate(new Vec(x, y, z).subtract(center));
+            return new Binding(ring, fraction, offset, rotation, path.derivative(fraction, offset));
         }
     }
 
@@ -119,16 +125,41 @@ public final class CableDeformation {
         }
     }
 
-    private record Binding(double fraction, double x, double y, double z) {}
+    // The source basis and source derivative are independent of the new socket pose.
+    private record Binding(int ring, double fraction, Vec offset, Quat rotation, Vec derivative) {}
+
+    // Vertices on the same authored ring use the same three transforms.
+    // Offsets and the per-vertex derivative remain independent.
+    private record CrossSection(Vec center, Quat rotation, Vec highCenter, Quat highRotation,
+                                Vec lowCenter, Quat lowRotation, double inverseSpan) {
+        static CrossSection sample(Path path, double fraction) {
+            double low = Math.max(0.0, fraction - 0.0005);
+            double high = Math.min(1.0, fraction + 0.0005);
+            return new CrossSection(path.center(fraction), path.rotation(fraction),
+                    path.center(high), path.rotation(high), path.center(low), path.rotation(low),
+                    1.0 / (high - low));
+        }
+
+        Vec derivative(Vec offset) {
+            Vec high = highRotation.rotate(offset).add(highCenter);
+            Vec low = lowRotation.rotate(offset).add(lowCenter);
+            return high.subtract(low).scale(inverseSpan);
+        }
+    }
 
     private final RestShape rest;
     private final Path target;
+    private final CrossSection[] sections;
     private final double length;
 
     private CableDeformation(RestShape rest, Path target) {
         this.rest = rest;
         this.target = target;
         this.length = ringLength(target, rest.path.fractions);
+        sections = rest.explicitRings ? new CrossSection[rest.path.fractions.length] : null;
+        if (sections != null) {
+            for (int i = 0; i < sections.length; i++) sections[i] = CrossSection.sample(target, rest.path.fractions[i]);
+        }
     }
 
     public RestShape restShape() { return rest; }
@@ -149,29 +180,39 @@ public final class CableDeformation {
         // Control polygon length <= distance + 2*handle guarantees zero-sag spline fits available length.
         double handle = Math.min(rest.length() / 6.0, slack / 4.0);
         CurveSampler sampler = new CurveSampler(start, end, sag, handle);
-        Path curve = sampler.sample(0.0);
+        double sagAmount = 0.0;
         if (slack > 1e-7) {
             double low = 0.0;
             double high = Math.max(rest.length(), 0.01);
-            for (int i = 0; i < 12 && ringLength(sampler.sample(high), rest.path.fractions) < rest.length(); i++) {
+            for (int i = 0; i < 12 && sampler.lengthAt(high, rest.path.fractions) < rest.length(); i++) {
                 high *= 2.0;
             }
             for (int i = 0; i < 23; i++) {
                 double middle = (low + high) * 0.5;
-                Path trial = sampler.sample(middle);
-                if (ringLength(trial, rest.path.fractions) < rest.length()) {
+                if (sampler.lengthAt(middle, rest.path.fractions) < rest.length()) {
                     low = middle;
                 } else {
                     high = middle;
                 }
             }
-            curve = sampler.sample((low + high) * 0.5);
+            sagAmount = (low + high) * 0.5;
         }
-        return new CableDeformation(rest, new Path(curve.positions.clone(), transport(curve.positions, start, end)));
+        Vec[] points = sampler.points(sagAmount);
+        return new CableDeformation(rest, new Path(points, transport(points, start, end)));
     }
 
     public static CableDeformation undeformed(RestShape rest) {
         return new CableDeformation(rest, rest.path);
+    }
+
+    @Override
+    public Vec deformVertex(Vec restVertex) {
+        return position(restVertex);
+    }
+
+    @Override
+    public Vec deformNormal(Vec restVertex, Vec restNormal) {
+        return normal(restVertex, restNormal);
     }
 
     public Vec position(Vec restVertex) {
@@ -179,7 +220,10 @@ public final class CableDeformation {
     }
 
     public Vec position(double x, double y, double z) {
-        return target.map(rest.bind(x, y, z));
+        Binding binding = rest.bind(x, y, z);
+        if (binding.ring < 0) return target.map(binding.fraction, binding.offset);
+        CrossSection section = sections[binding.ring];
+        return section.rotation.rotate(binding.offset).add(section.center);
     }
 
     /** Covector normal transform {@code J_target^-T * J_source^T} including cross-section bend and twist. */
@@ -189,14 +233,16 @@ public final class CableDeformation {
 
     public Vec normal(double x, double y, double z, double nx, double ny, double nz) {
         Binding binding = rest.bind(x, y, z);
-        Quat originalRotation = rest.path.rotation(binding.fraction);
-        Quat rotated = target.rotation(binding.fraction);
+        Quat originalRotation = binding.rotation;
+        CrossSection section = binding.ring < 0 ? null : sections[binding.ring];
+        Quat rotated = section == null ? target.rotation(binding.fraction) : section.rotation;
         Vec originalRight = originalRotation.rotate(new Vec(1.0, 0.0, 0.0));
         Vec originalUp = originalRotation.rotate(new Vec(0.0, 1.0, 0.0));
         Vec right = rotated.rotate(new Vec(1.0, 0.0, 0.0));
         Vec up = rotated.rotate(new Vec(0.0, 1.0, 0.0));
-        Vec originalDerivative = rest.path.derivative(binding);
-        Vec derivative = target.derivative(binding);
+        Vec originalDerivative = binding.derivative;
+        Vec derivative = section == null ? target.derivative(binding.fraction, binding.offset)
+                : section.derivative(binding.offset);
 
         double cx = nx * originalRight.x() + ny * originalRight.y() + nz * originalRight.z();
         double cy = nx * originalUp.x() + ny * originalUp.y() + nz * originalUp.z();
@@ -222,60 +268,115 @@ public final class CableDeformation {
     }
 
     /** Produces an API-6 {@link DeformedMeshSubmission} for LOD0 cable triangle vertices and optional normals. */
+    @Override
     public DeformedMeshSubmission deformMesh(long groupId, long instanceId, long poseRevision,
                                              List<Vec> restVertices, List<Vec> restNormals) {
-        List<Vec> outVerts = new ArrayList<>(restVertices.size());
-        List<Vec> outNormals = restNormals.isEmpty() ? List.of() : new ArrayList<>(restNormals.size());
-        for (int i = 0; i < restVertices.size(); i++) {
-            Vec v = restVertices.get(i);
-            outVerts.add(position(v));
-            if (!restNormals.isEmpty()) {
-                outNormals.add(normal(v, restNormals.get(i)));
-            }
-        }
-        return new DeformedMeshSubmission(groupId, instanceId, poseRevision, outVerts, outNormals);
+        return MeshDeformation.super.deformMesh(groupId, instanceId, poseRevision, restVertices, restNormals);
     }
 
-    // ---- Curve sampling & parallel transport (verbatim from CableCurveSampling.java) ----
-
-    private static final class CurveSampler {
-        private final Vec a, b, c, d, sag;
-        private final Path path;
+    // Only the final curve needs immutable positions and orientations. The 23+ trial
+    // curves share scratch coordinates within this solve, never across poses or threads.
+    private static final class CurveSampler implements CenterLine {
+        private final Vec sag;
+        private final Vec[] base = new Vec[SEGMENTS + 1];
+        private final double[] x = new double[SEGMENTS + 1];
+        private final double[] y = new double[SEGMENTS + 1];
+        private final double[] z = new double[SEGMENTS + 1];
+        private final double[] arc = new double[SEGMENTS + 1];
 
         CurveSampler(Endpoint start, Endpoint end, Vec sag, double handle) {
-            this.a = start.position();
-            this.b = a.add(start.tangent().scale(handle));
-            this.d = end.position();
-            this.c = d.add(end.tangent().scale(-handle));
             this.sag = sag;
-            Vec[] points = new Vec[SEGMENTS + 1];
-            Arrays.fill(points, new Vec(0.0, 0.0, 0.0));
-            this.path = new Path(points, null);
-        }
-
-        Path sample(double amplitude) {
-            for (int i = 0; i <= SEGMENTS; i++) {
+            Vec a = start.position();
+            Vec d = end.position();
+            base[0] = a;
+            base[SEGMENTS] = d;
+            Vec b = a.add(start.tangent().scale(handle));
+            Vec c = d.add(end.tangent().scale(-handle));
+            x[0] = a.x();
+            y[0] = a.y();
+            z[0] = a.z();
+            x[SEGMENTS] = d.x();
+            y[SEGMENTS] = d.y();
+            z[SEGMENTS] = d.z();
+            for (int i = 1; i < SEGMENTS; i++) {
                 double t = i / (double) SEGMENTS;
                 double s = 1.0 - t;
                 double w0 = s * s * s;
                 double w1 = 3.0 * s * s * t;
                 double w2 = 3.0 * s * t * t;
                 double w3 = t * t * t;
-                double ws = amplitude * 16.0 * t * t * s * s;
-                path.positions[i] = new Vec(
-                        a.x() * w0 + b.x() * w1 + c.x() * w2 + d.x() * w3 + sag.x() * ws,
-                        a.y() * w0 + b.y() * w1 + c.y() * w2 + d.y() * w3 + sag.y() * ws,
-                        a.z() * w0 + b.z() * w1 + c.z() * w2 + d.z() * w3 + sag.z() * ws
-                );
+                base[i] = new Vec(
+                        a.x() * w0 + b.x() * w1 + c.x() * w2 + d.x() * w3,
+                        a.y() * w0 + b.y() * w1 + c.y() * w2 + d.y() * w3,
+                        a.z() * w0 + b.z() * w1 + c.z() * w2 + d.z() * w3);
             }
-            path.positions[0] = a;
-            path.positions[SEGMENTS] = d;
-            path.measure();
-            return path;
+        }
+
+        private void sample(double amplitude) {
+            for (int i = 1; i < SEGMENTS; i++) {
+                double t = i / (double) SEGMENTS;
+                double s = 1.0 - t;
+                double ws = amplitude * 16.0 * t * t * s * s;
+                x[i] = base[i].x() + sag.x() * ws;
+                y[i] = base[i].y() + sag.y() * ws;
+                z[i] = base[i].z() + sag.z() * ws;
+            }
+        }
+
+        Vec[] points(double amplitude) {
+            sample(amplitude);
+            Vec[] points = new Vec[base.length];
+            points[0] = base[0];
+            points[SEGMENTS] = base[SEGMENTS];
+            for (int i = 1; i < SEGMENTS; i++) points[i] = new Vec(x[i], y[i], z[i]);
+            return points;
+        }
+
+        double lengthAt(double amplitude, double[] rings) {
+            sample(amplitude);
+            double total = 0.0;
+            for (int i = 1; i <= SEGMENTS; i++) {
+                total += Math.hypot(Math.hypot(x[i] - x[i - 1], y[i] - y[i - 1]), z[i] - z[i - 1]);
+                arc[i] = total;
+            }
+            normalize(arc, total);
+            return ringLength(this, rings);
+        }
+
+        @Override
+        public Vec center(double fraction) {
+            int i = segment(arc, fraction);
+            double t = ratio(arc, fraction, i);
+            return new Vec(x[i] + (x[i + 1] - x[i]) * t,
+                    y[i] + (y[i + 1] - y[i]) * t,
+                    z[i] + (z[i + 1] - z[i]) * t);
         }
     }
 
-    private static double ringLength(Path path, double[] fractions) {
+    private static void normalize(double[] fractions, double total) {
+        for (int i = 1; i < fractions.length; i++) {
+            fractions[i] = total > 1e-12 ? (fractions[i] / total) : (i / (fractions.length - 1.0));
+        }
+        fractions[fractions.length - 1] = 1.0;
+    }
+
+    private static int segment(double[] fractions, double fraction) {
+        double clamped = MathClamp.clamp(fraction, 0.0, 1.0);
+        int index = Arrays.binarySearch(fractions, clamped);
+        if (index < 0) index = -index - 2;
+        return Math.max(0, Math.min(fractions.length - 2, index));
+    }
+
+    private static double ratio(double[] fractions, double fraction, int index) {
+        double width = fractions[index + 1] - fractions[index];
+        return width < 1e-12 ? 0.0 : MathClamp.clamp((fraction - fractions[index]) / width, 0.0, 1.0);
+    }
+
+    private interface CenterLine {
+        Vec center(double fraction);
+    }
+
+    private static double ringLength(CenterLine path, double[] fractions) {
         double length = 0.0;
         Vec previous = path.center(fractions[0]);
         for (int i = 1; i < fractions.length; i++) {
@@ -311,20 +412,16 @@ public final class CableDeformation {
         return rotations;
     }
 
-    private static final class Path {
+    private static final class Path implements CenterLine {
         final Vec[] positions;
         final Quat[] rotations;
         final double[] fractions;
-        double length;
+        final double length;
 
         Path(Vec[] positions, Quat[] rotations) {
             this.positions = positions;
             this.rotations = rotations;
             this.fractions = new double[positions.length];
-            measure();
-        }
-
-        void measure() {
             double total = 0.0;
             fractions[0] = 0.0;
             for (int i = 1; i < positions.length; i++) {
@@ -332,44 +429,33 @@ public final class CableDeformation {
                 fractions[i] = total;
             }
             length = total;
-            for (int i = 1; i < positions.length; i++) {
-                fractions[i] = total > 1e-12 ? (fractions[i] / total) : (i / (positions.length - 1.0));
-            }
-            fractions[fractions.length - 1] = 1.0;
+            normalize(fractions, total);
         }
 
-        private int segment(double fraction) {
-            double clamped = MathClamp.clamp(fraction, 0.0, 1.0);
-            int index = Arrays.binarySearch(fractions, clamped);
-            if (index < 0) index = -index - 2;
-            return Math.max(0, Math.min(fractions.length - 2, index));
-        }
-
-        private double ratio(double fraction, int index) {
-            double width = fractions[index + 1] - fractions[index];
-            return width < 1e-12 ? 0.0 : MathClamp.clamp((fraction - fractions[index]) / width, 0.0, 1.0);
-        }
-
-        Vec center(double fraction) {
-            int index = segment(fraction);
-            return lerp(positions[index], positions[index + 1], ratio(fraction, index));
+        @Override
+        public Vec center(double fraction) {
+            int index = segment(fractions, fraction);
+            return lerp(positions[index], positions[index + 1], ratio(fractions, fraction, index));
         }
 
         Quat rotation(double fraction) {
-            int index = segment(fraction);
-            return rotations[index].slerp(rotations[index + 1], ratio(fraction, index));
+            int index = segment(fractions, fraction);
+            return rotations[index].slerp(rotations[index + 1], ratio(fractions, fraction, index));
         }
 
-        Vec map(Binding binding) {
-            Vec rotated = rotation(binding.fraction).rotate(new Vec(binding.x, binding.y, binding.z));
-            return rotated.add(center(binding.fraction));
+        Vec map(double fraction, Vec offset) {
+            int i = segment(fractions, fraction);
+            double t = ratio(fractions, fraction, i);
+            Quat rotation = rotations[i].slerp(rotations[i + 1], t);
+            Vec rotated = rotation.rotate(offset);
+            return rotated.add(lerp(positions[i], positions[i + 1], t));
         }
 
-        Vec derivative(Binding binding) {
-            double low = Math.max(0.0, binding.fraction - 0.0005);
-            double high = Math.min(1.0, binding.fraction + 0.0005);
-            Vec pHigh = map(new Binding(high, binding.x, binding.y, binding.z));
-            Vec pLow = map(new Binding(low, binding.x, binding.y, binding.z));
+        Vec derivative(double fraction, Vec offset) {
+            double low = Math.max(0.0, fraction - 0.0005);
+            double high = Math.min(1.0, fraction + 0.0005);
+            Vec pHigh = map(high, offset);
+            Vec pLow = map(low, offset);
             return pHigh.subtract(pLow).scale(1.0 / (high - low));
         }
     }

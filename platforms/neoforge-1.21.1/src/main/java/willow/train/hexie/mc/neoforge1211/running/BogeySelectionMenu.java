@@ -2,7 +2,6 @@ package willow.train.hexie.mc.neoforge1211.running;
 
 import java.util.List;
 import java.util.Optional;
-import java.util.TreeMap;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.FriendlyByteBuf;
@@ -15,11 +14,11 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.state.BlockState;
-import net.minecraft.world.level.block.state.properties.Property;
 import willow.train.hexie.HexieCore;
 import willow.train.hexie.base.space.payload.BogeyAttachmentPayload;
 import willow.train.hexie.base.space.payload.BogeyCellData;
 import willow.train.hexie.mc.neoforge1211.base.HexieWrenchable;
+import willow.train.hexie.mc.neoforge1211.codec.BlockStateCodec;
 import willow.train.hexie.mc.neoforge1211.packs.blocks.Crh2aHeadBlocks;
 import willow.train.hexie.running.bogey.BogeyTuning;
 import willow.train.hexie.running.bogey.BogeyType;
@@ -68,7 +67,7 @@ public final class BogeySelectionMenu extends AbstractContainerMenu {
             BogeyCellData bd = attachedOpt.get().bogey();
             initFromBogeyData(bd);
             if (!(hostState.getBlock() instanceof StandaloneBogeyBlock) && !hostState.isAir()) {
-                this.hostFloorBlockKey = canonicalBlockStateKey(hostState);
+                this.hostFloorBlockKey = BlockStateCodec.geometryId(hostState);
             }
         } else if (resolvedBe != null) {
             initFromBogeyData(resolvedBe.bogeyData());
@@ -226,31 +225,6 @@ public final class BogeySelectionMenu extends AbstractContainerMenu {
         return null;
     }
 
-    private static String canonicalBlockStateKey(BlockState state) {
-        ResourceLocation id = BuiltInRegistries.BLOCK.getKey(state.getBlock());
-        if (id == null) return "";
-        var props = state.getProperties();
-        if (props.isEmpty()) return "block:" + id;
-        TreeMap<String, String> sorted = new TreeMap<>();
-        for (Property<?> p : props) {
-            sorted.put(p.getName(), propertyValueName(state, p));
-        }
-        StringBuilder sb = new StringBuilder("blockstate:").append(id).append('[');
-        boolean first = true;
-        for (var e : sorted.entrySet()) {
-            if (!first) sb.append(',');
-            first = false;
-            sb.append(e.getKey()).append('=').append(e.getValue());
-        }
-        sb.append(']');
-        return sb.toString();
-    }
-
-    @SuppressWarnings("unchecked")
-    private static <T extends Comparable<T>> String propertyValueName(BlockState state, Property<T> prop) {
-        return prop.getName(state.getValue(prop));
-    }
-
     @Override
     public ItemStack quickMoveStack(Player player, int index) {
         return ItemStack.EMPTY;
@@ -266,7 +240,7 @@ public final class BogeySelectionMenu extends AbstractContainerMenu {
         boolean holdingTool = player.getMainHandItem().getItem() instanceof BogeyToolItem
                 || player.getOffhandItem().getItem() instanceof BogeyToolItem;
         if (!holdingTool) return false;
-        if (!level.hasChunkAt(bogeyPos) || !level.mayInteract(player, bogeyPos)) return false;
+        if (!level.isLoaded(bogeyPos) || !level.mayInteract(player, bogeyPos)) return false;
         double reachPad = Crh2aHeadBlocks.owner(level, bogeyPos) != null ? 8.0 : 1.0;
         if (!player.canInteractWithBlock(bogeyPos, reachPad)) return false;
         BlockState state = level.getBlockState(bogeyPos);

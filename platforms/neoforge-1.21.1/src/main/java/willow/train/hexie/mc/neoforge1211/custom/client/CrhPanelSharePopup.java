@@ -1,92 +1,83 @@
 package willow.train.hexie.mc.neoforge1211.custom.client;
 
-import java.util.List;
+import java.io.IOException;
+import java.nio.file.Path;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
-import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphics;
-import net.minecraft.network.chat.Component;
-import willow.train.hexie.custom.paint.CrhPanelBinaryCodec;
+import willow.train.hexie.custom.paint.CrhPanelBinaryCodec.PanelData;
 import willow.train.hexie.custom.paint.PaintTypes.PaintFace;
 import willow.train.hexie.custom.paint.PaintTypes.PaintLimits;
 import willow.train.hexie.mc.neoforge1211.base.client.AquaTheme;
+import willow.train.hexie.mc.neoforge1211.custom.client.CrhPanelStorage.SaveOutcome;
 
-/**
- * Thin NeoForge 1.21.1 Aqua modal popup for sharing, exporting, browsing, and importing {@code .crhpanel}
- * flat-panel files ({@code .minecraft/CRHpanel/}) and {@code CRHP1:...} Base64URL clipboard share codes.
- *
- * <p>Renders 20x20 pixel thumbnails strictly via {@link AquaTheme#drawPixelGrid} (ZERO {@code DynamicTexture})
- * and delegates all scanning, saving, deleting, and share-code codec operations to {@link CrhPanelStorage}
- * ({@code :core} {@code CrhPanelLibraryService}).</p>
- */
-public final class CrhPanelSharePopup implements AutoCloseable {
-    private static final int VISIBLE_ROWS = 5;
-    private static final int ROW_H = 26;
-
-    private final int x, y, width, height;
-    private final Supplier<CrhPanelBinaryCodec.PanelData> currentPanelSupplier;
-    private final Consumer<CrhPanelBinaryCodec.PanelData> onImportPanel;
-    private final Runnable onClose;
-
-    private String exportName;
-    private List<CrhPanelStorage.StoredPanelEntry> entries = List.of();
-    private int scrollRow = 0;
-    private String feedbackMsg = "";
-    private boolean feedbackError = false;
-
+public final class CrhPanelSharePopup extends CrhSharePopup<PanelData, CrhPanelStorage.StoredPanelEntry> {
     public CrhPanelSharePopup(int screenW, int screenH,
                               String initialExportName,
-                              Supplier<CrhPanelBinaryCodec.PanelData> currentPanelSupplier,
-                              Consumer<CrhPanelBinaryCodec.PanelData> onImportPanel,
+                              Supplier<PanelData> currentPanelSupplier,
+                              Consumer<PanelData> onImportPanel,
                               Runnable onClose) {
-        this.width = 336;
-        this.height = 270;
-        this.x = Math.max(4, (screenW - width) / 2);
-        this.y = Math.max(4, (screenH - height) / 2);
-        this.exportName = initialExportName != null ? initialExportName.trim() : "";
-        this.currentPanelSupplier = currentPanelSupplier;
-        this.onImportPanel = onImportPanel;
-        this.onClose = onClose;
-        refreshLibrary();
+        super(screenW, screenH, initialExportName, currentPanelSupplier, onImportPanel, onClose,
+                CrhPanelStorage::scanLibrary);
     }
 
-    private void refreshLibrary() {
-        this.entries = CrhPanelStorage.scanLibrary();
-        int maxScroll = Math.max(0, entries.size() - VISIBLE_ROWS);
-        this.scrollRow = Math.max(0, Math.min(scrollRow, maxScroll));
+    @Override
+    PanelData readFile(Path path) throws IOException {
+        return CrhPanelStorage.loadFromFile(path).panel();
     }
 
-    private void setFeedback(String msg, boolean error) {
-        this.feedbackMsg = msg != null ? msg : "";
-        this.feedbackError = error;
+    @Override
+    PanelData readCode(String code) throws IOException {
+        return CrhPanelStorage.importPanelShareCode(code).panel();
     }
 
-    public void render(GuiGraphics gui, Font font, int mouseX, int mouseY) {
-        gui.flush();
-        gui.pose().pushPose();
-        gui.pose().translate(0.0f, 0.0f, 600.0f);
+    @Override
+    String writeCode(PanelData data) throws IOException {
+        return CrhPanelStorage.exportPanelShareCode(exportName.isBlank() ? data : data.withName(exportName.trim()));
+    }
 
+    @Override
+    SaveOutcome writeFile(PanelData data) throws IOException {
+        String name = exportName.isBlank() ? data.name() : exportName.trim();
+        if (name.isBlank()) name = tr("gui.hexie.free_paint.default_preset_name");
+        return CrhPanelStorage.saveToLibrary(data.withName(name), name);
+    }
+
+    @Override
+    String exportedMessage(SaveOutcome out) {
+        return tr("gui.hexie.free_paint.share_exported_ok", out.file().getFileName().toString(),
+                CrhPanelStorage.formatBytes(out.byteSize()), CrhPanelStorage.formatCodecSummary(out.chosenCodecs()));
+    }
+
+    @Override
+    String copiedMessage(String code) {
+        int bytes = CrhPanelStorage.shareCodeBinarySize(code);
+        return tr("gui.hexie.free_paint.share_code_copied", CrhPanelStorage.formatBytes(bytes), code.length());
+    }
+
+    @Override
+    void renderContents(GuiGraphics gui, Font font, int mouseX, int mouseY) {
         // Backdrop scrim & Aqua dialog frame
-        gui.fill(x - 8, y - 8, x + width + 8, y + height + 8, 0xAA000000);
-        gui.fill(x, y, x + width, y + height, AquaTheme.WINDOW_BG_A);
-        gui.fillGradient(x, y, x + width, y + 20, AquaTheme.TITLEBAR_TOP, AquaTheme.TITLEBAR_BOT);
-        gui.renderOutline(x, y, width, height, AquaTheme.BORDER_OUTER);
+        gui.fill(x - 8, y - 8, x + WIDTH + 8, y + HEIGHT + 8, 0xAA000000);
+        gui.fill(x, y, x + WIDTH, y + HEIGHT, AquaTheme.WINDOW_BG_A);
+        gui.fillGradient(x, y, x + WIDTH, y + 20, AquaTheme.TITLEBAR_TOP, AquaTheme.TITLEBAR_BOT);
+        gui.renderOutline(x, y, WIDTH, HEIGHT, AquaTheme.BORDER_OUTER);
 
         AquaTheme.drawText(gui, font,
-                AquaTheme.trimText(font, tr("gui.hexie.free_paint.share_title"), width - 32),
+                AquaTheme.trimText(font, tr("gui.hexie.free_paint.share_title"), WIDTH - 32),
                 x + 8, y + 6, AquaTheme.TEXT_PRIMARY);
 
         // Close [X] button
-        int closeX = x + width - 18, closeY = y + 3;
-        boolean closeHov = hit(mouseX, mouseY, closeX, closeY, 14, 14);
+        int closeX = x + WIDTH - 18, closeY = y + 3;
+        boolean closeHov = inRect(mouseX, mouseY, closeX, closeY, 14, 14);
         gui.fill(closeX, closeY, closeX + 14, closeY + 14, closeHov ? 0xFFE05A5A : 0xFFCBD2DC);
         gui.renderOutline(closeX, closeY, 14, 14, AquaTheme.BORDER_OUTER);
         AquaTheme.drawTextCentered(gui, font, "X", closeX + 7, closeY + 3,
                 closeHov ? 0xFFFFFFFF : AquaTheme.TEXT_PRIMARY);
 
         // --- Section 1: Export current panel ---
-        int sx = x + 8, sy = y + 25, sw = width - 16;
+        int sx = x + 8, sy = y + 25, sw = WIDTH - 16;
         gui.fill(sx, sy, sx + sw, sy + 46, AquaTheme.SIDEBAR_BG);
         gui.renderOutline(sx, sy, sw, 46, AquaTheme.BORDER_INNER);
 
@@ -115,9 +106,9 @@ public final class CrhPanelSharePopup implements AutoCloseable {
         AquaTheme.drawText(gui, font,
                 tr("gui.hexie.free_paint.share_library_header", entries.size()),
                 sx, listHeaderY + 2, AquaTheme.TEXT_HEADER_NAVY);
-        drawBtn(gui, font, x + width - 156, listHeaderY - 1, 74, 14,
+        drawBtn(gui, font, x + WIDTH - 156, listHeaderY - 1, 74, 14,
                 tr("gui.hexie.free_paint.share_import_ext"), mouseX, mouseY, false);
-        drawBtn(gui, font, x + width - 78, listHeaderY - 1, 70, 14,
+        drawBtn(gui, font, x + WIDTH - 78, listHeaderY - 1, 70, 14,
                 tr("gui.hexie.free_paint.share_refresh"), mouseX, mouseY, false);
 
         int lx = sx, ly = listHeaderY + 16, lw = sw, lh = VISIBLE_ROWS * (ROW_H + 2) + 4;
@@ -137,7 +128,7 @@ public final class CrhPanelSharePopup implements AutoCloseable {
                 int rx = lx + 3;
                 int delX = rx + rowW - 18;
                 int codeX = rx + rowW - 56;
-                boolean rowHov = hit(mouseX, mouseY, rx, ry, rowW - 60, ROW_H);
+                boolean rowHov = inRect(mouseX, mouseY, rx, ry, rowW - 60, ROW_H);
 
                 gui.fill(rx, ry, rx + rowW, ry + ROW_H, rowHov ? 0xFFD9EAFF : 0xFFF7F9FC);
                 gui.renderOutline(rx, ry, rowW, ROW_H, rowHov ? AquaTheme.AQUA_BLUE : AquaTheme.BORDER_INNER);
@@ -167,7 +158,7 @@ public final class CrhPanelSharePopup implements AutoCloseable {
                 drawBtn(gui, font, codeX, ry + 5, 34, 16,
                         tr("gui.hexie.free_paint.share_code_short"), mouseX, mouseY, false);
 
-                boolean delHov = hit(mouseX, mouseY, delX, ry + 5, 14, 16);
+                boolean delHov = inRect(mouseX, mouseY, delX, ry + 5, 14, 16);
                 gui.fill(delX, ry + 5, delX + 14, ry + 21, delHov ? 0xFFD94A4A : 0xFFD4DBE5);
                 AquaTheme.drawTextCentered(gui, font, "x", delX + 7, ry + 9,
                         delHov ? 0xFFFFFFFF : AquaTheme.TEXT_SECONDARY);
@@ -175,45 +166,42 @@ public final class CrhPanelSharePopup implements AutoCloseable {
         }
 
         // Footer feedback line
-        int fy = y + height - 20;
-        gui.fill(x + 1, fy - 2, x + width - 1, y + height - 1, AquaTheme.FOOTER_TOP);
+        int fy = y + HEIGHT - 20;
+        gui.fill(x + 1, fy - 2, x + WIDTH - 1, y + HEIGHT - 1, AquaTheme.FOOTER_TOP);
         String footer = !feedbackMsg.isEmpty()
                 ? feedbackMsg
                 : tr("gui.hexie.free_paint.share_footer_hint");
-        AquaTheme.drawText(gui, font, AquaTheme.trimText(font, footer, width - 16),
+        AquaTheme.drawText(gui, font, AquaTheme.trimText(font, footer, WIDTH - 16),
                 x + 8, fy + 4, feedbackError ? 0xFFB02A2A : AquaTheme.TEXT_HEADER_NAVY);
-
-        gui.flush();
-        gui.pose().popPose();
     }
 
+    @Override
     public boolean mouseClicked(double mx, double my, int button) {
         if (button != 0) return true;
-        int closeX = x + width - 18, closeY = y + 3;
-        if (hit(mx, my, closeX, closeY, 14, 14) || mx < x || mx > x + width || my < y || my > y + height) {
-            close();
-            if (onClose != null) onClose.run();
+        int closeX = x + WIDTH - 18, closeY = y + 3;
+        if (inRect(mx, my, closeX, closeY, 14, 14) || mx < x || mx > x + WIDTH || my < y || my > y + HEIGHT) {
+            dismiss();
             return true;
         }
 
-        int sx = x + 8, sy = y + 25, sw = width - 16;
+        int sx = x + 8, sy = y + 25, sw = WIDTH - 16;
         int nameX = sx + 6, nameY = sy + 5, nameW = 196;
 
-        if (hit(mx, my, nameX + nameW + 6, nameY, 106, 16)) {
-            exportCurrentToFile();
+        if (inRect(mx, my, nameX + nameW + 6, nameY, 106, 16)) {
+            exportCurrent();
             return true;
         }
 
         int actY = sy + 25;
-        if (hit(mx, my, sx + 6, actY, 100, 16)) {
-            copyCurrentShareCode();
+        if (inRect(mx, my, sx + 6, actY, 100, 16)) {
+            copyCode(null);
             return true;
         }
-        if (hit(mx, my, sx + 110, actY, 100, 16)) {
-            importFromClipboard();
+        if (inRect(mx, my, sx + 110, actY, 100, 16)) {
+            pasteCode();
             return true;
         }
-        if (hit(mx, my, sx + 214, actY, 100, 16)) {
+        if (inRect(mx, my, sx + 214, actY, 100, 16)) {
             CrhPanelStorage.openPanelDirectory();
             setFeedback(tr("gui.hexie.free_paint.share_dir_opened",
                     CrhPanelStorage.panelDirectory().toAbsolutePath().toString()), false);
@@ -221,21 +209,11 @@ public final class CrhPanelSharePopup implements AutoCloseable {
         }
 
         int listHeaderY = sy + 52;
-        if (hit(mx, my, x + width - 156, listHeaderY - 1, 74, 14)) {
-            CrhPanelStorage.openExternalPanelPickerAsync(path -> {
-                try {
-                    var dec = CrhPanelStorage.loadFromFile(path);
-                    close();
-                    if (onImportPanel != null) onImportPanel.accept(dec.panel());
-                } catch (CrhPanelBinaryCodec.UnsupportedPanelTypeException ex) {
-                    setFeedback(tr("gui.hexie.free_paint.share_unsupported_type", ex.panelType().wireLabel()), true);
-                } catch (Throwable ex) {
-                    setFeedback(tr("gui.hexie.free_paint.share_import_fail", ex.getMessage()), true);
-                }
-            }, err -> setFeedback(tr("gui.hexie.free_paint.share_import_fail", err), true));
+        if (inRect(mx, my, x + WIDTH - 156, listHeaderY - 1, 74, 14)) {
+            pickFile();
             return true;
         }
-        if (hit(mx, my, x + width - 78, listHeaderY - 1, 70, 14)) {
+        if (inRect(mx, my, x + WIDTH - 78, listHeaderY - 1, 70, 14)) {
             refreshLibrary();
             setFeedback(tr("gui.hexie.free_paint.share_refreshed", entries.size()), false);
             return true;
@@ -252,99 +230,23 @@ public final class CrhPanelSharePopup implements AutoCloseable {
             int delX = rx + rowW - 18;
             int codeX = rx + rowW - 56;
 
-            if (hit(mx, my, delX, ry + 5, 14, 16)) {
-                if (CrhPanelStorage.deleteFile(e.file())) {
-                    refreshLibrary();
-                    setFeedback(tr("gui.hexie.free_paint.share_deleted", e.fileName()), false);
-                }
+            if (inRect(mx, my, delX, ry + 5, 14, 16)) {
+                delete(e);
                 return true;
             }
-            if (hit(mx, my, codeX, ry + 5, 34, 16)) {
-                try {
-                    String code = CrhPanelStorage.exportFileShareCode(e.file());
-                    int rawBytes = CrhPanelStorage.shareCodeBinarySize(code);
-                    Minecraft mc = Minecraft.getInstance();
-                    if (mc != null && mc.keyboardHandler != null) {
-                        mc.keyboardHandler.setClipboard(code);
-                    }
-                    setFeedback(tr("gui.hexie.free_paint.share_code_copied",
-                            CrhPanelStorage.formatBytes(rawBytes), code.length()), false);
-                } catch (Throwable ex) {
-                    setFeedback(tr("gui.hexie.free_paint.share_export_fail", ex.getMessage()), true);
-                }
+            if (inRect(mx, my, codeX, ry + 5, 34, 16)) {
+                copyCode(e.file());
                 return true;
             }
-            if (hit(mx, my, rx, ry, rowW - 60, ROW_H)) {
-                close();
-                if (onImportPanel != null) onImportPanel.accept(e.panel());
+            if (inRect(mx, my, rx, ry, rowW - 60, ROW_H)) {
+                accept(e.panel());
                 return true;
             }
         }
         return true;
     }
 
-    private void exportCurrentToFile() {
-        try {
-            CrhPanelBinaryCodec.PanelData base = currentPanelSupplier.get();
-            String finalName = exportName.isBlank()
-                    ? (base.name().isBlank() ? tr("gui.hexie.free_paint.default_preset_name") : base.name())
-                    : exportName.trim();
-            CrhPanelBinaryCodec.PanelData named = new CrhPanelBinaryCodec.PanelData(
-                    base.panelType(), base.resolution(), base.thickness(), base.depthOffset(),
-                    base.backMode(), base.sideMode(), base.edgeColorRgb(), base.facePixels(),
-                    finalName, base.author(), base.createdAtMs(), base.modVersion());
-            CrhPanelStorage.SaveOutcome out = CrhPanelStorage.saveToLibrary(named, finalName);
-            refreshLibrary();
-            setFeedback(tr("gui.hexie.free_paint.share_exported_ok",
-                    out.file().getFileName().toString(),
-                    CrhPanelStorage.formatBytes(out.byteSize()),
-                    CrhPanelStorage.formatCodecSummary(out.chosenCodecs())), false);
-        } catch (Throwable ex) {
-            setFeedback(tr("gui.hexie.free_paint.share_export_fail", ex.getMessage()), true);
-        }
-    }
-
-    private void copyCurrentShareCode() {
-        try {
-            CrhPanelBinaryCodec.PanelData base = currentPanelSupplier.get();
-            String finalName = exportName.isBlank() ? base.name() : exportName.trim();
-            CrhPanelBinaryCodec.PanelData named = new CrhPanelBinaryCodec.PanelData(
-                    base.panelType(), base.resolution(), base.thickness(), base.depthOffset(),
-                    base.backMode(), base.sideMode(), base.edgeColorRgb(), base.facePixels(),
-                    finalName, base.author(), base.createdAtMs(), base.modVersion());
-            String code = CrhPanelStorage.exportPanelShareCode(named);
-            int rawBytes = CrhPanelStorage.shareCodeBinarySize(code);
-            Minecraft mc = Minecraft.getInstance();
-            if (mc != null && mc.keyboardHandler != null) {
-                mc.keyboardHandler.setClipboard(code);
-            }
-            setFeedback(tr("gui.hexie.free_paint.share_code_copied",
-                    CrhPanelStorage.formatBytes(rawBytes), code.length()), false);
-        } catch (Throwable ex) {
-            setFeedback(tr("gui.hexie.free_paint.share_export_fail", ex.getMessage()), true);
-        }
-    }
-
-    private void importFromClipboard() {
-        Minecraft mc = Minecraft.getInstance();
-        String clip = (mc != null && mc.keyboardHandler != null) ? mc.keyboardHandler.getClipboard() : "";
-        try {
-            CrhPanelBinaryCodec.DecodeResult dec = CrhPanelStorage.importPanelShareCode(clip);
-            close();
-            if (onImportPanel != null) onImportPanel.accept(dec.panel());
-        } catch (CrhPanelBinaryCodec.UnsupportedPanelTypeException ex) {
-            setFeedback(tr("gui.hexie.free_paint.share_unsupported_type", ex.panelType().wireLabel()), true);
-        } catch (Throwable ex) {
-            setFeedback(tr("gui.hexie.free_paint.share_import_fail", ex.getMessage()), true);
-        }
-    }
-
-    public boolean mouseScrolled(double delta) {
-        int maxScroll = Math.max(0, entries.size() - VISIBLE_ROWS);
-        scrollRow = Math.max(0, Math.min(maxScroll, scrollRow + (delta < 0 ? 1 : -1)));
-        return true;
-    }
-
+    @Override
     public boolean charTyped(char codePoint) {
         if (codePoint >= 32 && exportName.length() < 32) {
             exportName += codePoint;
@@ -352,10 +254,10 @@ public final class CrhPanelSharePopup implements AutoCloseable {
         return true;
     }
 
+    @Override
     public boolean keyPressed(int keyCode) {
         if (keyCode == 256) {
-            close();
-            if (onClose != null) onClose.run();
+            dismiss();
             return true;
         }
         if (keyCode == 259 && !exportName.isEmpty()) {
@@ -363,31 +265,20 @@ public final class CrhPanelSharePopup implements AutoCloseable {
             return true;
         }
         if (keyCode == 257 || keyCode == 335) {
-            exportCurrentToFile();
+            exportCurrent();
             return true;
         }
         return true;
     }
 
-    @Override
-    public void close() {}
-
     private static void drawBtn(GuiGraphics gui, Font font, int bx, int by, int bw, int bh,
                                 String label, int mx, int my, boolean primary) {
-        boolean hov = hit(mx, my, bx, by, bw, bh);
+        boolean hov = inRect(mx, my, bx, by, bw, bh);
         int top = primary ? (hov ? 0xFF4CA2FF : 0xFF348CF2) : (hov ? 0xFFE6EDF6 : 0xFFECEFF4);
         int bot = primary ? (hov ? 0xFF287EE0 : 0xFF1E6ED0) : (hov ? 0xFFCFD8E6 : 0xFFD4DBE5);
         gui.fillGradient(bx, by, bx + bw, by + bh, top, bot);
         gui.renderOutline(bx, by, bw, bh, primary ? 0xFF1A56A6 : AquaTheme.BORDER_OUTER);
         AquaTheme.drawTextCentered(gui, font, AquaTheme.trimText(font, label, bw - 4),
                 bx + bw / 2, by + (bh - 8) / 2, primary ? 0xFFFFFFFF : AquaTheme.TEXT_PRIMARY);
-    }
-
-    private static boolean hit(double mx, double my, int bx, int by, int bw, int bh) {
-        return mx >= bx && mx < bx + bw && my >= by && my < by + bh;
-    }
-
-    private static String tr(String key, Object... args) {
-        return Component.translatable(key, args).getString();
     }
 }

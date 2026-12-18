@@ -1,6 +1,6 @@
 package willow.train.hexie.mc.neoforge1211.station.client;
 
-import java.util.Objects;
+import java.util.concurrent.atomic.AtomicLong;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.network.chat.Component;
@@ -20,8 +20,10 @@ public class GroundStationSignScreen extends TextInputScreen<GroundStationSignMe
     private static final String[] LABELS = {"station_name", "pinyin", "previous", "next"};
     private int fieldWidth = 200;
     private final EditBox[] fields = new EditBox[4];
-    private GroundStationSignService.SignContent lastPreviewContent;
-    private long previewRev = 1L;
+    // All windows share the same renderer surface ID, so revisions must outlive the window.
+    private static final AtomicLong PREVIEW_REVISION = new AtomicLong();
+    private Viewport3DRequest preview;
+    private int previewFontStyle;
 
     public GroundStationSignScreen(GroundStationSignMenu menu, Inventory inventory, Component title) {
         super(menu, inventory, title);
@@ -29,12 +31,18 @@ public class GroundStationSignScreen extends TextInputScreen<GroundStationSignMe
         imageHeight = 160;
     }
 
-    @Override
-    protected void init() {
-        String[] values = new String[4];
-        for (int i = 0; i < 4; i++) {
+    private String[] fieldValues() {
+        String[] values = new String[fields.length];
+        for (int i = 0; i < fields.length; i++) {
             values[i] = fields[i] == null ? menu.initialFields[i] : fields[i].getValue();
         }
+        return values;
+    }
+
+    @Override
+    protected void init() {
+        String[] values = fieldValues();
+        preview = null;
         imageWidth = Math.min(360, width - 16);
         fieldWidth = Math.min(200, imageWidth - 130);
         super.init();
@@ -44,14 +52,13 @@ public class GroundStationSignScreen extends TextInputScreen<GroundStationSignMe
                     Component.translatable("gui.hexie.ground_station_sign." + LABELS[i]));
             fields[i].setMaxLength(GroundStationSignService.MAX_TEXT);
             fields[i].setValue(values[i]);
+            fields[i].setResponder(value -> preview = null);
             addRenderableWidget(fields[i]);
         }
 
         addRenderableWidget(new HexieGuiButton(leftPos + 2, topPos + 138, fieldWidth / 3 - 4, 15,
                 Component.translatable("container.hexie.carriage_type_sign_edit_menu.confirm"), button -> {
-            String[] edited = new String[4];
-            for (int i = 0; i < 4; i++) edited[i] = fields[i].getValue();
-            StationNetworkHandlers.sendGroundStationSignUpdate(menu.pos, edited);
+            StationNetworkHandlers.sendGroundStationSignUpdate(menu.pos, fieldValues());
             onClose();
         }));
         addRenderableWidget(new HexieGuiButton(leftPos + fieldWidth / 3 + 2, topPos + 138, fieldWidth / 3 - 4, 15,
@@ -73,21 +80,20 @@ public class GroundStationSignScreen extends TextInputScreen<GroundStationSignMe
         int available = imageWidth - fieldWidth - 16;
         if (available <= 4) return;
 
-        String[] values = new String[4];
-        for (int i = 0; i < 4; i++) {
-            values[i] = fields[i] == null ? menu.initialFields[i] : fields[i].getValue();
-        }
         int style = (minecraft.level != null && minecraft.level.getBlockEntity(menu.pos) instanceof GroundStationSignEntity sign)
                 ? sign.fontStyle() : 0;
-        var content = GroundStationSignService.SignContent.fromFields(values, style);
-        if (!Objects.equals(content, lastPreviewContent)) {
-            lastPreviewContent = content;
-            previewRev++;
+        if (preview == null || previewFontStyle != style) {
+            preview = buildPreview(fieldValues(), style, available, imageHeight);
+            previewFontStyle = style;
         }
-        Viewport3DRequest req = GroundStationSignService.buildPreviewViewport(
-                "gss_gui_preview", content, previewRev, available, imageHeight);
         graphics.flush();
-        HexieCore.renderer().renderGuiViewport(req, x, topPos, available, imageHeight);
+        HexieCore.renderer().renderGuiViewport(preview, x, topPos, available, imageHeight);
+    }
+
+    static Viewport3DRequest buildPreview(String[] values, int style, int width, int height) {
+        var content = GroundStationSignService.SignContent.fromFields(values, style);
+        return GroundStationSignService.buildPreviewViewport(
+                "gss_gui_preview", content, PREVIEW_REVISION.incrementAndGet(), width, height);
     }
 
     @Override

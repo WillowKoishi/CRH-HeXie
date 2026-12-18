@@ -8,37 +8,29 @@ import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.DoorHingeSide;
 import net.minecraft.world.level.block.state.properties.DoubleBlockHalf;
 import willow.train.hexie.animation.part.LinearChaser;
-import willow.train.hexie.mc.neoforge1211.base.HexieBlockEntity;
+import willow.train.hexie.base.space.payload.DoorCellData;
+import willow.train.hexie.mc.neoforge1211.base.AnimatedDoorBlockEntity;
 
 /**
  * Z7 custom-rendered carriage door BlockEntity backed by `:core` Z4 {@link LinearChaser}.
  * Preserves exact lazy game-time advancement, discrete tick-grid progress, passengerFrame,
  * and reverseSlide persistence.
  */
-public class CustomRenderedDoorEntity extends HexieBlockEntity {
+public class CustomRenderedDoorEntity extends AnimatedDoorBlockEntity {
     public static final String REVERSE_SLIDE_TAG = "ReverseSlide";
 
     private boolean isSlideDoor;
-    private boolean open;
     public float animationController;
     private boolean passengerFrame;
     private boolean reverseSlide;
 
-    private final LinearChaser chaser = new LinearChaser();
-    private boolean carriageDriven;
-    private long lastAnimTick = Long.MIN_VALUE;
-    private BlockState lastSyncedState;
-    private boolean settled;
-
     public CustomRenderedDoorEntity(BlockPos pos, BlockState state) {
         super(NeoForgeCarbodyRegistries.CUSTOM_RENDERED_DOOR_BE.get(), pos, state);
         this.passengerFrame = supportsPassengerFrame();
-        this.open = state.hasProperty(DoorBlock.OPEN) && state.getValue(DoorBlock.OPEN);
         if (state.getBlock() instanceof CustomRenderedDoorBlock block) {
             this.isSlideDoor = block.isSlideDoor();
         }
-        chaser.reset(open ? 1.0f : 0.0f);
-        animationController = open ? 1.0f : 0.0f;
+        animationController = chaser.current();
     }
 
     public boolean hasReverseSlide() { return reverseSlide; }
@@ -60,71 +52,26 @@ public class CustomRenderedDoorEntity extends HexieBlockEntity {
         return getBlockState().getBlock() instanceof CustomRenderedDoorBlock door && door.supportsPassengerFrame();
     }
 
-    private void syncWorldAnimation() {
-        if (carriageDriven || level == null) return;
-        BlockState state = getBlockState();
-        if (settled && state == lastSyncedState) return;
-        if (!state.hasProperty(DoorBlock.OPEN)) {
-            lastSyncedState = state;
-            settled = true;
-            return;
-        }
-        boolean stateOpen = state.getValue(DoorBlock.OPEN);
-        long nowTick = level.getGameTime();
-        if (lastAnimTick == Long.MIN_VALUE) {
-            this.open = stateOpen;
-            float v = stateOpen ? 1.0f : 0.0f;
-            chaser.reset(v);
-            animationController = v;
-            lastAnimTick = nowTick;
-            lastSyncedState = state;
-            settled = true;
-            return;
-        }
-        if (stateOpen != this.open) {
-            advanceElapsedTicks(nowTick - lastAnimTick);
-            this.open = stateOpen;
-            lastAnimTick = nowTick;
-            lastSyncedState = state;
-            settled = false;
-            return;
-        }
-        long elapsed = nowTick - lastAnimTick;
-        if (elapsed > 0) {
-            advanceElapsedTicks(elapsed);
-            lastAnimTick = nowTick;
-        } else if (elapsed < 0) {
-            lastAnimTick = nowTick;
-        }
-        float target = open ? 1.0f : 0.0f;
-        lastSyncedState = state;
-        settled = (chaser.value(0.0f) == target && chaser.value(1.0f) == target);
-    }
-
-    private void advanceElapsedTicks(long elapsed) {
-        if (elapsed <= 0) return;
-        float target = open ? 1.0f : 0.0f;
-        if (chaser.value(0.0f) == target && chaser.value(1.0f) == target) return;
-        int steps = (int) Math.min(elapsed, 64L);
-        for (int i = 0; i < steps; i++) {
-            advanceAnimation();
-            if (chaser.value(0.0f) == target && chaser.value(1.0f) == target) break;
-        }
+    @Override
+    protected void resetWorldProgress() {
+        super.resetWorldProgress();
+        animationController = chaser.current();
     }
 
     @Override
-    public void setBlockState(BlockState newState) {
-        if (!carriageDriven && level != null && newState != null && newState.hasProperty(DoorBlock.OPEN)) {
-            syncWorldAnimation();
-            boolean nextOpen = newState.getValue(DoorBlock.OPEN);
-            if (nextOpen != this.open) {
-                this.open = nextOpen;
-                this.lastAnimTick = level.getGameTime();
-                this.settled = false;
-                this.lastSyncedState = newState;
+    protected void advanceTicks(long elapsed) {
+        CustomRenderedDoorBlock door = (CustomRenderedDoorBlock) getBlockState().getBlock();
+        int duration = door.animationDurationTicks();
+        if (duration > 0) {
+            for (long i = 0; i < elapsed && !atTarget(); i++) {
+                float current = chaser.current();
+                chaser.set(current, tickProgress(current, open, duration));
             }
+        } else {
+            float speed = door.chaserSpeed();
+            for (long i = 0; i < Math.min(elapsed, 64L) && !atTarget(); i++) chaser.advance(target(), speed);
         }
-        super.setBlockState(newState);
+        animationController = chaser.current();
     }
 
     public float progress() { syncWorldAnimation(); return chaser.value(1.0f); }
@@ -137,36 +84,17 @@ public class CustomRenderedDoorEntity extends HexieBlockEntity {
 
     public void copyAnimationFrom(CustomRenderedDoorEntity source) {
         source.syncWorldAnimation();
+        copyWorldProgress(source.chaser.current());
         animationController = source.animationController;
-        chaser.reset(source.chaser.value(1.0f));
-        lastAnimTick = level != null ? level.getGameTime() : Long.MIN_VALUE;
     }
 
     public void setCarriageAnimation(boolean open, float previous, float current) {
-        this.carriageDriven = true;
-        this.open = open;
-        chaser.set(previous, current);
+        setCarriageMotion(open, previous, current);
         animationController = current;
     }
 
     public static float tickProgress(float previous, boolean open, int durationTicks) {
-        if (durationTicks <= 0) throw new IllegalArgumentException("Animation duration must be positive");
-        int tick = Math.clamp(Math.round(previous * durationTicks) + (open ? 1 : -1), 0, durationTicks);
-        return tick / (float) durationTicks;
-    }
-
-    private void advanceAnimation() {
-        if (getBlockState().getBlock() instanceof CustomRenderedDoorBlock door && door.animationDurationTicks() > 0) {
-            float prev = chaser.value(1.0f);
-            float next = tickProgress(prev, open, door.animationDurationTicks());
-            chaser.set(prev, next);
-            animationController = next;
-            return;
-        }
-        float speed = (getBlockState().getBlock() instanceof CustomRenderedDoorBlock door)
-                ? door.chaserSpeed() : (isSlideDoor ? 0.075f : 0.15f);
-        chaser.advance(open ? 1.0f : 0.0f, speed);
-        animationController = chaser.value(1.0f);
+        return DoorCellData.tickProgress(previous, open, durationTicks);
     }
 
     @Override

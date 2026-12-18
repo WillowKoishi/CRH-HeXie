@@ -26,6 +26,7 @@ import willow.train.hexie.mc.neoforge1211.carbody.PartStructures;
 import willow.train.hexie.mc.neoforge1211.carbody.Train25EndFaceBlock;
 import willow.train.hexie.mc.neoforge1211.running.StandaloneBogeyBlock;
 import willow.train.hexie.mc.neoforge1211.running.UniversalCouplerBlock;
+import willow.train.hexie.mc.neoforge1211.station.AbstractTurnstileBlock;
 import willow.train.hexie.mc.neoforge1211.station.AngleBlock22;
 import willow.train.hexie.mc.neoforge1211.station.ElectricFenceDoor;
 import willow.train.hexie.mc.neoforge1211.station.ElectricFenceWall;
@@ -38,8 +39,6 @@ import willow.train.hexie.mc.neoforge1211.station.PanelBlock2;
 import willow.train.hexie.mc.neoforge1211.station.PanelBlock4;
 import willow.train.hexie.mc.neoforge1211.station.PanelBlockHalf;
 import willow.train.hexie.mc.neoforge1211.station.TicketVendorBlock;
-import willow.train.hexie.mc.neoforge1211.station.TurnstileBlock;
-import willow.train.hexie.mc.neoforge1211.station.TurnstileCRBlock;
 import willow.train.hexie.mc.neoforge1211.world.NeoForgeLevelBlockSpace;
 
 /**
@@ -284,8 +283,7 @@ final class StaticCabDoorDiscovery {
         if (block instanceof BaseRailBlock) return true;
         if (block instanceof GroundStationSignBlock
                 || block instanceof TicketVendorBlock
-                || block instanceof TurnstileBlock
-                || block instanceof TurnstileCRBlock
+                || block instanceof AbstractTurnstileBlock
                 || block instanceof ElectricFenceDoor
                 || block instanceof ElectricFenceWall
                 || block instanceof GreenInsulationFenceBlock

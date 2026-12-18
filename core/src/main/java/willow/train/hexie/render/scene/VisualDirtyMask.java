@@ -1,10 +1,7 @@
 package willow.train.hexie.render.scene;
 
-/**
- * Bitmask flags classifying incremental dirty state per visual node so structural rebuilds,
- * pose streaming, style patches, surface updates, lighting, deformation, and ownership transfer
- * stay strictly decoupled.
- */
+/** Legacy visual change flags retained for callers of the structural scene API. */
+@Deprecated
 public final class VisualDirtyMask {
     public static final int NONE      = 0;
     public static final int STRUCTURE = 1;

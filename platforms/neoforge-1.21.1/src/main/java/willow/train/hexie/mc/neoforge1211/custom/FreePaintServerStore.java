@@ -23,6 +23,7 @@ import willow.train.hexie.custom.asset.CustomAssetLifecyclePolicy.SaveBlobResult
 import willow.train.hexie.custom.asset.CustomAssetSyncPolicy;
 import willow.train.hexie.custom.paint.FreePaintConfigs.OmniConfig;
 import willow.train.hexie.custom.paint.FreePaintConfigs.PaintPresetEntry;
+import willow.train.hexie.custom.paint.FreePaintConfigs.PaintConfig;
 import willow.train.hexie.custom.paint.FreePaintConfigs.PanelConfig;
 import willow.train.hexie.custom.paint.FreePaintConfigs.RoofConfig;
 import willow.train.hexie.custom.paint.PaintTypes.PaintLimits;
@@ -214,40 +215,23 @@ public final class FreePaintServerStore {
     // ---- Idempotent Owner-Keyed Lease Management (ADAPT-08 / Turn 89-92) ----
 
     public static Set<String> upsertWorldPanel(Level level, BlockPos pos, PanelConfig config) {
-        if (level == null || level.isClientSide() || pos == null) return Set.of();
-        Optional<CustomAssetLifecyclePolicy> opt = lifecycle();
-        if (opt.isEmpty()) return Set.of();
-        try {
-            Set<String> dropped = opt.get().upsertWorldPanel(
-                    dimensionId(level), NeoForgeLevelBlockSpace.toCell(pos), config);
-            markRegistryDirty(level);
-            return dropped;
-        } catch (IllegalStateException ignored) {
-            return Set.of();
-        }
+        return upsertWorldPaint(level, pos, config);
     }
 
     public static Set<String> upsertWorldRoof(Level level, BlockPos pos, RoofConfig config) {
-        if (level == null || level.isClientSide() || pos == null) return Set.of();
-        Optional<CustomAssetLifecyclePolicy> opt = lifecycle();
-        if (opt.isEmpty()) return Set.of();
-        try {
-            Set<String> dropped = opt.get().upsertWorldRoof(
-                    dimensionId(level), NeoForgeLevelBlockSpace.toCell(pos), config);
-            markRegistryDirty(level);
-            return dropped;
-        } catch (IllegalStateException ignored) {
-            return Set.of();
-        }
+        return upsertWorldPaint(level, pos, config);
     }
 
     public static Set<String> upsertWorldOmni(Level level, BlockPos pos, OmniConfig config) {
+        return upsertWorldPaint(level, pos, config);
+    }
+
+    static Set<String> upsertWorldPaint(Level level, BlockPos pos, PaintConfig config) {
         if (level == null || level.isClientSide() || pos == null) return Set.of();
         Optional<CustomAssetLifecyclePolicy> opt = lifecycle();
         if (opt.isEmpty()) return Set.of();
         try {
-            Set<String> dropped = opt.get().upsertWorldOmni(
-                    dimensionId(level), NeoForgeLevelBlockSpace.toCell(pos), config);
+            Set<String> dropped = opt.get().upsertWorldPaint(dimensionId(level), NeoForgeLevelBlockSpace.toCell(pos), config);
             markRegistryDirty(level);
             return dropped;
         } catch (IllegalStateException ignored) {

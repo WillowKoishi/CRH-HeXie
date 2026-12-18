@@ -1,6 +1,5 @@
 package willow.train.hexie.animation.coupler;
 
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import willow.train.hexie.base.math.MathClamp;
@@ -25,7 +24,7 @@ public record BellowsDeformation(
         double slopeX,
         double slopeY,
         ContactSpan contactSpan
-) {
+) implements MeshDeformation {
     /** Authored lower/upper contact edges; all side parts inherit the solution between them. */
     public record ContactSpan(double lowerY, double upperY) {
         public ContactSpan {
@@ -186,11 +185,13 @@ public record BellowsDeformation(
         return z + fraction * (front(x, y) - frontZ);
     }
 
+    @Override
     public Vec deformVertex(Vec vertex) {
         return new Vec(vertex.x(), vertex.y(), depth(vertex.x(), vertex.y(), vertex.z()));
     }
 
     /** Inverse-transpose of the depth deformation's Jacobian. */
+    @Override
     public Vec deformNormal(Vec restVertex, Vec restNormal) {
         double length = frontZ - baseZ;
         double fraction = Math.max(0.0, Math.min(1.0, (restVertex.z() - baseZ) / length));
@@ -204,17 +205,9 @@ public record BellowsDeformation(
     }
 
     /** Produces an API-6 {@link DeformedMeshSubmission} from rest-pose LOD0 triangle vertices & optional normals. */
+    @Override
     public DeformedMeshSubmission deformMesh(long groupId, long instanceId, long poseRevision,
                                              List<Vec> restVertices, List<Vec> restNormals) {
-        List<Vec> outVerts = new ArrayList<>(restVertices.size());
-        List<Vec> outNormals = restNormals.isEmpty() ? List.of() : new ArrayList<>(restNormals.size());
-        for (int i = 0; i < restVertices.size(); i++) {
-            Vec v = restVertices.get(i);
-            outVerts.add(deformVertex(v));
-            if (!restNormals.isEmpty()) {
-                outNormals.add(deformNormal(v, restNormals.get(i)));
-            }
-        }
-        return new DeformedMeshSubmission(groupId, instanceId, poseRevision, outVerts, outNormals);
+        return MeshDeformation.super.deformMesh(groupId, instanceId, poseRevision, restVertices, restNormals);
     }
 }

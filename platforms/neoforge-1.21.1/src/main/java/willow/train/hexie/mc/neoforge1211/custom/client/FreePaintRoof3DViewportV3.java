@@ -21,7 +21,7 @@ import willow.train.hexie.render.Viewport3DRequest;
  * exclusively through API-6 Channel B ({@link RenderSubmission}) and Channel D
  * ({@link Viewport3DRequest}) with zero direct GL, vertex buffer, or GPU texture allocation.</p>
  */
-public final class FreePaintRoof3DViewportV3 {
+public final class FreePaintRoof3DViewportV3 extends PaintStudioViewport {
     public record PickHit(RoofPaintSlot slot, int px, int py, double u, double v) {}
 
     public static final float PIVOT_X = FreePaintRoofViewportController.PIVOT_X;
@@ -29,6 +29,7 @@ public final class FreePaintRoof3DViewportV3 {
 
     private final FreePaintRoofViewportController controller = new FreePaintRoofViewportController();
 
+    @Override
     public FreePaintRoofViewportController controller() {
         return controller;
     }
@@ -49,36 +50,16 @@ public final class FreePaintRoof3DViewportV3 {
         controller.markSlotDirty(slot);
     }
 
-    public void markAllDirty() {
-        controller.markAllDirty();
-    }
-
-    public boolean isShadingEnabled() { return controller.isShadingEnabled(); }
-    public void toggleShading() { controller.toggleShading(); }
-    public float yaw() { return controller.yaw(); }
-    public float pitch() { return controller.pitch(); }
-    public float zoom() { return controller.zoom(); }
-    public boolean hasValidTarget() { return controller.hasValidTarget(); }
-    public float lastTargetScreenX() { return controller.lastTargetScreenX(); }
-    public float lastTargetScreenY() { return controller.lastTargetScreenY(); }
-    public float lastTargetScreenScale() { return controller.lastTargetScreenScale(); }
-    public float[] projectAxisScreenDir(float ax, float ay, float az) { return controller.projectAxisScreenDir(ax, ay, az); }
-
     public float quadShade(float nx, float ny, float nz) {
         return controller.quadShade(nx, ny, nz);
     }
 
-    public void orbit(double dx, double dy) { controller.orbit(dx, dy); }
-    public void pan(double dx, double dy) { controller.pan(dx, dy); }
-    public void zoom(double delta) { controller.zoom(delta); }
-    public void snapIsoReset() { controller.snapIsoReset(); }
     public void snapToWallOuter() { controller.snapToWallOuter(); }
     public void snapToWallInner() { controller.snapToWallInner(); }
     public void snapToEaveOuter() { controller.snapToEaveOuter(); }
     public void snapToCeilingInner() { controller.snapToCeilingInner(); }
     public void snapToAcDeck() { controller.snapToAcDeck(); }
     public void snapToCrown() { controller.snapToCrown(); }
-    public void tickSnap() { controller.tickSnap(); }
 
     public void ensureTexturesUploaded(long rev, int resSize, Function<RoofPaintSlot, int[]> pixelProvider) {
         RenderSubmission texSub = controller.buildTextureSubmissionIfDirty(rev, resSize, pixelProvider);

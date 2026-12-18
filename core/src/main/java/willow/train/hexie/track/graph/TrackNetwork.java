@@ -100,6 +100,23 @@ public final class TrackNetwork implements ExternalTrackSink, SignalAnchorFeed, 
     public ArcLengthTable.Cache arcCache() { return arcCache; }
     public long topologyRevision() { return topologyRevision; }
 
+    /** An external graph can split or reconnect without moving either rail. */
+    public void invalidateConnections() {
+        topologyRevision++;
+    }
+
+    /** Check an existing route without selecting or throwing a turnout under a train. */
+    public boolean isConnected(DirectedEdge incoming, DirectedEdge outgoing) {
+        if (!hasEdge(incoming.edgeId()) || !hasEdge(outgoing.edgeId())) return false;
+        EdgeGeometry in = graph.geometry(incoming.edgeId());
+        EdgeGeometry out = graph.geometry(outgoing.edgeId());
+        long exit = incoming.direction() == Direction.FORWARD ? in.toNode() : in.fromNode();
+        long entry = outgoing.direction() == Direction.FORWARD ? out.fromNode() : out.toNode();
+        if (exit != entry) return false;
+        TurnoutBackend backend = backendHost.turnoutBackend().orElse(null);
+        return backend == null || backend.isConnected(exit, incoming, outgoing);
+    }
+
     /** Raises the underlying L0 arc-length LRU cache high-water capacity to at least {@code minCapacity}. */
     public void ensureArcCacheCapacity(int minCapacity) {
         arcCache.ensureCapacity(minCapacity);
@@ -933,6 +950,13 @@ public final class TrackNetwork implements ExternalTrackSink, SignalAnchorFeed, 
             Point3 preferredForwardDir,
             double maxDistanceMeters,
             VehicleTrackProfile profile) {
+        return findNearestEdge(worldPos, preferredForwardDir, maxDistanceMeters, profile, id -> true);
+    }
+
+    /** Restrict candidates before projection so an unrelated overlapping rail cannot win a tie. */
+    public Optional<NearestEdgeHit> findNearestEdge(
+            Point3 worldPos, Point3 preferredForwardDir, double maxDistanceMeters,
+            VehicleTrackProfile profile, LongPredicate eligible) {
         if (!isFinite(worldPos) || !Double.isFinite(maxDistanceMeters) || maxDistanceMeters <= 0.0) {
             return Optional.empty();
         }
@@ -958,7 +982,7 @@ public final class TrackNetwork implements ExternalTrackSink, SignalAnchorFeed, 
 
         for (Long boxedEdgeId : candidateEdgeIds) {
             long edgeId = boxedEdgeId;
-            if (!graph.hasEdge(edgeId)) {
+            if (!eligible.test(edgeId) || !graph.hasEdge(edgeId)) {
                 continue;
             }
             if (profile != null && !profile.supports(edgeAttributes(edgeId))) {

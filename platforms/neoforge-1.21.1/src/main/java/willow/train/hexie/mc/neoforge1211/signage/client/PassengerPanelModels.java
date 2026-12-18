@@ -25,6 +25,7 @@ import net.neoforged.neoforge.client.event.ModelEvent;
 import net.neoforged.neoforge.client.model.BakedModelWrapper;
 import net.neoforged.neoforge.client.model.data.ModelData;
 import willow.train.hexie.HexieCore;
+import willow.train.hexie.mc.neoforge1211.render.BakedQuadPool;
 import willow.train.hexie.mc.neoforge1211.signage.PanelDisplayColumn;
 import willow.train.hexie.mc.neoforge1211.signage.PanelDisplayMount;
 import willow.train.hexie.mc.neoforge1211.signage.PassengerDisplayPanel;
@@ -87,11 +88,12 @@ public final class PassengerPanelModels {
         layouts = new ConcurrentHashMap<>();
         displayGlass = new ConcurrentHashMap<>();
         if (screenModels.size() < 4) return;
+        var pool = new BakedQuadPool();
         for (Block block : BuiltInRegistries.BLOCK) {
             if (!PassengerDisplayPanel.supports(block)) continue;
             for (BlockState state : block.getStateDefinition().getPossibleStates()) {
                 var key = BlockModelShaper.stateToModelLocation(state);
-                event.getModels().computeIfPresent(key, (ignored, original) -> wrap(original, state));
+                event.getModels().computeIfPresent(key, (ignored, original) -> wrap(original, state, pool));
             }
         }
     }
@@ -106,6 +108,10 @@ public final class PassengerPanelModels {
     }
 
     public static BakedModel wrap(BakedModel original, BlockState state) {
+        return wrap(original, state, null);
+    }
+
+    private static BakedModel wrap(BakedModel original, BlockState state, BakedQuadPool pool) {
         if (original instanceof MountedModel || !PassengerDisplayPanel.supports(state.getBlock())
                 || !state.hasProperty(PanelDisplayMount.PROPERTY) || !PanelDisplayColumn.isValid(state)) {
             return original;
@@ -132,12 +138,14 @@ public final class PassengerPanelModels {
         }
         layouts.put(state, new Layout(sign, number, plane.right(), plane.up(), plane.normal()));
 
+        if (pool != null) pool.beginModel();
         List<Face> result = new ArrayList<>();
         for (Face face : source) {
-            if (plane.layered()) {
-                for (BakedQuad clipped : cut(face.quad, plane, openings, true)) result.add(new Face(clipped, face.layer));
-            } else if (onExterior(face.quad, plane)) {
-                for (BakedQuad clipped : cut(face.quad, plane, openings)) result.add(new Face(clipped, face.layer));
+            if (plane.layered() || onExterior(face.quad, plane)) {
+                for (BakedQuad clipped : cut(face.quad, plane, openings, plane.layered())) {
+                    if (pool != null && clipped != face.quad) clipped = pool.share(clipped);
+                    result.add(new Face(clipped, face.layer));
+                }
             } else {
                 result.add(face);
             }
@@ -149,6 +157,7 @@ public final class PassengerPanelModels {
                 if (partial == null) continue;
                 for (Face face : faces(partial, state)) {
                     BakedQuad quad = transform(face.quad, opening.center, plane);
+                    if (pool != null) quad = pool.share(quad);
                     if ("glass".equals(layer)) {
                         // PassengerPanelGlassOverlay draws this cover separately from the body
                         // so the recessed LED surface is drawn before its glass.

@@ -777,15 +777,8 @@ public final class TrainSimulationWorld {
             if (de == null || !network.hasEdge(de.edgeId())) {
                 break;
             }
-            if (!clean.isEmpty()) {
-                DirectedEdge prev = clean.get(clean.size() - 1);
-                EdgeGeometry prevGeo = network.graph().geometry(prev.edgeId());
-                EdgeGeometry nextGeo = network.graph().geometry(de.edgeId());
-                long exitNode = prev.direction() == Direction.FORWARD ? prevGeo.toNode() : prevGeo.fromNode();
-                long enterNode = de.direction() == Direction.FORWARD ? nextGeo.fromNode() : nextGeo.toNode();
-                if (exitNode != enterNode) {
-                    break;
-                }
+            if (!clean.isEmpty() && !network.isConnected(clean.get(clean.size() - 1), de)) {
+                break;
             }
             clean.add(de);
         }
@@ -1407,7 +1400,8 @@ public final class TrainSimulationWorld {
                 activeApproaches.add(approach);
                 syncCarriageSpacesAndFrames(topoA, stateA);
                 syncCarriageSpacesAndFrames(topoB, stateB);
-            } catch (IllegalArgumentException | IllegalStateException | UnsupportedOperationException invalidRoute) {
+            } catch (VehicleRuntime.RouteMismatchException | IllegalArgumentException
+                     | IllegalStateException | UnsupportedOperationException invalidRoute) {
                 // Nearby, parallel, or crossing tracks need not share one common directed route.
             }
         }
@@ -1974,18 +1968,16 @@ public final class TrainSimulationWorld {
     }
 
     /**
-     * When a bound track edge beneath a bogey was replaced in {@link TrackNetwork} (e.g. chunk rebuild or
-     * track split preserving physical continuity), actually rebinds {@code state.routeBinding} and
-     * {@code state.runtime} onto the tangent-aligned replacement edge instead of running on a ghost edge.
+     * Trim disconnected approaches after a track edit. If the edit cuts through the occupied
+     * span, require a connected replacement preserving every wheel contact before moving again.
+     * Returns false when the train no longer has a continuous route under it.
      */
-    private void rebindRouteOnReplacedEdge(ConsistTopology topology, ConsistState state, List<RegionPatch> patches) {
+    private boolean ensureConnectedRoute(ConsistTopology topology, ConsistState state, List<RegionPatch> patches) {
         RouteBinding binding = state.routeBinding;
-        if (binding == null || binding.network() == null || topology.orderedCarriages().isEmpty()) return;
+        if (binding == null || binding.network() == null || topology.orderedCarriages().isEmpty()) return true;
         TrackNetwork net = binding.network();
-        Set<Long> removedIds = new HashSet<>();
-        for (RegionPatch patch : patches) removedIds.addAll(patch.removed());
+        if (patches.isEmpty() && state.lastCheckedTrackTopoRev == net.topologyRevision()) return true;
 
-        boolean anyBogeyMissing = false;
         int minBogeySeg = Integer.MAX_VALUE;
         int maxBogeySeg = Integer.MIN_VALUE;
         TrackRoute currentRoute = binding.route();
@@ -1994,30 +1986,17 @@ public final class TrainSimulationWorld {
             int segIdx = currentRoute.segmentIndex(clamped);
             if (segIdx < minBogeySeg) minBogeySeg = segIdx;
             if (segIdx > maxBogeySeg) maxBogeySeg = segIdx;
-            long eid = binding.edges().get(segIdx).edgeId();
-            if (removedIds.contains(eid) || !net.hasEdge(eid)) {
-                anyBogeyMissing = true;
-            }
         }
-        if (!anyBogeyMissing) {
-            // Even if bogeys are still on valid edges, check whether an unoccupied head/tail edge
-            // in binding.edges() was deleted/split (e.g. extending track ahead of the train). Trim off
-            // the stale head/tail outside the bogey span so extendRouteIfNeeded can immediately re-walk!
+        if (minBogeySeg > maxBogeySeg) return true;
+        if (binding.connectedSpan(minBogeySeg, maxBogeySeg)) {
+            // A backend can keep both edge IDs while separating their shared node. Trim the
+            // invalid approach/departure and let normal route extension follow actual exits.
             List<DirectedEdge> oldEdges = binding.edges();
             int n = oldEdges.size();
-            if (minBogeySeg > maxBogeySeg || minBogeySeg < 0 || maxBogeySeg >= n) return;
             int validStart = minBogeySeg;
-            while (validStart > 0) {
-                long eid = oldEdges.get(validStart - 1).edgeId();
-                if (removedIds.contains(eid) || !net.hasEdge(eid)) break;
-                validStart--;
-            }
+            while (validStart > 0 && binding.connectedSpan(validStart - 1, validStart)) validStart--;
             int validEnd = maxBogeySeg + 1;
-            while (validEnd < n) {
-                long eid = oldEdges.get(validEnd).edgeId();
-                if (removedIds.contains(eid) || !net.hasEdge(eid)) break;
-                validEnd++;
-            }
+            while (validEnd < n && binding.connectedSpan(validEnd - 1, validEnd)) validEnd++;
             if (validStart > 0 || validEnd < n) {
                 try {
                     double trimmedFront = validStart > 0 ? currentRoute.segmentStart(validStart) : 0.0;
@@ -2029,63 +2008,75 @@ public final class TrainSimulationWorld {
                     extendRouteIfNeeded(state);
                 } catch (RuntimeException ex) {
                     LOG.log(Level.FINE, "Failed trimming stale head/tail track edges", ex);
+                    return false;
                 }
             }
-            return;
+            return true;
         }
 
+        // No replacement rails were reported for the break between the wheels.
+        if (patches.isEmpty()) return false;
         UUID leadCar = topology.orderedCarriages().get(0);
         CarriageDefinition orientedLead = state.runtime.placement().bodyPoses().containsKey(leadCar)
                 ? state.runtime.definition(leadCar)
                 : null;
         if (orientedLead == null || orientedLead.bogeys().isEmpty()) {
             CarriageDefinition rawLead = topology.definitions().get(leadCar);
-            if (rawLead == null || rawLead.bogeys().isEmpty()) return;
+            if (rawLead == null || rawLead.bogeys().isEmpty()) return false;
             orientedLead = isEffectiveCarriageReversed(topology, leadCar) ? reversedForRuntime(rawLead) : rawLead;
         }
         BogeyDefinition refBogey = orientedLead.referenceBogey();
         BogeyPosition refPos = state.runtime.placement().bogeyPositions().get(refBogey.id());
-        if (refPos == null) return;
+        if (refPos == null) return false;
 
-        Point3 refWorld = new Point3(refPos.position().x(), refPos.position().y(), refPos.position().z());
-        TrackGeometry.Vector oldTan = refPos.track().tangent();
-        Point3 preferredForward = new Point3(oldTan.x(), oldTan.y(), oldTan.z());
-        var nearestOpt = net.findNearestEdge(refWorld, 0.75, preferredForward);
-        if (nearestOpt.isEmpty()) {
-            nearestOpt = net.findNearestEdge(refWorld, 0.75);
+        int index = currentRoute.segmentIndex(refPos.distance());
+        DirectedEdge anchor = binding.edges().get(index);
+        double offset = refPos.distance() - currentRoute.segmentStart(index);
+        if (!net.hasEdge(anchor.edgeId())) {
+            // Only this edit's replacement rails can take over a lost anchor. Spatial overlap
+            // with a separate line or a different backend is not evidence of a connection.
+            var host = net.backendHost();
+            var owner = host.forEdge(anchor.edgeId());
+            Set<Long> replacements = new HashSet<>();
+            for (RegionPatch patch : patches) {
+                if (patch.key().networkId() == net.networkId() && patch.key().dimensionId().equals(net.dimension())) {
+                    replacements.addAll(patch.changed().keySet());
+                }
+            }
+            if (replacements.isEmpty()) return false;
+            // At a track end the suspension can displace the bogey from its rail contact.
+            // Rebind the same track sample that the runtime checkpoint will validate.
+            TrackGeometry.Vector contact = refPos.track().position();
+            Point3 refWorld = new Point3(contact.x(), contact.y(), contact.z());
+            TrackGeometry.Vector oldTan = refPos.track().tangent();
+            Point3 preferredForward = new Point3(oldTan.x(), oldTan.y(), oldTan.z());
+            var nearest = net.findNearestEdge(refWorld, preferredForward, 0.75, null,
+                    id -> replacements.contains(id) && host.forEdge(id) == owner).orElse(null);
+            if (nearest == null || preferredForward.dot(nearest.tangent()) < 0.85) return false;
+            // The projection already measures distance in the chosen direction, including reverse travel.
+            anchor = nearest.directedEdge();
+            offset = nearest.distanceAlongEdge();
         }
-        if (nearestOpt.isEmpty()) return;
-        var nearest = nearestOpt.get();
-        long replId = nearest.edge().edgeId();
-        if (removedIds.contains(replId) || !net.hasEdge(replId)) return;
-
-        // Verify tangent alignment with the bogey's prior track tangent (pick matching or opposite direction)
-        TrackGeometry.Sample replSample = net.arcLength(replId).sampleMetres(nearest.arcOffsetMeters(), false);
-        double dot = oldTan.x() * replSample.tangent().x()
-                + oldTan.y() * replSample.tangent().y()
-                + oldTan.z() * replSample.tangent().z();
-        if (Math.abs(dot) < 0.85) return;
-
-        Direction replDir = dot >= 0.0 ? Direction.FORWARD : Direction.BACKWARD;
-        double edgeLen = net.arcLength(replId).length();
-        double arcFromStart = replDir == Direction.FORWARD
-                ? nearest.arcOffsetMeters()
-                : Math.max(0.0, edgeLen - nearest.arcOffsetMeters());
-        DirectedEdge startEdge = new DirectedEdge(replId, replDir);
-        double refBodyOffset = refBogey.offset() + refBogey.mount().trackPivot().z();
 
         try {
             double lookaheadM = requiredRouteLookahead(topology);
             TrackNetwork.ConnectedRoute connected = net.buildConnectedRoute(
-                    startEdge, arcFromStart, lookaheadM, lookaheadM);
-            double newCarCenterDist = connected.anchorRouteDistanceM() - refBodyOffset;
-            double oldCarCenterDist = refPos.distance() - refBodyOffset;
-            double deltaOffset = newCarCenterDist - oldCarCenterDist;
+                    anchor, offset, lookaheadM, lookaheadM);
+            double deltaOffset = connected.anchorRouteDistanceM() - refPos.distance();
+            // A coincident branch can match the pose of a wheel that still has its original rail.
+            for (BogeyPosition bp : state.runtime.placement().bogeyPositions().values()) {
+                DirectedEdge old = binding.edges().get(currentRoute.segmentIndex(bp.distance()));
+                if (!net.hasEdge(old.edgeId())) continue;
+                int segment = connected.route().segmentIndex(bp.distance() + deltaOffset);
+                if (!old.equals(connected.edges().get(segment))) return false;
+            }
             state.runtime = state.runtime.rebind(connected.route(), deltaOffset);
             state.setRouteBinding(new RouteBinding(binding.dimensionId(), connected.route(), connected.edges(), net));
             state.currentPlacement = state.runtime.placement();
+            return true;
         } catch (RuntimeException ex) {
             LOG.log(Level.FINE, "Replacement track edge rebind failed; solver will evaluate derailment", ex);
+            return false;
         }
     }
 
@@ -2485,8 +2476,8 @@ public final class TrainSimulationWorld {
                 continue;
             }
 
-            if (!topology.derailState().isDerailed()) {
-                rebindRouteOnReplacedEdge(topology, state, patches);
+            boolean disconnected = !topology.derailState().isDerailed() && !ensureConnectedRoute(topology, state, patches);
+            if (!topology.derailState().isDerailed() && !disconnected) {
                 resteerUpcomingRouteIfNeeded(state);
                 extendRouteIfNeeded(state);
             }
@@ -2533,7 +2524,8 @@ public final class TrainSimulationWorld {
                     state.routeBinding,
                     patches,
                     allHulls,
-                    false);
+                    false,
+                    disconnected);
 
             DynamicsOutput out = solver.solve(input);
             double prevSpeed = state.lastSpeedMps;
@@ -2592,8 +2584,8 @@ public final class TrainSimulationWorld {
         handledTrains.add(aa.trainA);
         handledTrains.add(aa.trainB);
 
-        rebindRouteOnReplacedEdge(topoA, stateA, patches);
-        extendRouteIfNeeded(stateA);
+        boolean disconnected = !ensureConnectedRoute(topoA, stateA, patches);
+        if (!disconnected) extendRouteIfNeeded(stateA);
         stateB.runtime = stateA.runtime;
         stateB.setRouteBinding(stateA.routeBinding);
         stateB.currentPlacement = stateA.currentPlacement;
@@ -2655,7 +2647,8 @@ public final class TrainSimulationWorld {
                 stateA.routeBinding,
                 patches,
                 approachOtherHulls,
-                false);
+                false,
+                disconnected);
 
         DynamicsOutput out = solver.solve(input);
 

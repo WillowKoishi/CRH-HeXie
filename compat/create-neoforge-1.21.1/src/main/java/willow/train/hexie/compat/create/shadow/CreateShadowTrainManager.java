@@ -23,8 +23,10 @@ import com.simibubi.create.content.trains.schedule.Schedule;
 import com.simibubi.create.content.trains.schedule.ScheduleRuntime;
 import com.simibubi.create.content.trains.schedule.destination.DestinationInstruction;
 import com.simibubi.create.content.trains.schedule.destination.ScheduleInstruction;
+import com.simibubi.create.content.trains.signal.SignalBlock.SignalType;
 import com.simibubi.create.content.trains.signal.SignalBoundary;
 import com.simibubi.create.content.trains.signal.SignalEdgeGroup;
+import com.simibubi.create.content.trains.signal.TrackEdgePoint;
 import com.simibubi.create.content.trains.station.GlobalStation;
 import com.simibubi.create.content.trains.station.StationBlockEntity;
 import java.util.ArrayList;
@@ -612,17 +614,15 @@ public final class CreateShadowTrainManager implements TrainMotionFeedbackSink, 
             anyEnabled = true;
         }
         boolean conflicting = sessions.hasConflictingCabs(topo.trainId());
-        // A detailed desk can run a timetable in manual mode. Navigation observations
-        // and conductor availability do not give it automatic driving authority.
-        boolean detailed = !conflicting && activeDesk != null && !activeDesk.state().simple();
+        // A detailed desk can follow a timetable while the player controls traction.
+        train.detailedCabMode = !conflicting && activeDesk != null && !activeDesk.state().simple();
         train.hasEnabledHexieCab = anyEnabled;
         train.cabConflict = conflicting;
         train.approachingStation = !conflicting && (manual != null ? manual.desk().approachingStation()
                 : activeDesk != null && activeDesk.approachingStation());
-        train.automaticCabMode = detailed && activeDesk.state().automatic();
+        train.automaticCabMode = train.detailedCabMode && activeDesk.state().automatic();
         train.manualCabMode = anyEnabled && !train.automaticCabMode && !train.approachingStation;
         train.manualTick = train.manualCabMode;
-        train.hasConsoleConductor = detailed || train.approachingStation;
 
         int steer = state.manualSteer();
         train.manualSteer = steer < 0 ? TravellingPoint.SteerDirection.LEFT
@@ -631,18 +631,7 @@ public final class CreateShadowTrainManager implements TrainMotionFeedbackSink, 
         // Sync active console's stored PendingTimetable bytes into train.runtime when changed.
         syncConsoleTimetableIntoRuntime(server, sim, topo, rec, desks, activeDesk);
 
-        // The first path search needs conductors even before the first entity tick.
         syncShadowEntitiesAndCargo(sim, level, rec);
-        for (var binding : rec.carriages) {
-            var carriage = binding.createCarriage;
-            if (binding.entity == null) {
-                var blocks = binding.contraption.blockConductors;
-                carriage.presentConductors.setFirst(blocks.getFirst());
-                carriage.presentConductors.setSecond(blocks.getSecond());
-            } else {
-                carriage.updateConductors();
-            }
-        }
 
         // 2. Station mail transfer while docked (matching Create's 20-tick cadence).
         GlobalStation currentStation = train.getCurrentStation();
@@ -679,19 +668,9 @@ public final class CreateShadowTrainManager implements TrainMotionFeedbackSink, 
         // 5. Tick Create's real ScheduleRuntime (handles ALL vanilla & addon ScheduleInstructions/Conditions!).
         boolean allowScheduleTick = !train.cabConflict
                 && !train.timetableConflict
-                && (detailed || !train.hasEnabledHexieCab);
+                && (train.detailedCabMode || !train.hasEnabledHexieCab);
         if (allowScheduleTick && train.runtime.getSchedule() != null) {
             try {
-                if (train.navigation.isActive() && !train.runtime.paused && !train.approachingStation) {
-                    boolean reverse = train.navigation.destinationBehindTrain;
-                    if (reverse ? !train.hasBackwardConductor() : !train.hasForwardConductor()) {
-                        if (reverse && train.hasForwardConductor()) train.status.missingCorrectConductor();
-                        else train.status.missingConductor();
-                        train.navigation.cancelNavigation();
-                    } else {
-                        train.status.foundConductor();
-                    }
-                }
                 resumeNavigation(rec);
                 train.runtime.tick(level);
             } catch (RuntimeException ex) {
@@ -1106,7 +1085,7 @@ public final class CreateShadowTrainManager implements TrainMotionFeedbackSink, 
         }
     }
 
-    /** Resolve a saved in-flight target only after the live carriages and conductors are ready. */
+    /** Resolve a saved in-flight target after the live carriages are ready. */
     private static void resumeNavigation(ShadowRecord rec) {
         HexieShadowTrain train = rec.train;
         var runtime = train.runtime;
@@ -1245,7 +1224,7 @@ public final class CreateShadowTrainManager implements TrainMotionFeedbackSink, 
             return DoorControl.ALL;
         }
         BlockPos pos = station.getBlockEntityPos();
-        if (!level.hasChunkAt(pos)) {
+        if (!level.isLoaded(pos)) {
             return DoorControl.ALL;
         }
         if (level.getBlockEntity(pos) instanceof StationBlockEntity stationBe
@@ -1259,10 +1238,11 @@ public final class CreateShadowTrainManager implements TrainMotionFeedbackSink, 
     private static void setCreateSlidingDoorsOpen(
             TrainSimulationWorld sim, ShadowRecord rec, boolean open, DoorControl doorControl) {
         for (ShadowCarriageBinding b : rec.carriages) {
-            if (b.entity == null || b.entity.isRemoved()) continue;
+            boolean live = b.entity != null && !b.entity.isRemoved();
             CarriageBlockSpace space = sim != null
                     ? sim.consists().blockSpace(b.carriageId).orElse(null)
                     : null;
+            if (!live && space == null) continue;
             for (BlockPos doorPos : b.contraption.slidingDoorPositions(open)) {
                 StructureBlockInfo info = b.contraption.getBlocks().get(doorPos);
                 if (info == null) continue;
@@ -1283,7 +1263,10 @@ public final class CreateShadowTrainManager implements TrainMotionFeedbackSink, 
                 if (st.getValue(SlidingDoorBlock.OPEN) != open) {
                     StructureBlockInfo nextInfo = new StructureBlockInfo(
                             doorPos, st.setValue(SlidingDoorBlock.OPEN, open), info.nbt());
-                    b.entity.setBlock(doorPos, nextInfo);
+                    // A long train can extend past the entity-ticking radius. The
+                    // contraption still owns those doors, even without a network entity.
+                    if (live) b.entity.setBlock(doorPos, nextInfo);
+                    else b.contraption.recordChange(doorPos, nextInfo);
                 }
             }
             if (space != null) {
@@ -1294,7 +1277,12 @@ public final class CreateShadowTrainManager implements TrainMotionFeedbackSink, 
 
     // The regular cell-patch broadcaster drains edits together at the end of the server tick.
     private static void syncChangedBlocks(ShadowCarriageBinding binding, CarriageBlockSpace space) {
-        boolean upToDate = binding.contraption.sourceSpaceRevision() == space.revision();
+        if (!binding.contraption.hasChangedBlocks()) return;
+        // The station changes native passenger doors first, then Create sliding doors in
+        // the same tick. Check the managed subset BEFORE writing the actor's own changes.
+        // Otherwise its new OPEN value looks like an external edit and respawns the car.
+        boolean upToDate = binding.contraption.sourceSpaceRevision() == space.revision()
+                || binding.managedContentHash == ShadowCarriageContraption.computeManagedContentHash(space);
         if (!binding.contraption.syncChangedBlocks(space)) return;
         if (upToDate) {
             binding.managedContentHash = ShadowCarriageContraption.computeManagedContentHash(space);
@@ -1303,7 +1291,7 @@ public final class CreateShadowTrainManager implements TrainMotionFeedbackSink, 
         NeoForgeHexieServerState.markSavedDirty();
     }
 
-    /** Forward braking-distance signal block reservation matching {@code H:\hexie} {@code CreateAutomaticRouteData}. */
+    /** Reserve forward signal groups up to braking distance, finishing any chain already entered. */
     private static void reserveAheadSignalBlocks(HexieShadowTrain train, double speedMps) {
         Navigation nav = train.navigation;
         if (nav.destination == null || train.graph == null || train.carriages.isEmpty()) {
@@ -1320,81 +1308,74 @@ public final class CreateShadowTrainManager implements TrainMotionFeedbackSink, 
 
         nav.destination.reserveFor(train);
         TravellingPoint scout = CreateWaypointSupport.copyPoint(leading);
-        Map<UUID, SignalBoundary> chain = new LinkedHashMap<>();
-        Pair<UUID, Boolean>[] chainStart = new Pair[] {null};
-        Pair<UUID, Boolean>[] blocked = new Pair[] {null};
-        double[] chainDist = {0.0};
-        double[] blockedDist = {Double.MAX_VALUE};
-
+        SignalScout signals = new SignalScout(train, scanDist);
         double maxScoutDist = Math.min(destDist + 20.0, Math.max(scanDist + 256.0, 512.0));
-        scout.travel(
-                train.graph,
-                maxScoutDist * dir,
-                nav.controlSignalScout(),
-                (dist, ev) -> {
-                    if (ev.getFirst() == nav.destination) {
-                        commitChainReservation(train, chain);
-                        chainStart[0] = null;
-                        return true;
-                    }
-                    if (dist > scanDist && chainStart[0] == null) {
-                        return true;
-                    }
-                    if (!(ev.getFirst() instanceof SignalBoundary signal)) {
-                        return false;
-                    }
-                    TrackNode entering = ev.getSecond().getSecond();
-                    if (!signal.canNavigateVia(entering)) {
-                        return false;
-                    }
-                    boolean primary = signal.isPrimary(entering);
-                    boolean chained = signal.types.get(primary)
-                            == com.simibubi.create.content.trains.signal.SignalBlock.SignalType.CROSS_SIGNAL;
-                    UUID groupId = signal.getGroup(entering);
-                    SignalEdgeGroup group = groupId != null ? Create.RAILWAYS.signalEdgeGroups.get(groupId) : null;
-                    boolean sigBlocked = signal.isForcedRed(entering)
-                            || group == null
-                            || group.isOccupiedUnless(train);
-                    if (chained && chainStart[0] == null) {
-                        chainStart[0] = Pair.of(signal.id, primary);
-                        chainDist[0] = dist;
-                    }
-                    if (sigBlocked) {
-                        blocked[0] = chainStart[0] != null ? chainStart[0] : Pair.of(signal.id, primary);
-                        blockedDist[0] = chainStart[0] != null ? chainDist[0] : dist;
-                        return true;
-                    }
-                    if (group != null) {
-                        chain.put(groupId, signal);
-                    }
-                    if (!chained) {
-                        commitChainReservation(train, chain);
-                        chainStart[0] = null;
-                    }
-                    return false;
-                },
-                scout.ignoreTurns());
+        scout.travel(train.graph, maxScoutDist * dir, nav.controlSignalScout(), signals, scout.ignoreTurns());
 
-        if (blocked[0] == null) {
+        if (signals.blocked == null) {
             nav.ticksWaitingForSignal = 0;
             nav.waitingForSignal = null;
             nav.distanceToSignal = Double.MAX_VALUE;
         } else {
             nav.ticksWaitingForSignal++;
-            nav.waitingForSignal = blocked[0];
-            nav.distanceToSignal = blockedDist[0];
+            nav.waitingForSignal = signals.blocked.signal();
+            nav.distanceToSignal = signals.blocked.distance();
         }
     }
 
-    private static void commitChainReservation(HexieShadowTrain train, Map<UUID, SignalBoundary> chain) {
-        for (Map.Entry<UUID, SignalBoundary> e : chain.entrySet()) {
-            SignalEdgeGroup group = Create.RAILWAYS.signalEdgeGroups.get(e.getKey());
-            if (group != null) {
-                group.reserved = e.getValue();
-                train.reservedSignalBlocks.add(e.getKey());
-            }
+    private record SignalStop(Pair<UUID, Boolean> signal, double distance) {}
+
+    private static final class SignalScout implements TravellingPoint.IEdgePointListener {
+        private final HexieShadowTrain train;
+        private final double scanDist;
+        private final Map<UUID, SignalBoundary> chain = new LinkedHashMap<>();
+        private SignalStop chainStart;
+        private SignalStop blocked;
+
+        SignalScout(HexieShadowTrain train, double scanDist) {
+            this.train = train;
+            this.scanDist = scanDist;
         }
-        chain.clear();
+
+        @Override
+        public boolean test(Double distance, Pair<TrackEdgePoint, Couple<TrackNode>> event) {
+            if (event.getFirst() == train.navigation.destination) {
+                commitChain();
+                return true;
+            }
+            if (distance > scanDist && chainStart == null) return true;
+            if (!(event.getFirst() instanceof SignalBoundary signal)) return false;
+            TrackNode entering = event.getSecond().getSecond();
+            if (!signal.canNavigateVia(entering)) return false;
+
+            boolean primary = signal.isPrimary(entering);
+            boolean chained = signal.types.get(primary) == SignalType.CROSS_SIGNAL;
+            if (chained && chainStart == null) {
+                chainStart = new SignalStop(Pair.of(signal.id, primary), distance);
+            }
+            UUID groupId = signal.getGroup(entering);
+            SignalEdgeGroup group = groupId == null ? null : Create.RAILWAYS.signalEdgeGroups.get(groupId);
+            if (signal.isForcedRed(entering) || group == null || group.isOccupiedUnless(train)) {
+                // A blocked exit stops the train at the entrance, without reserving a partial chain.
+                blocked = chainStart != null ? chainStart : new SignalStop(Pair.of(signal.id, primary), distance);
+                return true;
+            }
+            chain.put(groupId, signal);
+            if (!chained) commitChain();
+            return false;
+        }
+
+        private void commitChain() {
+            for (var entry : chain.entrySet()) {
+                SignalEdgeGroup group = Create.RAILWAYS.signalEdgeGroups.get(entry.getKey());
+                if (group != null) {
+                    group.reserved = entry.getValue();
+                    train.reservedSignalBlocks.add(entry.getKey());
+                }
+            }
+            chain.clear();
+            chainStart = null;
+        }
     }
 
     /** Cached variant of {@link #extractPlannedHexieEdges} avoiding per-tick bridge lookups on unchanged paths. */

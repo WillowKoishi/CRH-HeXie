@@ -4,8 +4,10 @@ import com.mojang.blaze3d.platform.GlStateManager;
 import com.mojang.blaze3d.platform.NativeImage;
 import com.mojang.blaze3d.platform.TextureUtil;
 import com.mojang.blaze3d.systems.RenderSystem;
+import dev.hexie.renderer.neoforge.TextureUploadState;
 import java.awt.image.BufferedImage;
 import java.awt.image.DataBufferInt;
+import java.awt.image.SinglePixelPackedSampleModel;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -19,22 +21,11 @@ import net.minecraft.resources.ResourceLocation;
 import org.lwjgl.opengl.GL;
 import org.lwjgl.opengl.GL11C;
 import org.lwjgl.opengl.GL12C;
-import org.lwjgl.opengl.GL13C;
-import org.lwjgl.opengl.GL15C;
-import org.lwjgl.opengl.GL21C;
 import org.lwjgl.opengl.GL44C;
 
 /**
- * Shared 2048x2048 4-mip bleed-guard texture atlas for static world/carriage sign lettering,
- * relocated verbatim from original HeXie {@code SignTextTextures} and stripped of legacy
- * render-type and bridge dependencies.
- *
- * <p>Lifecycle (Override #3 / Lock #2 &amp; #3):
- * <ul>
- *   <li>{@link #trim()} is strictly memory-budget-triggered only — NEVER called on chunk unload;</li>
- *   <li>{@link #clear()} releases all atlas pages and standalone textures ONLY on disconnect/logout or
- *       sign-font resource reload.</li>
- * </ul>
+ * Sign lettering shared by world blocks and carriages. Small labels occupy aligned cells
+ * on atlas pages. Large labels own a texture and can be evicted individually.
  */
 public final class SignTextTextures {
     public static final int ATLAS_SIZE = 2048;
@@ -44,13 +35,12 @@ public final class SignTextTextures {
     private static final int MAX_ATLAS_ENTRY_H = 512;
     private static final int MAX_ATLAS_PAGES = 4;
     private static final long BUDGET = 32L * 1024 * 1024;
-    private static final int MAX_CACHE_ENTRIES = 512;
 
     private static final Map<ResourceLocation, Integer> RETAINED = new ConcurrentHashMap<>();
     private static final List<AtlasPage> ATLAS_PAGES = new ArrayList<>();
-    static final LinkedHashMap<Key, Entry> CACHE = new LinkedHashMap<>(32, .75f, true);
+    private static final LinkedHashMap<Key, Entry> CACHE = new LinkedHashMap<>(32, .75f, true);
     private static long atlasSerial;
-    static long serial, bytes;
+    private static long serial, bytes;
     private static float cachedMaxAniso = -1f;
 
     /**
@@ -99,49 +89,39 @@ public final class SignTextTextures {
         int cursorY;
         int shelfHeight;
 
-        AtlasPage(long id) {
+        AtlasPage(TextureManager manager, long id) {
             this.texture = ResourceLocation.fromNamespaceAndPath("hexie", "dynamic/sign_text_atlas/" + id);
-            int prevActiveTex = GlStateManager._getActiveTexture();
-            RenderSystem.activeTexture(GL13C.GL_TEXTURE0);
-            int prevTex2d = GL11C.glGetInteger(GL11C.GL_TEXTURE_BINDING_2D);
-            int prevPbo = GL11C.glGetInteger(GL21C.GL_PIXEL_UNPACK_BUFFER_BINDING);
-            int prevRowLen = GL11C.glGetInteger(GL11C.GL_UNPACK_ROW_LENGTH);
-            int prevSkipPixels = GL11C.glGetInteger(GL11C.GL_UNPACK_SKIP_PIXELS);
-            int prevSkipRows = GL11C.glGetInteger(GL11C.GL_UNPACK_SKIP_ROWS);
-            int prevAlign = GL11C.glGetInteger(GL11C.GL_UNPACK_ALIGNMENT);
-            try {
-                if (prevPbo != 0) GL15C.glBindBuffer(GL21C.GL_PIXEL_UNPACK_BUFFER, 0);
+            try (var ignored = new TextureUploadState()) {
                 this.dynamic = new MippedSignTexture(1, 1, false, true);
-                Minecraft.getInstance().getTextureManager().register(texture, dynamic);
-                TextureUtil.prepareImage(dynamic.getId(), ATLAS_MIP_LEVELS, ATLAS_SIZE, ATLAS_SIZE);
-                if (GL.getCapabilities().OpenGL44) {
-                    for (int lvl = 0; lvl <= ATLAS_MIP_LEVELS; lvl++) {
-                        GL44C.glClearTexImage(dynamic.getId(), lvl,
-                                GL11C.GL_RGBA, GL11C.GL_UNSIGNED_BYTE, (ByteBuffer) null);
+                try {
+                    TextureUtil.prepareImage(dynamic.getId(), ATLAS_MIP_LEVELS, ATLAS_SIZE, ATLAS_SIZE);
+                    if (GL.getCapabilities().OpenGL44) {
+                        for (int lvl = 0; lvl <= ATLAS_MIP_LEVELS; lvl++) {
+                            GL44C.glClearTexImage(dynamic.getId(), lvl,
+                                    GL11C.GL_RGBA, GL11C.GL_UNSIGNED_BYTE, (ByteBuffer) null);
+                        }
                     }
+                    GlStateManager._bindTexture(dynamic.getId());
+                    dynamic.setFilter(true, true);
+                    configureMippedSampling(ATLAS_MIP_LEVELS);
+                    manager.register(texture, dynamic);
+                } catch (RuntimeException | Error failure) {
+                    dynamic.close();
+                    throw failure;
                 }
-                GlStateManager._bindTexture(dynamic.getId());
-                dynamic.setFilter(true, true);
-                configureMippedSampling(ATLAS_MIP_LEVELS);
-            } finally {
-                GL11C.glPixelStorei(GL11C.GL_UNPACK_ROW_LENGTH, prevRowLen);
-                GL11C.glPixelStorei(GL11C.GL_UNPACK_SKIP_PIXELS, prevSkipPixels);
-                GL11C.glPixelStorei(GL11C.GL_UNPACK_SKIP_ROWS, prevSkipRows);
-                GL11C.glPixelStorei(GL11C.GL_UNPACK_ALIGNMENT, prevAlign);
-                if (prevPbo != 0) GL15C.glBindBuffer(GL21C.GL_PIXEL_UNPACK_BUFFER, prevPbo);
-                RenderSystem.activeTexture(GL13C.GL_TEXTURE0);
-                RenderSystem.bindTexture(prevTex2d);
-                RenderSystem.activeTexture(prevActiveTex);
             }
         }
 
         boolean allocate(int cellW, int cellH, int[] outXY) {
-            if (cursorX + cellW > ATLAS_SIZE) {
+            boolean newRow = cursorX + cellW > ATLAS_SIZE;
+            int y = newRow ? cursorY + shelfHeight : cursorY;
+            // A rejected large label must not consume the rest of a usable shelf.
+            if (y + cellH > ATLAS_SIZE) return false;
+            if (newRow) {
                 cursorX = 0;
-                cursorY += shelfHeight;
+                cursorY = y;
                 shelfHeight = 0;
             }
-            if (cursorY + cellH > ATLAS_SIZE) return false;
             outXY[0] = cursorX;
             outXY[1] = cursorY;
             cursorX += cellW;
@@ -217,74 +197,39 @@ public final class SignTextTextures {
             return page != null ? 0L : (long) width * height * 4 + mipBytes;
         }
 
-        void prepareMipmaps() {
-            if (page != null || dynamic == null) return;
+        private void prepareMipmaps() {
             int levels = Math.min(ATLAS_MIP_LEVELS,
                     31 - Integer.numberOfLeadingZeros(Math.max(1, Math.min(width, height))));
-            if (levels <= 0) {
-                int prevActiveTex = GlStateManager._getActiveTexture();
-                RenderSystem.activeTexture(GL13C.GL_TEXTURE0);
-                int prevTex2d = GL11C.glGetInteger(GL11C.GL_TEXTURE_BINDING_2D);
-                try {
-                    GlStateManager._bindTexture(dynamic.getId());
-                    dynamic.markMipped(false);
-                    dynamic.setFilter(true, false);
-                    configureMippedSampling(0);
-                } finally {
-                    RenderSystem.activeTexture(GL13C.GL_TEXTURE0);
-                    RenderSystem.bindTexture(prevTex2d);
-                    RenderSystem.activeTexture(prevActiveTex);
-                }
-                return;
+            if (levels > 0) TextureUtil.prepareImage(dynamic.getId(), levels, width, height);
+            GlStateManager._bindTexture(dynamic.getId());
+            if (levels > 0) mipBytes = uploadLevels(dynamic.getPixels(), levels, 0, 0);
+            dynamic.markMipped(levels > 0);
+            dynamic.setFilter(true, levels > 0);
+            configureMippedSampling(levels);
+        }
+    }
+
+    /** The caller owns the base image. Average unmodified coverage before boosting each mip. */
+    private static long uploadLevels(NativeImage base, int levels, int x, int y) {
+        NativeImage[] images = new NativeImage[levels + 1];
+        images[0] = base;
+        long extraBytes = 0;
+        try {
+            for (int i = 1; i <= levels; i++) {
+                images[i] = new NativeImage(base.getWidth() >> i, base.getHeight() >> i, false);
+                writeCoverageMip(images[i - 1], images[i]);
+                extraBytes += (long) images[i].getWidth() * images[i].getHeight() * 4;
             }
-            NativeImage[] images = new NativeImage[levels + 1];
-            images[0] = dynamic.getPixels();
-            if (images[0] == null) return;
-            try {
-                for (int level = 1; level <= levels; level++) {
-                    images[level] = new NativeImage(width >> level, height >> level, false);
-                    writeCoverageMip(images[level - 1], images[level]);
-                }
-                int prevActiveTex = GlStateManager._getActiveTexture();
-                RenderSystem.activeTexture(GL13C.GL_TEXTURE0);
-                int prevTex2d = GL11C.glGetInteger(GL11C.GL_TEXTURE_BINDING_2D);
-                int prevPbo = GL11C.glGetInteger(GL21C.GL_PIXEL_UNPACK_BUFFER_BINDING);
-                int prevRowLen = GL11C.glGetInteger(GL11C.GL_UNPACK_ROW_LENGTH);
-                int prevSkipPixels = GL11C.glGetInteger(GL11C.GL_UNPACK_SKIP_PIXELS);
-                int prevSkipRows = GL11C.glGetInteger(GL11C.GL_UNPACK_SKIP_ROWS);
-                int prevAlign = GL11C.glGetInteger(GL11C.GL_UNPACK_ALIGNMENT);
-                try {
-                    if (prevPbo != 0) GL15C.glBindBuffer(GL21C.GL_PIXEL_UNPACK_BUFFER, 0);
-                    // Reallocate this same texture with mip storage, then restore its unchanged base image.
-                    TextureUtil.prepareImage(dynamic.getId(), levels, width, height);
-                    GlStateManager._bindTexture(dynamic.getId());
-                    for (int level = 0; level <= levels; level++) {
-                        NativeImage image = images[level];
-                        if (level > 0) strengthenCoverage(image);
-                        image.upload(level, 0, 0, 0, 0, image.getWidth(), image.getHeight(),
-                                true, true, true, false);
-                    }
-                    dynamic.markMipped(true);
-                    dynamic.setFilter(true, true);
-                    configureMippedSampling(levels);
-                } finally {
-                    GL11C.glPixelStorei(GL11C.GL_UNPACK_ROW_LENGTH, prevRowLen);
-                    GL11C.glPixelStorei(GL11C.GL_UNPACK_SKIP_PIXELS, prevSkipPixels);
-                    GL11C.glPixelStorei(GL11C.GL_UNPACK_SKIP_ROWS, prevSkipRows);
-                    GL11C.glPixelStorei(GL11C.GL_UNPACK_ALIGNMENT, prevAlign);
-                    if (prevPbo != 0) GL15C.glBindBuffer(GL21C.GL_PIXEL_UNPACK_BUFFER, prevPbo);
-                    RenderSystem.activeTexture(GL13C.GL_TEXTURE0);
-                    RenderSystem.bindTexture(prevTex2d);
-                    RenderSystem.activeTexture(prevActiveTex);
-                }
-                for (int level = 1; level <= levels; level++) {
-                    mipBytes += (long) images[level].getWidth() * images[level].getHeight() * 4;
-                }
-                SignTextTextures.bytes += mipBytes;
-            } finally {
-                for (int level = 1; level <= levels; level++) {
-                    if (images[level] != null) images[level].close();
-                }
+            for (int i = 0; i <= levels; i++) {
+                NativeImage image = images[i];
+                if (i > 0) strengthenCoverage(image);
+                image.upload(i, x >> i, y >> i, 0, 0, image.getWidth(), image.getHeight(),
+                        true, true, true, false);
+            }
+            return extraBytes;
+        } finally {
+            for (int i = 1; i <= levels; i++) {
+                if (images[i] != null) images[i].close();
             }
         }
     }
@@ -310,18 +255,47 @@ public final class SignTextTextures {
         }
     }
 
+    // The boost applies after downsampling. Only 256 source values can occur.
+    private static final int[] BOOSTED_WHITE = coverageColors();
+
+    private static int[] coverageColors() {
+        int[] colors = new int[256];
+        for (int alpha = 0; alpha < colors.length; alpha++) {
+            int adjusted = (int) Math.round(255 * Math.pow(alpha / 255.0, .8));
+            colors[alpha] = (adjusted << 24) | 0x00ffffff;
+        }
+        return colors;
+    }
+
     private static void strengthenCoverage(NativeImage image) {
         for (int y = 0; y < image.getHeight(); y++) {
             for (int x = 0; x < image.getWidth(); x++) {
                 int alpha = image.getPixelRGBA(x, y) >>> 24;
-                int adjusted = (int) Math.round(255 * Math.pow(alpha / 255.0, .8));
-                image.setPixelRGBA(x, y, (adjusted << 24) | 0x00ffffff);
+                image.setPixelRGBA(x, y, BOOSTED_WHITE[alpha]);
             }
         }
     }
 
     /** Area-average coverage without the block-texture mip generator's alpha-cutout threshold. */
     private static void writeCoverageMip(NativeImage source, NativeImage target) {
+        // Aligned atlas cells have four equal contributions. Standalone labels with
+        // odd dimensions still need the fractional edge weights below.
+        int width = target.getWidth(), height = target.getHeight();
+        if (source.getWidth() == width * 2 && source.getHeight() == height * 2) {
+            for (int y = 0; y < height; y++) {
+                int sy = y * 2;
+                for (int x = 0; x < width; x++) {
+                    int sx = x * 2;
+                    int sum = (source.getPixelRGBA(sx, sy) >>> 24)
+                            + (source.getPixelRGBA(sx + 1, sy) >>> 24)
+                            + (source.getPixelRGBA(sx, sy + 1) >>> 24)
+                            + (source.getPixelRGBA(sx + 1, sy + 1) >>> 24);
+                    int alpha = (sum + 2) >>> 2;
+                    target.setPixelRGBA(x, y, (alpha << 24) | 0x00ffffff);
+                }
+            }
+            return;
+        }
         double scaleX = (double) source.getWidth() / target.getWidth();
         double scaleY = (double) source.getHeight() / target.getHeight();
         for (int y = 0; y < target.getHeight(); y++) {
@@ -343,27 +317,23 @@ public final class SignTextTextures {
 
     private static void copyBufferedArgbToNative(BufferedImage src, NativeImage dst) {
         int w = src.getWidth(), h = src.getHeight();
-        if (src.getType() == BufferedImage.TYPE_INT_ARGB
-                && src.getRaster().getDataBuffer() instanceof DataBufferInt dbi) {
-            int[] pixels = dbi.getData();
-            int idx = 0;
-            for (int py = 0; py < h; py++) {
-                for (int px = 0; px < w; px++) {
-                    int argb = pixels[idx++];
-                    dst.setPixelRGBA(px, py, (argb & 0xFF00FF00) | ((argb >>> 16) & 255) | ((argb & 255) << 16));
-                }
-            }
-        } else {
-            for (int py = 0; py < h; py++) {
-                for (int px = 0; px < w; px++) {
-                    int argb = src.getRGB(px, py);
-                    dst.setPixelRGBA(px, py, (argb & 0xFF00FF00) | ((argb >>> 16) & 255) | ((argb & 255) << 16));
-                }
+        var raster = src.getRaster();
+        int[] pixels = src.getType() == BufferedImage.TYPE_INT_ARGB
+                && raster.getDataBuffer() instanceof DataBufferInt data && data.getOffset() == 0
+                && raster.getSampleModelTranslateX() == 0 && raster.getSampleModelTranslateY() == 0
+                && raster.getSampleModel() instanceof SinglePixelPackedSampleModel sample && sample.getScanlineStride() == w
+                ? data.getData() : src.getRGB(0, 0, w, h, null, 0, w);
+        int index = 0;
+        for (int y = 0; y < h; y++) {
+            for (int x = 0; x < w; x++) {
+                int argb = pixels[index++];
+                dst.setPixelRGBA(x, y, (argb & 0xFF00FF00) | ((argb >>> 16) & 255) | ((argb & 255) << 16));
             }
         }
     }
 
-    private static Entry packIntoAtlas(BufferedImage image, SignTextRasterizer.Raster raster) {
+    private static Entry packIntoAtlas(TextureManager manager, SignTextRasterizer.Raster raster) {
+        BufferedImage image = raster.image();
         int w = image.getWidth(), h = image.getHeight();
         int cellW = ((w + ATLAS_ALIGN - 1) & ~(ATLAS_ALIGN - 1)) + ATLAS_ALIGN;
         int cellH = ((h + ATLAS_ALIGN - 1) & ~(ATLAS_ALIGN - 1)) + ATLAS_ALIGN;
@@ -379,59 +349,25 @@ public final class SignTextTextures {
             }
         }
         if (page == null) {
-            page = new AtlasPage(atlasSerial++);
+            page = new AtlasPage(manager, atlasSerial++);
             ATLAS_PAGES.add(page);
             if (!page.allocate(cellW, cellH, xy)) return null;
         }
 
-        NativeImage[] images = new NativeImage[ATLAS_MIP_LEVELS + 1];
-        try {
-            // Zero-initialized padded cell ensures a full 16px transparent gutter (1 full texel at mip 4).
-            NativeImage base = new NativeImage(cellW, cellH, true);
-            images[0] = base;
-            copyBufferedArgbToNative(image, base);
-            for (int level = 1; level <= ATLAS_MIP_LEVELS; level++) {
-                images[level] = new NativeImage(cellW >> level, cellH >> level, false);
-                writeCoverageMip(images[level - 1], images[level]);
-            }
-            int prevActiveTex = GlStateManager._getActiveTexture();
-            RenderSystem.activeTexture(GL13C.GL_TEXTURE0);
-            int prevTex2d = GL11C.glGetInteger(GL11C.GL_TEXTURE_BINDING_2D);
-            int prevPbo = GL11C.glGetInteger(GL21C.GL_PIXEL_UNPACK_BUFFER_BINDING);
-            int prevRowLen = GL11C.glGetInteger(GL11C.GL_UNPACK_ROW_LENGTH);
-            int prevSkipPixels = GL11C.glGetInteger(GL11C.GL_UNPACK_SKIP_PIXELS);
-            int prevSkipRows = GL11C.glGetInteger(GL11C.GL_UNPACK_SKIP_ROWS);
-            int prevAlign = GL11C.glGetInteger(GL11C.GL_UNPACK_ALIGNMENT);
-            try {
-                if (prevPbo != 0) GL15C.glBindBuffer(GL21C.GL_PIXEL_UNPACK_BUFFER, 0);
+        // Transparent padding leaves a full texel of gutter even at the last mip.
+        try (NativeImage cell = new NativeImage(cellW, cellH, true)) {
+            copyBufferedArgbToNative(image, cell);
+            try (var ignored = new TextureUploadState()) {
                 GlStateManager._bindTexture(page.dynamic.getId());
-                for (int level = 0; level <= ATLAS_MIP_LEVELS; level++) {
-                    NativeImage img = images[level];
-                    if (level > 0) strengthenCoverage(img);
-                    img.upload(level, xy[0] >> level, xy[1] >> level, 0, 0,
-                            img.getWidth(), img.getHeight(), true, true, true, false);
-                }
+                uploadLevels(cell, ATLAS_MIP_LEVELS, xy[0], xy[1]);
                 configureMippedSampling(ATLAS_MIP_LEVELS);
-            } finally {
-                GL11C.glPixelStorei(GL11C.GL_UNPACK_ROW_LENGTH, prevRowLen);
-                GL11C.glPixelStorei(GL11C.GL_UNPACK_SKIP_PIXELS, prevSkipPixels);
-                GL11C.glPixelStorei(GL11C.GL_UNPACK_SKIP_ROWS, prevSkipRows);
-                GL11C.glPixelStorei(GL11C.GL_UNPACK_ALIGNMENT, prevAlign);
-                if (prevPbo != 0) GL15C.glBindBuffer(GL21C.GL_PIXEL_UNPACK_BUFFER, prevPbo);
-                RenderSystem.activeTexture(GL13C.GL_TEXTURE0);
-                RenderSystem.bindTexture(prevTex2d);
-                RenderSystem.activeTexture(prevActiveTex);
-            }
-        } finally {
-            for (int level = 0; level <= ATLAS_MIP_LEVELS; level++) {
-                if (images[level] != null) images[level].close();
             }
         }
         return new Entry(page, xy[0], xy[1], w, h, raster.inkWidth(), raster.inkHeight(),
                 raster.firstDigitCenter(), raster.lastDigitCenter());
     }
 
-    /** Non-allocating read-only lookup of an already-cached entry (render-thread guarded). */
+    /** Lookup only. A hit also refreshes access order on the render thread. */
     public static Entry peekEntry(ResourceLocation profile, String text, float extraTracking) {
         if (profile == null || text == null || text.isEmpty() || !RenderSystem.isOnRenderThread()) return null;
         float safeExtra = Float.isFinite(extraTracking) ? extraTracking : 0.0f;
@@ -458,60 +394,50 @@ public final class SignTextTextures {
         var raster = SignTextRasterizer.rasterize(
                 loaded.font(), text, totalTracking, loaded.profile().widthScale());
         if (raster == null) return null;
-        var image = raster.image();
-        if (image.getWidth() <= MAX_ATLAS_ENTRY_W && image.getHeight() <= MAX_ATLAS_ENTRY_H) {
-            entry = packIntoAtlas(image, raster);
-        }
-        if (entry == null) {
-            NativeImage nativeImage = new NativeImage(image.getWidth(), image.getHeight(), false);
-            copyBufferedArgbToNative(image, nativeImage);
-            ResourceLocation texture = ResourceLocation.fromNamespaceAndPath("hexie", "dynamic/sign_text/" + serial++);
-            MippedSignTexture dynamic;
-            int prevActiveTex = GlStateManager._getActiveTexture();
-            RenderSystem.activeTexture(GL13C.GL_TEXTURE0);
-            int prevTex2d = GL11C.glGetInteger(GL11C.GL_TEXTURE_BINDING_2D);
-            int prevPbo = GL11C.glGetInteger(GL21C.GL_PIXEL_UNPACK_BUFFER_BINDING);
-            int prevRowLen = GL11C.glGetInteger(GL11C.GL_UNPACK_ROW_LENGTH);
-            int prevSkipPixels = GL11C.glGetInteger(GL11C.GL_UNPACK_SKIP_PIXELS);
-            int prevSkipRows = GL11C.glGetInteger(GL11C.GL_UNPACK_SKIP_ROWS);
-            int prevAlign = GL11C.glGetInteger(GL11C.GL_UNPACK_ALIGNMENT);
-            try {
-                if (prevPbo != 0) GL15C.glBindBuffer(GL21C.GL_PIXEL_UNPACK_BUFFER, 0);
-                dynamic = new MippedSignTexture(nativeImage, true);
-                mc.getTextureManager().register(texture, dynamic);
-            } finally {
-                GL11C.glPixelStorei(GL11C.GL_UNPACK_ROW_LENGTH, prevRowLen);
-                GL11C.glPixelStorei(GL11C.GL_UNPACK_SKIP_PIXELS, prevSkipPixels);
-                GL11C.glPixelStorei(GL11C.GL_UNPACK_SKIP_ROWS, prevSkipRows);
-                GL11C.glPixelStorei(GL11C.GL_UNPACK_ALIGNMENT, prevAlign);
-                if (prevPbo != 0) GL15C.glBindBuffer(GL21C.GL_PIXEL_UNPACK_BUFFER, prevPbo);
-                RenderSystem.activeTexture(GL13C.GL_TEXTURE0);
-                RenderSystem.bindTexture(prevTex2d);
-                RenderSystem.activeTexture(prevActiveTex);
-            }
-            entry = new Entry(texture, dynamic, image.getWidth(), image.getHeight(),
-                    raster.inkWidth(), raster.inkHeight(),
-                    raster.firstDigitCenter(), raster.lastDigitCenter());
-            bytes += entry.bytes();
-            entry.prepareMipmaps();
-        }
+        entry = upload(mc.getTextureManager(), raster);
         CACHE.put(key, entry);
         return entry;
     }
 
-    /**
-     * Memory-budget-triggered cleanup ONLY (Lock #3 — NEVER called on chunk unload).
-     * Evicts only unretained entries when standalone VRAM exceeds {@link #BUDGET}, cache exceeds
-     * {@link #MAX_CACHE_ENTRIES}, or atlas pages exceed {@link #MAX_ATLAS_PAGES}.
-     */
+    private static Entry upload(TextureManager manager, SignTextRasterizer.Raster raster) {
+        BufferedImage image = raster.image();
+        if (image.getWidth() <= MAX_ATLAS_ENTRY_W && image.getHeight() <= MAX_ATLAS_ENTRY_H) {
+            Entry packed = packIntoAtlas(manager, raster);
+            if (packed != null) return packed;
+        }
+        return uploadStandalone(manager, raster);
+    }
+
+    private static Entry uploadStandalone(TextureManager manager, SignTextRasterizer.Raster raster) {
+        BufferedImage image = raster.image();
+        var texture = ResourceLocation.fromNamespaceAndPath("hexie", "dynamic/sign_text/" + serial++);
+        NativeImage pixels = new NativeImage(image.getWidth(), image.getHeight(), false);
+        MippedSignTexture dynamic = null;
+        try (var ignored = new TextureUploadState()) {
+            copyBufferedArgbToNative(image, pixels);
+            dynamic = new MippedSignTexture(pixels, true);
+            Entry entry = new Entry(texture, dynamic, image.getWidth(), image.getHeight(),
+                    raster.inkWidth(), raster.inkHeight(), raster.firstDigitCenter(), raster.lastDigitCenter());
+            entry.prepareMipmaps();
+            manager.register(texture, dynamic);
+            bytes += entry.bytes();
+            return entry;
+        } catch (RuntimeException | Error failure) {
+            if (dynamic != null) dynamic.close();
+            else pixels.close();
+            throw failure;
+        }
+    }
+
+    /** Only unreferenced standalone textures and whole unreferenced pages can be reclaimed. */
     public static void trim() {
         if (!RenderSystem.isOnRenderThread()) return;
-        if (bytes <= BUDGET && ATLAS_PAGES.size() <= MAX_ATLAS_PAGES) {
-            return;
-        }
+        if (bytes <= BUDGET && ATLAS_PAGES.size() <= MAX_ATLAS_PAGES) return;
         Minecraft mc = Minecraft.getInstance();
-        if (mc == null) return;
-        TextureManager tm = mc.getTextureManager();
+        if (mc != null) trim(mc.getTextureManager());
+    }
+
+    private static void trim(TextureManager tm) {
         if (bytes > BUDGET) {
             var iterator = CACHE.entrySet().iterator();
             while (bytes > BUDGET && iterator.hasNext()) {
@@ -537,10 +463,7 @@ public final class SignTextTextures {
         }
     }
 
-    /**
-     * Full VRAM release invoked ONLY on disconnect/logout ({@code HexieClient}) or sign-font
-     * resource reload ({@link SignFontProfiles}).
-     */
+    /** Release cached lettering on disconnect or sign-font resource reload. */
     public static void clear() {
         if (!RenderSystem.isOnRenderThread()) {
             SignTextMetrics.clearCache();

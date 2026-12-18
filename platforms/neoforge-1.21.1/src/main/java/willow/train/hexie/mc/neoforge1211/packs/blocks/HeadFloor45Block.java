@@ -105,7 +105,7 @@ public final class HeadFloor45Block extends Block implements PartStructure {
     @Override
     public Map<BlockPos, BlockState> partCells(BlockGetter level, BlockPos root, BlockState ignored) {
         if (level == null || root == null) return Map.of();
-        if (level instanceof Level world && !world.hasChunkAt(root)) return Map.of();
+        if (level instanceof Level world && !world.isLoaded(root)) return Map.of();
         BlockState owner = level.getBlockState(root);
         if (owner.getBlock() instanceof Crh2aHeadBlocks.Crh2aHeadBlock head && head.floorBlock() == this) {
             return head.partCells(level, root, owner);
@@ -164,7 +164,7 @@ public final class HeadFloor45Block extends Block implements PartStructure {
         if (state.getValue(PART) == HeadLayoutMath.CRH2A_BOGEY_PART
                 && Crh2aHeadBlocks.isHeadMountedBogey(next)) {
             BlockPos root = partRoot(level, pos, state);
-            if (level.hasChunkAt(root)) {
+            if (level.isLoaded(root)) {
                 BlockState rootState = level.getBlockState(root);
                 installingBogeySupport = rootState.getBlock() instanceof Crh2aHeadBlocks.Crh2aHeadBlock
                         && rootState.getValue(Crh2aHeadBlocks.Crh2aHeadBlock.FACING) == state.getValue(FACING);
@@ -176,7 +176,7 @@ public final class HeadFloor45Block extends Block implements PartStructure {
         if (!level.isClientSide && !moving && !state.is(next.getBlock())
                 && !installingBogeySupport && !PartInstallation.mutating()) {
             BlockPos root = partRoot(level, pos, state);
-            if (level.hasChunkAt(root)) {
+            if (level.isLoaded(root)) {
                 BlockState rootState = level.getBlockState(root);
                 if (rootState.getBlock() instanceof Crh2aHeadBlocks.Crh2aHeadBlock head
                         && rootState.getValue(Crh2aHeadBlocks.Crh2aHeadBlock.FACING) == state.getValue(FACING)) {

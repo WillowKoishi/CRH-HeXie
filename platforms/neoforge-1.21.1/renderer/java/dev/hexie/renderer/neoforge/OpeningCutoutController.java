@@ -30,7 +30,6 @@ import java.util.function.Function;
 import java.util.function.Predicate;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.color.block.BlockColors;
-import net.minecraft.client.renderer.ItemBlockRenderTypes;
 import net.minecraft.client.renderer.LevelRenderer;
 import net.minecraft.client.renderer.LightTexture;
 import net.minecraft.client.renderer.RenderType;
@@ -583,13 +582,7 @@ public final class OpeningCutoutController {
         BakedModel model = mc.getBlockRenderer().getBlockModel(state);
         RandomSource rand = RandomSource.create(state.getSeed(imm));
         ModelData modelData = model.getModelData(mc.level, imm, state, mc.level.getModelData(imm));
-        List<RenderType> renderTypes = new ArrayList<>(4);
-        for (RenderType rt : model.getRenderTypes(state, rand, modelData)) {
-            renderTypes.add(rt);
-        }
-        if (renderTypes.isEmpty()) {
-            renderTypes.add(ItemBlockRenderTypes.getChunkRenderType(state));
-        }
+        var renderTypes = BlockModelLayers.resolve(model, state, rand, modelData);
         List<CompiledMesh.Tri> combined = new ArrayList<>();
         boolean anyTransient = isAnyTransient(exactWins);
         List<StickerModifiedModelCache.WindowOp> localOps = toLocalOps(exactWins, imm);

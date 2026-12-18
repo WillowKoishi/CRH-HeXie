@@ -13,7 +13,7 @@ import net.neoforged.neoforge.client.event.ClientTickEvent;
 import net.neoforged.neoforge.common.NeoForge;
 import willow.train.hexie.mc.neoforge1211.traincontrol.HudFonts;
 
-/** Verbatim port of original {@code H:\hexie} {@code StartupWarningScreen}: full-screen first-launch warning for the current game session. */
+/** First-launch warning for the current game session. */
 public final class StartupWarningScreen extends Screen {
     private static final float TEXT_SCALE = .75f;
     private static final String TITLE = "CRH和谐模组v1.0开发稳定性提示";
@@ -28,6 +28,10 @@ public final class StartupWarningScreen extends Screen {
     private static boolean shown;
 
     private final TitleScreen titleScreen;
+    private Notice notice;
+
+    private record Notice(int width, long fontRevision, HudFonts.Text title,
+                          List<List<HudFonts.Text>> paragraphs, int lineCount) {}
 
     private StartupWarningScreen(TitleScreen titleScreen) {
         super(Component.literal(TITLE));
@@ -47,6 +51,7 @@ public final class StartupWarningScreen extends Screen {
 
     @Override
     protected void init() {
+        notice = null;
         ConfirmButton button = new ConfirmButton();
         button.setX((width - button.getWidth()) / 2);
         button.setY(height - 32);
@@ -92,43 +97,51 @@ public final class StartupWarningScreen extends Screen {
         super.render(graphics, mouseX, mouseY, partialTick);
 
         int maxWidth = Math.max(120, (int) ((width - 64) / TEXT_SCALE));
-        List<List<String>> paragraphs = new ArrayList<>();
-        int lineCount = 0;
-        for (String warning : WARNINGS) {
-            List<String> lines = wrap(warning, maxWidth);
-            paragraphs.add(lines);
-            lineCount += lines.size();
+        if (notice == null || notice.width != maxWidth || notice.fontRevision != HudFonts.revision()) {
+            notice = layoutNotice(maxWidth);
         }
 
         int lineHeight = 10;
         int paragraphGap = 6;
         int titleGap = 15;
-        int textHeight = font.lineHeight + titleGap + lineCount * lineHeight
-                + (paragraphs.size() - 1) * paragraphGap;
+        int textHeight = font.lineHeight + titleGap + notice.lineCount * lineHeight
+                + (notice.paragraphs.size() - 1) * paragraphGap;
         int textBottom = height - 32;
         int y = (textBottom - textHeight) / 2;
 
         graphics.pose().pushPose();
-        graphics.pose().translate(width / 2f, height / 2f, 0);
-        graphics.pose().scale(TEXT_SCALE, TEXT_SCALE, 1);
-        graphics.pose().translate(-width / 2f, -height / 2f, 0);
+        try {
+            graphics.pose().translate(width / 2f, height / 2f, 0);
+            graphics.pose().scale(TEXT_SCALE, TEXT_SCALE, 1);
+            graphics.pose().translate(-width / 2f, -height / 2f, 0);
 
-        HudFonts.Text title = HudFonts.layout(font, TITLE);
-        title.draw(graphics, (width - title.width()) / 2f, y, 0xFFFFFFFF);
-        y += font.lineHeight + titleGap;
-
-        for (int paragraphIndex = 0; paragraphIndex < paragraphs.size(); paragraphIndex++) {
-            for (String line : paragraphs.get(paragraphIndex)) {
-                HudFonts.layout(font, line).draw(graphics, (width - maxWidth) / 2f, y, 0xFFFFFFFF);
-                y += lineHeight;
+            notice.title.draw(graphics, (width - notice.title.width()) / 2f, y, 0xFFFFFFFF);
+            y += font.lineHeight + titleGap;
+            for (List<HudFonts.Text> paragraph : notice.paragraphs) {
+                for (HudFonts.Text line : paragraph) {
+                    line.draw(graphics, (width - maxWidth) / 2f, y, 0xFFFFFFFF);
+                    y += lineHeight;
+                }
+                y += paragraphGap;
             }
-            if (paragraphIndex < paragraphs.size() - 1) y += paragraphGap;
+        } finally {
+            graphics.pose().popPose();
         }
-        graphics.pose().popPose();
     }
 
-    private List<String> wrap(String text, int maxWidth) {
-        List<String> lines = new ArrayList<>();
+    private Notice layoutNotice(int maxWidth) {
+        List<List<HudFonts.Text>> paragraphs = new ArrayList<>(WARNINGS.size());
+        int lineCount = 0;
+        for (String warning : WARNINGS) {
+            List<HudFonts.Text> lines = wrap(warning, maxWidth);
+            paragraphs.add(lines);
+            lineCount += lines.size();
+        }
+        return new Notice(maxWidth, HudFonts.revision(), HudFonts.layout(font, TITLE), paragraphs, lineCount);
+    }
+
+    private List<HudFonts.Text> wrap(String text, int maxWidth) {
+        List<HudFonts.Text> lines = new ArrayList<>();
         StringBuilder line = new StringBuilder();
         for (int offset = 0; offset < text.length();) {
             int codePoint = text.codePointAt(offset);
@@ -136,13 +149,13 @@ public final class StartupWarningScreen extends Screen {
             line.appendCodePoint(codePoint);
             if (HudFonts.layout(font, line.toString()).width() > maxWidth && line.length() > Character.charCount(codePoint)) {
                 line.setLength(line.length() - Character.charCount(codePoint));
-                lines.add(line.toString().stripTrailing());
+                lines.add(HudFonts.layout(font, line.toString().stripTrailing()));
                 line.setLength(0);
                 if (!Character.isWhitespace(codePoint)) line.appendCodePoint(codePoint);
             }
             offset = nextOffset;
         }
-        if (!line.isEmpty()) lines.add(line.toString().stripTrailing());
+        if (!line.isEmpty()) lines.add(HudFonts.layout(font, line.toString().stripTrailing()));
         return lines;
     }
 

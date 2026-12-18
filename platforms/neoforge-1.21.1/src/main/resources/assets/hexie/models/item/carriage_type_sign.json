@@ -1,0 +1,21 @@
+{
+  "loader": "neoforge:separate_transforms",
+  "base": {
+    "parent": "hexie:block/hexie_panel",
+    "textures": {
+      "0": "hexie:block/panel_25g_marshalled_symbol",
+      "particle": "hexie:block/panel_25g_marshalled_symbol"
+    }
+  },
+  "textures": { "particle": "hexie:block/panel_25g_marshalled_symbol" },
+  "perspectives": {
+    "gui": {
+      "parent": "hexie:block/hexie_panel",
+      "textures": {
+        "0": "hexie:block/panel_25g_marshalled_symbol",
+        "particle": "hexie:block/panel_25g_marshalled_symbol"
+      },
+      "display": { "gui": { "rotation": [20, 210, 0] } }
+    }
+  }
+}

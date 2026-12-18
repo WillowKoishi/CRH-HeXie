@@ -60,6 +60,12 @@ public class ExtendableHorizontalBlock extends HorizontalBlockBase {
         if (ext != null) {
             return ext;
         }
+        return usePanelItem(state, level, pos, player, hand, hit);
+    }
+
+    /** Only called for a nonempty hand after panel extension has declined the click. */
+    protected ItemInteractionResult usePanelItem(BlockState state, Level level, BlockPos pos,
+                                                 Player player, InteractionHand hand, BlockHitResult hit) {
         InteractionResult converted = tryPanelConversion(state, level, pos, player, hand, hit);
         if (converted != InteractionResult.PASS) {
             return InteractionResults.toItemResult(converted);

@@ -2,7 +2,7 @@ package willow.train.hexie.traincontrol.ctcs2;
 
 import java.util.ArrayList;
 import java.util.Collection;
-import java.util.Comparator;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -10,11 +10,10 @@ import java.util.Set;
 import java.util.WeakHashMap;
 import willow.train.hexie.track.engine.DirectedEdge;
 import willow.train.hexie.track.engine.Direction;
-import willow.train.hexie.track.engine.SignalAnchor;
 import willow.train.hexie.track.engine.SignalPathIndex;
+import willow.train.hexie.track.engine.SignalPathIndex.Occurrence;
 import willow.train.hexie.track.graph.TrackNetwork;
 import willow.train.hexie.track.graph.TrackRoute;
-import willow.train.hexie.traincontrol.cab.CtcsProfile;
 import willow.train.hexie.traincontrol.spi.ExternalDispatchFeed;
 
 /**
@@ -108,126 +107,50 @@ public final class Z1SignalRouteObserver {
             String trainNumber,
             String clockTime) {
         if (network == null || route == null || routeEdges == null || routeEdges.isEmpty()
-                || routeEdges.size() != route.segmentCount() || !Double.isFinite(headDistanceM)) {
+                || routeEdges.size() != route.segmentCount() || !Double.isFinite(headDistanceM) || !Double.isFinite(speedMps)) {
             return ExternalDispatchFeed.RouteObservation.UNAVAILABLE;
         }
-        Direction travel = cabDirection < 0 ? Direction.BACKWARD : Direction.FORWARD;
+        int step = cabDirection < 0 ? -1 : 1;
+        double brakingM = speedMps * speedMps / (2.0 * CTCS2_SERVICE_DECEL_MPS2);
+        double aheadM = Math.max(DEFAULT_SIGHT_METERS, brakingM + DEFAULT_MARGIN_METERS);
+        int head = route.segmentIndex(Math.max(0, Math.min(route.maximumDistance(), headDistanceM)), step);
 
-        // Reuse cached Z1 SignalPathIndex keyed by TrackNetwork topologyRevision + routeEdges
-        SignalPathIndex index = cachedIndex(network, routeEdges);
-        SignalPathIndex.Window window = index.new Window();
-        SignalPathIndex.Delta delta = window.slide(
-                headDistanceM,
-                travel,
-                DEFAULT_SIGHT_METERS,
-                Math.abs(speedMps),
-                v -> (v * v) / (2.0 * CTCS2_SERVICE_DECEL_MPS2),
-                DEFAULT_MARGIN_METERS);
-
-        // Collect ahead signal anchors whose facing matches our effective travel direction along that edge,
-        // and simultaneously map any precise OccupiedTrackPoints onto route-space s coordinates.
-        record DistAnchor(SignalAnchor anchor, double aheadDistanceM, double sOnRoute, int legIndex) {}
-        List<DistAnchor> aheadAnchors = new ArrayList<>();
-        List<Double> occupiedRouteCoords = (occupiedPoints != null && !occupiedPoints.isEmpty()) ? new ArrayList<>() : List.of();
-        // An external feed can temporarily have no snapshot. The fallback must respect the same boundary.
-        int head = route.segmentIndex(Math.max(0, Math.min(route.maximumDistance(), headDistanceM)), cabDirection);
+        // Stop at the first backend boundary, even if this backend owns more legs further ahead.
         var host = network.backendHost();
         var owner = host.forEdge(routeEdges.get(head).edgeId());
-        int step = travel == Direction.FORWARD ? 1 : -1;
         int lastLeg = head;
-        for (int i = head; i >= 0 && i < routeEdges.size(); i += step) {
-            DirectedEdge de = routeEdges.get(i);
-            if (host.forEdge(de.edgeId()) != owner) break;
+        for (int i = head + step; i >= 0 && i < routeEdges.size(); i += step) {
+            if (host.forEdge(routeEdges.get(i).edgeId()) != owner) break;
             lastLeg = i;
-            double edgeStartM = route.segmentStart(i);
-            double edgeLen = route.segmentLength(i);
-            Direction effectiveEdgeTravel = (travel == Direction.FORWARD)
-                    ? de.direction()
-                    : de.direction().opposite();
-            for (SignalAnchor a : delta.subscribe()) {
-                if (a.edgeId() != de.edgeId()) continue;
-                if (a.facing() != effectiveEdgeTravel) continue;
-                double sOnRoute = edgeStartM + (de.direction() == Direction.FORWARD ? a.sM() : (edgeLen - a.sM()));
-                double ahead = travel == Direction.FORWARD ? (sOnRoute - headDistanceM) : (headDistanceM - sOnRoute);
-                if (ahead >= 0.0) {
-                    aheadAnchors.add(new DistAnchor(a, ahead, sOnRoute, i));
-                }
-            }
-            if (occupiedPoints != null && !occupiedPoints.isEmpty()) {
-                for (OccupiedTrackPoint pt : occupiedPoints) {
-                    if (pt == null || pt.edgeId() != de.edgeId()) continue;
-                    double clampedS = Math.max(0.0, Math.min(edgeLen, pt.sM()));
-                    double occOnRoute = edgeStartM + (de.direction() == Direction.FORWARD ? clampedS : (edgeLen - clampedS));
-                    occupiedRouteCoords.add(occOnRoute);
-                }
-            }
         }
-        aheadAnchors.sort(Comparator.comparingDouble(DistAnchor::aheadDistanceM));
 
-        List<CtcsControl.Section> sections = new ArrayList<>(aheadAnchors.size() + 1);
-        double boundaryM = route.segmentStart(lastLeg)
-                + (travel == Direction.FORWARD ? route.segmentLength(lastLeg) : 0.0);
-        for (int k = 0; k < aheadAnchors.size(); k++) {
-            DistAnchor da = aheadAnchors.get(k);
-            boolean blocked = false;
-            if (!occupiedRouteCoords.isEmpty()) {
-                // Exact longitudinal block-section occupancy: [sig_k.sOnRoute, sig_{k+1}.sOnRoute) in travel direction
-                double blockStart = da.sOnRoute();
-                double blockEnd = (k + 1 < aheadAnchors.size())
-                        ? aheadAnchors.get(k + 1).sOnRoute()
-                        : boundaryM;
-                for (double occS : occupiedRouteCoords) {
-                    if (travel == Direction.FORWARD) {
-                        if (occS >= blockStart - 1e-6 && (k + 1 < aheadAnchors.size() ? occS < blockEnd - 1e-6 : occS <= blockEnd + 1e-6)) {
-                            blocked = true;
-                            break;
-                        }
-                    } else {
-                        if (occS <= blockStart + 1e-6 && (k + 1 < aheadAnchors.size() ? occS > blockEnd + 1e-6 : occS >= blockEnd - 1e-6)) {
-                            blocked = true;
-                            break;
-                        }
-                    }
-                }
-            } else if (occupiedEdgeIds != null && !occupiedEdgeIds.isEmpty()) {
-                // Coarse edge-level occupancy (when sub-edge sM is unavailable): check this signal's leg and any
-                // intermediate edges strictly ahead of the next signal's leg (or up to route end for the last signal).
-                int startLeg = da.legIndex();
-                if (travel == Direction.FORWARD) {
-                    int endLeg = (k + 1 < aheadAnchors.size())
-                            ? Math.max(startLeg, aheadAnchors.get(k + 1).legIndex() - 1)
-                            : lastLeg;
-                    for (int leg = startLeg; leg <= endLeg; leg++) {
-                        if (occupiedEdgeIds.contains(routeEdges.get(leg).edgeId())) {
-                            blocked = true;
-                            break;
-                        }
-                    }
-                } else {
-                    int endLeg = (k + 1 < aheadAnchors.size())
-                            ? Math.min(startLeg, aheadAnchors.get(k + 1).legIndex() + 1)
-                            : lastLeg;
-                    for (int leg = startLeg; leg >= endLeg; leg--) {
-                        if (occupiedEdgeIds.contains(routeEdges.get(leg).edgeId())) {
-                            blocked = true;
-                            break;
-                        }
-                    }
-                }
-            }
+        SignalPathIndex index = cachedIndex(network, routeEdges);
+        List<Occurrence> signals = index.between(headDistanceM, headDistanceM + step * aheadM);
+        int firstLeg = Math.min(head, lastLeg);
+        int endLeg = Math.max(head, lastLeg);
+        signals.removeIf(hit -> {
+            int leg = hit.legIndex();
+            if (leg < firstLeg || leg > endLeg) return true;
+            Direction direction = routeEdges.get(leg).direction();
+            return hit.anchor().facing() != (step > 0 ? direction : direction.opposite());
+        });
+
+        List<CtcsControl.Section> sections = new ArrayList<>(signals.size());
+        double occupied = firstOccupiedPosition(route, routeEdges, signals, head, lastLeg, step, occupiedPoints);
+        for (int i = 0; i < signals.size(); i++) {
+            Occurrence signal = signals.get(i);
+            Occurrence next = i + 1 < signals.size() ? signals.get(i + 1) : null;
+            // The exact block is [signal, next) in travel order. Stop at the first blocked signal.
+            boolean blocked = occupiedEdgeIds != null
+                    ? occupiedLeg(routeEdges, occupiedEdgeIds, signal, next, lastLeg, step)
+                    : Double.isFinite(occupied) && (next == null || occupied < step * next.routeM() - 1e-6);
             sections.add(new CtcsControl.Section(
-                    "sig_" + da.anchor().signalId(),
-                    da.aheadDistanceM(),
+                    "sig_" + signal.anchor().signalId(),
+                    Math.abs(signal.routeM() - headDistanceM),
                     blocked ? CtcsControl.Occupancy.BLOCKED : CtcsControl.Occupancy.CLEAR,
                     false));
-            if (blocked) {
-                break;
-            }
+            if (blocked) break;
         }
-
-        // Never fabricate synthetic "eoa" BLOCKED sections, speed targets, or fake kilometer markers;
-        // unsupplied fields remain empty verbatim to H:\hexie Ctcs2DmiLayout / TrainDisplayReadings.
-        List<CtcsProfile.SpeedTarget> targets = List.of();
 
         return new ExternalDispatchFeed.RouteObservation(
                 null,
@@ -237,11 +160,46 @@ public final class Z1SignalRouteObserver {
                 clockTime == null ? "" : clockTime,
                 "",
                 sections,
-                targets,
+                List.of(),
                 false,
                 false,
                 true,
                 null,
                 true);
+    }
+
+    /** Measure in travel order so the same interval comparisons apply in both directions. */
+    private static double firstOccupiedPosition(TrackRoute route, List<DirectedEdge> edges, List<Occurrence> signals,
+                                                int head, int lastLeg, int step, Collection<OccupiedTrackPoint> points) {
+        if (signals.isEmpty() || points == null || points.isEmpty()) return Double.POSITIVE_INFINITY;
+        var byEdge = new HashMap<Long, List<OccupiedTrackPoint>>();
+        for (var point : points) {
+            if (point != null) byEdge.computeIfAbsent(point.edgeId(), id -> new ArrayList<>()).add(point);
+        }
+        double start = step * signals.get(0).routeM() - 1e-6;
+        double closest = Double.POSITIVE_INFINITY;
+        for (int i = head; i != lastLeg + step; i += step) {
+            DirectedEdge edge = edges.get(i);
+            double length = route.segmentLength(i);
+            for (var point : byEdge.getOrDefault(edge.edgeId(), List.of())) {
+                double s = Math.max(0, Math.min(length, point.sM()));
+                if (edge.direction() == Direction.BACKWARD) s = length - s;
+                double position = step * (route.segmentStart(i) + s);
+                if (position >= start) closest = Math.min(closest, position);
+            }
+        }
+        return closest;
+    }
+
+    private static boolean occupiedLeg(List<DirectedEdge> edges, Set<Long> occupied, Occurrence signal,
+                                       Occurrence next, int lastLeg, int step) {
+        if (occupied.isEmpty()) return false;
+        // With only edge IDs, always include the signal's own leg, even when it also hosts the next signal.
+        int first = signal.legIndex();
+        int end = next == null ? lastLeg : next.legIndex() == first ? first : next.legIndex() - step;
+        for (int i = first; i != end + step; i += step) {
+            if (occupied.contains(edges.get(i).edgeId())) return true;
+        }
+        return false;
     }
 }

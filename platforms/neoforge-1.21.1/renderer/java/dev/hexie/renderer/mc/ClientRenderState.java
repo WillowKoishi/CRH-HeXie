@@ -1,6 +1,8 @@
 package dev.hexie.renderer.mc;
 
 import dev.hexie.renderer.*;
+import it.unimi.dsi.fastutil.longs.Long2LongLinkedOpenHashMap;
+import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import java.io.*;
 import java.nio.file.Path;
 import java.util.*;
@@ -69,10 +71,6 @@ public final class ClientRenderState {
     public static String pack="off", reason="waiting for frame", volumeDebug="none";
     public static int terrainBatches,shipBatches,wrapperMismatches;
     public static int maxTextureSize=4096;
-    private static final java.util.concurrent.atomic.AtomicLong SECTION_REVISION_COUNTER =
-            new java.util.concurrent.atomic.AtomicLong();
-    private static final java.util.concurrent.atomic.AtomicLong WORLD_SECTION_COUNTER =
-            new java.util.concurrent.atomic.AtomicLong();
     public static volatile long sectionRevision;
     public static volatile long worldSectionChangeCounter;
     public static final FrameTimings timings = new FrameTimings();
@@ -86,12 +84,52 @@ public final class ClientRenderState {
     private static volatile java.util.function.BooleanSupplier IRIS_SHADOW_PASS_CHECK;
     private static volatile java.util.function.Predicate<Object> WORLD_BE_SKIP_CHECK;
     private static final IdentityHashMap<Object, Boolean> FAST_SKIP_WORLD_BES = new IdentityHashMap<>(2048);
-    private static final Set<Long> DIRTY_CASTER_SECTIONS = ConcurrentHashMap.newKeySet();
-    private static final Set<Long> DIRTY_VOLUME_SECTIONS = ConcurrentHashMap.newKeySet();
-    private static final Set<Long> DIRTY_WORLD_CHUNKS = ConcurrentHashMap.newKeySet();
-    private static final Map<Long, Long> REGION_REVISIONS = new ConcurrentHashMap<>();
-    private static boolean trackingActive;
-    private static int minSectionX, minSectionY, minSectionZ, maxSectionX, maxSectionY, maxSectionZ;
+    // Vanilla compilation and cutouts can arrive on workers. Guard the read set, both
+    // windows and the publication counters with the same monitor, including drains.
+    private static final DirtyWindow CASTER_SECTIONS = new DirtyWindow();
+    private static final DirtyWindow VOLUME_SECTIONS = new DirtyWindow();
+    private static final LongOpenHashSet DIRTY_WORLD_CHUNKS = new LongOpenHashSet(512);
+
+    // Only vanilla light consumers need per-section stamps. Sodium can publish or
+    // retire millions of sections without any of them ever having a light consumer.
+    static final int MAX_LIGHT_READERS = 8192;
+    private static Long2LongLinkedOpenHashMap lightReaders;
+    private static long lightClock;
+
+    private static final class DirtyWindow {
+        private final LongOpenHashSet dirty = new LongOpenHashSet();
+        private int minX, minY, minZ, maxX = -1, maxY, maxZ;
+
+        void move(int x0, int y0, int z0, int x1, int y1, int z1) {
+            minX = x0 >> 4;
+            minY = y0 >> 4;
+            minZ = z0 >> 4;
+            maxX = x1 >> 4;
+            maxY = y1 >> 4;
+            maxZ = z1 >> 4;
+            // The other consumer may be disabled for an entire trip. Never carry
+            // the old window's pending work along with the camera.
+            if (!dirty.isEmpty()) {
+                dirty.removeIf((long key) -> !contains(unpackSectionX(key), unpackSectionY(key), unpackSectionZ(key)));
+            }
+        }
+
+        private boolean contains(int x, int y, int z) {
+            return x >= minX && x <= maxX && y >= minY && y <= maxY && z >= minZ && z <= maxZ;
+        }
+
+        boolean mark(int x, int y, int z, long key) {
+            if (!contains(x, y, z)) return false;
+            dirty.add(key);
+            return true;
+        }
+
+        void clear() {
+            minX = 0;
+            maxX = -1;
+            dirty.clear();
+        }
+    }
 
     public static void registerHostProvider(String id, HostFrameProvider provider) {
         if (provider == null) HOST_PROVIDERS.remove(id);
@@ -208,14 +246,22 @@ public final class ClientRenderState {
 
     public static void presentAll(long frameId, float partialTick) {
         if (demo == null) return;
-        var poses = new ArrayList<GroupPose>();
+        var previous = demo.engine().snapshot();
+        int poseCount = previous == null ? 0 : previous.frame().poses().size();
+        // Keep the collector lists frame-local. Size the large one from the previous
+        // frame so moving trains do not repeatedly grow and copy its backing array.
+        var poses = poseCount == 0 ? new ArrayList<GroupPose>() : new ArrayList<GroupPose>(poseCount);
         var deforms = new ArrayList<ProceduralDeform>();
         var lights = new ArrayList<LightState>();
         demo.appendTo(poses, deforms, lights);
         for (var provider : HOST_PROVIDERS.values()) {
             provider.collect(frameId, partialTick, poses, deforms, lights);
         }
-        demo.engine().present(new PresentationFrame(frameId, partialTick, poses, deforms, lights));
+        // Most sources keep their immutable group records while a vehicle is at rest.
+        // Preserve the snapshot's list only after comparing the complete, ordered input.
+        List<GroupPose> submitted = previous != null && poses.equals(previous.frame().poses())
+                ? previous.frame().poses() : poses;
+        demo.engine().present(new PresentationFrame(frameId, partialTick, submitted, deforms, lights));
     }
 
     public static final class FrameTimings {
@@ -270,23 +316,28 @@ public final class ClientRenderState {
         }
     }
 
-    /** Both block corners are inclusive. Sodium publishes section coordinates on the render thread. */
-    public static void setTrackedBlockBounds(int minX, int minY, int minZ, int maxX, int maxY, int maxZ) {
-        minSectionX = minX >> 4;
-        minSectionY = minY >> 4;
-        minSectionZ = minZ >> 4;
-        maxSectionX = maxX >> 4;
-        maxSectionY = maxY >> 4;
-        maxSectionZ = maxZ >> 4;
-        trackingActive = true;
+    /** Both block corners are inclusive. Kept for clients that track a common window. */
+    public static synchronized void setTrackedBlockBounds(int minX, int minY, int minZ, int maxX, int maxY, int maxZ) {
+        CASTER_SECTIONS.move(minX, minY, minZ, maxX, maxY, maxZ);
+        VOLUME_SECTIONS.move(minX, minY, minZ, maxX, maxY, maxZ);
     }
 
-    public static void clearTrackedBounds() {
-        trackingActive = false;
+    public static synchronized void setTrackedCasterBounds(int minX, int minY, int minZ, int maxX, int maxY, int maxZ) {
+        CASTER_SECTIONS.move(minX, minY, minZ, maxX, maxY, maxZ);
+    }
+
+    public static synchronized void setTrackedVolumeBounds(int minX, int minY, int minZ, int maxX, int maxY, int maxZ) {
+        VOLUME_SECTIONS.move(minX, minY, minZ, maxX, maxY, maxZ);
+    }
+
+    public static synchronized void clearTrackedBounds() {
+        CASTER_SECTIONS.clear();
+        VOLUME_SECTIONS.clear();
+        DIRTY_WORLD_CHUNKS.clear();
+        lightReaders = null;
+        // A batch may survive a resource reload or dimension change.
+        ++lightClock;
         sectionRevision = 0;
-        DIRTY_CASTER_SECTIONS.clear();
-        DIRTY_VOLUME_SECTIONS.clear();
-        REGION_REVISIONS.clear();
     }
 
     public static long packSectionKey(int secX, int secY, int secZ) {
@@ -297,68 +348,82 @@ public final class ClientRenderState {
     public static int unpackSectionZ(long key) { return (int) ((key << 22) >> 42); }
     public static int unpackSectionY(long key) { return (int) ((key << 44) >> 44); }
 
-    public static void drainDirtyCasterSections(Set<Long> out) {
-        if (DIRTY_CASTER_SECTIONS.isEmpty()) return;
-        var it = DIRTY_CASTER_SECTIONS.iterator();
-        while (it.hasNext()) {
-            out.add(it.next());
-            it.remove();
-        }
+    private static void drain(LongOpenHashSet pending, Set<Long> out) {
+        if (pending.isEmpty()) return;
+        out.addAll(pending);
+        pending.clear();
     }
 
-    public static void drainDirtyVolumeSections(Set<Long> out) {
-        if (DIRTY_VOLUME_SECTIONS.isEmpty()) return;
-        var it = DIRTY_VOLUME_SECTIONS.iterator();
-        while (it.hasNext()) {
-            out.add(it.next());
-            it.remove();
-        }
+    public static synchronized void drainDirtyCasterSections(Set<Long> out) {
+        drain(CASTER_SECTIONS.dirty, out);
     }
 
-    public static void drainDirtyWorldChunks(Set<Long> out) {
-        if (DIRTY_WORLD_CHUNKS.isEmpty()) return;
-        var it = DIRTY_WORLD_CHUNKS.iterator();
-        while (it.hasNext()) {
-            out.add(it.next());
-            it.remove();
-        }
+    public static synchronized void drainDirtyVolumeSections(Set<Long> out) {
+        drain(VOLUME_SECTIONS.dirty, out);
     }
 
-    private static void markDirtyWorldChunk(int secX, int secZ) {
-        worldSectionChangeCounter = WORLD_SECTION_COUNTER.incrementAndGet();
-        if (DIRTY_WORLD_CHUNKS.size() < 512) {
-            DIRTY_WORLD_CHUNKS.add((((long) secX) & 0xFFFFFFFFL) | ((((long) secZ) & 0xFFFFFFFFL) << 32));
-        }
+    public static synchronized void drainDirtyWorldChunks(Set<Long> out) {
+        drain(DIRTY_WORLD_CHUNKS, out);
     }
 
     public static long sectionLightRevision(int secX, int secY, int secZ) {
-        return sectionRevision + REGION_REVISIONS.getOrDefault(packSectionKey(secX, secY, secZ), 0L);
+        return sectionLightRevision(packSectionKey(secX, secY, secZ));
     }
 
-    private static void bumpSectionLight(int secX, int secY, int secZ) {
-        REGION_REVISIONS.merge(packSectionKey(secX, secY, secZ), 1L, Long::sum);
+    /** Binary compatibility for renderers holding a boxed key. */
+    public static long sectionLightRevision(Long key) {
+        return sectionLightRevision(key.longValue());
     }
 
-    public static void onSectionPublished(int secX, int secY, int secZ) {
-        bumpSectionLight(secX, secY, secZ);
-        markDirtyWorldChunk(secX, secZ);
-        if (trackingActive && secX >= minSectionX && secX <= maxSectionX
-                && secY >= minSectionY && secY <= maxSectionY && secZ >= minSectionZ && secZ <= maxSectionZ) {
-            sectionRevision = SECTION_REVISION_COUNTER.incrementAndGet();
-            long key = packSectionKey(secX, secY, secZ);
-            DIRTY_CASTER_SECTIONS.add(key);
-            DIRTY_VOLUME_SECTIONS.add(key);
+    /** Register on demand, even outside the shadow and volume windows (BASIC tier). */
+    public static synchronized long sectionLightRevision(long key) {
+        if (lightReaders == null) {
+            lightReaders = new Long2LongLinkedOpenHashMap(256);
+            lightReaders.defaultReturnValue(-1L);
+        }
+        long stamp = lightReaders.getAndMoveToLast(key);
+        if (stamp < 0) {
+            // Every publication, unload and reset advances the clock. A miss
+            // after eviction therefore sees any intervening change. Reads alone
+            // must not force relights, even when the working set exceeds the cap.
+            if (lightReaders.size() >= MAX_LIGHT_READERS) lightReaders.removeFirstLong();
+            stamp = lightClock;
+            lightReaders.put(key, stamp);
+        }
+        return Math.max(sectionRevision, stamp);
+    }
+
+    /** Forget a retired or replaced client column. Section Y is half open. */
+    public static synchronized void forgetChunkLight(int secX, int secZ, int minY, int maxYExclusive) {
+        ++lightClock;
+        if (lightReaders == null || lightReaders.isEmpty()) return;
+        for (int y = minY; y < maxYExclusive; y++) {
+            lightReaders.remove(packSectionKey(secX, y, secZ));
         }
     }
 
-    /** Marks a chunk section dirty for shadow casters and light volume after a Channel F cutout update. */
+    public static void onSectionPublished(int secX, int secY, int secZ) {
+        sectionChanged(secX, secY, secZ, false);
+    }
+
     public static void markCutoutSectionDirty(int secX, int secY, int secZ) {
-        bumpSectionLight(secX, secY, secZ);
-        markDirtyWorldChunk(secX, secZ);
-        long key = packSectionKey(secX, secY, secZ);
-        DIRTY_CASTER_SECTIONS.add(key);
-        DIRTY_VOLUME_SECTIONS.add(key);
-        sectionRevision = SECTION_REVISION_COUNTER.incrementAndGet();
+        sectionChanged(secX, secY, secZ, true);
+    }
+
+    private static synchronized void sectionChanged(int x, int y, int z, boolean cutout) {
+        long key = packSectionKey(x, y, z);
+        // Publishing (including Sodium's null-info removal) can only retire
+        // entries. Repeated notifications before the next draw need no storage.
+        if (lightReaders != null) lightReaders.remove(key);
+        long stamp = ++lightClock;
+        if (DIRTY_WORLD_CHUNKS.size() < 512) {
+            DIRTY_WORLD_CHUNKS.add((x & 0xffffffffL) | ((long) z << 32));
+        }
+        boolean caster = CASTER_SECTIONS.mark(x, y, z, key);
+        boolean volume = VOLUME_SECTIONS.mark(x, y, z, key);
+        // V3's cutout clusters also observe this counter without an active window.
+        if (cutout || caster || volume) sectionRevision = stamp;
+        ++worldSectionChangeCounter;
     }
 
     public static HexieRenderEngine engine() { return demo.engine(); }

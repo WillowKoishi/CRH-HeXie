@@ -49,7 +49,7 @@ public record RenderPose(
     }
 
     public static RenderPose mirrored(Vec translation, Quat rotation, boolean mirrorX, boolean mirrorY, boolean mirrorZ) {
-        return new RenderPose(translation, rotation.normalize(), new Vec(1.0, 1.0, 1.0), mirrorX, mirrorY, mirrorZ, null);
+        return new RenderPose(translation, rotation.normalize(), UNIT_SCALE, mirrorX, mirrorY, mirrorZ, null);
     }
 
     /** Decomposes an affine {@link Mat4} into TRS while preserving exact off-diagonal shear when present. */
@@ -57,7 +57,7 @@ public record RenderPose(
         Objects.requireNonNull(matrix, "matrix");
         Vec t = matrix.extractTranslation();
         Vec s = matrix.extractScale();
-        Quat r = matrix.extractRotation();
+        Quat r = matrix.extractRotation(s);
         boolean mx = s.x() < 0.0;
         boolean my = s.y() < 0.0;
         boolean mz = s.z() < 0.0;
@@ -77,7 +77,7 @@ public record RenderPose(
         }
         Vec t = matrix.extractTranslation();
         Vec s = matrix.extractScale();
-        Quat r = matrix.extractRotation();
+        Quat r = matrix.extractRotation(s);
         return new RenderPose(
                 t, r,
                 new Vec(Math.abs(s.x()), Math.abs(s.y()), Math.abs(s.z())),
@@ -90,6 +90,7 @@ public record RenderPose(
     }
 
     public Vec effectiveScale() {
+        if (!mirrorX && !mirrorY && !mirrorZ) return scale;
         return new Vec(
                 mirrorX ? -scale.x() : scale.x(),
                 mirrorY ? -scale.y() : scale.y(),

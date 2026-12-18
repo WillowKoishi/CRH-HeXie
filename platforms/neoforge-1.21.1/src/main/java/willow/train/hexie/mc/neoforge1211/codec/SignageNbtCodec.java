@@ -4,7 +4,6 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
-import net.minecraft.core.BlockPos;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.StringTag;
@@ -104,125 +103,12 @@ public final class SignageNbtCodec {
     /** Legacy marking text limit matching {@code GroundStationSignEntity.clean} / {@code CRH2PartEntity}. */
     public static final int MAX_MARKING_FIELD_LENGTH = SignageCellData.GroundStationSign.MAX_TEXT;
 
-    private static volatile boolean registeredWithPayloadCodec;
-
     private SignageNbtCodec() {}
 
-    /**
-     * Installs all 6 Z8 carriage signage sub-codecs onto {@link BlockEntityPayloadCodec} as the
-     * authoritative MC NBT boundary codecs (leaving Z10 {@code ground_station_sign} to {@code StationNbtCodec}).
-     */
-    public static synchronized void registerWithPayloadCodec() {
-        if (registeredWithPayloadCodec) return;
-        registeredWithPayloadCodec = true;
-
-        BlockEntityPayloadCodec.registerSubCodec(
-                BlockEntityPayloadCodec.BE_CARRIAGE_TYPE_SIGN,
-                SignageCellData.CarriageTypeSign.class,
-                new BlockEntityPayloadCodec.PayloadSubCodec<>() {
-                    @Override
-                    public SignageCellData.CarriageTypeSign read(
-                            CompoundTag tag, @Nullable BlockState state, @Nullable BlockPos pos) {
-                        return readCarriageTypeSignCellData(tag, state);
-                    }
-
-                    @Override
-                    public void write(
-                            CompoundTag target, SignageCellData.CarriageTypeSign payload,
-                            @Nullable BlockState state, @Nullable BlockPos pos) {
-                        writeCarriageTypeSign(target, payload);
-                    }
-                });
-
-        BlockEntityPayloadCodec.registerSubCodec(
-                BlockEntityPayloadCodec.BE_CARRIAGE_NO_SIGN,
-                SignageCellData.CarriageNoSign.class,
-                new BlockEntityPayloadCodec.PayloadSubCodec<>() {
-                    @Override
-                    public SignageCellData.CarriageNoSign read(
-                            CompoundTag tag, @Nullable BlockState state, @Nullable BlockPos pos) {
-                        return readCarriageNoSignCellData(tag);
-                    }
-
-                    @Override
-                    public void write(
-                            CompoundTag target, SignageCellData.CarriageNoSign payload,
-                            @Nullable BlockState state, @Nullable BlockPos pos) {
-                        writeCarriageNoSign(target, payload);
-                    }
-                });
-
-        BlockEntityPayloadCodec.registerSubCodec(
-                BlockEntityPayloadCodec.BE_LAQUERED_BOARD,
-                SignageCellData.LacqueredBoard.class,
-                new BlockEntityPayloadCodec.PayloadSubCodec<>() {
-                    @Override
-                    public SignageCellData.LacqueredBoard read(
-                            CompoundTag tag, @Nullable BlockState state, @Nullable BlockPos pos) {
-                        return readLacqueredBoardCellData(tag);
-                    }
-
-                    @Override
-                    public void write(
-                            CompoundTag target, SignageCellData.LacqueredBoard payload,
-                            @Nullable BlockState state, @Nullable BlockPos pos) {
-                        writeLacqueredBoard(target, payload);
-                    }
-                });
-
-        BlockEntityPayloadCodec.registerSubCodec(
-                BlockEntityPayloadCodec.BE_TRAIN_SPEED_SIGN,
-                SignageCellData.TrainSpeedSign.class,
-                new BlockEntityPayloadCodec.PayloadSubCodec<>() {
-                    @Override
-                    public SignageCellData.TrainSpeedSign read(
-                            CompoundTag tag, @Nullable BlockState state, @Nullable BlockPos pos) {
-                        return readTrainSpeedSignCellData(tag);
-                    }
-
-                    @Override
-                    public void write(
-                            CompoundTag target, SignageCellData.TrainSpeedSign payload,
-                            @Nullable BlockState state, @Nullable BlockPos pos) {
-                        writeTrainSpeedSign(target, payload);
-                    }
-                });
-
-        BlockEntityPayloadCodec.registerSubCodec(
-                BlockEntityPayloadCodec.BE_CRH2A_PART,
-                SignageCellData.VehicleMarkingPanel.class,
-                new BlockEntityPayloadCodec.PayloadSubCodec<>() {
-                    @Override
-                    public SignageCellData.VehicleMarkingPanel read(
-                            CompoundTag tag, @Nullable BlockState state, @Nullable BlockPos pos) {
-                        return readVehicleMarkingPanelCellData(tag, state);
-                    }
-
-                    @Override
-                    public void write(
-                            CompoundTag target, SignageCellData.VehicleMarkingPanel payload,
-                            @Nullable BlockState state, @Nullable BlockPos pos) {
-                        writeVehicleMarkingPanel(target, payload);
-                    }
-                });
-
-        BlockEntityPayloadCodec.registerSubCodec(
-                BlockEntityPayloadCodec.BE_PASSENGER_PANEL,
-                SignageCellData.PassengerPanel.class,
-                new BlockEntityPayloadCodec.PayloadSubCodec<>() {
-                    @Override
-                    public SignageCellData.PassengerPanel read(
-                            CompoundTag tag, @Nullable BlockState state, @Nullable BlockPos pos) {
-                        return readPassengerPanelCellData(tag);
-                    }
-
-                    @Override
-                    public void write(
-                            CompoundTag target, SignageCellData.PassengerPanel payload,
-                            @Nullable BlockState state, @Nullable BlockPos pos) {
-                        writePassengerPanel(target, payload);
-                    }
-                });
+    /** @deprecated Signage is registered with the other built-ins, including for offline reads. */
+    @Deprecated
+    public static void registerWithPayloadCodec() {
+        // Compatibility entry point. Never replace a later third-party registration.
     }
 
     // =========================================================================

@@ -4,7 +4,7 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
 import java.util.Objects;
-import java.util.regex.Pattern;
+import willow.train.hexie.base.asset.AssetHash;
 import willow.train.hexie.base.space.payload.FreePaintOmniCellData;
 import willow.train.hexie.base.space.payload.FreePaintPanelCellData;
 import willow.train.hexie.base.space.payload.FreePaintRoofCellData;
@@ -421,8 +421,6 @@ public final class PaintTypes {
         public static final int DEFAULT_EDGE_COLOR = 0xD8D4C8;
         public static final String DEFAULT_25G_PANEL_TEXTURE = "hexie:textures/block/carriage25/25g/carriage25g_panel_bottom.png";
 
-        private static final Pattern HEX_SHA256 = Pattern.compile("^[0-9a-f]{64}$");
-
         private PaintLimits() {}
 
         public static String sha256Hex(byte[] data) {
@@ -435,7 +433,7 @@ public final class PaintTypes {
         }
 
         public static boolean isValidHash(String hash) {
-            return hash != null && HEX_SHA256.matcher(hash).matches();
+            return AssetHash.isValidHex(hash);
         }
 
         public static float quantizeTenth(float value) {

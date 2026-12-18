@@ -152,7 +152,7 @@ public final class HeadFloor6Block extends Block implements PartStructure {
                                    Block block, BlockPos from, boolean moving) {
         if (level.isClientSide || moving || PartInstallation.mutating()) return;
         BlockPos root = partRoot(level, pos, state);
-        if (level.hasChunkAt(root)) {
+        if (level.isLoaded(root)) {
             BlockState owner = level.getBlockState(root);
             if (owner.getBlock() instanceof Crh1aAndSs7dHeadBlocks.Crh1aHeadBlock crh1
                     && crh1.floorBlock() == this) {

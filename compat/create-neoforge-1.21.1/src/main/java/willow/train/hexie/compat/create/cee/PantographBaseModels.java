@@ -51,6 +51,6 @@ public final class PantographBaseModels {
     public static void render(BlockState state, PoseStack pose, MultiBufferSource buffers, int light, int overlay) {
         BakedModel model = original(state);
         if (model != null) Minecraft.getInstance().getBlockRenderer().getModelRenderer().renderModel(
-                pose.last(), buffers.getBuffer(RenderType.cutout()), state, model, 1, 1, 1, light, overlay);
+                pose.last(), buffers.getBuffer(RenderType.cutout()), state, model, 1, 1, 1, light, overlay, ModelData.EMPTY, null);
     }
 }

@@ -902,7 +902,7 @@ public final class DeployAndPickupService {
             BogeyRegistry bogeyRegistry) {
         String rawTypeId = support.bogeyData().bogeyTypeId();
         if (rawTypeId != null && !rawTypeId.isBlank()) {
-            if (findBogeyModel(bogeyRegistry, rawTypeId) != null || findBuiltinModel(rawTypeId) != null) {
+            if (findBogeyModel(bogeyRegistry, rawTypeId) != null || BuiltinBogeyModel.byId(rawTypeId) != null) {
                 return rawTypeId;
             }
         }
@@ -913,36 +913,12 @@ public final class DeployAndPickupService {
                 return byBlock.get().id().toString();
             }
         }
-        if (blockId.isHexie()) {
-            String path = blockId.path();
-            if ("hx_standard_bogey".equals(path)) {
-                return BuiltinBogeyModel.CW2.id().toString();
-            }
-            if (path.endsWith("_bogey")) {
-                String stem = path.substring(0, path.length() - "_bogey".length());
-                BuiltinBogeyModel builtin = findBuiltinModel(stem);
-                if (builtin != null) {
-                    return builtin.id().toString();
-                }
-            }
-        }
-        return BuiltinBogeyModel.CW2.id().toString();
-    }
-
-    private static BuiltinBogeyModel findBuiltinModel(String modelId) {
-        if (modelId == null || modelId.isBlank()) {
-            return null;
-        }
-        for (BuiltinBogeyModel m : BuiltinBogeyModel.values()) {
-            if (m.id().toString().equals(modelId) || m.id().path().equals(modelId)) {
-                return m;
-            }
-        }
-        return null;
+        BuiltinBogeyModel builtin = BuiltinBogeyModel.forBlock(blockId);
+        return (builtin == null ? BuiltinBogeyModel.CW2 : builtin).id().toString();
     }
 
     private static BuiltinBogeyProfile resolveBuiltinProfile(String modelId) {
-        BuiltinBogeyModel builtin = findBuiltinModel(modelId);
+        BuiltinBogeyModel builtin = BuiltinBogeyModel.byId(modelId);
         return builtin != null ? builtin.profile() : BuiltinBogeyProfile.CW2;
     }
 

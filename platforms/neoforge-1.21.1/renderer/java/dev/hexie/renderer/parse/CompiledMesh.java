@@ -6,6 +6,7 @@ import dev.hexie.renderer.Pose;
 import dev.hexie.renderer.QuantizedSection;
 import dev.hexie.renderer.Triangle;
 import dev.hexie.renderer.Vec;
+import it.unimi.dsi.fastutil.objects.ObjectOpenHashSet;
 import java.util.*;
 
 /**
@@ -23,28 +24,77 @@ public final class CompiledMesh {
             Vec n = pose.transformNormal(normal);
             return new Vertex(p, n, u, v);
         }
+
+        private Vertex transform(Pose pose, Vertex source, Vertex mapped) {
+            if (normal != source.normal) return transform(pose);
+            return new Vertex(pose.apply(pos), mapped.normal, u, v);
+        }
     }
 
     public record Tri(int originalFaceId, Vertex a, Vertex b, Vertex c, String materialId, int argb, boolean translucent) {
+        private Vec areaVector() {
+            double bx = b.pos.x() - a.pos.x(), by = b.pos.y() - a.pos.y(), bz = b.pos.z() - a.pos.z();
+            double cx = c.pos.x() - a.pos.x(), cy = c.pos.y() - a.pos.y(), cz = c.pos.z() - a.pos.z();
+            return new Vec(by * cz - bz * cy, bz * cx - bx * cz, bx * cy - by * cx);
+        }
+
         public Vec geometricNormal() {
-            Vec n = b.pos.minus(a.pos).cross(c.pos.minus(a.pos));
+            Vec n = areaVector();
             double len = Math.sqrt(n.dot(n));
             return len > 1e-12 ? n.times(1.0 / len) : new Vec(0, 1, 0);
         }
 
         public double area2() {
-            Vec n = b.pos.minus(a.pos).cross(c.pos.minus(a.pos));
-            return Math.sqrt(n.dot(n));
+            // Canonicalization only needs the magnitude, once per input triangle.
+            double bx = b.pos.x() - a.pos.x(), by = b.pos.y() - a.pos.y(), bz = b.pos.z() - a.pos.z();
+            double cx = c.pos.x() - a.pos.x(), cy = c.pos.y() - a.pos.y(), cz = c.pos.z() - a.pos.z();
+            double x = by * cz - bz * cy;
+            double y = bz * cx - bx * cz;
+            double z = bx * cy - by * cx;
+            if (!Double.isFinite(x) || !Double.isFinite(y) || !Double.isFinite(z)) {
+                throw new IllegalArgumentException("non-finite position");
+            }
+            return Math.sqrt(x * x + y * y + z * z);
         }
 
         public Tri transform(Pose pose) {
-            Vertex ta = a.transform(pose);
-            Vertex tb = b.transform(pose);
-            Vertex tc = c.transform(pose);
-            if (pose.flipsWinding()) {
+            return transform(pose, pose.flipsWinding(), null, null);
+        }
+
+        private Tri transform(Pose pose, boolean flip, Tri previous, Tri mapped) {
+            // A baked quad emits (A,B,C) then (A,C,D). Reuse only the exact immutable
+            // source corners. Coincident positions can have distinct UVs and normals.
+            Vertex ta = previous != null && a == previous.a ? mapped.a : a.transform(pose);
+            Vertex tb = previous != null && b == previous.c
+                    ? (flip ? mapped.b : mapped.c) : b.transform(pose, a, ta);
+            Vertex tc = previous != null && c == previous.b
+                    ? (flip ? mapped.c : mapped.b) : c.transform(pose, a, ta);
+            if (flip) {
                 return new Tri(originalFaceId, ta, tc, tb, materialId, argb, translucent);
             }
             return new Tri(originalFaceId, ta, tb, tc, materialId, argb, translucent);
+        }
+    }
+
+    /** One bake only. Sharing immutable faces preserves every original index, winding and material. */
+    public static final class VertexPool {
+        private final ObjectOpenHashSet<Vec> vectors = new ObjectOpenHashSet<>();
+        private final ObjectOpenHashSet<Vertex> vertices = new ObjectOpenHashSet<>();
+
+        private final ObjectOpenHashSet<Tri> faces = new ObjectOpenHashSet<>();
+
+        Tri share(Tri face) {
+            return faces.addOrGet(face);
+        }
+
+        Vertex share(Vertex v) {
+            Vertex known = vertices.get(v);
+            if (known != null) return known;
+            Vec pos = vectors.addOrGet(v.pos);
+            Vec normal = vectors.addOrGet(v.normal);
+            if (pos != v.pos || normal != v.normal) v = new Vertex(pos, normal, v.u, v.v);
+            vertices.add(v);
+            return v;
         }
     }
 
@@ -136,8 +186,7 @@ public final class CompiledMesh {
 
     public static CompiledMesh of(List<Tri> triangles) {
         if (triangles.isEmpty()) return EMPTY;
-        var ordered = new ArrayList<>(triangles);
-        return new CompiledMesh(ordered, buildContiguousSubmeshes(ordered), Set.of(), false);
+        return new CompiledMesh(triangles, buildContiguousSubmeshes(triangles), Set.of(), false);
     }
 
     /**
@@ -146,8 +195,7 @@ public final class CompiledMesh {
      */
     public static CompiledMesh ofCanonical(List<Tri> triangles) {
         if (triangles == null || triangles.isEmpty()) return EMPTY;
-        var ordered = new ArrayList<>(triangles);
-        return new CompiledMesh(ordered, buildContiguousSubmeshes(ordered), Set.of(), true);
+        return new CompiledMesh(triangles, buildContiguousSubmeshes(triangles), Set.of(), true);
     }
 
     /**
@@ -156,12 +204,11 @@ public final class CompiledMesh {
      */
     public static CompiledMesh ofCanonical(List<Tri> triangles, List<Submesh> submeshes, Set<Integer> seamVertices) {
         if (triangles == null || triangles.isEmpty()) return EMPTY;
-        var ordered = new ArrayList<>(triangles);
         List<Submesh> subs = (submeshes == null || submeshes.isEmpty())
-                ? buildContiguousSubmeshes(ordered)
+                ? buildContiguousSubmeshes(triangles)
                 : submeshes;
         Set<Integer> seams = seamVertices == null ? Set.of() : seamVertices;
-        return new CompiledMesh(ordered, subs, seams, true);
+        return new CompiledMesh(triangles, subs, seams, true);
     }
 
     private static List<Submesh> buildContiguousSubmeshes(List<Tri> ordered) {
@@ -218,31 +265,73 @@ public final class CompiledMesh {
      * {@link #seamVertices()} to the resulting deduplicated vertex indices. O(1) idempotent.
      */
     public CompiledMesh canonicalize() {
-        if (canonical) return this;
+        return canonicalize(null);
+    }
+
+    public CompiledMesh canonicalize(VertexPool pool) {
+        return canonical ? this : canonicalize(triangles, seamVertices, diskCacheable, pool);
+    }
+
+    /** Bake once, without building and discarding submesh ranges in the original order. */
+    public static CompiledMesh bake(List<Tri> triangles) {
+        return bake(triangles, null);
+    }
+
+    public static CompiledMesh bake(List<Tri> triangles, VertexPool pool) {
+        return canonicalize(triangles, Set.of(), true, pool);
+    }
+
+    private static CompiledMesh canonicalize(List<Tri> triangles, Set<Integer> seamVertices,
+                                             boolean diskCacheable, VertexPool pool) {
         if (triangles.isEmpty()) return EMPTY;
 
         Set<Vec> seamPositions = seamVertices.isEmpty() ? null : extractSeamPositions(triangles, seamVertices, null);
 
-        var buckets = new TreeMap<CanonKey, ArrayList<Tri>>();
+        TreeMap<CanonKey, ArrayList<Tri>> buckets = null;
+        // A cut produces consecutive runs of the same material. Keep the last bucket
+        // without changing the canonical order or the order within each run.
+        CanonKey last = null;
+        ArrayList<Tri> bucket = null;
         int surviving = 0;
         for (var t : triangles) {
             double a2 = t.area2();
             if (!(a2 > 1e-11 && Double.isFinite(a2))) continue;
             String mat = normalizeMaterialId(t.materialId);
             boolean tr = normalizeTranslucent(mat, t.argb, t.translucent);
-            Vec gNorm = t.geometricNormal();
-            Vertex va = normalizeVertex(t.a, gNorm);
-            Vertex vb = normalizeVertex(t.b, gNorm);
-            Vertex vc = normalizeVertex(t.c, gNorm);
+            Vertex va = normalizeVertex(t.a, t);
+            Vertex vb = normalizeVertex(t.b, t);
+            Vertex vc = normalizeVertex(t.c, t);
+            if (pool != null) {
+                va = pool.share(va);
+                vb = pool.share(vb);
+                vc = pool.share(vc);
+            }
             Tri normTri = (va == t.a && vb == t.b && vc == t.c
                     && mat.equals(t.materialId) && tr == t.translucent)
                     ? t
                     : new Tri(t.originalFaceId, va, vb, vc, mat, t.argb, tr);
-            buckets.computeIfAbsent(new CanonKey(tr, mat, t.argb), k -> new ArrayList<>()).add(normTri);
+            if (pool != null) normTri = pool.share(normTri);
+            if (last == null) {
+                last = new CanonKey(tr, mat, t.argb);
+                bucket = new ArrayList<>(Math.min(256, triangles.size()));
+            } else if (tr != last.translucent || t.argb != last.argb || !mat.equals(last.materialId)) {
+                if (buckets == null) {
+                    buckets = new TreeMap<>();
+                    buckets.put(last, bucket);
+                }
+                last = new CanonKey(tr, mat, t.argb);
+                bucket = buckets.computeIfAbsent(last, k -> new ArrayList<>());
+            }
+            bucket.add(normTri);
             surviving++;
         }
 
         if (surviving == 0) return EMPTY;
+        if (buckets == null) {
+            var range = new Submesh(last.materialId, 0, surviving, last.argb, last.translucent);
+            return new CompiledMesh(bucket, List.of(range), remapSeamPositions(bucket, seamPositions),
+                    true, diskCacheable);
+        }
 
         var ordered = new ArrayList<Tri>(surviving);
         var subs = new ArrayList<Submesh>(buckets.size());
@@ -302,11 +391,11 @@ public final class CompiledMesh {
         return nextSeams;
     }
 
-    private static Vertex normalizeVertex(Vertex v, Vec fallbackNormal) {
+    private static Vertex normalizeVertex(Vertex v, Tri face) {
         Vec n = v.normal;
         double len2 = n.dot(n);
         if (!(len2 > 1e-12 && Double.isFinite(len2))) {
-            return new Vertex(v.pos, fallbackNormal, v.u, v.v);
+            return new Vertex(v.pos, face.geometricNormal(), v.u, v.v);
         }
         if (Math.abs(len2 - 1.0) > 1e-7) {
             double inv = 1.0 / Math.sqrt(len2);
@@ -315,23 +404,48 @@ public final class CompiledMesh {
         return v;
     }
 
+    volatile StickerModifiedModelCache.CarriageCut carriageCut;
+
+    public long retainedTriangleCount() {
+        var cut = carriageCut;
+        return triangles.size() + (cut == null || cut.result() == this ? 0L : cut.result().triangles().size());
+    }
+
+    private volatile Bounds localBounds;
+
     public Optional<Bounds> bounds() {
         if (triangles.isEmpty()) return Optional.empty();
-        Vec lo = triangles.get(0).a.pos;
-        Vec hi = lo;
-        for (var t : triangles) {
-            for (var v : List.of(t.a.pos, t.b.pos, t.c.pos)) {
-                lo = Vec.min(lo, v);
-                hi = Vec.max(hi, v);
+        Bounds cached = localBounds;
+        if (cached != null) return Optional.of(cached);
+        cached = boundsOf(triangles);
+        localBounds = cached;
+        return Optional.of(cached);
+    }
+
+    static Bounds boundsOf(List<Tri> triangles) {
+        double x0 = Double.POSITIVE_INFINITY, y0 = x0, z0 = x0;
+        double x1 = Double.NEGATIVE_INFINITY, y1 = x1, z1 = x1;
+        for (Tri tri : triangles) {
+            for (int i = 0; i < 3; i++) {
+                Vec p = (i == 0 ? tri.a : i == 1 ? tri.b : tri.c).pos;
+                x0 = Math.min(x0, p.x()); x1 = Math.max(x1, p.x());
+                y0 = Math.min(y0, p.y()); y1 = Math.max(y1, p.y());
+                z0 = Math.min(z0, p.z()); z1 = Math.max(z1, p.z());
             }
         }
-        return Optional.of(new Bounds(lo, hi));
+        return new Bounds(new Vec(x0, y0, z0), new Vec(x1, y1, z1));
     }
 
     public CompiledMesh transform(Pose pose) {
         if (triangles.isEmpty() || pose == null || pose.equals(Pose.IDENTITY)) return this;
         var out = new ArrayList<Tri>(triangles.size());
-        for (var t : triangles) out.add(t.transform(pose));
+        boolean flip = pose.flipsWinding();
+        Tri previous = null, mapped = null;
+        for (var t : triangles) {
+            mapped = t.transform(pose, flip, previous, mapped);
+            previous = t;
+            out.add(mapped);
+        }
         double det = pose.hasCustomLinear()
                 ? pose.customLinear().determinant()
                 : (pose.sx() * pose.sy() * pose.sz());
@@ -378,24 +492,56 @@ public final class CompiledMesh {
     }
 
     public static CompiledMesh merge(List<CompiledMesh> parts) {
-        var tris = new ArrayList<Tri>();
+        return merge(parts, false);
+    }
+
+    static CompiledMesh mergeAndBake(List<CompiledMesh> parts) {
+        return merge(parts, true);
+    }
+
+    private static CompiledMesh merge(List<CompiledMesh> parts, boolean canonical) {
+        int count = 0;
+        for (var part : parts) count = Math.addExact(count, part.triangles.size());
+        var tris = new ArrayList<Tri>(count);
         boolean cacheable = true;
         for (var p : parts) {
             tris.addAll(p.triangles);
             cacheable &= p.diskCacheable;
         }
-        CompiledMesh merged = of(tris);
+        CompiledMesh merged = canonical ? bake(tris) : of(tris);
         return cacheable ? merged : merged.withoutDiskCache();
     }
 
-    /** Emits renderer core Triangle list with contiguous IDs starting at baseId. */
-    public List<Triangle> toRendererTriangles(long baseId) {
-        var out = new ArrayList<Triangle>(triangles.size());
-        for (int i = 0; i < triangles.size(); i++) {
-            Tri t = triangles.get(i);
-            out.add(new Triangle(baseId + i, t.a.pos, t.b.pos, t.c.pos));
+    /** An opening can add thousands of faces. GPU backends only need the compiled mesh.
+     * Materialize the position-only copy on the first CPU access, preserving primitive IDs. */
+    public static final class TriangleView extends AbstractList<Triangle> implements RandomAccess {
+        private final List<Tri> triangles;
+        private final long baseId;
+        private volatile List<Triangle> view;
+
+        private TriangleView(List<Tri> triangles, long baseId) {
+            this.triangles = triangles;
+            this.baseId = baseId;
         }
-        return List.copyOf(out);
+
+        @Override public int size() { return triangles.size(); }
+
+        @Override public Triangle get(int index) {
+            List<Triangle> current = view;
+            if (current == null) {
+                var out = new ArrayList<Triangle>(triangles.size());
+                for (int i = 0; i < triangles.size(); i++) {
+                    Tri t = triangles.get(i);
+                    out.add(new Triangle(baseId + i, t.a.pos, t.b.pos, t.c.pos));
+                }
+                view = current = out;
+            }
+            return current.get(index);
+        }
+    }
+
+    public List<Triangle> toRendererTriangles(long baseId) {
+        return new TriangleView(triangles, baseId);
     }
 
     /** Encodes positions with local 16-bit UNORM quantization and automatic precise fallback. */

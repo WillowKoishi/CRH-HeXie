@@ -32,7 +32,7 @@ public final class PhysicalHeadCommandAssembly {
         var checkedRoots = new HashSet<BlockPos>();
         var expandedBounds = new BoundingBox3i(bounds);
         for (BlockPos pos : selected) {
-            if (!level.hasChunkAt(pos)) continue;
+            if (!level.isLoaded(pos)) continue;
             BlockState state = level.getBlockState(pos);
             if (!(state.getBlock() instanceof PhysicalHeadBlock)
                     && !(state.getBlock() instanceof PhysicalHeadBogeyBlock)

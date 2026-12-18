@@ -100,7 +100,7 @@ public class ModelWorkbenchColliderBlockEntity extends HexieBlockEntity {
     public VoxelShape dynamicShape(BlockGetter level, boolean fallbackOpen) {
         BlockPos anchor = anchorPos();
         if (anchor != null && !anchor.equals(this.worldPosition)
-                && (!(level instanceof LevelReader lr) || lr.hasChunkAt(anchor))
+                && (!(level instanceof LevelReader lr) || lr.isAreaLoaded(anchor, 0))
                 && level.getBlockEntity(anchor) instanceof ModelWorkbenchBlockEntity anchorBe) {
             int rev = anchorBe.configRevision();
             float progress = anchorBe.currentDoorProgress();

@@ -63,11 +63,17 @@ final class AabbTree<T> {
         return a.min().x() <= b.min().x() && a.min().y() <= b.min().y() && a.min().z() <= b.min().z()
                 && a.max().x() >= b.max().x() && a.max().y() >= b.max().y() && a.max().z() >= b.max().z();
     }
-    private static double area(AABB box) {
-        Vec d = box.max().subtract(box.min());
-        return d.x()*d.y() + d.y()*d.z() + d.z()*d.x();
+    private static double area(double x, double y, double z) {
+        return x*y + y*z + z*x;
     }
-    private static double growth(AABB a, AABB b) { return area(union(a,b)) - area(a); }
+
+    // Evaluating both children on each descent only needs their extents.
+    private static double growth(AABB a, AABB b) {
+        double x = Math.max(a.maxX(), b.maxX()) - Math.min(a.minX(), b.minX());
+        double y = Math.max(a.maxY(), b.maxY()) - Math.min(a.minY(), b.minY());
+        double z = Math.max(a.maxZ(), b.maxZ()) - Math.min(a.minZ(), b.minZ());
+        return area(x, y, z) - area(a.maxX()-a.minX(), a.maxY()-a.minY(), a.maxZ()-a.minZ());
+    }
 
     private void replace(Node<T> old, Node<T> replacement) {
         replacement.parent = old.parent;

@@ -39,7 +39,8 @@ public final class SyncClientCache<B> {
     private final Map<UUID, Long> trackingSeq = new HashMap<>();
     private final Set<UUID> active = new HashSet<>();
     private final Map<UUID, CarriageBody<B>> sessionOverlays = new HashMap<>();
-    private final Set<UUID> pendingOverlayResync = new HashSet<>();
+    // Lowest acceptable reply for each outstanding request. Several edits can be in flight at once.
+    private final Map<UUID, Long> pendingOverlayResync = new HashMap<>();
 
     // ---- Tier 1: Persistent carriage block cache (ZERO motion; STRICTLY APPEND-ONLY via putIfAbsent ONLY) ----
     private final Map<UUID, CarriageBody<B>> persistentBodies = new HashMap<>();
@@ -61,7 +62,7 @@ public final class SyncClientCache<B> {
      */
     public synchronized boolean needsBodyDownload(UUID id) {
         if (id == null) return false;
-        if (!persistentBodies.containsKey(id)) return true;
+        if (!persistentBodies.containsKey(id) || pendingOverlayResync.containsKey(id)) return true;
         MemberView member = membership.get(id);
         if (member == null) return false;
         return currentContentRevision(id) < member.contentRevision();
@@ -132,17 +133,14 @@ public final class SyncClientCache<B> {
         active.add(id);
         MemberView member = membership.get(id);
         if (member == null) return Optional.empty();
-        // Tier-1 persistentBodies is strictly append-only (never overwritten); if an offline edit advanced
-        // contentRevision on the server, request a Tier-2 sessionOverlay catch-up without mutating Tier-1.
-        if (persistentBodies.containsKey(id)) {
-            CarriageBody<B> current = sessionOverlays.getOrDefault(id, persistentBodies.get(id));
-            if (current != null && member.contentRevision() > current.contentRevision()) {
-                pendingOverlayResync.add(id);
-                return Optional.of(new GetBody(id, seq, current.contentRevision()));
-            }
-            return Optional.empty();
-        }
-        return Optional.of(new GetBody(id, seq, 0L));
+        return requestIfBehind(id, seq, member.contentRevision());
+    }
+
+    private Optional<GetBody> requestIfBehind(UUID id, long sequence, long requiredRevision) {
+        var current = sessionOverlays.getOrDefault(id, persistentBodies.get(id));
+        if (current != null && current.contentRevision() >= requiredRevision) return Optional.empty();
+        pendingOverlayResync.merge(id, requiredRevision, Math::max);
+        return Optional.of(new GetBody(id, sequence, current == null ? 0L : current.contentRevision()));
     }
 
     public synchronized List<GetBody> receive(Composition composition) {
@@ -169,15 +167,7 @@ public final class SyncClientCache<B> {
             if (!active.contains(id)) return;
             Long seq = trackingSeq.get(id);
             if (seq == null) return;
-            if (!persistentBodies.containsKey(id)) {
-                requests.add(new GetBody(id, seq, 0L));
-            } else {
-                CarriageBody<B> current = sessionOverlays.getOrDefault(id, persistentBodies.get(id));
-                if (current != null && member.contentRevision() > current.contentRevision()) {
-                    pendingOverlayResync.add(id);
-                    requests.add(new GetBody(id, seq, current.contentRevision()));
-                }
-            }
+            requestIfBehind(id, seq, member.contentRevision()).ifPresent(requests::add);
         });
         return List.copyOf(requests);
     }
@@ -196,32 +186,34 @@ public final class SyncClientCache<B> {
         Objects.requireNonNull(packet, "packet");
         UUID id = packet.carriageId();
         if (!tracking(id, packet.interestSeq())) return false;
-        if (!persistentBodies.containsKey(id)) {
-            var member = membership.get(id);
-            if (member != null && packet.contentRevision() < member.contentRevision()) return false;
-            var fresh = new CarriageBody<B>(packet.contentRevision(), BodyCells.decode(packet.cells()), Optional.empty());
-            if (persistentBodies.putIfAbsent(id, fresh) != null) return false;
-            membership.computeIfPresent(id, (key, m) -> new MemberView(m.trainId(), m.index(),
-                    m.reversed(), Math.max(m.contentRevision(), fresh.contentRevision())));
-            pendingOverlayResync.remove(id);
-            return true;
-        }
-        if (!pendingOverlayResync.contains(id)) {
-            return false; // Persistent carriage already exists -> NEVER overwrite!
-        }
-        var current = sessionOverlays.getOrDefault(id, persistentBodies.get(id));
-        if (current != null && current.contentRevision() >= packet.contentRevision()) return false;
+        long revision = packet.contentRevision();
+        Long requested = pendingOverlayResync.get(id);
+        if (requested != null && revision < requested) return false;
         var member = membership.get(id);
-        if (member != null && packet.contentRevision() < member.contentRevision()) return false;
-        Optional<B> retainedBaked = current != null && current.baked().isPresent()
-                ? current.baked()
-                : Optional.ofNullable(persistentBaked.get(id));
-        var overlay = new CarriageBody<B>(packet.contentRevision(), BodyCells.decode(packet.cells()), retainedBaked);
-        sessionOverlays.put(id, overlay);
-        pendingOverlayResync.remove(id);
-        membership.computeIfPresent(id, (key, m) -> new MemberView(m.trainId(), m.index(),
-                m.reversed(), Math.max(m.contentRevision(), overlay.contentRevision())));
+        if (member != null && revision < member.contentRevision()) return false;
+
+        var current = sessionOverlays.getOrDefault(id, persistentBodies.get(id));
+        if (current == null) {
+            var fresh = new CarriageBody<B>(revision, BodyCells.decode(packet.cells()), Optional.empty());
+            if (persistentBodies.putIfAbsent(id, fresh) != null) return false;
+        } else {
+            if (requested == null || revision <= current.contentRevision()) return false;
+            var overlay = new CarriageBody<B>(revision, BodyCells.decode(packet.cells()), retainedBaked(id, current));
+            sessionOverlays.put(id, overlay);
+        }
+        appliedRevision(id, revision);
         return true;
+    }
+
+    private Optional<B> retainedBaked(UUID id, CarriageBody<B> current) {
+        return current.baked().isPresent() ? current.baked() : Optional.ofNullable(persistentBaked.get(id));
+    }
+
+    private void appliedRevision(UUID id, long revision) {
+        Long requested = pendingOverlayResync.get(id);
+        if (requested != null && requested <= revision) pendingOverlayResync.remove(id);
+        membership.computeIfPresent(id, (key, member) -> new MemberView(member.trainId(), member.index(),
+                member.reversed(), Math.max(member.contentRevision(), revision)));
     }
 
     /**
@@ -240,9 +232,8 @@ public final class SyncClientCache<B> {
         if (!tracking(id, patch.interestSeq())) return Optional.empty();
         var current = sessionOverlays.getOrDefault(id, persistentBodies.get(id));
         if (current != null && patch.newRevision() <= current.contentRevision()) return Optional.empty();
-        if (current == null || current.contentRevision() != patch.baseRevision()) {
-            pendingOverlayResync.add(id);
-            return Optional.of(new GetBody(id, trackingSeq.get(id), current == null ? 0L : current.contentRevision()));
+        if (patch.requiresFullBody() || current == null || current.contentRevision() != patch.baseRevision()) {
+            return requestIfBehind(id, patch.interestSeq(), patch.newRevision());
         }
         Map<Cell, BlockStateData> cells;
         if (impact == PatchImpact.STRUCTURE) {
@@ -254,14 +245,11 @@ public final class SyncClientCache<B> {
         } else {
             cells = current.withMotion(patch.changes());
         }
-        Optional<B> retainedBaked = current.baked().isPresent()
-                ? current.baked()
-                : Optional.ofNullable(persistentBaked.get(id));
+        Optional<B> retainedBaked = retainedBaked(id, current);
         var layout = impact == PatchImpact.STRUCTURE ? null : current.layout();
         long collisionRevision = impact == PatchImpact.ANIMATION ? current.collisionRevision() : patch.newRevision();
         sessionOverlays.put(id, new CarriageBody<>(patch.newRevision(), cells, retainedBaked, layout, collisionRevision));
-        membership.computeIfPresent(id, (key, member) -> new MemberView(member.trainId(), member.index(),
-                member.reversed(), Math.max(member.contentRevision(), patch.newRevision())));
+        appliedRevision(id, patch.newRevision());
         return Optional.empty();
     }
 

@@ -1,14 +1,17 @@
 package willow.train.hexie.signage;
 
+import static willow.train.hexie.base.network.PacketIO.decodeStrictUtf8;
+import static willow.train.hexie.base.network.PacketIO.readCell;
+import static willow.train.hexie.base.network.PacketIO.readUuid;
+import static willow.train.hexie.base.network.PacketIO.writeCell;
+import static willow.train.hexie.base.network.PacketIO.writeUuid;
+
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
 import java.io.UncheckedIOException;
-import java.nio.ByteBuffer;
-import java.nio.charset.CharacterCodingException;
-import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.List;
@@ -387,60 +390,38 @@ public final class SignageProtocol {
     // PacketCodec Instances
     // =========================================================================
 
-    public static final PacketCodec<CarriageTypeSignSubmit> CARRIAGE_TYPE_SIGN_CODEC = new PacketCodec<>() {
-        @Override public byte[] encode(CarriageTypeSignSubmit m) { return encodeCarriageTypeSign(m); }
-        @Override public CarriageTypeSignSubmit decode(byte[] p) { return decodeCarriageTypeSign(p); }
-    };
+    public static final PacketCodec<CarriageTypeSignSubmit> CARRIAGE_TYPE_SIGN_CODEC =
+            PacketCodec.of(SignageProtocol::encodeCarriageTypeSign, SignageProtocol::decodeCarriageTypeSign);
 
-    public static final PacketCodec<CarriageNoSignSubmit> CARRIAGE_NO_SIGN_CODEC = new PacketCodec<>() {
-        @Override public byte[] encode(CarriageNoSignSubmit m) { return encodeCarriageNoSign(m); }
-        @Override public CarriageNoSignSubmit decode(byte[] p) { return decodeCarriageNoSign(p); }
-    };
+    public static final PacketCodec<CarriageNoSignSubmit> CARRIAGE_NO_SIGN_CODEC =
+            PacketCodec.of(SignageProtocol::encodeCarriageNoSign, SignageProtocol::decodeCarriageNoSign);
 
-    public static final PacketCodec<LacqueredBoardSubmit> LACQUERED_BOARD_CODEC = new PacketCodec<>() {
-        @Override public byte[] encode(LacqueredBoardSubmit m) { return encodeLacqueredBoard(m); }
-        @Override public LacqueredBoardSubmit decode(byte[] p) { return decodeLacqueredBoard(p); }
-    };
+    public static final PacketCodec<LacqueredBoardSubmit> LACQUERED_BOARD_CODEC =
+            PacketCodec.of(SignageProtocol::encodeLacqueredBoard, SignageProtocol::decodeLacqueredBoard);
 
-    public static final PacketCodec<TrainSpeedSignSubmit> TRAIN_SPEED_SIGN_CODEC = new PacketCodec<>() {
-        @Override public byte[] encode(TrainSpeedSignSubmit m) { return encodeTrainSpeedSign(m); }
-        @Override public TrainSpeedSignSubmit decode(byte[] p) { return decodeTrainSpeedSign(p); }
-    };
+    public static final PacketCodec<TrainSpeedSignSubmit> TRAIN_SPEED_SIGN_CODEC =
+            PacketCodec.of(SignageProtocol::encodeTrainSpeedSign, SignageProtocol::decodeTrainSpeedSign);
 
-    public static final PacketCodec<CarriageNumberSubmit> CARRIAGE_NUMBER_CODEC = new PacketCodec<>() {
-        @Override public byte[] encode(CarriageNumberSubmit m) { return encodeCarriageNumber(m); }
-        @Override public CarriageNumberSubmit decode(byte[] p) { return decodeCarriageNumber(p); }
-    };
+    public static final PacketCodec<CarriageNumberSubmit> CARRIAGE_NUMBER_CODEC =
+            PacketCodec.of(SignageProtocol::encodeCarriageNumber, SignageProtocol::decodeCarriageNumber);
 
-    public static final PacketCodec<PanelTextSubmit> PANEL_TEXT_CODEC = new PacketCodec<>() {
-        @Override public byte[] encode(PanelTextSubmit m) { return encodePanelText(m); }
-        @Override public PanelTextSubmit decode(byte[] p) { return decodePanelText(p); }
-    };
+    public static final PacketCodec<PanelTextSubmit> PANEL_TEXT_CODEC =
+            PacketCodec.of(SignageProtocol::encodePanelText, SignageProtocol::decodePanelText);
 
-    public static final PacketCodec<CarriageMarkingSubmit> CARRIAGE_MARKING_CODEC = new PacketCodec<>() {
-        @Override public byte[] encode(CarriageMarkingSubmit m) { return encodeCarriageMarking(m); }
-        @Override public CarriageMarkingSubmit decode(byte[] p) { return decodeCarriageMarking(p); }
-    };
+    public static final PacketCodec<CarriageMarkingSubmit> CARRIAGE_MARKING_CODEC =
+            PacketCodec.of(SignageProtocol::encodeCarriageMarking, SignageProtocol::decodeCarriageMarking);
 
-    public static final PacketCodec<HeadNumberSubmit> HEAD_NUMBER_CODEC = new PacketCodec<>() {
-        @Override public byte[] encode(HeadNumberSubmit m) { return encodeHeadNumber(m); }
-        @Override public HeadNumberSubmit decode(byte[] p) { return decodeHeadNumber(p); }
-    };
+    public static final PacketCodec<HeadNumberSubmit> HEAD_NUMBER_CODEC =
+            PacketCodec.of(SignageProtocol::encodeHeadNumber, SignageProtocol::decodeHeadNumber);
 
-    public static final PacketCodec<Ss7dNumberSubmit> SS7D_NUMBER_CODEC = new PacketCodec<>() {
-        @Override public byte[] encode(Ss7dNumberSubmit m) { return encodeSs7dNumber(m); }
-        @Override public Ss7dNumberSubmit decode(byte[] p) { return decodeSs7dNumber(p); }
-    };
+    public static final PacketCodec<Ss7dNumberSubmit> SS7D_NUMBER_CODEC =
+            PacketCodec.of(SignageProtocol::encodeSs7dNumber, SignageProtocol::decodeSs7dNumber);
 
-    public static final PacketCodec<EndFace25gSubmit> END_FACE_25G_CODEC = new PacketCodec<>() {
-        @Override public byte[] encode(EndFace25gSubmit m) { return encodeEndFace25g(m); }
-        @Override public EndFace25gSubmit decode(byte[] p) { return decodeEndFace25g(p); }
-    };
+    public static final PacketCodec<EndFace25gSubmit> END_FACE_25G_CODEC =
+            PacketCodec.of(SignageProtocol::encodeEndFace25g, SignageProtocol::decodeEndFace25g);
 
-    public static final PacketCodec<OpenMovingEditorRequest> OPEN_MOVING_EDITOR_CODEC = new PacketCodec<>() {
-        @Override public byte[] encode(OpenMovingEditorRequest m) { return encodeOpenMovingEditor(m); }
-        @Override public OpenMovingEditorRequest decode(byte[] p) { return decodeOpenMovingEditor(p); }
-    };
+    public static final PacketCodec<OpenMovingEditorRequest> OPEN_MOVING_EDITOR_CODEC =
+            PacketCodec.of(SignageProtocol::encodeOpenMovingEditor, SignageProtocol::decodeOpenMovingEditor);
 
     // =========================================================================
     // Symmetric Binary Encode / Decode Methods (All 10 Editors + Moving Open)
@@ -795,9 +776,7 @@ public final class SignageProtocol {
         Objects.requireNonNull(req, "req");
         return encodeFrame(out -> {
             writeTarget(out, req.target());
-            out.writeInt(req.clickedCell().x());
-            out.writeInt(req.clickedCell().y());
-            out.writeInt(req.clickedCell().z());
+            writeCell(out, req.clickedCell());
             out.writeByte(req.hitFace().ordinal());
             out.writeDouble(req.localHitPoint().x());
             out.writeDouble(req.localHitPoint().y());
@@ -813,7 +792,7 @@ public final class SignageProtocol {
             if (!(rawTarget instanceof MovingTarget moving)) {
                 throw new IOException("OpenMovingEditorRequest requires MovingTarget");
             }
-            Cell clicked = new Cell(in.readInt(), in.readInt(), in.readInt());
+            Cell clicked = readCell(in);
             int faceOrd = in.readUnsignedByte();
             Face[] faces = Face.values();
             if (faceOrd >= faces.length) {
@@ -942,11 +921,8 @@ public final class SignageProtocol {
             out.writeInt(st.z());
         } else if (target instanceof MovingTarget mt) {
             out.writeByte(TARGET_MOVING);
-            out.writeLong(mt.carriageId().getMostSignificantBits());
-            out.writeLong(mt.carriageId().getLeastSignificantBits());
-            out.writeInt(mt.cell().x());
-            out.writeInt(mt.cell().y());
-            out.writeInt(mt.cell().z());
+            writeUuid(out, mt.carriageId());
+            writeCell(out, mt.cell());
         } else {
             throw new IOException("Unsupported EditTarget: " + target);
         }
@@ -956,11 +932,7 @@ public final class SignageProtocol {
         int tag = in.readUnsignedByte();
         return switch (tag) {
             case TARGET_STATIC -> new StaticTarget(in.readInt(), in.readInt(), in.readInt());
-            case TARGET_MOVING -> {
-                UUID carriageId = new UUID(in.readLong(), in.readLong());
-                Cell cell = new Cell(in.readInt(), in.readInt(), in.readInt());
-                yield new MovingTarget(carriageId, cell);
-            }
+            case TARGET_MOVING -> new MovingTarget(readUuid(in), readCell(in));
             default -> throw new IOException("Unknown EditTarget tag: " + tag);
         };
     }
@@ -1001,13 +973,5 @@ public final class SignageProtocol {
             throw new IOException("Decoded code point count " + cpCount + " exceeds max " + maxCodePoints);
         }
         return decoded;
-    }
-
-    private static String decodeStrictUtf8(byte[] bytes) throws CharacterCodingException {
-        return StandardCharsets.UTF_8.newDecoder()
-                .onMalformedInput(CodingErrorAction.REPORT)
-                .onUnmappableCharacter(CodingErrorAction.REPORT)
-                .decode(ByteBuffer.wrap(bytes))
-                .toString();
     }
 }

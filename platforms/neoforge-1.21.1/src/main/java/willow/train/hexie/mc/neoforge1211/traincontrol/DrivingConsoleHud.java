@@ -181,7 +181,7 @@ public final class DrivingConsoleHud {
             }
             return Face.NORTH;
         }
-        if (mc.level != null && mc.level.hasChunkAt(cab.consolePos())) {
+        if (mc.level != null && mc.level.isLoaded(cab.consolePos())) {
             BlockState state = mc.level.getBlockState(cab.consolePos());
             if (state.hasProperty(BlockStateProperties.HORIZONTAL_FACING)) {
                 return NeoForgeLevelBlockSpace.toFace(state.getValue(BlockStateProperties.HORIZONTAL_FACING));

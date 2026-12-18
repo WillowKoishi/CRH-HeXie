@@ -94,13 +94,17 @@ final class ImageRequestQueue {
         return batch;
     }
 
-    synchronized List<String> pollDue(long now, int limit, Predicate<String> available) {
+    List<String> pollDue(long now, int limit, Predicate<String> available) {
+        return pollDue(now, limit, available, hash -> true);
+    }
+
+    synchronized List<String> pollDue(long now, int limit, Predicate<String> available, Predicate<String> eligible) {
         if (limit <= 0 || ready.isEmpty()) return List.of();
         List<String> batch = new ArrayList<>(Math.min(ready.size(), limit));
         var it = ready.iterator();
         while (it.hasNext() && batch.size() < limit) {
             String hash = it.next();
-            if (!due(hash, now)) continue;
+            if (!eligible.test(hash) || !due(hash, now)) continue;
             it.remove();
             if (available.test(hash)) {
                 sent.remove(hash);

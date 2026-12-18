@@ -312,7 +312,7 @@ public abstract class BlockEntityEditMenu<T> extends AbstractContainerMenu {
         BlockEntity be = editTarget();
         return be != null && !be.isRemoved()
                 && be.getLevel() == player.level()
-                && player.level().hasChunkAt(be.getBlockPos())
+                && player.level().isLoaded(be.getBlockPos())
                 && player.level().mayInteract(player, be.getBlockPos())
                 && player.level().getBlockEntity(be.getBlockPos()) == be
                 && player.distanceToSqr(Vec3.atCenterOf(be.getBlockPos())) <= DEFAULT_REACH_SQR;

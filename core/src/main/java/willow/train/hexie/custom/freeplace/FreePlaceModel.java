@@ -43,6 +43,8 @@ public record FreePlaceModel(
     public static final AABB AC_KLD40_BOUNDS = new AABB(-0.5562499999999999, 0.0, -1.0, 1.55625, 0.7015625, 2.0);
 
     private static final Map<String, FreePlaceModel> MODELS = new LinkedHashMap<>();
+    private static final Map<BlockId, FreePlaceModel> BY_BLOCK = new LinkedHashMap<>();
+    private static final Map<BlockId, FreePlaceModel> BY_ITEM = new LinkedHashMap<>();
 
     public static final FreePlaceModel HARD_SEAT = register(
             ID_HARD_SEAT,
@@ -121,6 +123,9 @@ public record FreePlaceModel(
         if (MODELS.putIfAbsent(id, model) != null) {
             throw new IllegalArgumentException("Duplicate free-place model: " + id);
         }
+        // Multiple models can use one item. Retain the first registration, as in the ordered scan.
+        BY_BLOCK.putIfAbsent(blockId, model);
+        BY_ITEM.putIfAbsent(itemId, model);
         return model;
     }
 
@@ -195,27 +200,11 @@ public record FreePlaceModel(
     }
 
     public static synchronized Optional<FreePlaceModel> findByBlockId(BlockId blockId) {
-        if (blockId == null) {
-            return Optional.empty();
-        }
-        for (FreePlaceModel model : MODELS.values()) {
-            if (model.blockId().equals(blockId)) {
-                return Optional.of(model);
-            }
-        }
-        return Optional.empty();
+        return Optional.ofNullable(BY_BLOCK.get(blockId));
     }
 
     public static synchronized Optional<FreePlaceModel> findByItemId(BlockId itemId) {
-        if (itemId == null) {
-            return Optional.empty();
-        }
-        for (FreePlaceModel model : MODELS.values()) {
-            if (model.itemId().equals(itemId)) {
-                return Optional.of(model);
-            }
-        }
-        return Optional.empty();
+        return Optional.ofNullable(BY_ITEM.get(itemId));
     }
 
     public static synchronized boolean isKnownId(String id) {

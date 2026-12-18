@@ -162,7 +162,7 @@ public final class PackDrivingConsoleBlock extends HorizontalDirectionalBlock im
         }
         Direction facing = state.getValue(FACING);
         BlockPos seatPos = pos.relative(facing.getOpposite());
-        if (!level.hasChunkAt(seatPos)) {
+        if (!level.isLoaded(seatPos)) {
             return InteractionResult.PASS;
         }
         BlockState seatState = level.getBlockState(seatPos);

@@ -26,6 +26,7 @@ public record Quat(double x, double y, double z, double w) {
 
     public Quat normalize() {
         double len = length();
+        if (len == 1.0) return this;
         if (len < 1e-12) return IDENTITY;
         double inv = 1.0 / len;
         return new Quat(x * inv, y * inv, z * inv, w * inv);
@@ -111,9 +112,14 @@ public record Quat(double x, double y, double z, double w) {
 
     /** Converts a right-handed orthonormal 3x3 rotation matrix (column vectors colX, colY, colZ) to unit Quat. */
     public static Quat fromBasis(Vec colX, Vec colY, Vec colZ) {
-        double m00 = colX.x(), m01 = colY.x(), m02 = colZ.x();
-        double m10 = colX.y(), m11 = colY.y(), m12 = colZ.y();
-        double m20 = colX.z(), m21 = colY.z(), m22 = colZ.z();
+        return fromBasis(colX.x(), colY.x(), colZ.x(),
+                colX.y(), colY.y(), colZ.y(),
+                colX.z(), colY.z(), colZ.z());
+    }
+
+    static Quat fromBasis(double m00, double m01, double m02,
+                          double m10, double m11, double m12,
+                          double m20, double m21, double m22) {
         double trace = m00 + m11 + m22;
         double qx, qy, qz, qw;
         if (trace > 0.0) {

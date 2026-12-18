@@ -46,14 +46,12 @@ public final class HexieShadowTrain extends Train {
     /** Only set {@code true} by {@link CreateShadowTrainManager} when Z2 removes or rebuilds this consist. */
     public volatile boolean allowRemovalFromManager = false;
 
-    /** Whether a detailed desk or a station approach supplies a conductor for Create pathfinding. */
-    public boolean hasConsoleConductor = false;
-
     /** Live count of players standing on or seated in this HeXie consist (for {@code PlayerPassengerCondition}). */
     public int hexiePlayerPassengerCount = 0;
 
     /** Live cab state mirrors used by Create signal/station/schedule bridges. */
     public boolean hasEnabledHexieCab = false;
+    public boolean detailedCabMode = false;
     public boolean manualCabMode = false;
     public boolean automaticCabMode = false;
     public boolean approachingStation = false;
@@ -170,7 +168,7 @@ public final class HexieShadowTrain extends Train {
     public void tick(Level level) {
         // NEVER run Create's own physics/movement integration!
         // CreateShadowTrainManager ticks ScheduleRuntime, Navigation, TravellingPoint sweeps,
-        // conductors, mail transfer, and shadow entities in strict lockstep with TrainSimulationWorld.
+        // mail transfer, and shadow entities in strict lockstep with TrainSimulationWorld.
         if (invalid) {
             return;
         }
@@ -219,14 +217,15 @@ public final class HexieShadowTrain extends Train {
         return false;
     }
 
+    // Create requires a conductor to route in each direction. HeXie handles driving authority separately.
     @Override
     public boolean hasForwardConductor() {
-        return hasConsoleConductor || super.hasForwardConductor();
+        return true;
     }
 
     @Override
     public boolean hasBackwardConductor() {
-        return hasConsoleConductor || super.hasBackwardConductor();
+        return true;
     }
 
     @Override

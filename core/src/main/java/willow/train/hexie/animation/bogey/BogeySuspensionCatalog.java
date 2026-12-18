@@ -34,11 +34,13 @@ public final class BogeySuspensionCatalog {
         private final String directory;
         private final double frameOffset;
         private final List<PartSpec> parts;
+        private final Mat4 offset;
 
         private SuspensionModel(String directory, double frameOffset, List<PartSpec> parts) {
             this.directory = directory;
             this.frameOffset = frameOffset;
             this.parts = List.copyOf(parts);
+            this.offset = Mat4.translation(0, frameOffset, 0);
         }
 
         public String directory() { return directory; }
@@ -50,15 +52,28 @@ public final class BogeySuspensionCatalog {
          * {@code BogeySuspensionPartsRenderer.render(...)}.
          */
         public List<EvaluatedPart> evaluate(Mat4 bodyInBogey, boolean reversed, double modelYawDeg) {
+            List<EvaluatedPart> out = new ArrayList<>(parts.size());
+            evaluate(bodyInBogey, reversed, modelYawDeg, (index, id, base, part) ->
+                    out.add(new EvaluatedPart(id, base.mul(part))));
+            return List.copyOf(out);
+        }
+
+        @FunctionalInterface
+        interface PartSink {
+            void accept(int index, String geometryId, Mat4 base, Mat4 part);
+        }
+
+        void evaluate(Mat4 bodyInBogey, boolean reversed, double modelYawDeg, PartSink sink) {
             Mat4 body = BogeyLinkMath.inModelSpace(bodyInBogey, reversed, frameOffset);
+            Mat4 basePrefix = offset;
             if (modelYawDeg != 0.0) {
                 double rad = Math.toRadians(modelYawDeg);
-                body = Mat4.rotationY(-rad).mul(body).mul(Mat4.rotationY(rad));
+                Mat4 yaw = Mat4.rotationY(rad);
+                body = Mat4.rotationY(-rad).mul(body).mul(yaw);
+                basePrefix = yaw.mul(offset);
             }
-            Mat4 basePrefix = Mat4.rotationY(Math.toRadians(modelYawDeg))
-                    .mul(Mat4.translation(0.0, frameOffset, 0.0));
-            List<EvaluatedPart> out = new ArrayList<>(parts.size());
-            for (PartSpec part : parts) {
+            for (int i = 0; i < parts.size(); i++) {
+                PartSpec part = parts.get(i);
                 Mat4 transform = switch (part.attachment()) {
                     case BODY -> body;
                     case FRAME -> Mat4.IDENTITY;
@@ -76,9 +91,8 @@ public final class BogeySuspensionCatalog {
                             body.transformPosition(part.bodyAnchor()),
                             part.pistonReach());
                 };
-                out.add(new EvaluatedPart(part.geometryId(), basePrefix.mul(transform)));
+                sink.accept(i, part.geometryId(), basePrefix, transform);
             }
-            return List.copyOf(out);
         }
     }
 

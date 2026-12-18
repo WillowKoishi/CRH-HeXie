@@ -24,6 +24,7 @@ import willow.train.hexie.custom.paint.FreePaintConfigs.OmniConfig;
 import willow.train.hexie.custom.paint.FreePaintConfigs.PaintPresetEntry;
 import willow.train.hexie.custom.paint.FreePaintConfigs.PanelConfig;
 import willow.train.hexie.custom.paint.FreePaintConfigs.RoofConfig;
+import willow.train.hexie.custom.paint.PaintModelCache;
 import willow.train.hexie.custom.paint.PaintTypes.PaintFace;
 import willow.train.hexie.custom.paint.PaintTypes.PaintLimits;
 import willow.train.hexie.custom.paint.PaintTypes.RoofPaintSlot;
@@ -73,6 +74,16 @@ public final class CustomClientAssetCache {
     private static final java.util.concurrent.ConcurrentHashMap<String, DynamicTextureSpec> CACHED_TEXTURE_SPECS =
             new java.util.concurrent.ConcurrentHashMap<>();
     private static volatile Map<String, DynamicTextureSpec> cachedBuiltinDefaultSpecs;
+
+    // Never pollute CACHED_TEXTURE_SPECS with substitutes. Conflicting fallbacks for a shared
+    // hash keep their normal per-face materials until the actual image is available.
+    private record PaintBase(String texture, int rgb) {}
+    private record PendingPaint(PaintBase base, DynamicTextureSpec pixels) {}
+    // Limit even permanently missing hashes. Excess requests keep the original material.
+    private static final int MAX_PENDING_PAINT = 256;
+    private static final Map<String, PendingPaint> PENDING_PAINT = new java.util.concurrent.ConcurrentHashMap<>();
+    private static final java.util.concurrent.atomic.AtomicLong PREVIEW_REV =
+            new java.util.concurrent.atomic.AtomicLong(Long.MIN_VALUE + 1);
 
     static {
         WORKBENCH_SESSION.setAssetRequestHandler(hash -> {
@@ -468,19 +479,81 @@ public final class CustomClientAssetCache {
         return MANAGER.changesSince(previous);
     }
 
+    private static PaintBase paintBase(PaintModelCache.Key key, String hash) {
+        PaintBase match = null;
+        if (key.roof() != null) {
+            for (var slot : RoofPaintSlot.values()) {
+                if (!hash.equals(key.roof().hash(slot))) continue;
+                if (match != null) return null;
+                match = new PaintBase(CustomSceneEmitter.defaultRoofSlotTexId(slot), 0);
+            }
+        } else {
+            for (var face : PaintFace.values()) {
+                var panel = key.panel();
+                if (!hash.equals(panel != null ? panel.effectiveHash(face) : key.omni().effectiveHash(face))) continue;
+                PaintBase base = panel == null ? new PaintBase(CustomSceneEmitter.defaultOmniFaceTexId(face), 0)
+                        : switch (face) {
+                            case FRONT -> new PaintBase(CustomSceneEmitter.DEFAULT_FP_FRONT_TEX_ID, 0);
+                            case BACK -> new PaintBase(CustomSceneEmitter.DEFAULT_FP_BACK_TEX_ID, 0);
+                            default -> new PaintBase(null, panel.edgeColorRgb());
+                        };
+                if (match != null && !match.equals(base)) return null;
+                match = base;
+            }
+        }
+        return match;
+    }
+
+    private static PendingPaint preview(String hash, PaintBase base) {
+        String id = "paint:" + hash;
+        long rev = PREVIEW_REV.getAndIncrement();
+        if (base.texture() == null) {
+            int rgb = base.rgb();
+            byte[] color = {(byte)(rgb >> 16), (byte)(rgb >> 8), (byte)rgb, -1};
+            return new PendingPaint(base, DynamicTextureSpec.tightTopDown(id, rev, 1, 1, color));
+        }
+        var d = cachedBuiltinDefaultTextureSpecs().get(base.texture());
+        if (d == null || d.width() > 64 || d.height() > 64) return null;
+        return new PendingPaint(base, DynamicTextureSpec.tightTopDown(id, rev, d.width(), d.height(), d.rgbaPixelsCopy()));
+    }
+
     public static AssetAvailability renderAssets(Runnable onMissing) {
         return renderAssets(hash -> onMissing.run(), CustomClientAssetCache::generation);
     }
 
     public static AssetAvailability renderAssets(java.util.function.Consumer<String> onMissing,
                                                   java.util.function.LongSupplier revision) {
+        return renderAssets(onMissing, revision, false);
+    }
+
+    private static AssetAvailability renderAssets(java.util.function.Consumer<String> onMissing,
+                                                  java.util.function.LongSupplier revision, boolean train) {
         return new AssetAvailability() {
             @Override public AssetAvailability trackMissing(java.util.function.Consumer<String> missing,
                                                             java.util.function.LongSupplier version) {
-                return renderAssets(missing, version);
+                return renderAssets(missing, version, true);
             }
             @Override public boolean hasTexture(String hash) {
-                return textureSpec("paint:" + hash, hash) != null;
+                if (textureForHash("paint:" + hash, hash) != null) return true;
+                onMissing.accept(hash);
+                return false;
+            }
+
+            @Override public boolean bindPaintFallback(PaintModelCache.Key key, String hash) {
+                if (!train || !AssetHash.isValidHex(hash)) return false;
+                if (bindPreview(key, hash)) return true;
+                MANAGER.prioritizePaintForRender(hash);
+                return false;
+            }
+
+            private boolean bindPreview(PaintModelCache.Key key, String hash) {
+                PaintBase base = paintBase(key, hash);
+                if (base == null) return false;
+                PendingPaint known = PENDING_PAINT.get(hash);
+                if (known != null) return known.base().equals(base);
+                if (PENDING_PAINT.size() >= MAX_PENDING_PAINT) return false;
+                PendingPaint p = PENDING_PAINT.computeIfAbsent(hash, h -> preview(h, base));
+                return p != null && p.base().equals(base);
             }
 
             @Override public boolean hasWorkbenchTexture(String hash) {
@@ -494,10 +567,25 @@ public final class CustomClientAssetCache {
 
             @Override public DynamicTextureSpec textureSpec(String id, String hash) {
                 DynamicTextureSpec spec = textureForHash(id, hash);
+                if (spec != null && id.startsWith("paint:") && id.length() == 70) PENDING_PAINT.remove(hash);
                 if (spec == null) {
                     onMissing.accept(hash);
+                    if (train && id != null && id.startsWith("paint:") && hash != null
+                            && id.length() == 70 && id.endsWith(hash)) {
+                        var p = PENDING_PAINT.get(hash);
+                        if (p != null) return p.pixels();
+                    }
                     if (id != null && id.startsWith("decal:") && hash != null && !hash.isEmpty()) {
                         requestMissingStickerHash(hash);
+                        // A decal's footprint is known before its PNG arrives. Project it once with
+                        // the windows. Only the pixels change when this train's request completes.
+                        if (train && id.length() == 70 && id.endsWith(hash) && AssetHash.isValidHex(hash)) {
+                            var retained = retainedPaintTextures();
+                            var previous = retained == null ? null : retained.get(id);
+                            if (previous != null) return previous;
+                            // Bypass the decoded image cache. Never treat this as a verified asset.
+                            return DynamicTextureSpec.tightTopDown(id, Long.MIN_VALUE, 1, 1, new byte[4]);
+                        }
                     }
                 }
                 return spec;
@@ -596,6 +684,7 @@ public final class CustomClientAssetCache {
     public static void onResourceReload() {
         synchronized (PACK_TEX_LOCK) {
             packDefault25GAttempted = false;
+            PENDING_PAINT.clear();
             cachedBuiltinDefaultSpecs = null;
             CACHED_TEXTURE_SPECS.remove(CustomSceneEmitter.DEFAULT_FP_FRONT_TEX_ID);
         }
@@ -613,6 +702,7 @@ public final class CustomClientAssetCache {
     }
 
     public static void onServerDisconnect() {
+        PENDING_PAINT.clear();
         WORKBENCH_SESSION.onServerDisconnect();
     }
 
@@ -625,6 +715,7 @@ public final class CustomClientAssetCache {
     public static void clearAll() {
         synchronized (PACK_TEX_LOCK) {
             packDefault25GAttempted = false;
+            PENDING_PAINT.clear();
             cachedBuiltinDefaultSpecs = null;
             CACHED_TEXTURE_SPECS.clear();
         }

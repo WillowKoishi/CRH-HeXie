@@ -93,7 +93,7 @@ public final class CouplerDataReloadBridge {
         CouplerCatalog.instance().clearSyncedOverlay();
     }
 
-    @EventBusSubscriber(modid = HexieCore.MOD_ID, bus = EventBusSubscriber.Bus.MOD)
+    @EventBusSubscriber(modid = HexieCore.MOD_ID)
     public static final class ModEvents {
         private ModEvents() {}
 
@@ -107,7 +107,7 @@ public final class CouplerDataReloadBridge {
         }
     }
 
-    @EventBusSubscriber(modid = HexieCore.MOD_ID, bus = EventBusSubscriber.Bus.MOD, value = Dist.CLIENT)
+    @EventBusSubscriber(modid = HexieCore.MOD_ID, value = Dist.CLIENT)
     public static final class ClientModEvents {
         private ClientModEvents() {}
 

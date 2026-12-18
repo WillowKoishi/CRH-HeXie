@@ -42,7 +42,17 @@ public final class DecalProjector {
 
     public static CompiledMesh project(CompiledMesh hostMesh, PlaneFrame frame, DecalSpec spec,
                                        double slabHalfDepth, double depthBias) {
-        if (hostMesh.isEmpty()) return CompiledMesh.EMPTY;
+        return project(hostMesh, frame, spec, slabHalfDepth, depthBias, null);
+    }
+
+    static CompiledMesh project(CompiledMesh hostMesh, PlaneFrame frame, DecalSpec spec,
+                                CoplanarLayerCutter.WindowBatch batch) {
+        return project(hostMesh, frame, spec, DEFAULT_SLAB_HALF_DEPTH, DEFAULT_DEPTH_BIAS, batch);
+    }
+
+    private static CompiledMesh project(CompiledMesh hostMesh, PlaneFrame frame, DecalSpec spec,
+                                        double slabHalfDepth, double depthBias, CoplanarLayerCutter.WindowBatch batch) {
+        if (batch == null && hostMesh.isEmpty()) return CompiledMesh.EMPTY;
 
         double rad = Math.toRadians(spec.rotationDegrees());
         double cos = Math.cos(rad);
@@ -59,7 +69,9 @@ public final class DecalProjector {
         // (so unrelated blocks elsewhere in the chunk can never hijack wRef and drop this decal).
         double wRef = Double.POSITIVE_INFINITY;
         var candidates = new ArrayList<Tri>();
-        for (var t : hostMesh.triangles()) {
+        var bounds = new PlaneFrame.Footprint(frame, minU, maxU, minV, maxV);
+        for (var t : batch == null ? hostMesh.triangles() : batch.candidates(bounds)) {
+            if (bounds.disjoint(t)) continue;
             Vec n = t.geometricNormal();
             double nw = n.dot(frame.w());
             if (Math.abs(nw) <= 0.25) continue; // outward flat or gently curved OBJ surface (incl. double-sided)
@@ -67,14 +79,6 @@ public final class DecalProjector {
             if (nw > -0.25) continue;
             double d = (frame.depth(t.a().pos()) + frame.depth(t.b().pos()) + frame.depth(t.c().pos())) / 3.0;
             if (d < MIN_LOCAL_DEPTH || d > MAX_LOCAL_DEPTH) continue;
-            UV pa = frame.project(t.a().pos());
-            UV pb = frame.project(t.b().pos());
-            UV pc = frame.project(t.c().pos());
-            double tMinU = Math.min(pa.u(), Math.min(pb.u(), pc.u()));
-            double tMaxU = Math.max(pa.u(), Math.max(pb.u(), pc.u()));
-            double tMinV = Math.min(pa.v(), Math.min(pb.v(), pc.v()));
-            double tMaxV = Math.max(pa.v(), Math.max(pb.v(), pc.v()));
-            if (tMaxU < minU || tMinU > maxU || tMaxV < minV || tMinV > maxV) continue;
             candidates.add(t);
             if (d < wRef) wRef = d;
         }
@@ -82,6 +86,7 @@ public final class DecalProjector {
 
         var outTris = new ArrayList<Tri>();
         int fid = 0;
+        String material = "decal:" + spec.imageId();
 
         for (var t : candidates) {
             double d = (frame.depth(t.a().pos()) + frame.depth(t.b().pos()) + frame.depth(t.c().pos())) / 3.0;
@@ -103,7 +108,7 @@ public final class DecalProjector {
             Vertex v0 = poly.get(0).toVertex();
             for (int i = 1; i + 1 < poly.size(); i++) {
                 Tri dt = new Tri(fid, v0, poly.get(i).toVertex(), poly.get(i + 1).toVertex(),
-                        "decal:" + spec.imageId(), 0xFFFFFFFF, true);
+                        material, 0xFFFFFFFF, true);
                 if (dt.area2() > 1e-11) {
                     outTris.add(dt);
                     fid++;

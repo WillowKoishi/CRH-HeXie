@@ -1,6 +1,5 @@
 package willow.train.hexie.mc.neoforge1211.signage;
 
-import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.function.BiConsumer;
@@ -24,7 +23,6 @@ import willow.train.hexie.base.space.BlockId;
 import willow.train.hexie.base.space.BlockStateData;
 import willow.train.hexie.base.spatial.model.Cell;
 import willow.train.hexie.consist.sync.CarriageBlockSpace;
-import willow.train.hexie.consist.sync.SyncMessage;
 import willow.train.hexie.mc.neoforge1211.base.BlockEntityEditMenu;
 import willow.train.hexie.mc.neoforge1211.consist.NeoForgeConsistRuntimeBridge;
 import willow.train.hexie.signage.SignDataModels;
@@ -178,11 +176,7 @@ public final class Carriage25EndFaceMenu extends BlockEntityEditMenu<BlockEntity
             boolean changed = service.applyEndFace25g(
                     space, moving.cell(), new SignageProtocol.EndFace25gSubmit(containerId, moving, markings));
             if (changed) {
-                List<SyncMessage.CellChange> changes = space.drainPendingCellChanges();
-                if (!changes.isEmpty()) {
-                    NeoForgeConsistRuntimeBridge.broadcastCarriageCellPatch(
-                            moving.carriageId(), baseRev, space.revision(), changes);
-                }
+                NeoForgeConsistRuntimeBridge.broadcastSpaceCellPatch(space, baseRev);
             }
             return changed;
         }

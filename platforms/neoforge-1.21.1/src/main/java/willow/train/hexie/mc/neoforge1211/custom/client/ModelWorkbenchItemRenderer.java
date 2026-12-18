@@ -13,7 +13,6 @@ import java.util.concurrent.ConcurrentHashMap;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.renderer.BlockEntityWithoutLevelRenderer;
-import net.minecraft.client.renderer.ItemBlockRenderTypes;
 import net.minecraft.client.renderer.MultiBufferSource;
 import net.minecraft.client.renderer.RenderType;
 import net.minecraft.client.renderer.block.model.ItemOverrides;
@@ -361,9 +360,12 @@ public final class ModelWorkbenchItemRenderer extends BlockEntityWithoutLevelRen
         if (fallback == null || mc == null) {
             return;
         }
-        RenderType renderType = ItemBlockRenderTypes.getRenderType(stack, true);
-        VertexConsumer vc = ItemRenderer.getFoilBufferDirect(buffers, renderType, true, stack.hasFoil());
-        mc.getItemRenderer().renderModelLists(fallback, stack, packedLight, packedOverlay, pose, vc);
+        for (BakedModel pass : fallback.getRenderPasses(stack, true)) {
+            for (RenderType type : pass.getRenderTypes(stack, true)) {
+                VertexConsumer vc = ItemRenderer.getFoilBufferDirect(buffers, type, true, stack.hasFoil());
+                mc.getItemRenderer().renderModelLists(pass, stack, packedLight, packedOverlay, pose, vc);
+            }
+        }
     }
 
     private static long positiveRev(long raw) {

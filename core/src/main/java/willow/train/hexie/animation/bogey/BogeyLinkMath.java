@@ -14,6 +14,7 @@ public final class BogeyLinkMath {
     /** Exact mechanical origin Y offset shared across all bogey suspension assemblies. */
     public static final double MODEL_ORIGIN_Y = -1.5 - 1.0 / 128.0 + BogeyTuning.RAIL_HEIGHT_INCREASE;
 
+    private static final Mat4 MIRROR_Z = Mat4.scale(1.0, 1.0, -1.0);
     private static final double LENGTH_EPS = 1e-6;
     private static final double MIN_SCALE = 1e-5;
 
@@ -42,12 +43,10 @@ public final class BogeyLinkMath {
     public static Mat4 inModelSpace(Mat4 bodyInBogey, boolean reversed, double frameOffset) {
         Mat4 relative = bodyInBogey == null ? Mat4.IDENTITY : bodyInBogey;
         if (reversed) {
-            Mat4 mirrorZ = Mat4.scale(1.0, 1.0, -1.0);
-            relative = mirrorZ.mul(relative).mul(mirrorZ);
+            relative = MIRROR_Z.mulProduct(relative, MIRROR_Z);
         }
-        return Mat4.translation(0.0, -frameOffset, 0.0)
-                .mul(relative)
-                .mul(Mat4.translation(0.0, frameOffset, 0.0));
+        if (frameOffset == 0) return relative;
+        return relative.relativeToOrigin(0.0, frameOffset, 0.0);
     }
 
     /** Follow the body's attachment point while preserving the part's orientation and dimensions. */
@@ -67,9 +66,9 @@ public final class BogeyLinkMath {
         double reach = Math.max(restReach + distance - restDistance, MIN_SCALE);
         Vec unitAxis = axis.scale(1.0 / restDistance);
         return between(frameAnchor, bodyAnchor, movingBodyAnchor, false)
-                .mul(Mat4.translation(frameAnchor))
+                .translated(frameAnchor.x(), frameAnchor.y(), frameAnchor.z())
                 .mul(axialScale(unitAxis, reach / restReach))
-                .mul(Mat4.translation(-frameAnchor.x(), -frameAnchor.y(), -frameAnchor.z()));
+                .translated(-frameAnchor.x(), -frameAnchor.y(), -frameAnchor.z());
     }
 
     public static Mat4 between(Vec frameAnchor, Vec bodyAnchor, Vec movingBodyAnchor, boolean stretch) {
@@ -91,11 +90,8 @@ public final class BogeyLinkMath {
         Quat rotation = length < LENGTH_EPS
                 ? Quat.IDENTITY
                 : Quat.fromTo(unitAxis, direction.scale(1.0 / length));
-        Mat4 result = Mat4.fromRigid(movingFrameAnchor, rotation);
-        if (stretch) {
-            result = result.mul(axialScale(unitAxis, Math.max(length / originalLength, MIN_SCALE)));
-        }
-        return result.mul(Mat4.translation(-frameAnchor.x(), -frameAnchor.y(), -frameAnchor.z()));
+        return Mat4.fromPivot(frameAnchor, movingFrameAnchor, rotation, stretch ? unitAxis : null,
+                stretch ? Math.max(length / originalLength, MIN_SCALE) : 1.0);
     }
 
     /** {@code I + (scale - 1) * n * n^T}: scales strictly along unit vector {@code axis}. */

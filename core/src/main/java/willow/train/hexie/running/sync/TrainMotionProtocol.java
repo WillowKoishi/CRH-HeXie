@@ -1,19 +1,24 @@
 package willow.train.hexie.running.sync;
 
-import java.io.ByteArrayInputStream;
-import java.io.ByteArrayOutputStream;
+import static willow.train.hexie.base.network.PacketIO.readFiniteDouble;
+import static willow.train.hexie.base.network.PacketIO.readFiniteFloat;
+import static willow.train.hexie.base.network.PacketIO.readString;
+import static willow.train.hexie.base.network.PacketIO.readUuid;
+import static willow.train.hexie.base.network.PacketIO.requireBounded;
+import static willow.train.hexie.base.network.PacketIO.requireEncodeCount;
+import static willow.train.hexie.base.network.PacketIO.writeString;
+import static willow.train.hexie.base.network.PacketIO.writeUuid;
+
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
-import java.io.EOFException;
 import java.io.IOException;
-import java.io.UncheckedIOException;
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
 import willow.train.hexie.base.network.PacketCodec;
 import willow.train.hexie.base.network.PacketId;
+import willow.train.hexie.base.network.StreamPacketCodec;
 import willow.train.hexie.consist.model.DerailState;
 
 /**
@@ -222,119 +227,113 @@ public final class TrainMotionProtocol {
         }
     }
 
-    public static final PacketCodec<TrainMetaMsg> TRAIN_META_CODEC = new PacketCodec<>() {
-        @Override public byte[] encode(TrainMetaMsg msg) {
-            Objects.requireNonNull(msg, "msg");
+    public static final PacketCodec<TrainMetaMsg> TRAIN_META_CODEC = new StreamPacketCodec<>("train motion sync packet") {
+        @Override
+        protected void write(DataOutputStream out, TrainMetaMsg msg) throws IOException {
             requireEncodeCount(msg.carriages().size(), MAX_CARRIAGES_PER_TRAIN, "carriageCount");
-            return writeBytes(out -> {
-                out.writeByte(FORMAT_V2);
-                writeUuid(out, msg.trainId());
-                out.writeLong(msg.metaRevision());
-                writeString(out, msg.dimensionId(), MAX_ID_BYTES);
-                out.writeShort(msg.carriages().size());
-                for (CarriageMeta cm : msg.carriages()) {
-                    requireEncodeCount(cm.bogeys().size(), MAX_BOGEYS_PER_CARRIAGE, "bogeyCount");
-                    writeUuid(out, cm.carriageId());
-                    out.writeBoolean(cm.reversed());
-                    out.writeFloat(cm.floorOffsetM());
-                    out.writeShort(cm.bogeys().size());
-                    for (BogeyMeta bm : cm.bogeys()) {
-                        writeUuid(out, bm.bogeyId());
-                        writeString(out, bm.modelId(), MAX_ID_BYTES);
-                        out.writeFloat(bm.wheelRadiusM());
-                        out.writeBoolean(bm.reversed());
-                        out.writeFloat(bm.mountX());
-                        out.writeFloat(bm.mountY());
-                        out.writeFloat(bm.mountZ());
-                        out.writeFloat(bm.trackPivotX());
-                        out.writeFloat(bm.trackPivotY());
-                        out.writeFloat(bm.trackPivotZ());
-                    }
+            out.writeByte(FORMAT_V2);
+            writeUuid(out, msg.trainId());
+            out.writeLong(msg.metaRevision());
+            writeString(out, msg.dimensionId(), MAX_ID_BYTES);
+            out.writeShort(msg.carriages().size());
+            for (CarriageMeta cm : msg.carriages()) {
+                requireEncodeCount(cm.bogeys().size(), MAX_BOGEYS_PER_CARRIAGE, "bogeyCount");
+                writeUuid(out, cm.carriageId());
+                out.writeBoolean(cm.reversed());
+                out.writeFloat(cm.floorOffsetM());
+                out.writeShort(cm.bogeys().size());
+                for (BogeyMeta bm : cm.bogeys()) {
+                    writeUuid(out, bm.bogeyId());
+                    writeString(out, bm.modelId(), MAX_ID_BYTES);
+                    out.writeFloat(bm.wheelRadiusM());
+                    out.writeBoolean(bm.reversed());
+                    out.writeFloat(bm.mountX());
+                    out.writeFloat(bm.mountY());
+                    out.writeFloat(bm.mountZ());
+                    out.writeFloat(bm.trackPivotX());
+                    out.writeFloat(bm.trackPivotY());
+                    out.writeFloat(bm.trackPivotZ());
                 }
-            });
+            }
         }
 
-        @Override public TrainMetaMsg decode(byte[] bytes) {
-            return readBytes(bytes, in -> {
-                int version = in.readUnsignedByte();
-                if (version != FORMAT_V1 && version != FORMAT_V2) {
-                    throw new IOException("Unsupported TrainMetaMsg format version: " + version);
-                }
-                UUID trainId = readUuid(in);
-                long metaRev = in.readLong();
-                if (metaRev < 0L) {
-                    throw new IOException("Negative metaRevision: " + metaRev);
-                }
-                String dimId = readString(in, MAX_ID_BYTES);
-                int carCount = requireBounded(in.readUnsignedShort(), MAX_CARRIAGES_PER_TRAIN, "carriageCount");
-                List<CarriageMeta> carriages = new ArrayList<>(Math.min(carCount, 32));
-                for (int i = 0; i < carCount; i++) {
-                    UUID carId = readUuid(in);
-                    boolean carRev = in.readBoolean();
-                    float floorOffset = readFiniteFloat(in, "floorOffsetM");
-                    int bogeyCount = requireBounded(in.readUnsignedShort(), MAX_BOGEYS_PER_CARRIAGE, "bogeyCount");
-                    List<BogeyMeta> bogeys = new ArrayList<>(Math.min(bogeyCount, 8));
-                    for (int j = 0; j < bogeyCount; j++) {
-                        UUID bogeyId = readUuid(in);
-                        String modelId = readString(in, MAX_ID_BYTES);
-                        float wheelRadius = readFiniteFloat(in, "wheelRadiusM");
-                        if (wheelRadius <= 0.0f) {
-                            throw new IOException("Non-positive wheelRadiusM: " + wheelRadius);
-                        }
-                        boolean bogeyRev = in.readBoolean();
-                        float mx = readFiniteFloat(in, "mountX");
-                        float my = readFiniteFloat(in, "mountY");
-                        float mz = readFiniteFloat(in, "mountZ");
-                        float px = version >= FORMAT_V2 ? readFiniteFloat(in, "trackPivotX") : 0.0f;
-                        float py = version >= FORMAT_V2 ? readFiniteFloat(in, "trackPivotY") : 0.0f;
-                        float pz = version >= FORMAT_V2 ? readFiniteFloat(in, "trackPivotZ") : 0.0f;
-                        bogeys.add(new BogeyMeta(bogeyId, modelId, wheelRadius, bogeyRev, mx, my, mz, px, py, pz));
+        @Override
+        protected TrainMetaMsg read(DataInputStream in) throws IOException {
+            int version = in.readUnsignedByte();
+            if (version != FORMAT_V1 && version != FORMAT_V2) {
+                throw new IOException("Unsupported TrainMetaMsg format version: " + version);
+            }
+            UUID trainId = readUuid(in);
+            long metaRev = in.readLong();
+            if (metaRev < 0L) {
+                throw new IOException("Negative metaRevision: " + metaRev);
+            }
+            String dimId = readString(in, MAX_ID_BYTES);
+            int carCount = requireBounded(in.readUnsignedShort(), MAX_CARRIAGES_PER_TRAIN, "carriageCount");
+            List<CarriageMeta> carriages = new ArrayList<>(Math.min(carCount, 32));
+            for (int i = 0; i < carCount; i++) {
+                UUID carId = readUuid(in);
+                boolean carRev = in.readBoolean();
+                float floorOffset = readFiniteFloat(in, "floorOffsetM");
+                int bogeyCount = requireBounded(in.readUnsignedShort(), MAX_BOGEYS_PER_CARRIAGE, "bogeyCount");
+                List<BogeyMeta> bogeys = new ArrayList<>(Math.min(bogeyCount, 8));
+                for (int j = 0; j < bogeyCount; j++) {
+                    UUID bogeyId = readUuid(in);
+                    String modelId = readString(in, MAX_ID_BYTES);
+                    float wheelRadius = readFiniteFloat(in, "wheelRadiusM");
+                    if (wheelRadius <= 0.0f) {
+                        throw new IOException("Non-positive wheelRadiusM: " + wheelRadius);
                     }
-                    carriages.add(new CarriageMeta(carId, carRev, floorOffset, bogeys));
+                    boolean bogeyRev = in.readBoolean();
+                    float mx = readFiniteFloat(in, "mountX");
+                    float my = readFiniteFloat(in, "mountY");
+                    float mz = readFiniteFloat(in, "mountZ");
+                    float px = version >= FORMAT_V2 ? readFiniteFloat(in, "trackPivotX") : 0.0f;
+                    float py = version >= FORMAT_V2 ? readFiniteFloat(in, "trackPivotY") : 0.0f;
+                    float pz = version >= FORMAT_V2 ? readFiniteFloat(in, "trackPivotZ") : 0.0f;
+                    bogeys.add(new BogeyMeta(bogeyId, modelId, wheelRadius, bogeyRev, mx, my, mz, px, py, pz));
                 }
-                return new TrainMetaMsg(trainId, metaRev, dimId, carriages);
-            });
+                carriages.add(new CarriageMeta(carId, carRev, floorOffset, bogeys));
+            }
+            return new TrainMetaMsg(trainId, metaRev, dimId, carriages);
         }
     };
 
-    public static final PacketCodec<TrainMotionBatchMsg> TRAIN_MOTION_CODEC = new PacketCodec<>() {
-        @Override public byte[] encode(TrainMotionBatchMsg msg) {
-            Objects.requireNonNull(msg, "msg");
+    public static final PacketCodec<TrainMotionBatchMsg> TRAIN_MOTION_CODEC = new StreamPacketCodec<>("train motion sync packet") {
+        @Override
+        protected void write(DataOutputStream out, TrainMotionBatchMsg msg) throws IOException {
             requireEncodeCount(msg.updatedTrains().size(), MAX_TRAINS_PER_BATCH, "updatedTrainCount");
             requireEncodeCount(msg.removedTrainIds().size(), MAX_TRAINS_PER_BATCH, "removedTrainCount");
-            return writeBytes(out -> {
-                out.writeByte(FORMAT_V1);
-                out.writeLong(msg.serverTick());
-                out.writeShort(msg.updatedTrains().size());
-                out.writeShort(msg.removedTrainIds().size());
-                for (TrainMotionEntry entry : msg.updatedTrains()) {
-                    writeMotionEntry(out, entry);
-                }
-                for (UUID removed : msg.removedTrainIds()) {
-                    writeUuid(out, Objects.requireNonNull(removed, "removedTrainId"));
-                }
-            });
+            out.writeByte(FORMAT_V1);
+            out.writeLong(msg.serverTick());
+            out.writeShort(msg.updatedTrains().size());
+            out.writeShort(msg.removedTrainIds().size());
+            for (TrainMotionEntry entry : msg.updatedTrains()) {
+                writeMotionEntry(out, entry);
+            }
+            for (UUID removed : msg.removedTrainIds()) {
+                writeUuid(out, Objects.requireNonNull(removed, "removedTrainId"));
+            }
         }
 
-        @Override public TrainMotionBatchMsg decode(byte[] bytes) {
-            return readBytes(bytes, in -> {
-                int version = in.readUnsignedByte();
-                if (version != FORMAT_V1) {
-                    throw new IOException("Unsupported TrainMotionBatchMsg format version: " + version);
-                }
-                long serverTick = in.readLong();
-                int updatedCount = requireBounded(in.readUnsignedShort(), MAX_TRAINS_PER_BATCH, "updatedTrainCount");
-                int removedCount = requireBounded(in.readUnsignedShort(), MAX_TRAINS_PER_BATCH, "removedTrainCount");
-                List<TrainMotionEntry> updated = new ArrayList<>(Math.min(updatedCount, 32));
-                for (int i = 0; i < updatedCount; i++) {
-                    updated.add(readMotionEntry(in));
-                }
-                List<UUID> removed = new ArrayList<>(Math.min(removedCount, 32));
-                for (int i = 0; i < removedCount; i++) {
-                    removed.add(readUuid(in));
-                }
-                return new TrainMotionBatchMsg(serverTick, updated, removed);
-            });
+        @Override
+        protected TrainMotionBatchMsg read(DataInputStream in) throws IOException {
+            int version = in.readUnsignedByte();
+            if (version != FORMAT_V1) {
+                throw new IOException("Unsupported TrainMotionBatchMsg format version: " + version);
+            }
+            long serverTick = in.readLong();
+            int updatedCount = requireBounded(in.readUnsignedShort(), MAX_TRAINS_PER_BATCH, "updatedTrainCount");
+            int removedCount = requireBounded(in.readUnsignedShort(), MAX_TRAINS_PER_BATCH, "removedTrainCount");
+            List<TrainMotionEntry> updated = new ArrayList<>(Math.min(updatedCount, 32));
+            for (int i = 0; i < updatedCount; i++) {
+                updated.add(readMotionEntry(in));
+            }
+            List<UUID> removed = new ArrayList<>(Math.min(removedCount, 32));
+            for (int i = 0; i < removedCount; i++) {
+                removed.add(readUuid(in));
+            }
+            return new TrainMotionBatchMsg(serverTick, updated, removed);
         }
     };
 
@@ -491,93 +490,5 @@ public final class TrainMotionProtocol {
                 trainId, metaRev, derailStatus, onTrack, stopped, speedMps, accelMps2,
                 anchorEdgeId, anchorForward, anchorEdgeDistM, routeRevision,
                 routeEdges, bogeyOffsets, fallbackPoses);
-    }
-
-    @FunctionalInterface private interface Writer { void write(DataOutputStream out) throws IOException; }
-    @FunctionalInterface private interface Reader<T> { T read(DataInputStream in) throws IOException; }
-
-    private static byte[] writeBytes(Writer writer) {
-        var baos = new ByteArrayOutputStream();
-        try (var out = new DataOutputStream(baos)) {
-            writer.write(out);
-        } catch (IOException e) {
-            throw new UncheckedIOException(e);
-        }
-        return baos.toByteArray();
-    }
-
-    private static <T> T readBytes(byte[] bytes, Reader<T> reader) {
-        if (bytes == null) {
-            throw new IllegalArgumentException("Null train motion sync packet");
-        }
-        try (var in = new DataInputStream(new ByteArrayInputStream(bytes))) {
-            T value = reader.read(in);
-            if (in.read() != -1) {
-                throw new IOException("Trailing train motion payload bytes");
-            }
-            return value;
-        } catch (IOException | IllegalArgumentException e) {
-            throw new IllegalArgumentException("Invalid train motion sync packet", e);
-        }
-    }
-
-    private static void writeUuid(DataOutputStream out, UUID id) throws IOException {
-        out.writeLong(id.getMostSignificantBits());
-        out.writeLong(id.getLeastSignificantBits());
-    }
-
-    private static UUID readUuid(DataInputStream in) throws IOException {
-        return new UUID(in.readLong(), in.readLong());
-    }
-
-    private static void writeString(DataOutputStream out, String text, int maxBytes) throws IOException {
-        byte[] b = Objects.requireNonNull(text, "text").getBytes(StandardCharsets.UTF_8);
-        if (b.length > maxBytes) {
-            throw new IOException("UTF-8 string exceeds max length " + maxBytes + ": " + b.length);
-        }
-        out.writeInt(b.length);
-        if (b.length > 0) {
-            out.write(b);
-        }
-    }
-
-    private static String readString(DataInputStream in, int maxBytes) throws IOException {
-        int len = in.readInt();
-        if (len < 0 || len > maxBytes || len > in.available()) {
-            throw new EOFException("Invalid string length (max=" + maxBytes + "): " + len);
-        }
-        if (len == 0) return "";
-        byte[] buf = new byte[len];
-        in.readFully(buf);
-        return new String(buf, StandardCharsets.UTF_8);
-    }
-
-    private static float readFiniteFloat(DataInputStream in, String label) throws IOException {
-        float v = in.readFloat();
-        if (!Float.isFinite(v)) {
-            throw new IOException("Non-finite " + label + ": " + v);
-        }
-        return v;
-    }
-
-    private static double readFiniteDouble(DataInputStream in, String label) throws IOException {
-        double v = in.readDouble();
-        if (!Double.isFinite(v)) {
-            throw new IOException("Non-finite " + label + ": " + v);
-        }
-        return v;
-    }
-
-    private static int requireBounded(int count, int max, String label) throws IOException {
-        if (count < 0 || count > max) {
-            throw new IOException(label + " out of bounds (max=" + max + "): " + count);
-        }
-        return count;
-    }
-
-    private static void requireEncodeCount(int count, int max, String label) {
-        if (count < 0 || count > max) {
-            throw new IllegalArgumentException(label + " out of bounds (max=" + max + "): " + count);
-        }
     }
 }

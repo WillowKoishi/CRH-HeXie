@@ -3,9 +3,11 @@ package willow.train.hexie.mc.neoforge1211.compat;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.Tag;
 import net.minecraft.resources.ResourceLocation;
+import org.jetbrains.annotations.Nullable;
 import willow.train.hexie.base.space.BlockId;
 import willow.train.hexie.base.space.BlockStateData;
 import willow.train.hexie.base.space.payload.OpaqueNbtFallback;
@@ -20,6 +22,8 @@ public final class CopycatPanels {
     private static final Map<String, String> SWAP_LAYERS = Map.of(
             "negative_layers", "positive_layers", "positive_layers", "negative_layers");
     private static final Map<String, String> SWAP_SLAB = Map.of("top", "bottom", "bottom", "top");
+    private static final Set<String> BOARD = Set.of("up", "down", "north", "south", "east", "west");
+    private static final Set<String> SLOT_FIELDS = Set.of("material", "consumedItem", "enableCT");
 
     private CopycatPanels() {}
 
@@ -44,6 +48,36 @@ public final class CopycatPanels {
                     "copycat_fence", "copycat_ladder", "copycat_ghost_block" -> true;
             default -> false;
         };
+    }
+
+    /**
+     * A neighbour query can leave a default material under another block's slot name.
+     * Only clean HeXie's own copy. Keep unoccupied real slots, items and addon-specific data.
+     */
+    public static boolean removeQueryPlaceholders(@Nullable BlockId id, CompoundTag tag) {
+        if (id == null || !"copycats".equals(id.namespace()) || !tag.contains("material_data", Tag.TAG_COMPOUND))
+            return false;
+        CompoundTag data = tag.getCompound("material_data");
+        return data.getAllKeys().removeIf(key -> isForeignSlot(id.path(), key) && isDefaultSlot(data.getCompound(key)));
+    }
+
+    private static boolean isForeignSlot(String block, String key) {
+        return switch (block) {
+            case "copycat_board" -> !BOARD.contains(key);
+            case "copycat_slab" -> !SWAP_SLAB.containsKey(key);
+            case "copycat_half_layer" -> !SWAP_LAYERS.containsKey(key);
+            case "copycat_byte" -> !TOP.contains(key) && !BOTTOM.contains(key);
+            case "copycat_byte_panel" -> !CORNERS.contains(key);
+            default -> false;
+        };
+    }
+
+    private static boolean isDefaultSlot(CompoundTag slot) {
+        CompoundTag material = slot.getCompound("material");
+        return material.size() == 1 && "create:copycat_base".equals(material.getString("Name"))
+                && slot.contains("consumedItem", Tag.TAG_COMPOUND) && slot.getCompound("consumedItem").isEmpty()
+                && (!slot.contains("enableCT") || slot.contains("enableCT", Tag.TAG_BYTE) && slot.getByte("enableCT") == 1)
+                && SLOT_FIELDS.containsAll(slot.getAllKeys());
     }
 
     public static BlockStateData rotate(BlockStateData source, BlockStateData rotated, int steps) {
@@ -104,7 +138,8 @@ public final class CopycatPanels {
         if (!(source.payload().orElse(null) instanceof OpaqueNbtFallback opaque)) return rotated;
         CompoundTag tag = BlockEntityPayloadCodec.decodeTagGzip(opaque.gzippedNbt());
         if (tag == null) return rotated;
-        boolean changed = rotateMaterial(tag.getCompound("Material"), steps);
+        boolean changed = removeQueryPlaceholders(id, tag);
+        changed |= rotateMaterial(tag.getCompound("Material"), steps);
         if (tag.contains("material_data", Tag.TAG_COMPOUND)) {
             CompoundTag original = tag.getCompound("material_data");
             CompoundTag moved = new CompoundTag();

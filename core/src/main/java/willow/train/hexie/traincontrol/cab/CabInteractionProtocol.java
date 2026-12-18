@@ -1,12 +1,15 @@
 package willow.train.hexie.traincontrol.cab;
 
-import java.io.ByteArrayInputStream;
-import java.io.ByteArrayOutputStream;
+import static willow.train.hexie.base.network.PacketIO.readCell;
+import static willow.train.hexie.base.network.PacketIO.readFiniteDouble;
+import static willow.train.hexie.base.network.PacketIO.readUuid;
+import static willow.train.hexie.base.network.PacketIO.writeCell;
+import static willow.train.hexie.base.network.PacketIO.writeUuid;
+
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.EOFException;
 import java.io.IOException;
-import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -19,6 +22,7 @@ import java.util.Set;
 import java.util.UUID;
 import willow.train.hexie.base.network.PacketCodec;
 import willow.train.hexie.base.network.PacketId;
+import willow.train.hexie.base.network.StreamPacketCodec;
 import willow.train.hexie.base.picking.CaptureSession;
 import willow.train.hexie.base.picking.ControlInput;
 import willow.train.hexie.base.picking.ControlState;
@@ -462,359 +466,290 @@ public final class CabInteractionProtocol {
         }
     }
 
-    public static final PacketCodec<KeyboardStateMsg> KEYBOARD_STATE_CODEC = new PacketCodec<>() {
+    public static final PacketCodec<KeyboardStateMsg> KEYBOARD_STATE_CODEC = new StreamPacketCodec<>("cab protocol packet") {
         @Override
-        public byte[] encode(KeyboardStateMsg msg) {
-            Objects.requireNonNull(msg, "msg");
-            return writeBytes(out -> {
-                out.writeBoolean(msg.inCarriage());
-                writeUuid(out, msg.targetId());
-                out.writeInt(msg.cell().x());
-                out.writeInt(msg.cell().y());
-                out.writeInt(msg.cell().z());
-                out.writeBoolean(msg.toggleSimple());
-                out.writeInt(msg.keyboardMask());
-            });
+        protected void write(DataOutputStream out, KeyboardStateMsg msg) throws IOException {
+            out.writeBoolean(msg.inCarriage());
+            writeUuid(out, msg.targetId());
+            writeCell(out, msg.cell());
+            out.writeBoolean(msg.toggleSimple());
+            out.writeInt(msg.keyboardMask());
         }
 
         @Override
-        public KeyboardStateMsg decode(byte[] bytes) {
-            return readBytes(bytes, in -> {
-                boolean inCarriage = in.readBoolean();
-                UUID id = readUuid(in);
-                Cell cell = new Cell(in.readInt(), in.readInt(), in.readInt());
-                boolean toggleSimple = in.readBoolean();
-                int mask = in.readInt();
-                if (!SimpleCabControls.validMask(mask)) {
-                    throw new IOException("Invalid cab keyboard mask: " + mask);
-                }
-                return new KeyboardStateMsg(inCarriage, id, cell, toggleSimple, mask);
-            });
-        }
-    };
-
-    public static final PacketCodec<HandleStateMsg> HANDLE_STATE_CODEC = new PacketCodec<>() {
-        @Override
-        public byte[] encode(HandleStateMsg msg) {
-            Objects.requireNonNull(msg, "msg");
-            return writeBytes(out -> {
-                writeUuid(out, msg.trainId());
-                writeUuid(out, msg.carriageId());
-                out.writeInt(msg.cell().x());
-                out.writeInt(msg.cell().y());
-                out.writeInt(msg.cell().z());
-                out.writeDouble(msg.power());
-                out.writeDouble(msg.brake());
-                out.writeInt(msg.reverser());
-                out.writeBoolean(msg.emergency());
-                out.writeDouble(msg.crh1Notch());
-                out.writeDouble(msg.crh2PowerNotch());
-                out.writeDouble(msg.crh2BrakeNotch());
-                out.writeDouble(msg.crh2ReverserNotch());
-                out.writeBoolean(msg.simple());
-                out.writeBoolean(msg.automatic());
-                Map<String, Integer> controls = msg.controlValues();
-                out.writeInt(controls.size());
-                for (Map.Entry<String, Integer> e : controls.entrySet()) {
-                    writeBoundedString(out, e.getKey(), MAX_ID_LENGTH);
-                    out.writeInt(e.getValue());
-                }
-            });
-        }
-
-        @Override
-        public HandleStateMsg decode(byte[] bytes) {
-            return readBytes(bytes, in -> {
-                UUID trainId = readUuid(in);
-                UUID carriageId = readUuid(in);
-                Cell cell = new Cell(in.readInt(), in.readInt(), in.readInt());
-                double power = readFiniteDouble(in, "power");
-                double brake = readFiniteDouble(in, "brake");
-                int reverser = in.readInt();
-                boolean emergency = in.readBoolean();
-                double crh1Notch = readFiniteDouble(in, "crh1Notch");
-                double crh2PowerNotch = readFiniteDouble(in, "crh2PowerNotch");
-                double crh2BrakeNotch = readFiniteDouble(in, "crh2BrakeNotch");
-                double crh2ReverserNotch = readFiniteDouble(in, "crh2ReverserNotch");
-                boolean simple = in.readBoolean();
-                boolean automatic = in.readBoolean();
-                Map<String, Integer> controls = Map.of();
-                if (in.available() > 0) {
-                    int count = in.readInt();
-                    if (count < 0 || count > ConsoleCellData.MAX_CONTROL_ENTRIES) {
-                        throw new IllegalArgumentException("HandleStateMsg control count out of range: " + count);
-                    }
-                    if (count > 0) {
-                        Map<String, Integer> map = new LinkedHashMap<>(count);
-                        for (int i = 0; i < count; i++) {
-                            String key = readBoundedString(in, MAX_ID_LENGTH);
-                            int val = in.readInt();
-                            map.put(key, val);
-                        }
-                        controls = map;
-                    }
-                }
-                return new HandleStateMsg(
-                        trainId, carriageId, cell,
-                        power, brake, reverser, emergency,
-                        crh1Notch, crh2PowerNotch, crh2BrakeNotch, crh2ReverserNotch,
-                        simple, automatic, controls);
-            });
-        }
-    };
-
-    public static final PacketCodec<CaptureActionMsg> CAPTURE_ACTION_CODEC = new PacketCodec<>() {
-        @Override
-        public byte[] encode(CaptureActionMsg m) {
-            Objects.requireNonNull(m, "msg");
-            return writeBytes(out -> {
-                out.writeBoolean(m.inCarriage());
-                writeUuid(out, m.targetId());
-                out.writeInt(m.cell().x());
-                out.writeInt(m.cell().y());
-                out.writeInt(m.cell().z());
-                out.writeBoolean(m.seated());
-                out.writeByte(m.actionPhase().ordinal());
-                out.writeInt(m.entryKey());
-                out.writeLong(m.requestId());
-                writeBoundedString(out, m.input().controlId(), MAX_ID_LENGTH);
-                out.writeInt(m.input().value());
-                out.writeByte(m.input().kind().ordinal());
-                List<String> sortedHeld = m.input().held().stream().sorted().toList();
-                if (sortedHeld.size() > MAX_HELD_CONTROLS) {
-                    throw new IOException("Too many held controls: " + sortedHeld.size());
-                }
-                out.writeInt(sortedHeld.size());
-                for (String h : sortedHeld) {
-                    writeBoundedString(out, h, MAX_ID_LENGTH);
-                }
-                out.writeDouble(m.hitPoint().x());
-                out.writeDouble(m.hitPoint().y());
-                out.writeDouble(m.hitPoint().z());
-                out.writeBoolean(m.offhand());
-            });
-        }
-
-        @Override
-        public CaptureActionMsg decode(byte[] bytes) {
-            return readBytes(bytes, in -> {
-                boolean inCar = in.readBoolean();
-                UUID target = readUuid(in);
-                Cell cell = new Cell(in.readInt(), in.readInt(), in.readInt());
-                boolean seated = in.readBoolean();
-                ActionPhase phase = readEnum(in, ActionPhase.values(), "ActionPhase");
-                int entryKey = in.readInt();
-                long reqId = in.readLong();
-                String controlId = readBoundedString(in, MAX_ID_LENGTH);
-                int val = in.readInt();
-                ControlInput.Kind kind = readEnum(in, ControlInput.Kind.values(), "ControlInput.Kind");
-                int heldCount = in.readInt();
-                if (heldCount < 0 || heldCount > MAX_HELD_CONTROLS) {
-                    throw new IOException("Invalid held control count: " + heldCount);
-                }
-                Set<String> held = new LinkedHashSet<>(heldCount);
-                for (int i = 0; i < heldCount; i++) {
-                    String id = readBoundedString(in, MAX_ID_LENGTH);
-                    if (id.isEmpty()) {
-                        throw new IOException("Empty held control ID");
-                    }
-                    if (!held.add(id)) {
-                        throw new IOException("Duplicate held control: " + id);
-                    }
-                }
-                Vec hitPoint = readFiniteVec(in, "hitPoint");
-                boolean offhand = in.readBoolean();
-                return new CaptureActionMsg(inCar, target, cell, seated, phase, entryKey, reqId,
-                        new ControlInput(controlId, val, kind, held), hitPoint, offhand);
-            });
-        }
-    };
-
-    public static final PacketCodec<CaptureResultMsg> CAPTURE_RESULT_CODEC = new PacketCodec<>() {
-        @Override
-        public byte[] encode(CaptureResultMsg m) {
-            Objects.requireNonNull(m, "msg");
-            return writeBytes(out -> {
-                writeUuid(out, m.targetId());
-                out.writeInt(m.cell().x());
-                out.writeInt(m.cell().y());
-                out.writeInt(m.cell().z());
-                out.writeBoolean(m.seated());
-                out.writeLong(m.requestId());
-                out.writeBoolean(m.accepted());
-                out.writeBoolean(m.simple());
-            });
-        }
-
-        @Override
-        public CaptureResultMsg decode(byte[] bytes) {
-            return readBytes(bytes, in -> new CaptureResultMsg(
-                    readUuid(in),
-                    new Cell(in.readInt(), in.readInt(), in.readInt()),
-                    in.readBoolean(),
-                    in.readLong(),
-                    in.readBoolean(),
-                    in.readBoolean()));
-        }
-    };
-
-    public static final PacketCodec<DmiSnapshotMsg> DMI_SNAPSHOT_CODEC = new PacketCodec<>() {
-        @Override
-        public byte[] encode(DmiSnapshotMsg m) {
-            Objects.requireNonNull(m, "msg");
-            return writeBytes(out -> {
-                writeUuid(out, m.trainId());
-                out.writeDouble(m.speedKmh());
-                out.writeByte(m.mode().ordinal());
-                out.writeDouble(m.lineLimitKmh());
-                out.writeDouble(m.serviceDecel());
-                out.writeDouble(m.traction());
-                out.writeDouble(m.brake());
-                writeBoundedString(out, m.stationName(), MAX_DMI_STRING_LENGTH);
-                writeBoundedString(out, m.trainNumber(), MAX_DMI_STRING_LENGTH);
-                writeBoundedString(out, m.clockTime(), MAX_DMI_STRING_LENGTH);
-                writeBoundedString(out, m.kilometerMarker(), MAX_DMI_STRING_LENGTH);
-                out.writeByte(m.ctcsCode().ordinal());
-                out.writeBoolean(m.hasTarget());
-                out.writeByte(m.targetKind().ordinal());
-                writeBoundedString(out, m.targetName(), MAX_DMI_STRING_LENGTH);
-                out.writeDouble(m.targetDistanceM());
-                out.writeDouble(m.targetSpeedKmh());
-                if (m.speedTargets().size() > MAX_SPEED_TARGETS) {
-                    throw new IOException("Too many speed targets: " + m.speedTargets().size());
-                }
-                out.writeInt(m.speedTargets().size());
-                for (CtcsProfile.SpeedTarget st : m.speedTargets()) {
-                    out.writeDouble(st.distanceM());
-                    out.writeDouble(st.speedKmh());
-                }
-                writeBoundedString(out, m.originName(), MAX_DMI_STRING_LENGTH);
-                writeBoundedString(out, m.destinationName(), MAX_DMI_STRING_LENGTH);
-                out.writeInt(m.planningRangeM());
-                writeBoundedString(out, m.compatibilityStatus(), MAX_DMI_STRING_LENGTH);
-                boolean hasSr = m.speedReadings() != null;
-                out.writeBoolean(hasSr);
-                if (hasSr) {
-                    DmiSpeedReadings sr = m.speedReadings();
-                    out.writeByte(sr.monitor().ordinal());
-                    out.writeDouble(sr.permittedKmh());
-                    out.writeDouble(sr.targetKmh());
-                    out.writeDouble(sr.serviceInterventionKmh());
-                    out.writeDouble(sr.emergencyInterventionKmh());
-                }
-                boolean hasLim = m.limits() != null;
-                out.writeBoolean(hasLim);
-                if (hasLim) {
-                    TrainControlLimits lim = m.limits();
-                    out.writeDouble(lim.massKg());
-                    out.writeDouble(lim.serviceBrakeForceN());
-                    out.writeDouble(lim.resistanceA());
-                    out.writeDouble(lim.resistanceB());
-                    out.writeDouble(lim.resistanceC());
-                    out.writeDouble(lim.brakingMultiplier());
-                }
-            });
-        }
-
-        @Override
-        public DmiSnapshotMsg decode(byte[] bytes) {
-            return readBytes(bytes, in -> {
-                UUID tid = readUuid(in);
-                double speed = readFiniteDouble(in, "speedKmh");
-                DmiState.Mode mode = readEnum(in, DmiState.Mode.values(), "DmiState.Mode");
-                double lineLimit = readFiniteDouble(in, "lineLimitKmh");
-                double decel = readFiniteDouble(in, "serviceDecel");
-                double traction = readFiniteDouble(in, "traction");
-                double brake = readFiniteDouble(in, "brake");
-                String station = readBoundedString(in, MAX_DMI_STRING_LENGTH);
-                String trainNo = readBoundedString(in, MAX_DMI_STRING_LENGTH);
-                String clock = readBoundedString(in, MAX_DMI_STRING_LENGTH);
-                String km = readBoundedString(in, MAX_DMI_STRING_LENGTH);
-                CtcsProfile.Code code = readEnum(in, CtcsProfile.Code.values(), "CtcsProfile.Code");
-                boolean hasTarget = in.readBoolean();
-                DmiState.TargetKind targetKind = readEnum(in, DmiState.TargetKind.values(), "DmiState.TargetKind");
-                String targetName = readBoundedString(in, MAX_DMI_STRING_LENGTH);
-                double targetDist = readFiniteDouble(in, "targetDistanceM");
-                double targetSpeed = readFiniteDouble(in, "targetSpeedKmh");
-                if (hasTarget && (targetDist < 0.0 || targetSpeed < 0.0)) {
-                    throw new IOException("Negative DMI target metric");
-                }
-                int targetCount = in.readInt();
-                if (targetCount < 0 || targetCount > MAX_SPEED_TARGETS) {
-                    throw new IOException("Invalid speed target count: " + targetCount);
-                }
-                List<CtcsProfile.SpeedTarget> targets = new ArrayList<>(targetCount);
-                for (int i = 0; i < targetCount; i++) {
-                    targets.add(new CtcsProfile.SpeedTarget(
-                            readFiniteDouble(in, "speedTarget.distanceM"),
-                            readFiniteDouble(in, "speedTarget.speedKmh")));
-                }
-                String origin = readBoundedString(in, MAX_DMI_STRING_LENGTH);
-                String dest = readBoundedString(in, MAX_DMI_STRING_LENGTH);
-                int planningRange = in.readInt();
-                String compat = readBoundedString(in, MAX_DMI_STRING_LENGTH);
-                DmiSpeedReadings sr = null;
-                if (in.readBoolean()) {
-                    DmiSpeedReadings.Monitor monitor =
-                            readEnum(in, DmiSpeedReadings.Monitor.values(), "DmiSpeedReadings.Monitor");
-                    sr = new DmiSpeedReadings(
-                            monitor,
-                            readFiniteDouble(in, "permittedKmh"),
-                            readFiniteDouble(in, "targetKmh"),
-                            readFiniteDouble(in, "serviceInterventionKmh"),
-                            readFiniteDouble(in, "emergencyInterventionKmh"));
-                }
-                TrainControlLimits lim = null;
-                if (in.readBoolean()) {
-                    lim = new TrainControlLimits(
-                            readFiniteDouble(in, "massKg"),
-                            readFiniteDouble(in, "serviceBrakeForceN"),
-                            readFiniteDouble(in, "resistanceA"),
-                            readFiniteDouble(in, "resistanceB"),
-                            readFiniteDouble(in, "resistanceC"),
-                            readFiniteDouble(in, "brakingMultiplier"));
-                }
-                return new DmiSnapshotMsg(
-                        tid, speed, mode, lineLimit, decel, traction, brake,
-                        station, trainNo, clock, km, code,
-                        hasTarget, targetKind, targetName, targetDist, targetSpeed,
-                        targets, origin, dest, planningRange, compat, sr, lim);
-            });
-        }
-    };
-
-    @FunctionalInterface
-    private interface Writer {
-        void write(DataOutputStream out) throws IOException;
-    }
-
-    @FunctionalInterface
-    private interface Reader<T> {
-        T read(DataInputStream in) throws IOException;
-    }
-
-    private static byte[] writeBytes(Writer writer) {
-        var baos = new ByteArrayOutputStream();
-        try (var out = new DataOutputStream(baos)) {
-            writer.write(out);
-        } catch (IOException e) {
-            throw new UncheckedIOException(e);
-        }
-        return baos.toByteArray();
-    }
-
-    private static <T> T readBytes(byte[] bytes, Reader<T> reader) {
-        Objects.requireNonNull(bytes, "bytes");
-        try (var in = new DataInputStream(new ByteArrayInputStream(bytes))) {
-            T value = reader.read(in);
-            if (in.read() != -1) {
-                throw new IOException("Trailing cab packet bytes");
+        protected KeyboardStateMsg read(DataInputStream in) throws IOException {
+            boolean inCarriage = in.readBoolean();
+            UUID id = readUuid(in);
+            Cell cell = readCell(in);
+            boolean toggleSimple = in.readBoolean();
+            int mask = in.readInt();
+            if (!SimpleCabControls.validMask(mask)) {
+                throw new IOException("Invalid cab keyboard mask: " + mask);
             }
-            return value;
-        } catch (IOException e) {
-            throw new IllegalArgumentException("Invalid cab protocol packet", e);
+            return new KeyboardStateMsg(inCarriage, id, cell, toggleSimple, mask);
         }
-    }
+    };
+
+    public static final PacketCodec<HandleStateMsg> HANDLE_STATE_CODEC = new StreamPacketCodec<>("cab protocol packet") {
+        @Override
+        protected void write(DataOutputStream out, HandleStateMsg msg) throws IOException {
+            writeUuid(out, msg.trainId());
+            writeUuid(out, msg.carriageId());
+            writeCell(out, msg.cell());
+            out.writeDouble(msg.power());
+            out.writeDouble(msg.brake());
+            out.writeInt(msg.reverser());
+            out.writeBoolean(msg.emergency());
+            out.writeDouble(msg.crh1Notch());
+            out.writeDouble(msg.crh2PowerNotch());
+            out.writeDouble(msg.crh2BrakeNotch());
+            out.writeDouble(msg.crh2ReverserNotch());
+            out.writeBoolean(msg.simple());
+            out.writeBoolean(msg.automatic());
+            Map<String, Integer> controls = msg.controlValues();
+            out.writeInt(controls.size());
+            for (Map.Entry<String, Integer> e : controls.entrySet()) {
+                writeBoundedString(out, e.getKey(), MAX_ID_LENGTH);
+                out.writeInt(e.getValue());
+            }
+        }
+
+        @Override
+        protected HandleStateMsg read(DataInputStream in) throws IOException {
+            UUID trainId = readUuid(in);
+            UUID carriageId = readUuid(in);
+            Cell cell = readCell(in);
+            double power = readFiniteDouble(in, "power");
+            double brake = readFiniteDouble(in, "brake");
+            int reverser = in.readInt();
+            boolean emergency = in.readBoolean();
+            double crh1Notch = readFiniteDouble(in, "crh1Notch");
+            double crh2PowerNotch = readFiniteDouble(in, "crh2PowerNotch");
+            double crh2BrakeNotch = readFiniteDouble(in, "crh2BrakeNotch");
+            double crh2ReverserNotch = readFiniteDouble(in, "crh2ReverserNotch");
+            boolean simple = in.readBoolean();
+            boolean automatic = in.readBoolean();
+            Map<String, Integer> controls = Map.of();
+            if (in.available() > 0) {
+                int count = in.readInt();
+                if (count < 0 || count > ConsoleCellData.MAX_CONTROL_ENTRIES) {
+                    throw new IllegalArgumentException("HandleStateMsg control count out of range: " + count);
+                }
+                if (count > 0) {
+                    Map<String, Integer> map = new LinkedHashMap<>(count);
+                    for (int i = 0; i < count; i++) {
+                        String key = readBoundedString(in, MAX_ID_LENGTH);
+                        int val = in.readInt();
+                        map.put(key, val);
+                    }
+                    controls = map;
+                }
+            }
+            return new HandleStateMsg(
+                    trainId, carriageId, cell,
+                    power, brake, reverser, emergency,
+                    crh1Notch, crh2PowerNotch, crh2BrakeNotch, crh2ReverserNotch,
+                    simple, automatic, controls);
+        }
+    };
+
+    public static final PacketCodec<CaptureActionMsg> CAPTURE_ACTION_CODEC = new StreamPacketCodec<>("cab protocol packet") {
+        @Override
+        protected void write(DataOutputStream out, CaptureActionMsg m) throws IOException {
+            out.writeBoolean(m.inCarriage());
+            writeUuid(out, m.targetId());
+            writeCell(out, m.cell());
+            out.writeBoolean(m.seated());
+            out.writeByte(m.actionPhase().ordinal());
+            out.writeInt(m.entryKey());
+            out.writeLong(m.requestId());
+            writeBoundedString(out, m.input().controlId(), MAX_ID_LENGTH);
+            out.writeInt(m.input().value());
+            out.writeByte(m.input().kind().ordinal());
+            List<String> sortedHeld = m.input().held().stream().sorted().toList();
+            if (sortedHeld.size() > MAX_HELD_CONTROLS) {
+                throw new IOException("Too many held controls: " + sortedHeld.size());
+            }
+            out.writeInt(sortedHeld.size());
+            for (String h : sortedHeld) {
+                writeBoundedString(out, h, MAX_ID_LENGTH);
+            }
+            out.writeDouble(m.hitPoint().x());
+            out.writeDouble(m.hitPoint().y());
+            out.writeDouble(m.hitPoint().z());
+            out.writeBoolean(m.offhand());
+        }
+
+        @Override
+        protected CaptureActionMsg read(DataInputStream in) throws IOException {
+            boolean inCar = in.readBoolean();
+            UUID target = readUuid(in);
+            Cell cell = readCell(in);
+            boolean seated = in.readBoolean();
+            ActionPhase phase = readEnum(in, ActionPhase.values(), "ActionPhase");
+            int entryKey = in.readInt();
+            long reqId = in.readLong();
+            String controlId = readBoundedString(in, MAX_ID_LENGTH);
+            int val = in.readInt();
+            ControlInput.Kind kind = readEnum(in, ControlInput.Kind.values(), "ControlInput.Kind");
+            int heldCount = in.readInt();
+            if (heldCount < 0 || heldCount > MAX_HELD_CONTROLS) {
+                throw new IOException("Invalid held control count: " + heldCount);
+            }
+            Set<String> held = new LinkedHashSet<>(heldCount);
+            for (int i = 0; i < heldCount; i++) {
+                String id = readBoundedString(in, MAX_ID_LENGTH);
+                if (id.isEmpty()) {
+                    throw new IOException("Empty held control ID");
+                }
+                if (!held.add(id)) {
+                    throw new IOException("Duplicate held control: " + id);
+                }
+            }
+            Vec hitPoint = readFiniteVec(in, "hitPoint");
+            boolean offhand = in.readBoolean();
+            return new CaptureActionMsg(inCar, target, cell, seated, phase, entryKey, reqId,
+                    new ControlInput(controlId, val, kind, held), hitPoint, offhand);
+        }
+    };
+
+    public static final PacketCodec<CaptureResultMsg> CAPTURE_RESULT_CODEC = new StreamPacketCodec<>("cab protocol packet") {
+        @Override
+        protected void write(DataOutputStream out, CaptureResultMsg m) throws IOException {
+            writeUuid(out, m.targetId());
+            writeCell(out, m.cell());
+            out.writeBoolean(m.seated());
+            out.writeLong(m.requestId());
+            out.writeBoolean(m.accepted());
+            out.writeBoolean(m.simple());
+        }
+
+        @Override
+        protected CaptureResultMsg read(DataInputStream in) throws IOException {
+            return new CaptureResultMsg(readUuid(in), readCell(in), in.readBoolean(), in.readLong(),
+                    in.readBoolean(), in.readBoolean());
+        }
+    };
+
+    public static final PacketCodec<DmiSnapshotMsg> DMI_SNAPSHOT_CODEC = new StreamPacketCodec<>("cab protocol packet") {
+        @Override
+        protected void write(DataOutputStream out, DmiSnapshotMsg m) throws IOException {
+            writeUuid(out, m.trainId());
+            out.writeDouble(m.speedKmh());
+            out.writeByte(m.mode().ordinal());
+            out.writeDouble(m.lineLimitKmh());
+            out.writeDouble(m.serviceDecel());
+            out.writeDouble(m.traction());
+            out.writeDouble(m.brake());
+            writeBoundedString(out, m.stationName(), MAX_DMI_STRING_LENGTH);
+            writeBoundedString(out, m.trainNumber(), MAX_DMI_STRING_LENGTH);
+            writeBoundedString(out, m.clockTime(), MAX_DMI_STRING_LENGTH);
+            writeBoundedString(out, m.kilometerMarker(), MAX_DMI_STRING_LENGTH);
+            out.writeByte(m.ctcsCode().ordinal());
+            out.writeBoolean(m.hasTarget());
+            out.writeByte(m.targetKind().ordinal());
+            writeBoundedString(out, m.targetName(), MAX_DMI_STRING_LENGTH);
+            out.writeDouble(m.targetDistanceM());
+            out.writeDouble(m.targetSpeedKmh());
+            if (m.speedTargets().size() > MAX_SPEED_TARGETS) {
+                throw new IOException("Too many speed targets: " + m.speedTargets().size());
+            }
+            out.writeInt(m.speedTargets().size());
+            for (CtcsProfile.SpeedTarget st : m.speedTargets()) {
+                out.writeDouble(st.distanceM());
+                out.writeDouble(st.speedKmh());
+            }
+            writeBoundedString(out, m.originName(), MAX_DMI_STRING_LENGTH);
+            writeBoundedString(out, m.destinationName(), MAX_DMI_STRING_LENGTH);
+            out.writeInt(m.planningRangeM());
+            writeBoundedString(out, m.compatibilityStatus(), MAX_DMI_STRING_LENGTH);
+            boolean hasSr = m.speedReadings() != null;
+            out.writeBoolean(hasSr);
+            if (hasSr) {
+                DmiSpeedReadings sr = m.speedReadings();
+                out.writeByte(sr.monitor().ordinal());
+                out.writeDouble(sr.permittedKmh());
+                out.writeDouble(sr.targetKmh());
+                out.writeDouble(sr.serviceInterventionKmh());
+                out.writeDouble(sr.emergencyInterventionKmh());
+            }
+            boolean hasLim = m.limits() != null;
+            out.writeBoolean(hasLim);
+            if (hasLim) {
+                TrainControlLimits lim = m.limits();
+                out.writeDouble(lim.massKg());
+                out.writeDouble(lim.serviceBrakeForceN());
+                out.writeDouble(lim.resistanceA());
+                out.writeDouble(lim.resistanceB());
+                out.writeDouble(lim.resistanceC());
+                out.writeDouble(lim.brakingMultiplier());
+            }
+        }
+
+        @Override
+        protected DmiSnapshotMsg read(DataInputStream in) throws IOException {
+            UUID tid = readUuid(in);
+            double speed = readFiniteDouble(in, "speedKmh");
+            DmiState.Mode mode = readEnum(in, DmiState.Mode.values(), "DmiState.Mode");
+            double lineLimit = readFiniteDouble(in, "lineLimitKmh");
+            double decel = readFiniteDouble(in, "serviceDecel");
+            double traction = readFiniteDouble(in, "traction");
+            double brake = readFiniteDouble(in, "brake");
+            String station = readBoundedString(in, MAX_DMI_STRING_LENGTH);
+            String trainNo = readBoundedString(in, MAX_DMI_STRING_LENGTH);
+            String clock = readBoundedString(in, MAX_DMI_STRING_LENGTH);
+            String km = readBoundedString(in, MAX_DMI_STRING_LENGTH);
+            CtcsProfile.Code code = readEnum(in, CtcsProfile.Code.values(), "CtcsProfile.Code");
+            boolean hasTarget = in.readBoolean();
+            DmiState.TargetKind targetKind = readEnum(in, DmiState.TargetKind.values(), "DmiState.TargetKind");
+            String targetName = readBoundedString(in, MAX_DMI_STRING_LENGTH);
+            double targetDist = readFiniteDouble(in, "targetDistanceM");
+            double targetSpeed = readFiniteDouble(in, "targetSpeedKmh");
+            if (hasTarget && (targetDist < 0.0 || targetSpeed < 0.0)) {
+                throw new IOException("Negative DMI target metric");
+            }
+            int targetCount = in.readInt();
+            if (targetCount < 0 || targetCount > MAX_SPEED_TARGETS) {
+                throw new IOException("Invalid speed target count: " + targetCount);
+            }
+            List<CtcsProfile.SpeedTarget> targets = new ArrayList<>(targetCount);
+            for (int i = 0; i < targetCount; i++) {
+                targets.add(new CtcsProfile.SpeedTarget(
+                        readFiniteDouble(in, "speedTarget.distanceM"),
+                        readFiniteDouble(in, "speedTarget.speedKmh")));
+            }
+            String origin = readBoundedString(in, MAX_DMI_STRING_LENGTH);
+            String dest = readBoundedString(in, MAX_DMI_STRING_LENGTH);
+            int planningRange = in.readInt();
+            String compat = readBoundedString(in, MAX_DMI_STRING_LENGTH);
+            DmiSpeedReadings sr = null;
+            if (in.readBoolean()) {
+                DmiSpeedReadings.Monitor monitor =
+                        readEnum(in, DmiSpeedReadings.Monitor.values(), "DmiSpeedReadings.Monitor");
+                sr = new DmiSpeedReadings(
+                        monitor,
+                        readFiniteDouble(in, "permittedKmh"),
+                        readFiniteDouble(in, "targetKmh"),
+                        readFiniteDouble(in, "serviceInterventionKmh"),
+                        readFiniteDouble(in, "emergencyInterventionKmh"));
+            }
+            TrainControlLimits lim = null;
+            if (in.readBoolean()) {
+                lim = new TrainControlLimits(
+                        readFiniteDouble(in, "massKg"),
+                        readFiniteDouble(in, "serviceBrakeForceN"),
+                        readFiniteDouble(in, "resistanceA"),
+                        readFiniteDouble(in, "resistanceB"),
+                        readFiniteDouble(in, "resistanceC"),
+                        readFiniteDouble(in, "brakingMultiplier"));
+            }
+            return new DmiSnapshotMsg(
+                    tid, speed, mode, lineLimit, decel, traction, brake,
+                    station, trainNo, clock, km, code,
+                    hasTarget, targetKind, targetName, targetDist, targetSpeed,
+                    targets, origin, dest, planningRange, compat, sr, lim);
+        }
+    };
 
     private static <E extends Enum<E>> E readEnum(DataInputStream in, E[] values, String name) throws IOException {
         int ordinal = in.readUnsignedByte();
@@ -822,15 +757,6 @@ public final class CabInteractionProtocol {
             throw new IOException("Invalid " + name + " ordinal: " + ordinal);
         }
         return values[ordinal];
-    }
-
-    private static void writeUuid(DataOutputStream out, UUID id) throws IOException {
-        out.writeLong(id.getMostSignificantBits());
-        out.writeLong(id.getLeastSignificantBits());
-    }
-
-    private static UUID readUuid(DataInputStream in) throws IOException {
-        return new UUID(in.readLong(), in.readLong());
     }
 
     private static void writeBoundedString(DataOutputStream out, String text, int maxChars) throws IOException {
@@ -854,14 +780,6 @@ public final class CabInteractionProtocol {
             throw new IOException("String exceeds max char length " + maxChars + ": " + decoded.length());
         }
         return decoded;
-    }
-
-    private static double readFiniteDouble(DataInputStream in, String field) throws IOException {
-        double value = in.readDouble();
-        if (!Double.isFinite(value)) {
-            throw new IOException("Non-finite " + field + ": " + value);
-        }
-        return value;
     }
 
     private static Vec readFiniteVec(DataInputStream in, String field) throws IOException {

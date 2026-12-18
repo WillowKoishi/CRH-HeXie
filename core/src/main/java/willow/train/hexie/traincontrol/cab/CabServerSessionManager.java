@@ -317,6 +317,17 @@ public final class CabServerSessionManager {
             return new ActionResult(false, captureResult, null, null, null, List.of(), releaseEffects, false, false);
         }
 
+        // A rejected switch may need to correct the client's handles. It never changes the saved desk.
+        static ActionResult rejectedInput(ConsoleTarget target, CabState before, TextSpec notice,
+                                          boolean resyncHandles, List<ReleaseEffect> releases) {
+            List<HandleStateMsg> corrections = resyncHandles
+                    ? List.of(HandleStateMsg.fromCabState(target.trainId(), target.key().targetId(),
+                            target.key().cell(), before, target.kind()))
+                    : List.of();
+            return new ActionResult(false, null, notice, before, null, corrections, releases,
+                    false, !target.key().inCarriage());
+        }
+
         static ActionResult openRejected(CaptureActionMsg msg, boolean simple, List<ReleaseEffect> releaseEffects) {
             CaptureResultMsg reply = new CaptureResultMsg(
                     msg.targetId(), msg.cell(), msg.seated(), msg.requestId(), false, simple);
@@ -356,6 +367,10 @@ public final class CabServerSessionManager {
             this.pendingTimetableOpaque = pendingTimetableOpaque == null
                     ? new byte[0] : pendingTimetableOpaque.clone();
             this.inputSequence = seq;
+        }
+
+        ConsoleCellData cellData() {
+            return toConsoleCellData(state, pendingTimetableOpaque, inputSequence);
         }
 
         boolean sameInstance(BlockId otherBlockId, long otherToken) {
@@ -761,7 +776,7 @@ public final class CabServerSessionManager {
                         acceptedReply,
                         null,
                         rec.state,
-                        toConsoleCellData(rec.state, rec.pendingTimetableOpaque, rec.inputSequence),
+                        rec.cellData(),
                         List.of(hsMsg),
                         releaseEffects,
                         false,
@@ -914,7 +929,7 @@ public final class CabServerSessionManager {
                     null,
                     null,
                     rec.state,
-                    toConsoleCellData(rec.state, rec.pendingTimetableOpaque, rec.inputSequence),
+                    rec.cellData(),
                     broadcasts,
                     List.of(),
                     false,
@@ -949,11 +964,6 @@ public final class CabServerSessionManager {
             CabControlHost host = hostFor(target.kind());
             ConsoleRecord existing = findMatchingRecord(target);
             CabState before = existing != null ? existing.state : readInitialState(target);
-            byte[] existingTimetable = existing != null
-                    ? existing.pendingTimetableOpaque
-                    : target.blockState().payloadAs(ConsoleCellData.class)
-                            .map(ConsoleCellData::pendingTimetableOpaque)
-                            .orElseGet(() -> new byte[0]);
             TextSpec[] notice = {null};
             boolean[] blocked = {false};
 
@@ -965,18 +975,7 @@ public final class CabServerSessionManager {
                     });
 
             if (next == null) {
-                HandleStateMsg authoritative = HandleStateMsg.fromCabState(
-                        target.trainId(), target.key().targetId(), target.key().cell(), before, target.kind());
-                return new ActionResult(
-                        false,
-                        null,
-                        notice[0],
-                        before,
-                        toConsoleCellData(before, existingTimetable),
-                        blocked[0] ? List.of(authoritative) : List.of(),
-                        List.of(),
-                        false,
-                        !target.key().inCarriage());
+                return ActionResult.rejectedInput(target, before, notice[0], blocked[0], List.of());
             }
 
             ConsoleRecord rec = ensureRecord(target);
@@ -1010,7 +1009,7 @@ public final class CabServerSessionManager {
                     null,
                     notice[0],
                     next,
-                    toConsoleCellData(next, rec.pendingTimetableOpaque, rec.inputSequence),
+                    rec.cellData(),
                     broadcasts,
                     List.of(),
                     false,
@@ -1450,7 +1449,7 @@ public final class CabServerSessionManager {
         if (key == null) return Optional.empty();
         synchronized (lock) {
             ConsoleRecord rec = findRecord(key);
-            return rec == null ? Optional.empty() : Optional.of(toConsoleCellData(rec.state, rec.pendingTimetableOpaque, rec.inputSequence));
+            return rec == null ? Optional.empty() : Optional.of(rec.cellData());
         }
     }
 
@@ -1529,7 +1528,7 @@ public final class CabServerSessionManager {
             ConsoleRecord rec = findRecord(key);
             if (rec == null) return Optional.empty();
             rec.pendingTimetableOpaque = nextOpaque == null ? new byte[0] : nextOpaque.clone();
-            return Optional.of(toConsoleCellData(rec.state, rec.pendingTimetableOpaque, rec.inputSequence));
+            return Optional.of(rec.cellData());
         }
     }
 
@@ -1596,11 +1595,6 @@ public final class CabServerSessionManager {
         ConsoleRecord existing = findMatchingRecord(target);
         CabState before = existing != null ? existing.state : readInitialState(target);
         int beforeMask = existing != null ? existing.keyboardMask : 0;
-        byte[] existingTimetable = existing != null
-                ? existing.pendingTimetableOpaque
-                : target.blockState().payloadAs(ConsoleCellData.class)
-                        .map(ConsoleCellData::pendingTimetableOpaque)
-                        .orElseGet(() -> new byte[0]);
         boolean occupied = seated && auth.seatedOnTargetConsole() && auth.matchesSeatedTarget(target.key());
 
         CabState[] working = {before};
@@ -1690,18 +1684,7 @@ public final class CabServerSessionManager {
         }
 
         if (shuntingBlocked[0] && !physicalOperated[0]) {
-            HandleStateMsg authoritative = HandleStateMsg.fromCabState(
-                    target.trainId(), target.key().targetId(), target.key().cell(), before, target.kind());
-            return new ActionResult(
-                    false,
-                    null,
-                    notice[0],
-                    before,
-                    toConsoleCellData(before, existingTimetable),
-                    List.of(authoritative),
-                    releaseEffects,
-                    false,
-                    !target.key().inCarriage());
+            return ActionResult.rejectedInput(target, before, notice[0], true, releaseEffects);
         }
 
         ConsoleRecord rec = ensureRecord(target);
@@ -1727,7 +1710,7 @@ public final class CabServerSessionManager {
                 null,
                 notice[0],
                 rec.state,
-                toConsoleCellData(rec.state, rec.pendingTimetableOpaque, rec.inputSequence),
+                rec.cellData(),
                 broadcasts,
                 releaseEffects,
                 false,
@@ -1817,7 +1800,7 @@ public final class CabServerSessionManager {
             rec.inputSequence = ++inputSequenceCounter;
         }
 
-        ConsoleCellData updatedCell = toConsoleCellData(released, rec.pendingTimetableOpaque, rec.inputSequence);
+        ConsoleCellData updatedCell = rec.cellData();
         HandleStateMsg hsMsg = HandleStateMsg.fromCabState(
                 rec.trainId, rec.key.targetId(), rec.key.cell(), released, rec.kind);
         List<HandleStateMsg> siblingBroadcasts = new ArrayList<>();
@@ -1855,7 +1838,7 @@ public final class CabServerSessionManager {
                 drag.playerId, drag.key, rec.trainId, rec.kind,
                 null,
                 released,
-                toConsoleCellData(released, rec.pendingTimetableOpaque, rec.inputSequence),
+                rec.cellData(),
                 HandleStateMsg.fromCabState(rec.trainId, rec.key.targetId(), rec.key.cell(), released, rec.kind),
                 false,
                 siblingBroadcasts);

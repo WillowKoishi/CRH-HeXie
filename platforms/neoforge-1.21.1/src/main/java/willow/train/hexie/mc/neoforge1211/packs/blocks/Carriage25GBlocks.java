@@ -1,7 +1,6 @@
 package willow.train.hexie.mc.neoforge1211.packs.blocks;
 
 import com.mojang.serialization.MapCodec;
-import java.util.List;
 import java.util.Map;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
@@ -15,7 +14,6 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.context.BlockPlaceContext;
 import net.minecraft.world.level.BlockGetter;
 import net.minecraft.world.level.Level;
-import net.minecraft.world.level.LevelReader;
 import net.minecraft.world.level.block.BaseEntityBlock;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.DoorBlock;
@@ -25,7 +23,6 @@ import net.minecraft.world.level.block.Rotation;
 import net.minecraft.world.level.block.state.BlockBehaviour;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.StateDefinition;
-import net.minecraft.world.level.block.state.properties.BlockSetType;
 import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 import net.minecraft.world.level.block.state.properties.BooleanProperty;
 import net.minecraft.world.level.block.state.properties.DoorHingeSide;
@@ -33,7 +30,6 @@ import net.minecraft.world.level.block.state.properties.DoubleBlockHalf;
 import net.minecraft.world.level.block.state.properties.EnumProperty;
 import net.minecraft.world.level.block.state.properties.IntegerProperty;
 import net.minecraft.world.level.gameevent.GameEvent;
-import net.minecraft.world.level.storage.loot.LootParams;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.Vec3;
@@ -46,6 +42,7 @@ import willow.train.hexie.custom.freeplace.FreePlaceModel;
 import willow.train.hexie.mc.neoforge1211.base.HexieWrenchable;
 import willow.train.hexie.mc.neoforge1211.carbody.HorizontalBlockBase;
 import willow.train.hexie.mc.neoforge1211.carbody.PanelExtensionBridge;
+import willow.train.hexie.mc.neoforge1211.carbody.VehicleDoorBlock;
 import willow.train.hexie.mc.neoforge1211.custom.FreePlaceBlock;
 import willow.train.hexie.mc.neoforge1211.custom.FreePlaceBlockEntity;
 import willow.train.hexie.mc.neoforge1211.packs.shared.PackCollisionShapes;
@@ -300,11 +297,11 @@ public final class Carriage25GBlocks {
     /**
      * Two-block 25G inward-swinging folding door (1:1 to original {@code Carriage25GFoldingDoorBlock}).
      */
-    public static final class Carriage25GFoldingDoorBlock extends DoorBlock implements HexieWrenchable {
+    public static final class Carriage25GFoldingDoorBlock extends VehicleDoorBlock implements HexieWrenchable {
         public static final MapCodec<Carriage25GFoldingDoorBlock> CODEC = simpleCodec(Carriage25GFoldingDoorBlock::new);
 
         public Carriage25GFoldingDoorBlock(BlockBehaviour.Properties properties) {
-            super(BlockSetType.OAK, properties);
+            super(properties);
         }
 
         @Override
@@ -325,11 +322,6 @@ public final class Carriage25GBlocks {
                     + (hit.z - pos.getZ() - 0.5) * right.getStepZ();
             return state.setValue(FACING, facing)
                     .setValue(HINGE, side > 0 ? DoorHingeSide.RIGHT : DoorHingeSide.LEFT);
-        }
-
-        @Override
-        public boolean canSurvive(BlockState state, LevelReader level, BlockPos pos) {
-            return true;
         }
 
         public BlockState toggleDoor(BlockState state) {
@@ -372,32 +364,7 @@ public final class Carriage25GBlocks {
                 return InteractionResult.PASS;
             }
             if (!canEdit(player, level, pos, hit, player.getMainHandItem())) return InteractionResult.FAIL;
-            BlockState next = state.cycle(OPEN);
-            level.setBlock(pos, next, 10);
-            level.gameEvent(player, next.getValue(OPEN) ? GameEvent.BLOCK_OPEN : GameEvent.BLOCK_CLOSE, pos);
-            return InteractionResult.sidedSuccess(level.isClientSide);
-        }
-
-        @Override
-        public void setOpen(@org.jetbrains.annotations.Nullable net.minecraft.world.entity.Entity entity, Level level, BlockState state, BlockPos pos, boolean open) {
-            if (state.is(this) && state.getValue(OPEN) != open) {
-                level.setBlock(pos, state.setValue(OPEN, open), 10);
-                level.gameEvent(entity, open ? GameEvent.BLOCK_OPEN : GameEvent.BLOCK_CLOSE, pos);
-            }
-        }
-
-        @Override
-        protected void neighborChanged(BlockState state, Level level, BlockPos pos, Block neighborBlock,
-                                       BlockPos neighborPos, boolean movedByPiston) {
-            boolean powered = level.hasNeighborSignal(pos)
-                    || level.hasNeighborSignal(pos.relative(state.getValue(HALF) == DoubleBlockHalf.LOWER
-                            ? Direction.UP : Direction.DOWN));
-            if (!this.defaultBlockState().is(neighborBlock) && powered != state.getValue(POWERED)) {
-                if (powered != state.getValue(OPEN)) {
-                    level.gameEvent(null, powered ? GameEvent.BLOCK_OPEN : GameEvent.BLOCK_CLOSE, pos);
-                }
-                level.setBlock(pos, state.setValue(POWERED, powered).setValue(OPEN, powered), 2);
-            }
+            return super.useWithoutItem(state, level, pos, player, hit);
         }
 
         @Override
@@ -416,11 +383,6 @@ public final class Carriage25GBlocks {
             AABB north = new AABB(-0.1, 0.0, -0.1, 1.1, 2.02, state.getValue(OPEN) ? 0.94 : 0.13);
             if (state.getValue(HALF) == DoubleBlockHalf.UPPER) north = north.move(0.0, -1.0, 0.0);
             return PackCollisionShapes.rotateBox(north, state.getValue(FACING));
-        }
-
-        @Override
-        public List<ItemStack> getDrops(BlockState state, LootParams.Builder builder) {
-            return state.getValue(HALF) == DoubleBlockHalf.UPPER ? List.of() : super.getDrops(state, builder);
         }
     }
 

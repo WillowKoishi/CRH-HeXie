@@ -26,8 +26,7 @@ public final class PartInstallation {
                                     Predicate<BlockPos> mayReplace, Predicate<BlockPos> permission) {
         for (var entry : cells.entrySet()) {
             BlockPos pos = entry.getKey();
-            if (!level.hasChunkAt(pos) || level.isOutsideBuildHeight(pos)
-                    || !level.getWorldBorder().isWithinBounds(pos) || !permission.test(pos)) return false;
+            if (!level.isLoaded(pos) || !level.getWorldBorder().isWithinBounds(pos) || !permission.test(pos)) return false;
             BlockState old = level.getBlockState(pos);
             if (!old.equals(entry.getValue()) && !mayReplace.test(pos) && !old.canBeReplaced()) return false;
         }
@@ -55,7 +54,7 @@ public final class PartInstallation {
             return false;
         }
         for (BlockPos pos : previous.keySet()) {
-            if (!level.hasChunkAt(pos) || !permission.test(pos)) return false;
+            if (!level.isLoaded(pos) || !permission.test(pos)) return false;
         }
         if (level.isClientSide) return true;
 
@@ -112,7 +111,7 @@ public final class PartInstallation {
 
     public static boolean complete(Level level, BlockPos root, BlockState state, PartStructure part) {
         for (var entry : part.partCells(level, root, state).entrySet()) {
-            if (!level.hasChunkAt(entry.getKey()) || !part.ownsCell(level, root, state, entry.getKey(), entry.getValue())) {
+            if (!level.isLoaded(entry.getKey()) || !part.ownsCell(level, root, state, entry.getKey(), entry.getValue())) {
                 return false;
             }
         }
@@ -124,7 +123,7 @@ public final class PartInstallation {
         MUTATING.set(MUTATING.get() + 1);
         try {
             cells.forEach((pos, expected) -> {
-                if (!pos.equals(removed) && level.hasChunkAt(pos) && level.getBlockState(pos).equals(expected)) {
+                if (!pos.equals(removed) && level.isLoaded(pos) && level.getBlockState(pos).equals(expected)) {
                     level.removeBlock(pos, false);
                 }
             });

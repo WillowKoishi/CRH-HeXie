@@ -64,38 +64,38 @@ public final class NeoForgeRunningRegistries {
 
     // --- 16 Internal Bogey Model Host Blocks (no standalone BlockItem; players use hexie:bogey_tool) ---
     public static final DeferredBlock<StandaloneBogeyBlock> STANDALONE_BOGEY =
-            registerBogey("hx_standard_bogey", MapColor.PODZOL, BuiltinBogeyModel.CW2, BogeyFamily.STANDARD);
+            registerBogey(MapColor.PODZOL, BuiltinBogeyModel.CW2, BogeyFamily.STANDARD);
 
     public static final DeferredBlock<StandaloneBogeyBlock> DF11G_BOGEY =
-            registerBogey("df11g_bogey", MapColor.PODZOL, BuiltinBogeyModel.DF11G, BogeyFamily.DF11G);
+            registerBogey(MapColor.PODZOL, BuiltinBogeyModel.DF11G, BogeyFamily.DF11G);
     public static final DeferredBlock<StandaloneBogeyBlock> SS7D_FRONT_BOGEY =
-            registerBogey("ss7d_front_bogey", MapColor.METAL, BuiltinBogeyModel.SS7D_FRONT, BogeyFamily.SS7D);
+            registerBogey(MapColor.METAL, BuiltinBogeyModel.SS7D_FRONT, BogeyFamily.SS7D);
     public static final DeferredBlock<StandaloneBogeyBlock> DF11G_BACKWARD_BOGEY =
-            registerBogey("df11g_backward_bogey", MapColor.PODZOL, BuiltinBogeyModel.DF11G_BACKWARD, BogeyFamily.DF11G);
+            registerBogey(MapColor.PODZOL, BuiltinBogeyModel.DF11G_BACKWARD, BogeyFamily.DF11G);
     public static final DeferredBlock<StandaloneBogeyBlock> PK209P_BOGEY =
-            registerBogey("pk209p_bogey", MapColor.PODZOL, BuiltinBogeyModel.PK209P, BogeyFamily.STANDARD);
+            registerBogey(MapColor.PODZOL, BuiltinBogeyModel.PK209P, BogeyFamily.STANDARD);
     public static final DeferredBlock<StandaloneBogeyBlock> PK209P_NO_MOTOR_BOGEY =
-            registerBogey("pk209p_no_motor_bogey", MapColor.PODZOL, BuiltinBogeyModel.PK209P_NO_MOTOR, BogeyFamily.STANDARD);
+            registerBogey(MapColor.PODZOL, BuiltinBogeyModel.PK209P_NO_MOTOR, BogeyFamily.STANDARD);
     public static final DeferredBlock<StandaloneBogeyBlock> PK209P_BACKWARD_BOGEY =
-            registerBogey("pk209p_backward_bogey", MapColor.PODZOL, BuiltinBogeyModel.PK209P_BACKWARD, BogeyFamily.STANDARD);
+            registerBogey(MapColor.PODZOL, BuiltinBogeyModel.PK209P_BACKWARD, BogeyFamily.STANDARD);
     public static final DeferredBlock<StandaloneBogeyBlock> SW220K_BOGEY =
-            registerBogey("sw220k_bogey", MapColor.PODZOL, BuiltinBogeyModel.SW220K, BogeyFamily.STANDARD);
+            registerBogey(MapColor.PODZOL, BuiltinBogeyModel.SW220K, BogeyFamily.STANDARD);
     public static final DeferredBlock<StandaloneBogeyBlock> SW220K_BACKWARD_BOGEY =
-            registerBogey("sw220k_backward_bogey", MapColor.PODZOL, BuiltinBogeyModel.SW220K_BACKWARD, BogeyFamily.STANDARD);
+            registerBogey(MapColor.PODZOL, BuiltinBogeyModel.SW220K_BACKWARD, BogeyFamily.STANDARD);
     public static final DeferredBlock<StandaloneBogeyBlock> QJ_BOGEY =
-            registerBogey("qj_bogey", MapColor.PODZOL, BuiltinBogeyModel.QJ, BogeyFamily.DF11G);
+            registerBogey(MapColor.PODZOL, BuiltinBogeyModel.QJ, BogeyFamily.DF11G);
     public static final DeferredBlock<StandaloneBogeyBlock> QJ_BACKWARD_BOGEY =
-            registerBogey("qj_backward_bogey", MapColor.PODZOL, BuiltinBogeyModel.QJ_BACKWARD, BogeyFamily.DF11G);
+            registerBogey(MapColor.PODZOL, BuiltinBogeyModel.QJ_BACKWARD, BogeyFamily.DF11G);
     public static final DeferredBlock<StandaloneBogeyBlock> SW160_BOGEY =
-            registerBogey("sw160_bogey", MapColor.PODZOL, BuiltinBogeyModel.SW160, BogeyFamily.STANDARD);
+            registerBogey(MapColor.PODZOL, BuiltinBogeyModel.SW160, BogeyFamily.STANDARD);
     public static final DeferredBlock<StandaloneBogeyBlock> DT206_BOGEY =
-            registerBogey("dt206_bogey", MapColor.METAL, BuiltinBogeyModel.DT206, BogeyFamily.CRH);
+            registerBogey(MapColor.METAL, BuiltinBogeyModel.DT206, BogeyFamily.CRH);
     public static final DeferredBlock<StandaloneBogeyBlock> SKTB200_BOGEY =
-            registerBogey("sktb200_bogey", MapColor.METAL, BuiltinBogeyModel.SKTB200, BogeyFamily.CRH);
+            registerBogey(MapColor.METAL, BuiltinBogeyModel.SKTB200, BogeyFamily.CRH);
     public static final DeferredBlock<StandaloneBogeyBlock> CRH1A_MOTOR_BOGEY =
-            registerBogey("crh1a_motor_bogey", MapColor.METAL, BuiltinBogeyModel.CRH1A_MOTOR, BogeyFamily.CRH);
+            registerBogey(MapColor.METAL, BuiltinBogeyModel.CRH1A_MOTOR, BogeyFamily.CRH);
     public static final DeferredBlock<StandaloneBogeyBlock> CRH1A_TRAILER_BOGEY =
-            registerBogey("crh1a_trailer_bogey", MapColor.METAL, BuiltinBogeyModel.CRH1A_TRAILER, BogeyFamily.CRH);
+            registerBogey(MapColor.METAL, BuiltinBogeyModel.CRH1A_TRAILER, BogeyFamily.CRH);
 
     // --- Couplers & Rescue Adapter ---
     public static final DeferredBlock<UniversalCouplerBlock> GENERAL_JANNEY_COUPLER =
@@ -148,9 +148,9 @@ public final class NeoForgeRunningRegistries {
             BLOCK_ENTITIES.register("crh_bogey", () -> buildBogeyBeType(BogeyFamily.CRH));
 
     private static DeferredBlock<StandaloneBogeyBlock> registerBogey(
-            String id, MapColor color, BuiltinBogeyModel model, BogeyFamily family) {
-        DeferredBlock<StandaloneBogeyBlock> holder = BLOCKS.register(id, () -> new StandaloneBogeyBlock(
-                bogeyProps(color), model.id().toString(), family));
+            MapColor color, BuiltinBogeyModel model, BogeyFamily family) {
+        DeferredBlock<StandaloneBogeyBlock> holder = BLOCKS.register(model.blockId().path(),
+                () -> new StandaloneBogeyBlock(bogeyProps(color), model.id().toString(), family));
         addBogeyBlock(family, holder);
         return holder;
     }

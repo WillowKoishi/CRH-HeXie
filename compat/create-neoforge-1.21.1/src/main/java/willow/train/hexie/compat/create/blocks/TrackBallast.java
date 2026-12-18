@@ -78,7 +78,7 @@ public final class TrackBallast {
 
     public static void paint(TrackBlockEntity track, BlockPos target, BlockState state) {
         ((BallastData) track).hexie$setBallast(target, state);
-        if (target != null && track.getLevel() != null && track.getLevel().hasChunkAt(target)
+        if (target != null && track.getLevel() != null && track.getLevel().isLoaded(target)
                 && track.getLevel().getBlockEntity(target) instanceof TrackBlockEntity other) {
             ((BallastData) other).hexie$setBallast(track.getBlockPos(), state);
         }

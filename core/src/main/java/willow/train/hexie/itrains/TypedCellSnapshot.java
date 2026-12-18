@@ -1,17 +1,14 @@
 package willow.train.hexie.itrains;
 
-import java.util.ArrayList;
 import java.util.Collection;
-import java.util.Collections;
 import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
-import java.util.Set;
 import java.util.UUID;
-import willow.train.hexie.base.asset.AssetHash;
+import willow.train.hexie.base.panel.PanelCellEdit;
+import willow.train.hexie.base.panel.PanelCellView;
 import willow.train.hexie.base.space.AttachmentData;
 import willow.train.hexie.base.space.BlockId;
 import willow.train.hexie.base.space.BlockSpace;
@@ -42,14 +39,14 @@ public record TypedCellSnapshot(
         boolean markingSurface,
         boolean passengerDisplay,
         List<AABB> localShapeBoxes
-) {
+) implements PanelCellView {
     public TypedCellSnapshot {
         Objects.requireNonNull(cell, "cell");
         Objects.requireNonNull(blockId, "blockId");
-        properties = copyProperties(properties);
+        properties = PanelCellEdit.copyProperties(properties);
         payload = payload == null ? Optional.empty() : payload;
-        attachments = copyAttachments(attachments);
-        localShapeBoxes = copyBoxes(localShapeBoxes);
+        attachments = PanelCellView.copyAttachments(attachments);
+        localShapeBoxes = PanelCellView.copyBoxes(localShapeBoxes);
     }
 
     /**
@@ -85,7 +82,7 @@ public record TypedCellSnapshot(
     ) {
         Objects.requireNonNull(cell, "cell");
         Objects.requireNonNull(state, "state");
-        List<AttachmentData> copiedAttachments = copyAttachmentCollection(attachments);
+        List<AttachmentData> copiedAttachments = PanelCellView.copyAttachments(attachments);
         return new TypedCellSnapshot(
                 cell,
                 state.blockId(),
@@ -125,22 +122,10 @@ public record TypedCellSnapshot(
      * Captures all unique non-air cells from {@code cells} in encounter order using {@code space}.
      */
     public static List<TypedCellSnapshot> captureNonAir(BlockSpace space, Collection<Cell> cells) {
-        Objects.requireNonNull(space, "space");
-        if (cells == null || cells.isEmpty()) {
-            return List.of();
-        }
-        Set<Cell> seen = new LinkedHashSet<>(cells.size());
-        List<TypedCellSnapshot> out = new ArrayList<>(cells.size());
-        for (Cell cell : cells) {
-            if (cell == null || !seen.add(cell)) continue;
-            BlockStateData state = space.getBlock(cell);
-            if (state == null || state.isAir()) continue;
-            out.add(fromBlockState(cell, state, space.attachmentsAt(cell), false, false, List.of()));
-        }
-        return out.isEmpty() ? List.of() : List.copyOf(out);
+        return PanelCellView.captureNonAir(space, cells, (cell, state, attachments) ->
+                fromBlockState(cell, state, attachments, false, false, List.of()));
     }
 
-    /** Captures all non-air cells enumerated by {@code space} (e.g. a carriage space or {@code ScopedBlockSpace}). */
     public static List<TypedCellSnapshot> captureSpace(BlockSpace space) {
         Objects.requireNonNull(space, "space");
         return captureNonAir(space, space.enumeratedCells());
@@ -241,65 +226,17 @@ public record TypedCellSnapshot(
         return payload.orElse(null);
     }
 
-    public <T extends CellPayload> Optional<T> payloadAs(Class<T> type) {
-        Objects.requireNonNull(type, "type");
-        return payload.filter(type::isInstance).map(type::cast);
-    }
-
-    public boolean hasAttachments() {
-        return !attachments.isEmpty();
-    }
-
-    /** Returns all typed attachments at this cell whose payload is an instance of {@code payloadType}. */
-    public <T extends AttachmentPayload> List<AttachmentData> attachmentsOf(Class<T> payloadType) {
-        Objects.requireNonNull(payloadType, "payloadType");
-        if (attachments.isEmpty()) {
-            return List.of();
-        }
-        List<AttachmentData> out = null;
-        for (AttachmentData att : attachments) {
-            if (payloadType.isInstance(att.payload())) {
-                if (out == null) {
-                    out = new ArrayList<>();
-                }
-                out.add(att);
-            }
-        }
-        return out == null ? List.of() : List.copyOf(out);
-    }
-
-    /** Returns all strong-typed sticker payloads ({@code WINDOW} and {@code DECAL}) anchored at this cell. */
     public List<StickerAttachmentPayload> stickers() {
-        if (attachments.isEmpty()) {
-            return List.of();
-        }
-        List<StickerAttachmentPayload> out = null;
-        for (AttachmentData att : attachments) {
-            if (att.payload() instanceof StickerAttachmentPayload sticker) {
-                if (out == null) {
-                    out = new ArrayList<>();
-                }
-                out.add(sticker);
-            }
-        }
-        return out == null ? List.of() : List.copyOf(out);
+        return attachmentPayloads(StickerAttachmentPayload.class);
     }
 
-    /** Returns all strong-typed surface signage attachment payloads anchored at this cell. */
     public List<SignageAttachmentPayload> signageAttachments() {
-        if (attachments.isEmpty()) {
-            return List.of();
-        }
-        List<SignageAttachmentPayload> out = null;
-        for (AttachmentData att : attachments) {
-            if (att.payload() instanceof SignageAttachmentPayload signage) {
-                if (out == null) {
-                    out = new ArrayList<>();
-                }
-                out.add(signage);
-            }
-        }
-        return out == null ? List.of() : List.copyOf(out);
+        return attachmentPayloads(SignageAttachmentPayload.class);
+    }
+
+    private <T extends AttachmentPayload> List<T> attachmentPayloads(Class<T> type) {
+        if (attachments.isEmpty()) return List.of();
+        return attachments.stream().map(AttachmentData::payload).filter(type::isInstance).map(type::cast).toList();
     }
 
     public boolean hasStickers() {
@@ -311,34 +248,8 @@ public record TypedCellSnapshot(
         return false;
     }
 
-    /**
-     * Whether {@link TypedCellPatch#clearNonStickerAttachments()} would remove anything.
-     * Panel cleanup preserves stickers and bogey mounts.
-     */
-    public boolean hasNonStickerAttachments() {
-        for (AttachmentData att : attachments) {
-            if (TypedCellPatch.clearedByPanelEdit(att)) {
-                return true;
-            }
-        }
-        return false;
-    }
-
     public boolean hasLocalShapeBoxes() {
         return !localShapeBoxes.isEmpty();
-    }
-
-    /** Returns all content-addressed SHA-256 {@link AssetHash}es referenced by this cell's payload and attachments. */
-    public Set<AssetHash> referencedAssets() {
-        Set<AssetHash> payloadAssets = payload.map(CellPayload::referencedAssets).orElse(Set.of());
-        if (attachments.isEmpty()) {
-            return payloadAssets;
-        }
-        Set<AssetHash> out = new LinkedHashSet<>(payloadAssets);
-        for (AttachmentData att : attachments) {
-            out.addAll(att.referencedAssets());
-        }
-        return out.isEmpty() ? Set.of() : Collections.unmodifiableSet(out);
     }
 
     public TypedCellSnapshot withProperty(String key, String value) {
@@ -405,7 +316,7 @@ public record TypedCellSnapshot(
     }
 
     public TypedCellSnapshot withAttachments(Collection<AttachmentData> nextAttachments) {
-        List<AttachmentData> copied = copyAttachmentCollection(nextAttachments);
+        List<AttachmentData> copied = PanelCellView.copyAttachments(nextAttachments);
         return copied.equals(attachments)
                 ? this
                 : new TypedCellSnapshot(cell, blockId, properties, payload, copied,
@@ -421,7 +332,7 @@ public record TypedCellSnapshot(
     }
 
     public TypedCellSnapshot withLocalShapeBoxes(List<AABB> nextBoxes) {
-        List<AABB> copied = copyBoxes(nextBoxes);
+        List<AABB> copied = PanelCellView.copyBoxes(nextBoxes);
         return copied.equals(localShapeBoxes)
                 ? this
                 : new TypedCellSnapshot(cell, blockId, properties, payload, attachments,
@@ -461,7 +372,7 @@ public record TypedCellSnapshot(
         if (patch.hasAttachmentMutations()) {
             Map<UUID, AttachmentData> byId = new LinkedHashMap<>(attachments.size() + patch.attachmentUpserts().size());
             for (AttachmentData att : attachments) {
-                if (patch.clearNonStickerAttachments() && TypedCellPatch.clearedByPanelEdit(att)) {
+                if (patch.clearNonStickerAttachments() && PanelCellEdit.clearedByPanelEdit(att)) {
                     continue;
                 }
                 byId.put(att.attachmentId(), att);
@@ -483,48 +394,5 @@ public record TypedCellSnapshot(
         }
         return new TypedCellSnapshot(cell, blockId, nextProps, nextPayload, nextAttachments,
                 markingSurface, passengerDisplay, localShapeBoxes);
-    }
-
-    private static Map<String, String> copyProperties(Map<String, String> raw) {
-        if (raw == null || raw.isEmpty()) {
-            return Map.of();
-        }
-        Map<String, String> copy = new LinkedHashMap<>(raw.size());
-        for (Map.Entry<String, String> entry : raw.entrySet()) {
-            String k = Objects.requireNonNull(entry.getKey(), "property key");
-            String v = Objects.requireNonNull(entry.getValue(), "property value");
-            copy.put(k, v);
-        }
-        return Collections.unmodifiableMap(copy);
-    }
-
-    private static List<AttachmentData> copyAttachments(List<AttachmentData> raw) {
-        if (raw == null || raw.isEmpty()) {
-            return List.of();
-        }
-        return List.copyOf(raw);
-    }
-
-    private static List<AttachmentData> copyAttachmentCollection(Collection<AttachmentData> raw) {
-        if (raw == null || raw.isEmpty()) {
-            return List.of();
-        }
-        return List.copyOf(raw);
-    }
-
-    private static List<AABB> copyBoxes(List<AABB> raw) {
-        if (raw == null || raw.isEmpty()) {
-            return List.of();
-        }
-        List<AABB> out = new ArrayList<>(raw.size());
-        for (AABB box : raw) {
-            Objects.requireNonNull(box, "localShapeBox");
-            if (!Double.isFinite(box.minX()) || !Double.isFinite(box.minY()) || !Double.isFinite(box.minZ())
-                    || !Double.isFinite(box.maxX()) || !Double.isFinite(box.maxY()) || !Double.isFinite(box.maxZ())) {
-                throw new IllegalArgumentException("Non-finite local shape AABB coordinate: " + box);
-            }
-            out.add(box);
-        }
-        return List.copyOf(out);
     }
 }

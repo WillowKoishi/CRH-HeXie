@@ -98,6 +98,11 @@ public final class RailxCompat {
                         && RailxTrackCompatibility.sameNetwork(first, second));
     }
 
+    /** The graph reached through this particular boundary, if any. */
+    public static UUID splitTarget(TrackNode node) {
+        return isLoaded() ? RailxTrackCompatibility.splitTarget(node) : null;
+    }
+
     public static List<UUID> graphIds(TrackGraph graph) {
         if (graph == null) {
             return List.of();

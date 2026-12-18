@@ -2,9 +2,9 @@ package willow.train.hexie.running.bogey;
 
 import java.util.ArrayList;
 import java.util.Collection;
-import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -39,22 +39,10 @@ public final class BogeySupportResolver {
     public static final BlockId CRH2A_HEAD_BLOCK = BlockId.hexie("crh2a_head");
     public static final BlockId CRH2A_PHYSICAL_HEAD_BLOCK = BlockId.hexie("crh2a_physical_head");
     public static final BlockId CRH2A_HEAD_FLOOR_BLOCK = BlockId.hexie("crh2a_head_floor");
-    public static final BlockId DT206_BOGEY_BLOCK = BlockId.hexie("dt206_bogey");
+    public static final BlockId DT206_BOGEY_BLOCK = BuiltinBogeyModel.DT206.blockId();
 
     public static final int CRH2A_BOGEY_PART = HeadLayoutMath.CRH2A_BOGEY_PART;
     public static final double MATCH_TOLERANCE_BLOCKS = 0.6;
-
-    private static final Map<BlockId, BuiltinBogeyModel> BUILTIN_BOGEY_BLOCKS;
-    static {
-        Map<BlockId, BuiltinBogeyModel> map = new LinkedHashMap<>();
-        for (BuiltinBogeyModel model : BuiltinBogeyModel.values()) {
-            String blockPath = model == BuiltinBogeyModel.CW2
-                    ? "hx_standard_bogey"
-                    : (model.id().path() + "_bogey");
-            map.put(BlockId.hexie(blockPath), model);
-        }
-        BUILTIN_BOGEY_BLOCKS = Map.copyOf(map);
-    }
 
     /**
      * Pure-Java equivalent of {@code AssemblyBogeySupport}: describes a resolved bogey support whose
@@ -121,12 +109,12 @@ public final class BogeySupportResolver {
 
     /** True if {@code blockId} is one of the 16 built-in standalone bogey blocks. */
     public static boolean isBuiltinBogeyBlock(BlockId blockId) {
-        return blockId != null && BUILTIN_BOGEY_BLOCKS.containsKey(blockId);
+        return BuiltinBogeyModel.forBlock(blockId) != null;
     }
 
     /** Resolves the canonical built-in bogey model for one of the 16 standalone bogey blocks, if any. */
     public static Optional<BuiltinBogeyModel> builtinBogeyModel(BlockId blockId) {
-        return blockId == null ? Optional.empty() : Optional.ofNullable(BUILTIN_BOGEY_BLOCKS.get(blockId));
+        return Optional.ofNullable(BuiltinBogeyModel.forBlock(blockId));
     }
 
     /** True if {@code state} is a {@code crh2a_head} (or {@code crh2a_physical_head}) root block. */
@@ -417,14 +405,10 @@ public final class BogeySupportResolver {
                     // Fall through to built-in lookup
                 }
             }
-            for (Map.Entry<BlockId, BuiltinBogeyModel> e : BUILTIN_BOGEY_BLOCKS.entrySet()) {
-                BuiltinBogeyModel m = e.getValue();
-                if (m.id().toString().equalsIgnoreCase(bogeyTypeId) || m.id().path().equalsIgnoreCase(bogeyTypeId)) {
-                    return e.getKey();
-                }
-            }
+            BuiltinBogeyModel builtin = BuiltinBogeyModel.byId(bogeyTypeId.toLowerCase(Locale.ROOT));
+            if (builtin != null) return builtin.blockId();
         }
-        return BlockId.hexie("hx_standard_bogey");
+        return BuiltinBogeyModel.CW2.blockId();
     }
 
     public static boolean writeFloorHeight(BlockSpace space, ResolvedSupport support, int floorHeight) {
@@ -653,7 +637,7 @@ public final class BogeySupportResolver {
     private static boolean isStandaloneBogey(BlockStateData state, BogeyRegistry registry) {
         BlockId id = state.blockId();
         if (registry != null && registry.isBogeyBlock(id)) return true;
-        if (BUILTIN_BOGEY_BLOCKS.containsKey(id)) return true;
+        if (isBuiltinBogeyBlock(id)) return true;
         return state.payloadAs(BogeyCellData.class).isPresent();
     }
 
@@ -667,7 +651,7 @@ public final class BogeySupportResolver {
             }
         }
         if (typeId.isEmpty()) {
-            BuiltinBogeyModel builtin = BUILTIN_BOGEY_BLOCKS.get(id);
+            BuiltinBogeyModel builtin = BuiltinBogeyModel.forBlock(id);
             if (builtin != null) {
                 typeId = builtin.id().toString();
             }

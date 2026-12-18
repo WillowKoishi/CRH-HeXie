@@ -8,11 +8,7 @@ import willow.train.hexie.render.LightSubmission;
 import willow.train.hexie.render.ModelPartRef;
 import willow.train.hexie.render.RenderPose;
 
-/**
- * Reliable incremental structural scene transaction ({@code Core -> Renderer}).
- * Emitted ONLY on node creation, structural edits, opening confirmation, or teardown —
- * zero transactions are emitted during steady-state 350 km/h train cruise.
- */
+/** Legacy structural edit format. The built-in renderer receives structure through RenderSubmission. */
 public record SceneTxn(
         long sceneEpoch,
         String sourceId,

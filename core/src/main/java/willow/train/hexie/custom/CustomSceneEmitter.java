@@ -11,6 +11,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.BiConsumer;
 import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.function.ToDoubleFunction;
@@ -79,6 +80,10 @@ public final class CustomSceneEmitter {
 
     public static final String DEFAULT_FP_FRONT_TEX_ID = "paint:builtin_25g_front";
     public static final String DEFAULT_FP_BACK_TEX_ID = "paint:builtin_25g_back";
+    private static final String[] ROOF_TEXTURES = java.util.Arrays.stream(RoofPaintSlot.values())
+            .map(slot -> "paint:builtin_roof_" + slot.name().toLowerCase(Locale.ROOT)).toArray(String[]::new);
+    private static final String[] OMNI_TEXTURES = java.util.Arrays.stream(PaintFace.values())
+            .map(face -> "paint:builtin_omni_" + face.name().toLowerCase(Locale.ROOT)).toArray(String[]::new);
 
     /** Translucent alpha matching {@code FreePaintGhostPreviewRenderer} (L159, L188). */
     public static final int GHOST_PREVIEW_ALPHA = 155;
@@ -184,12 +189,28 @@ public final class CustomSceneEmitter {
     // =========================================================================
 
     public static String defaultRoofSlotTexId(RoofPaintSlot slot) {
-        return "paint:builtin_roof_" + slot.name().toLowerCase(Locale.ROOT);
+        return ROOF_TEXTURES[slot.ordinal()];
     }
 
     public static String defaultOmniFaceTexId(PaintFace face) {
         PaintFace f = face != null ? face : PaintFace.FRONT;
-        return "paint:builtin_omni_" + f.name().toLowerCase(Locale.ROOT);
+        return OMNI_TEXTURES[f.ordinal()];
+    }
+
+    /** Shared ordering for the carriage, world, plot and preview texture submissions. */
+    public static void forEachPaintDefault(Map<String, DynamicTextureSpec> textures, boolean roof, boolean omni,
+                                           BiConsumer<String, DynamicTextureSpec> sink) {
+        if (textures == null || textures.isEmpty()) return;
+        emitDefault(textures, DEFAULT_FP_FRONT_TEX_ID, sink);
+        emitDefault(textures, DEFAULT_FP_BACK_TEX_ID, sink);
+        if (roof) for (String id : ROOF_TEXTURES) emitDefault(textures, id, sink);
+        if (omni) for (String id : OMNI_TEXTURES) emitDefault(textures, id, sink);
+    }
+
+    private static void emitDefault(Map<String, DynamicTextureSpec> textures, String id,
+                                    BiConsumer<String, DynamicTextureSpec> sink) {
+        DynamicTextureSpec spec = textures.get(id);
+        if (spec != null) sink.accept(id, spec);
     }
 
     public static ProceduralMeshSpec buildFreePaintPanelMesh(String geometryId, long revision,

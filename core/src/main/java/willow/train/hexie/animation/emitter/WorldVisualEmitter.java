@@ -28,15 +28,16 @@ import willow.train.hexie.base.space.BlockId;
 import willow.train.hexie.base.space.BlockStateData;
 import willow.train.hexie.base.space.payload.BogeyAttachmentPayload;
 import willow.train.hexie.base.space.payload.BogeyCellData;
+import willow.train.hexie.base.space.payload.DoorCellData;
 import willow.train.hexie.base.space.payload.ModelWorkbenchCellData;
 import willow.train.hexie.base.spatial.model.Cell;
 import willow.train.hexie.base.spatial.model.Face;
 import willow.train.hexie.base.spatial.model.Vec;
 import willow.train.hexie.consist.sync.CarriageInteractionProtocol.CarriageAttachmentsMsg;
-import willow.train.hexie.custom.CustomSceneEmitter;
 import willow.train.hexie.custom.sticker.StickerData.StickerEntry;
 import willow.train.hexie.custom.sticker.StickerData.StickerMode;
 import willow.train.hexie.render.*;
+import willow.train.hexie.render.scene.SceneTxnQueue;
 import willow.train.hexie.running.bogey.BogeySupportResolver;
 
 /** One instance per client world. Static ticks receive a complete snapshot, not a chunk delta. */
@@ -123,6 +124,46 @@ public final class WorldVisualEmitter {
 
     public static boolean isAnimatedState(BlockStateData state) {
         return state != null && animated(state);
+    }
+
+    /**
+     * Update the existing animation before its next tick. The caller retains the new
+     * world cell for future chunk builds. Never create a second owner for the upper half.
+     */
+    public boolean updateDoor(WorldCell previous, WorldCell next) {
+        if (previous == null || !previous.cell().equals(next.cell())
+                || !previous.supports().equals(next.supports())) return false;
+        BlockStateData old = previous.state(), state = next.state();
+        if (!old.blockId().isHexie() || !old.blockId().equals(state.blockId())) return false;
+        String path = state.blockId().path();
+        if (fence(path) || CarriageDynamicVisualEmitter.isObjEndFacePath(path)) {
+            if (!CarriageDynamicVisualEmitter.sameDoorProperties(old, state)
+                    || !CarriageDynamicVisualEmitter.sameDeviceDoor(old, state, fence(path))) return false;
+        } else if (EndFaceDeformEmitter.CARRIAGE25G_ENDFACE_PATH.equals(path)) {
+            if (!CarriageDynamicVisualEmitter.sameDoorProperties(old, state)
+                    || !old.payload().equals(state.payload())) return false;
+        } else if (CarriageDynamicVisualEmitter.isCustomRenderedDoorPath(path)) {
+            if (!CarriageDynamicVisualEmitter.sameDoorProperties(old, state)) return false;
+            if (!old.payload().equals(state.payload())) {
+                var a = old.payloadAs(DoorCellData.class).orElse(null);
+                var b = state.payloadAs(DoorCellData.class).orElse(null);
+                if (a == null || b == null || a.passengerFrame() != b.passengerFrame()
+                        || a.reverseSlide() != b.reverseSlide()) return false;
+            }
+            if ("upper".equals(state.properties().get("half"))) return true;
+        } else if ("model_workbench".equals(path)) {
+            var a = old.payloadAs(ModelWorkbenchCellData.class).orElse(null);
+            var b = state.payloadAs(ModelWorkbenchCellData.class).orElse(null);
+            if (a == null || b == null || !old.properties().equals(state.properties())
+                    || !a.withDoorOpen(b.doorOpen()).equals(b)) return false;
+        } else {
+            return false;
+        }
+        Cell cell = next.cell();
+        Animated entry = active.get(cell);
+        if (entry == null || !visibleActive.contains(cell) || !old.equals(entry.cells.get(cell))) return false;
+        entry.cells = Map.of(cell, state);
+        return true;
     }
 
     private static boolean animated(BlockStateData state) {
@@ -616,8 +657,8 @@ public final class WorldVisualEmitter {
                 break;
             }
         }
-        long sig = computeWorldAnimStructuralSig(worldAnimBuilder);
-        long poseSig = computeWorldAnimPoseSig(groups);
+        long sig = anyInterp ? 0L : computeWorldAnimStructuralSig(worldAnimBuilder);
+        long poseSig = anyInterp ? 0L : computeWorldAnimPoseSig(groups);
         if (lastAnimStructureValid && !anyInterp && !lastAnimHadInterp && gCount > 0 && gCount == lastAnimGroupCount
                 && sig == lastAnimStructuralSig && poseSig == lastAnimPoseSig) {
             return Optional.empty();
@@ -690,7 +731,7 @@ public final class WorldVisualEmitter {
         active.values().forEach(a -> a.emitter.clear());
         lastAnimStructureValid = false;
         lastAnimHadInterp = false;
-        willow.train.hexie.render.scene.SceneTxnQueue.clearSource(RenderSubmission.SOURCE_WORLD_ANIM);
+        SceneTxnQueue.clearSource(RenderSubmission.SOURCE_WORLD_ANIM);
     }
 
     public void clear() {
@@ -707,6 +748,6 @@ public final class WorldVisualEmitter {
         lastAnimStructureValid = false;
         lastAnimHadInterp = false;
         lastAnimGroupCount = 0;
-        willow.train.hexie.render.scene.SceneTxnQueue.clearSource(RenderSubmission.SOURCE_WORLD_ANIM);
+        SceneTxnQueue.clearSource(RenderSubmission.SOURCE_WORLD_ANIM);
     }
 }

@@ -7,6 +7,11 @@
   "client": [
     "SectionMixin",
     "TerrainMixin",
+    "CloudLayerMixin",
+    "VanillaSectionMixin",
+    "SectionBufferAccessor",
+    "VanillaSkyColorMixin",
+    "VanillaFogColorMixin",
     "TerrainSourceMixin",
     "EntityLightMixin",
     "SodiumBlockRendererCutMixin",

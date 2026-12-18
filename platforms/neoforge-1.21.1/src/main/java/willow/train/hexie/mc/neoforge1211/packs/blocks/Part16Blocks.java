@@ -256,7 +256,7 @@ public final class Part16Blocks {
         protected void neighborChanged(BlockState state, Level level, BlockPos pos, Block block, BlockPos from, boolean moving) {
             if (!level.isClientSide && !moving && !PartInstallation.mutating()) {
                 BlockPos rootPos = root(pos, state);
-                if (level.hasChunkAt(rootPos) && level.getBlockState(rootPos).is(this)) {
+                if (level.isLoaded(rootPos) && level.getBlockState(rootPos).is(this)) {
                     level.scheduleTick(rootPos, this, 1);
                 }
             }

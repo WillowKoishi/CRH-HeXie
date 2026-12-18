@@ -50,6 +50,7 @@ import willow.train.hexie.base.spatial.model.Face;
 import willow.train.hexie.flow.CarriageFlowCatalog;
 import willow.train.hexie.mc.neoforge1211.HexieNeoForgeMod;
 import willow.train.hexie.mc.neoforge1211.codec.BlockEntityPayloadCodec;
+import willow.train.hexie.mc.neoforge1211.codec.BlockStateCodec;
 import willow.train.hexie.mc.neoforge1211.signage.VehicleMarkingSurface;
 import willow.train.hexie.mc.neoforge1211.world.NeoForgeLevelBlockSpace;
 import willow.train.hexie.running.bogey.BogeyTuning;
@@ -312,7 +313,7 @@ public final class CarriageFlowAssetsAdapter {
         ResourceLocation rl = BuiltInRegistries.BLOCK.getKey(state.getBlock());
         BlockId blockId = rl != null ? toBlockId(rl) : null;
         return CarriageFlowPrefabBridge.isTrackState(
-                state, blockId, CarriageFlowPrefabBridge.extractBlockProperties(state));
+                state, blockId, BlockStateCodec.properties(state));
     }
 
     /** Resolves a model's localized or literal Minecraft {@link Component} title. */
@@ -360,27 +361,7 @@ public final class CarriageFlowAssetsAdapter {
      * pre-warmed blockstate cache ({@code "block:<id>"} or {@code "blockstate:<id>[k1=v1,...]"}).
      */
     public static String canonicalBlockStateGeometryId(ResourceLocation id, BlockState state) {
-        Objects.requireNonNull(id, "id");
-        Objects.requireNonNull(state, "state");
-        var props = state.getProperties();
-        if (props.isEmpty()) {
-            return "block:" + id;
-        }
-        TreeMap<String, String> sorted = new TreeMap<>();
-        for (Property<?> p : props) {
-            sorted.put(p.getName(), CarriageFlowPrefabBridge.propertyValueName(state, p));
-        }
-        StringBuilder sb = new StringBuilder("blockstate:").append(id).append('[');
-        boolean first = true;
-        for (Map.Entry<String, String> e : sorted.entrySet()) {
-            if (!first) {
-                sb.append(',');
-            }
-            first = false;
-            sb.append(e.getKey()).append('=').append(e.getValue());
-        }
-        sb.append(']');
-        return sb.toString();
+        return BlockStateCodec.geometryId(id, state);
     }
 
     /** Convenience overload accepting a {@code :core} {@link BlockId}. */
@@ -390,16 +371,7 @@ public final class CarriageFlowAssetsAdapter {
 
     /** Converts a Minecraft {@link BlockState} + optional {@link CellPayload} into {@code :core} {@link BlockStateData}. */
     public static BlockStateData toBlockStateData(BlockState state, Optional<CellPayload> payload) {
-        Objects.requireNonNull(state, "state");
-        if (state.isAir()) {
-            return BlockStateData.AIR;
-        }
-        ResourceLocation rl = BuiltInRegistries.BLOCK.getKey(state.getBlock());
-        BlockId id = toBlockId(rl);
-        return new BlockStateData(
-                id,
-                CarriageFlowPrefabBridge.extractBlockProperties(state),
-                payload == null ? Optional.empty() : payload);
+        return BlockStateCodec.toData(state, payload == null ? Optional.empty() : payload);
     }
 
     public static BlockId toBlockId(ResourceLocation id) {

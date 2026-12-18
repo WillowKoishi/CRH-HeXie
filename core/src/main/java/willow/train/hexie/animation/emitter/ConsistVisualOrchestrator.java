@@ -9,6 +9,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.function.Function;
 import willow.train.hexie.base.picking.SurfaceRay;
 
 import willow.train.hexie.animation.bogey.BogeyRenderEmitter;
@@ -35,6 +36,8 @@ import willow.train.hexie.consist.sync.CarriagePoseInterpolation;
 import willow.train.hexie.consist.sync.SyncClientCache;
 import willow.train.hexie.consist.sync.TrainComposition;
 import willow.train.hexie.render.*;
+import willow.train.hexie.render.scene.PoseBatch;
+import willow.train.hexie.render.scene.SceneTxnQueue;
 
 /** Session-local playback. The sync cache owns its bodies independently of this object. */
 public final class ConsistVisualOrchestrator {
@@ -115,11 +118,44 @@ public final class ConsistVisualOrchestrator {
     /** Only mechanisms with non-linear motion need a render-frame evaluation. */
     private record SubtickBogey(
             CachedBogeyEval eval, Car car, UUID id, int index, BogeySample current,
-            boolean carReversed, List<ModelPartRef> wheelScratch) {}
+            boolean carReversed, boolean wheelsOnly) {}
+
+    /** Body, bogeys and Create's shadow query the same immutable samples during a frame.
+     * A resync can replace samples at the same tick, so tick numbers alone are insufficient. */
+    private static final class BodySample {
+        CarriagePoseInterpolation.Window<Motion> window;
+        private RenderPose base, presented;
+        private HuntingFrame wave;
+
+        BodySample at(CarriagePoseInterpolation.Window<Motion> next) {
+            if (window == null || window.from() != next.from() || window.to() != next.to()
+                    || window.fraction() != next.fraction()) {
+                window = next;
+                base = presented = null;
+                wave = null;
+            }
+            return this;
+        }
+
+        HuntingFrame hunting() {
+            if (wave == null) wave = sampleHunting(window);
+            return wave;
+        }
+
+        RenderPose body(boolean withHunting) {
+            if (base == null) base = pose(window);
+            if (!withHunting) return base;
+            if (presented == null) presented = CarriageDynamicVisualEmitter.applyHuntingToBodyPose(base, hunting());
+            return presented;
+        }
+    }
 
     private static final class Car {
         final long bodyGroupId;
         final CarriagePoseInterpolation<Motion> playback = new CarriagePoseInterpolation<>();
+        final BodySample start = new BodySample(), end = new BodySample(), subtick = new BodySample();
+        RenderPose lerpStart, lerpEnd, interpolatedBody;
+        float lerpFraction;
         UUID train;
         List<AttachmentEntry> attachments = List.of();
         Map<Cell, BlockStateData> compiledCells;
@@ -148,6 +184,7 @@ public final class ConsistVisualOrchestrator {
     private final Map<UUID, Car> cars = new HashMap<>();
     private final CarriageDynamicVisualEmitter dynamics = new CarriageDynamicVisualEmitter();
     private final CarriageLightingEmitter lighting = new CarriageLightingEmitter();
+    private long lampGeneration;
     private final BlockLightInspector inspector;
     private final RainProbe rain;
     private final HandleLookup handles;
@@ -189,7 +226,8 @@ public final class ConsistVisualOrchestrator {
         final UUID trainId;
         final String sourceId;
         final RenderSubmission.Builder builder;
-        final willow.train.hexie.render.scene.PoseBatch wheelBatch;
+        final PoseBatch wheelBatch;
+        float sampledPartial = Float.NaN;
         final List<SubtickBogey> subtickBogeys = new ArrayList<>(8);
         boolean fastWheelBatchActive;
         RenderSubmission lastSub;
@@ -201,7 +239,7 @@ public final class ConsistVisualOrchestrator {
             this.trainId = trainId;
             this.sourceId = SOURCE_CONSIST_PREFIX + trainId;
             this.builder = RenderSubmission.builder(this.sourceId, 0L, 1.0f);
-            this.wheelBatch = new willow.train.hexie.render.scene.PoseBatch(0L, this.sourceId, 0L, 32);
+            this.wheelBatch = new PoseBatch(0L, this.sourceId, 0L, 32);
         }
     }
 
@@ -215,6 +253,10 @@ public final class ConsistVisualOrchestrator {
     private final Map<UUID, HuntingFrame> scratchHunting = new HashMap<>(16);
     private final Map<UUID, HuntingFrame> scratchPrevHunting = new HashMap<>(16);
     private final Map<UUID, CarriageBody<?>> scratchBodies = new HashMap<>(16);
+    private final Function<UUID, Map<Cell, BlockStateData>> partnerCells = partner -> {
+        var body = scratchBodies.get(partner);
+        return body == null ? Map.of() : body.layout().cells();
+    };
     private final Map<UUID, TrainEmitState> trainStates = new LinkedHashMap<>();
     private final java.util.Set<UUID> dirtyTrains = new java.util.LinkedHashSet<>();
     private final java.util.Set<UUID> pendingRemovedTrains = new java.util.LinkedHashSet<>();
@@ -225,12 +267,13 @@ public final class ConsistVisualOrchestrator {
     private long lastTickSig;
     private boolean lastTickHadInterp;
     private boolean lightsSubmitted;
+    private boolean lightModelsChanged;
     private long lastLightsSig = Long.MIN_VALUE;
 
     private final RenderSubmission.Builder streamingBuilder =
             RenderSubmission.builder(RenderSubmission.SOURCE_CONSIST, 0L, 0.0f);
-    private final willow.train.hexie.render.scene.PoseBatch consistPoseBatch =
-            new willow.train.hexie.render.scene.PoseBatch(0L, RenderSubmission.SOURCE_CONSIST, 0L, 64);
+    private final PoseBatch consistPoseBatch =
+            new PoseBatch(0L, RenderSubmission.SOURCE_CONSIST, 0L, 64);
 
     public boolean hasFastSpinBogeys() {
         return hasFastSpinBogeys;
@@ -282,6 +325,11 @@ public final class ConsistVisualOrchestrator {
      */
     public void onResourceReload() {
         dynamics.invalidateStaticSignage();
+        // Ceiling lamp heights depend on baked geometry. A stationary carriage can
+        // retain the exact same IDs and layout across a resource-pack change.
+        lighting.clear();
+        lampGeneration++;
+        lightModelsChanged = lightsSubmitted || hasAnyCachedLights();
         lastTickSub = null;
         lastTickSig = 0L;
         for (TrainEmitState ts : trainStates.values()) {
@@ -298,7 +346,7 @@ public final class ConsistVisualOrchestrator {
         this.inspector = inspector;
         this.rain = rain;
         this.handles = handles;
-        this.assets = assets;
+        this.assets = assets != null ? assets : AssetAvailability.EMPTY;
         this.layouts = layouts;
         this.triangles = triangles;
     }
@@ -325,8 +373,17 @@ public final class ConsistVisualOrchestrator {
         dirtyTrains.add(train);
     }
 
+    private Car ensureCar(UUID id) {
+        Car car = cars.get(id);
+        if (car == null) {
+            car = new Car(id);
+            cars.put(id, car);
+        }
+        return car;
+    }
+
     private Car bind(UUID train, UUID id) {
-        Car car = cars.computeIfAbsent(id, Car::new);
+        Car car = ensureCar(id);
         if (!train.equals(car.train)) {
             car.playback.attach(timelines.computeIfAbsent(train, ignored -> new CarriagePoseInterpolation.Timeline()));
             discardEmptyTimeline(car.train);
@@ -438,21 +495,24 @@ public final class ConsistVisualOrchestrator {
         Car car = cars.get(carriageId);
         if (car == null || !car.playback.initialized()) return Optional.empty();
         float pt = Float.isFinite(partialTick) ? partialTick : 0.0f;
-        return Optional.of(sampleHunting(car.playback.window(pt)));
+        return Optional.of(car.subtick.at(car.playback.window(pt)).hunting());
     }
 
     // GroupPose.localAt interpolates two final poses. Evaluate the very same
     // endpoints (including suspension) for cameras, picking and support frames.
     private static RenderPose framePose(Car car, float partialTick, boolean hunting) {
-        if (partialTick <= 0) return endpoint(car.playback.window(0), hunting);
-        if (partialTick >= 1) return endpoint(car.playback.window(1), hunting);
-        return rigidLerp(endpoint(car.playback.window(0), hunting),
-                endpoint(car.playback.window(1), hunting), partialTick);
-    }
-
-    private static RenderPose endpoint(CarriagePoseInterpolation.Window<Motion> w, boolean hunting) {
-        RenderPose base = pose(w);
-        return hunting ? CarriageDynamicVisualEmitter.applyHuntingToBodyPose(base, sampleHunting(w)) : base;
+        if (partialTick <= 0) return car.start.at(car.playback.window(0)).body(hunting);
+        if (partialTick >= 1) return car.end.at(car.playback.window(1)).body(hunting);
+        RenderPose start = car.start.at(car.playback.window(0)).body(hunting);
+        RenderPose end = car.end.at(car.playback.window(1)).body(hunting);
+        // An animation can replace either endpoint within a tick, even at an identical fraction.
+        if (start != car.lerpStart || end != car.lerpEnd || partialTick != car.lerpFraction) {
+            car.interpolatedBody = rigidLerp(start, end, partialTick);
+            car.lerpStart = start;
+            car.lerpEnd = end;
+            car.lerpFraction = partialTick;
+        }
+        return car.interpolatedBody;
     }
 
     // The two tick endpoints can straddle a packet boundary. Resolve each
@@ -480,6 +540,56 @@ public final class ConsistVisualOrchestrator {
         return HuntingFrame.interpolate(ha, hb, w.fraction(), spanSec);
     }
 
+    /** Pure scan of a published layout. No client model access or animation state mutation. */
+    public static final class PreparedCarriage {
+        private final UUID id;
+        private final CarriageBody.Layout layout;
+        private final CarriageDynamicVisualEmitter.DynamicCellIndex index;
+        private final CarriageLightingEmitter.LocalLayout lamps;
+        private final long lampGeneration;
+
+        public boolean matches(CarriageBody.Layout current) {
+            return layout == current;
+        }
+
+        public PreparedCarriage(UUID id, CarriageBody.Layout layout) {
+            this(id, layout, CarriageDynamicVisualEmitter.buildIndex(id, layout.cells()), null, -1);
+        }
+
+        private PreparedCarriage(UUID id, CarriageBody.Layout layout, CarriageDynamicVisualEmitter.DynamicCellIndex index,
+                                 CarriageLightingEmitter.LocalLayout lamps, long lampGeneration) {
+            this.lamps = lamps;
+            this.lampGeneration = lampGeneration;
+            this.id = id;
+            this.layout = layout;
+            this.index = index;
+        }
+    }
+
+    /** Preserve the index and local light layout, never playback state, meshes or world positions. */
+    public PreparedCarriage preparedCarriage(UUID id, CarriageBody.Layout layout) {
+        var index = dynamics.existingIndex(id);
+        return index != null && index.sourceCells() == layout.cells()
+                ? new PreparedCarriage(id, layout, index, lighting.localCopy(id), lampGeneration) : null;
+    }
+
+    /** Read model-dependent lamp offsets on the client thread, without installing a live carriage. */
+    public PreparedCarriage prepareLamps(PreparedCarriage ready) {
+        if (inspector == null) return ready;
+        var lamps = lighting.preview(ready.id, ready.layout.revision(), ready.layout.cells(), inspector);
+        return new PreparedCarriage(ready.id, ready.layout, ready.index, lamps, lampGeneration);
+    }
+
+    /** Commit on the client thread only if both layout and coupler definitions are still current. */
+    public boolean acceptPreparedCarriage(PreparedCarriage ready) {
+        CarriageBody<?> body = cache.body(ready.id).orElse(null);
+        if (body == null || !ready.matches(body.layout()) || !dynamics.acceptPreparedIndex(ready.id, ready.index)) {
+            return false;
+        }
+        if (ready.lampGeneration == lampGeneration) lighting.resume(ready.id, ready.lamps);
+        return true;
+    }
+
     public List<CouplingEndpoint> huntingCouplers(UUID id, CouplerRegistry registry) {
         Car car = cars.get(id);
         if (car == null) return List.of();
@@ -493,7 +603,7 @@ public final class ConsistVisualOrchestrator {
     }
 
     public void setAttachments(UUID carriage, List<AttachmentEntry> attachments) {
-        Car car = cars.computeIfAbsent(carriage, Car::new);
+        Car car = ensureCar(carriage);
         car.attachments = List.copyOf(attachments);
         if (car.train != null) {
             dirtyTrains.add(car.train);
@@ -516,25 +626,25 @@ public final class ConsistVisualOrchestrator {
 
     public void tick(long clientTick, long worldGameTime, Vec camera) {
         gameTick = worldGameTime;
-        timelines.values().forEach(t -> t.tick(clientTick));
+        for (var timeline : timelines.values()) timeline.tick(clientTick);
         boolean displayTickDue = (worldGameTime & 3L) == 0L;
-        cars.forEach((id, car) -> {
-            if (!car.playback.initialized() || car.lastTick == clientTick) return;
+        for (var entry : cars.entrySet()) {
+            Car car = entry.getValue();
+            if (!car.playback.initialized() || car.lastTick == clientTick) continue;
             car.lastTick = clientTick;
-            cache.body(id).ifPresent(body -> {
-                RenderPose bp = pose(car.playback.window(1f));
-                dynamics.tickCarriageAnimations(car.train, id, bp, body, worldGameTime, rain, handles);
-                if (car.train != null) {
-                    if (dynamics.hasActiveAnimationTick(id)) {
-                        dirtyTrains.add(car.train);
-                    } else if (displayTickDue && dynamics.hasLiveDisplayCandidate(id, body.layout().cells())) {
-                        if (camera == null || bp.translation().subtract(camera).lengthSquared() <= CarriageDynamicVisualEmitter.PIS_SCROLL_CULL_SQ) {
-                            dirtyTrains.add(car.train);
-                        }
-                    }
-                }
-            });
-        });
+            UUID id = entry.getKey();
+            var body = cache.body(id).orElse(null);
+            if (body == null) continue;
+            RenderPose bp = pose(car.playback.window(1f));
+            dynamics.tickCarriageAnimations(car.train, id, bp, body, worldGameTime, rain, handles);
+            if (car.train == null) continue;
+            if (dynamics.hasActiveAnimationTick(id)) {
+                dirtyTrains.add(car.train);
+            } else if (displayTickDue && dynamics.hasLiveDisplayCandidate(id, body.layout().cells())
+                    && (camera == null || bp.translation().subtract(camera).lengthSquared() <= CarriageDynamicVisualEmitter.PIS_SCROLL_CULL_SQ)) {
+                dirtyTrains.add(car.train);
+            }
+        }
         // Any train that was interpolating on the prior tick must emit once more to settle to stationary pose
         for (TrainEmitState ts : trainStates.values()) {
             if (ts.lastHadInterp) {
@@ -553,7 +663,11 @@ public final class ConsistVisualOrchestrator {
 
     /** Prepare immutable block references on a detached preview before handing it to the render thread. */
     public void prepareBodyParts() {
-        cars.forEach((id, car) -> cache.body(id).ifPresent(body -> bodyParts(car, body.layout().cells())));
+        if (skipBodyPartList) return;
+        for (var entry : cars.entrySet()) {
+            var body = cache.body(entry.getKey()).orElse(null);
+            if (body != null) bodyParts(entry.getValue(), body.layout().cells());
+        }
     }
 
     private List<ModelPartRef> bodyParts(Car car, Map<Cell, BlockStateData> cells) {
@@ -600,7 +714,7 @@ public final class ConsistVisualOrchestrator {
     public RenderSubmission emitTickSnapshot(long frameId, Vec camera, boolean emitLights) {
         subtickBogeys.clear();
         if (fastWheelBatchActive) {
-            willow.train.hexie.render.scene.SceneTxnQueue.clearSource(RenderSubmission.SOURCE_CONSIST);
+            SceneTxnQueue.clearSource(RenderSubmission.SOURCE_CONSIST);
             fastWheelBatchActive = false;
         }
         streamingBuilder.reset(frameId, 1.0f);
@@ -621,8 +735,9 @@ public final class ConsistVisualOrchestrator {
                 }
             }
         }
-        long sig = computeTickSubmissionSig(streamingBuilder);
-        if (!anyInterp && !lastTickHadInterp && lastTickSub != null && sig == lastTickSig) {
+        long sig = anyInterp ? 0L : computeTickSubmissionSig(streamingBuilder);
+        if (!anyInterp && !lastTickHadInterp && lastTickSub != null && sig == lastTickSig
+                && streamingBuilder.vectorTextSurfaces().equals(lastTickSub.vectorTextSurfaces())) {
             return lastTickSub;
         }
         RenderSubmission built = streamingBuilder.build();
@@ -652,11 +767,8 @@ public final class ConsistVisualOrchestrator {
             h = h * 31L + t.textureId().hashCode();
             h = h * 31L + t.revision();
         }
-        var surfs = b.vectorTextSurfaces();
-        h = h * 31L + surfs.size();
-        for (int i = 0, n = surfs.size(); i < n; i++) {
-            h = h * 31L + surfs.get(i).hashCode();
-        }
+        // Compare drawing instructions exactly only when reusing a submission.
+        h = h * 31L + b.vectorTextSurfaces().size();
         var deforms = b.deformedMeshes();
         h = h * 31L + deforms.size();
         for (int i = 0, n = deforms.size(); i < n; i++) {
@@ -685,7 +797,8 @@ public final class ConsistVisualOrchestrator {
      */
     public boolean emitDirtyTrainSnapshots(long frameId, Vec camera,
                                            java.util.function.Consumer<RenderSubmission> sink) {
-        boolean anyLightInputsChanged = false;
+        boolean anyLightInputsChanged = lightModelsChanged;
+        lightModelsChanged = false;
         if (!pendingRemovedTrains.isEmpty()) {
             var rit = pendingRemovedTrains.iterator();
             while (rit.hasNext()) {
@@ -695,7 +808,7 @@ public final class ConsistVisualOrchestrator {
                 TrainEmitState old = trainStates.remove(removedId);
                 if (old != null) {
                     if (old.fastWheelBatchActive) {
-                        willow.train.hexie.render.scene.SceneTxnQueue.clearSource(old.sourceId);
+                        SceneTxnQueue.clearSource(old.sourceId);
                         old.fastWheelBatchActive = false;
                     }
                     if (!old.cachedLights.isEmpty()) {
@@ -718,7 +831,7 @@ public final class ConsistVisualOrchestrator {
                         TrainEmitState old = trainStates.remove(trainId);
                         if (old != null) {
                             if (old.fastWheelBatchActive) {
-                                willow.train.hexie.render.scene.SceneTxnQueue.clearSource(old.sourceId);
+                                SceneTxnQueue.clearSource(old.sourceId);
                                 old.fastWheelBatchActive = false;
                             }
                             if (!old.cachedLights.isEmpty()) anyLightInputsChanged = true;
@@ -729,7 +842,7 @@ public final class ConsistVisualOrchestrator {
                     TrainEmitState ts = trainStates.computeIfAbsent(trainId, TrainEmitState::new);
                     ts.subtickBogeys.clear();
                     if (ts.fastWheelBatchActive) {
-                        willow.train.hexie.render.scene.SceneTxnQueue.clearSource(ts.sourceId);
+                        SceneTxnQueue.clearSource(ts.sourceId);
                         ts.fastWheelBatchActive = false;
                     }
                     ts.builder.reset(frameId, 1.0f);
@@ -765,8 +878,11 @@ public final class ConsistVisualOrchestrator {
                             }
                         }
                     }
-                    long sig = computeTickSubmissionSig(ts.builder);
-                    if (!anyInterp && !ts.lastHadInterp && ts.lastSub != null && sig == ts.lastSig) {
+                    // Both the current interpolated frame and its successor must
+                    // be published regardless of the static submission signature.
+                    long sig = anyInterp ? 0L : computeTickSubmissionSig(ts.builder);
+                    if (!anyInterp && !ts.lastHadInterp && ts.lastSub != null && sig == ts.lastSig
+                            && ts.builder.vectorTextSurfaces().equals(ts.lastSub.vectorTextSurfaces())) {
                         continue;
                     }
                     RenderSubmission built = ts.builder.build();
@@ -854,15 +970,22 @@ public final class ConsistVisualOrchestrator {
                 int n = ts.subtickBogeys.size();
                 if (n == 0) {
                     if (ts.fastWheelBatchActive) {
-                        willow.train.hexie.render.scene.SceneTxnQueue.clearSource(ts.sourceId);
+                        SceneTxnQueue.clearSource(ts.sourceId);
                         ts.fastWheelBatchActive = false;
                     }
                     continue;
                 }
-                ts.wheelBatch.reset(frameId, gameTick);
-                populateWheelBatch(ts.subtickBogeys, pt, ts.wheelBatch);
+                // A new tick snapshot deactivates the batch, even if world time is paused.
+                // Never round the fractional tick or skip a distinct animation sample.
+                if (ts.fastWheelBatchActive && ts.sampledPartial == pt && ts.wheelBatch.sampleTick() == gameTick
+                        && ts.wheelBatch.count() > 0) {
+                    ts.wheelBatch.advanceFrame(frameId);
+                } else {
+                    ts.wheelBatch.reset(frameId, gameTick);
+                    ts.sampledPartial = populateWheelBatch(ts.subtickBogeys, pt, ts.wheelBatch) ? pt : Float.NaN;
+                }
                 if (ts.wheelBatch.count() > 0) {
-                    willow.train.hexie.render.scene.SceneTxnQueue.submitPoseBatch(ts.wheelBatch);
+                    SceneTxnQueue.submitPoseBatch(ts.wheelBatch);
                     ts.fastWheelBatchActive = true;
                 }
             }
@@ -871,7 +994,7 @@ public final class ConsistVisualOrchestrator {
         int n = subtickBogeys.size();
         if (n == 0) {
             if (fastWheelBatchActive) {
-                willow.train.hexie.render.scene.SceneTxnQueue.clearSource(RenderSubmission.SOURCE_CONSIST);
+                SceneTxnQueue.clearSource(RenderSubmission.SOURCE_CONSIST);
                 fastWheelBatchActive = false;
             }
             return;
@@ -879,7 +1002,7 @@ public final class ConsistVisualOrchestrator {
         consistPoseBatch.reset(frameId, gameTick);
         populateWheelBatch(subtickBogeys, pt, consistPoseBatch);
         if (consistPoseBatch.count() > 0) {
-            willow.train.hexie.render.scene.SceneTxnQueue.submitPoseBatch(consistPoseBatch);
+            SceneTxnQueue.submitPoseBatch(consistPoseBatch);
             fastWheelBatchActive = true;
         }
     }
@@ -900,8 +1023,8 @@ public final class ConsistVisualOrchestrator {
         return a + (w.to().payload().speedMps() - a) * w.fraction();
     }
 
-    private static void populateWheelBatch(List<SubtickBogey> list, float pt,
-                                           willow.train.hexie.render.scene.PoseBatch batch) {
+    private static boolean populateWheelBatch(List<SubtickBogey> list, float pt, PoseBatch batch) {
+        boolean reusable = true;
         Car lastCar = null;
         CarriagePoseInterpolation.Window<Motion> window = null;
         HuntingFrame hunting = null;
@@ -914,27 +1037,27 @@ public final class ConsistVisualOrchestrator {
                 hunting = null;
             }
             BogeySample sample = sampleBogey(window, bogey.id(), bogey.current());
-            if (bogey.wheelScratch() != null) {
-                List<ModelPartRef> wheels = bogey.wheelScratch();
-                int count = BogeyRenderEmitter.updateWheelPartsInPlace(
-                        eval.modelId, wheels, sample.wheelDegrees(), eval.reversed, true, false);
-                if (count > 0) {
-                    for (int pi = wheels.size() - count; pi < wheels.size(); pi++) {
-                        batch.addPose(eval.partGroupIds[pi - 1], eval.frameGroupId, wheels.get(pi).localPose());
-                    }
-                    continue;
-                }
+            if (bogey.wheelsOnly() && BogeyRenderEmitter.writeMovingPoses(eval.modelId, sample.wheelDegrees(),
+                    eval.reversed, null, eval.frameGroupId, eval.partGroupIds, batch)) {
+                continue;
             }
             // QJ's rods and custom animators have no separate trailing wheel list.
             // Continuous waves also affect suspension links, even at equal tick endpoints.
-            if (hunting == null) hunting = sampleHunting(window);
+            if (hunting == null) hunting = lastCar.subtick.at(window).hunting();
             RenderPose support = CarriageDynamicVisualEmitter.applyHuntingToBogeyPose(
                     sample.support(), hunting, bogey.index());
             Mat4 mount = relativeMount(support, sample.bodyMount());
+            if (eval.mergedFrame) {
+                batch.addPose(eval.frameGroupId, lastCar.bodyGroupId, support);
+                if (BogeyRenderEmitter.writeMovingPoses(eval.modelId, sample.wheelDegrees(),
+                        eval.reversed, mount, eval.frameGroupId, eval.partGroupIds, batch)) {
+                    continue;
+                }
+            }
+            reusable = false;
             double speed = BogeyRenderEmitter.signedSpeedBpt(speedAt(window), bogey.carReversed());
             List<ModelPartRef> parts = BogeyRenderEmitter.emitParts(eval.modelId, sample.wheelDegrees(),
                     eval.reversed, mount, true, speed, QjRunningGearKinematics.MAX_SPEED_BPT, null, false);
-            if (eval.mergedFrame) batch.addPose(eval.frameGroupId, lastCar.bodyGroupId, support);
             int start = eval.mergedFrame ? 1 : 0;
             long parent = eval.mergedFrame ? eval.frameGroupId : lastCar.bodyGroupId;
             for (int pi = start, end = Math.min(parts.size(), eval.parts.size()); pi < end; pi++) {
@@ -946,6 +1069,7 @@ public final class ConsistVisualOrchestrator {
                         eval.mergedFrame ? local : support.compose(local));
             }
         }
+        return reusable;
     }
 
     private void populateConsistBuilderTick(RenderSubmission.Builder out, Vec camera, boolean emitLights) {
@@ -973,7 +1097,12 @@ public final class ConsistVisualOrchestrator {
     private void emitConsistTick(TrainComposition train, Vec camera,
                                  RenderSubmission.Builder out, List<CarriageLightingEmitter.CarriageLightInput> lamps,
                                  Map<String, DynamicTextureSpec> textures) {
-        AssetAvailability assets = trainAssets.computeIfAbsent(train.trainId(), ignored -> new TrainAssets()).view;
+        TrainAssets state = trainAssets.get(train.trainId());
+        if (state == null) {
+            state = new TrainAssets();
+            trainAssets.put(train.trainId(), state);
+        }
+        AssetAvailability assets = state.view;
         Map<UUID, RenderPose> interpolatedAllPoses = scratchInterpPoses;
         Map<UUID, RenderPose> prevBodyPoses = scratchPrevBodyPoses;
         Map<UUID, CarriagePoseInterpolation.Window<Motion>> windows = scratchWindows;
@@ -996,15 +1125,12 @@ public final class ConsistVisualOrchestrator {
             var wCurr = car.playback.window(1.0f);
             prevWindows.put(id, wPrev);
             windows.put(id, wCurr);
-            HuntingFrame hfPrev = sampleHunting(wPrev);
-            HuntingFrame hfCurr = sampleHunting(wCurr);
-            prevHuntingByCar.put(id, hfPrev);
-            huntingByCar.put(id, hfCurr);
-            RenderPose prevBase = pose(wPrev);
-            RenderPose currBase = pose(wCurr);
-            prevBodyPoses.put(id, CarriageDynamicVisualEmitter.applyHuntingToBodyPose(prevBase, hfPrev));
-            interpolatedAllPoses.put(id, CarriageDynamicVisualEmitter.applyHuntingToBodyPose(currBase, hfCurr));
-            cache.body(id).ifPresent(body -> bodies.put(id, body));
+            prevHuntingByCar.put(id, car.start.at(wPrev).hunting());
+            huntingByCar.put(id, car.end.at(wCurr).hunting());
+            prevBodyPoses.put(id, car.start.body(true));
+            interpolatedAllPoses.put(id, car.end.body(true));
+            var body = cache.body(id).orElse(null);
+            if (body != null) bodies.put(id, body);
         }
 
         for (int i = 0; i < train.orderedCarriages().size(); i++) {
@@ -1111,7 +1237,7 @@ public final class ConsistVisualOrchestrator {
                 if (fullSample || fastSpin) {
                     // Never mutate the tick's cached wheel poses when sampling a display frame.
                     subtickBogeys.add(new SubtickBogey(eval, car, bogeyId, index, currSample, train.reversed().get(i),
-                            fullSample || !eval.mergedFrame ? null : new ArrayList<>(eval.parts)));
+                            !fullSample && eval.mergedFrame));
                 }
 
                 // On first visibility or skipped ticks the previous submitted frame need not
@@ -1168,7 +1294,7 @@ public final class ConsistVisualOrchestrator {
             var velocity = vec(wCurr.to().velocity());
             dynamics.emitCarriageDynamics(new CarriageEmitContext(train.trainId(), id, gid, currBodyPose, velocity,
                     body.cells(), car.attachments, speedMps, train, interpolatedAllPoses,
-                    partner -> bodies.containsKey(partner) ? bodies.get(partner).layout().cells() : Map.of(),
+                    partnerCells,
                     gameTick, 1.0f, camera, triangles, handles, assets, layouts,
                     willow.train.hexie.traincontrol.cab.CabDmiClientState::forTrain, huntingCurr), out, textures, layout.cells());
             if (lamps != null) {
@@ -1331,7 +1457,7 @@ public final class ConsistVisualOrchestrator {
     public void clear() {
         for (TrainEmitState ts : trainStates.values()) {
             if (ts.fastWheelBatchActive) {
-                willow.train.hexie.render.scene.SceneTxnQueue.clearSource(ts.sourceId);
+                SceneTxnQueue.clearSource(ts.sourceId);
             }
         }
         trainStates.clear();
@@ -1343,6 +1469,7 @@ public final class ConsistVisualOrchestrator {
         timelines.clear();
         dynamics.clear();
         lighting.clear();
+        lampGeneration++;
         subtickBogeys.clear();
         hasFastSpinBogeys = false;
         fastWheelBatchActive = false;
@@ -1350,7 +1477,8 @@ public final class ConsistVisualOrchestrator {
         lastTickSig = 0L;
         lastTickHadInterp = false;
         lightsSubmitted = false;
+        lightModelsChanged = false;
         lastLightsSig = Long.MIN_VALUE;
-        willow.train.hexie.render.scene.SceneTxnQueue.clearSource(RenderSubmission.SOURCE_CONSIST);
+        SceneTxnQueue.clearSource(RenderSubmission.SOURCE_CONSIST);
     }
 }

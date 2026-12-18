@@ -146,7 +146,7 @@ public final class HeadNumberMenu extends BlockEntityEditMenu<BlockEntity> {
             return super.stillValid(player);
         }
         Level level = player.level();
-        if (!level.hasChunkAt(pos) || !level.mayInteract(player, pos)) {
+        if (!level.isLoaded(pos) || !level.mayInteract(player, pos)) {
             return false;
         }
         BlockEntity be = level.getBlockEntity(pos);

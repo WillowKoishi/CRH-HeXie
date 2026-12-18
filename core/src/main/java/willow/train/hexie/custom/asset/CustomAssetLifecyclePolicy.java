@@ -30,6 +30,7 @@ import willow.train.hexie.base.spatial.model.Cell;
 import willow.train.hexie.base.util.MiniJson;
 import willow.train.hexie.custom.paint.FreePaintConfigs.OmniConfig;
 import willow.train.hexie.custom.paint.FreePaintConfigs.PaintPresetEntry;
+import willow.train.hexie.custom.paint.FreePaintConfigs.PaintConfig;
 import willow.train.hexie.custom.paint.FreePaintConfigs.PanelConfig;
 import willow.train.hexie.custom.paint.FreePaintConfigs.RoofConfig;
 import willow.train.hexie.custom.paint.PaintImageCodec;
@@ -816,20 +817,21 @@ public final class CustomAssetLifecyclePolicy {
     }
 
     public synchronized Set<String> upsertWorldPanel(String dimension, Cell cell, PanelConfig config) {
-        return upsertWorldPaint(dimension, cell, config != null ? config.allReferencedHashes() : Set.of());
+        return upsertWorldPaint(dimension, cell, config);
     }
 
     public synchronized Set<String> upsertWorldRoof(String dimension, Cell cell, RoofConfig config) {
-        return upsertWorldPaint(dimension, cell, config != null ? config.allReferencedHashes() : Set.of());
+        return upsertWorldPaint(dimension, cell, config);
     }
 
     public synchronized Set<String> upsertWorldOmni(String dimension, Cell cell, OmniConfig config) {
-        return upsertWorldPaint(dimension, cell, config != null ? config.allReferencedHashes() : Set.of());
+        return upsertWorldPaint(dimension, cell, config);
     }
 
     // The block already identifies these as paint. Register missing images for recovery
     // without resolving any file or copying the other blocks that share each image.
-    private Set<String> upsertWorldPaint(String dimension, Cell cell, Set<String> hashes) {
+    public synchronized Set<String> upsertWorldPaint(String dimension, Cell cell, PaintConfig config) {
+        Set<String> hashes = config != null ? config.allReferencedHashes() : Set.of();
         requireStoreOpen();
         Set<AssetHash> dropped = store.upsertIndexedOwnerLeases(worldOwnerKey(dimension, cell), toAssetHashSet(hashes));
         for (String h : hashes) {

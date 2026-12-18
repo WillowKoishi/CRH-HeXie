@@ -23,17 +23,13 @@ import java.util.concurrent.atomic.AtomicReference;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.multiplayer.ClientLevel;
-import net.minecraft.core.BlockPos;
 import net.minecraft.core.particles.ParticleTypes;
 import net.minecraft.network.chat.Component;
-import net.minecraft.sounds.SoundEvents;
 import net.minecraft.sounds.SoundSource;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.block.state.BlockState;
-import net.minecraft.world.phys.HitResult;
-import net.minecraft.world.phys.Vec3;
 import net.neoforged.neoforge.client.event.ClientPlayerNetworkEvent;
 import net.neoforged.neoforge.client.event.ClientTickEvent;
 import net.neoforged.neoforge.client.event.InputEvent;
@@ -43,7 +39,6 @@ import willow.train.hexie.animation.bogey.QjRunningGearKinematics;
 import willow.train.hexie.animation.emitter.BlockLightInspector;
 import willow.train.hexie.animation.emitter.CarriageDynamicVisualEmitter.AssetAvailability;
 import willow.train.hexie.animation.emitter.CarriageDynamicVisualEmitter.HandleLookup;
-import willow.train.hexie.animation.emitter.CarriageDynamicVisualEmitter.MountedDisplayLayout;
 import willow.train.hexie.animation.emitter.CarriageDynamicVisualEmitter;
 import willow.train.hexie.animation.emitter.ConsistVisualOrchestrator;
 import willow.train.hexie.animation.graph.ActionGroupGraph;
@@ -60,6 +55,7 @@ import willow.train.hexie.base.space.payload.BogeyAttachmentPayload;
 import willow.train.hexie.base.space.payload.FreePaintOmniCellData;
 import willow.train.hexie.base.space.payload.FreePaintPanelCellData;
 import willow.train.hexie.base.space.payload.FreePaintRoofCellData;
+import willow.train.hexie.base.space.payload.StickerAttachmentPayload;
 import willow.train.hexie.base.spatial.model.Cell;
 import willow.train.hexie.base.spatial.model.Face;
 import willow.train.hexie.base.spatial.model.Pose;
@@ -100,6 +96,7 @@ import willow.train.hexie.mc.neoforge1211.custom.client.CustomClientAssetCache;
 import willow.train.hexie.mc.neoforge1211.custom.client.StickerClientController;
 import willow.train.hexie.mc.neoforge1211.host.ClientRayPicker;
 import willow.train.hexie.mc.neoforge1211.itrains.ITrainsItem;
+import willow.train.hexie.mc.neoforge1211.render.ClientVisualQueries;
 import willow.train.hexie.mc.neoforge1211.render.HexieNeoForgeClientInit;
 import willow.train.hexie.mc.neoforge1211.render.NeoForgeBlockLightInspector;
 import willow.train.hexie.mc.neoforge1211.running.HarmonyWrenchItem;
@@ -110,7 +107,6 @@ import willow.train.hexie.mc.neoforge1211.signage.client.PassengerPanelGlassOver
 import willow.train.hexie.mc.neoforge1211.signage.client.PassengerPanelModels;
 import willow.train.hexie.mc.neoforge1211.traincontrol.NeoForgeCabClientController;
 import willow.train.hexie.render.RenderPose;
-import willow.train.hexie.render.RenderSubmission;
 import willow.train.hexie.running.bogey.BogeySupportResolver;
 import willow.train.hexie.running.bogey.BogeyTuning;
 import willow.train.hexie.running.bogey.WrenchSessionController;
@@ -193,6 +189,11 @@ public final class NeoForgeConsistClientBridge {
     private static long lastLegacyPoseTick;
     private static final AtomicReference<Map<UUID, ClientCarriagePose>> PENDING_NET_POSES = new AtomicReference<>(null);
     private static CarriageRayScene pickScene = new CarriageRayScene();
+    private record PreparedBody(ConsistVisualOrchestrator.PreparedCarriage visuals,
+                                CarriageRayScene.Owners owners, boolean pending) {}
+    // Protected by ORCHESTRATOR_LOCK. Keep only a small lookahead, even on maps with many parked trains.
+    private static final LinkedHashMap<UUID, PreparedBody> PREPARED_BODIES = new LinkedHashMap<>();
+    private static final int MAX_PREPARED_BODIES = 32;
 
     private static final Map<UUID, Double> WHEEL_ANGLES_DEG = new ConcurrentHashMap<>();
     private static final Map<UUID, Double> QJ_UNWRAPPED_DEG = new ConcurrentHashMap<>();
@@ -253,7 +254,9 @@ public final class NeoForgeConsistClientBridge {
 
     /** Invalidates cached assembled-carriage signage layouts on client resource/font reload. */
     public static void onResourceReload() {
+        DISPLAY_GLASS_CACHE.clear();
         synchronized (ORCHESTRATOR_LOCK) {
+            PREPARED_BODIES.clear();
             ConsistVisualOrchestrator orch = orchestrator;
             if (orch != null) {
                 orch.onResourceReload();
@@ -322,11 +325,12 @@ public final class NeoForgeConsistClientBridge {
             synchronized (MOTION_SOLVER_LOCK) {
                 if (!MOTION_SOLVER.tryApplyTrainMotionBatch(batch)) return;
                 for (TrainMotionProtocol.TrainMotionEntry entry : batch.updatedTrains()) {
-                    MOTION_SOLVER.trainMeta(entry.trainId()).ifPresent(meta -> {
+                    var meta = MOTION_SOLVER.trainMeta(entry.trainId()).orElse(null);
+                    if (meta != null) {
                         for (TrainMotionProtocol.CarriageMeta cm : meta.carriages()) {
                             priorityCars.add(cm.carriageId());
                         }
-                    });
+                    }
                     for (TrainMotionProtocol.FallbackCarriagePose fb : entry.fallbackPoses()) {
                         priorityCars.add(fb.carriageId());
                     }
@@ -389,6 +393,9 @@ public final class NeoForgeConsistClientBridge {
             if (!ack.tracking()) {
                 BODY_CACHE.receive(ack);
                 TRACKED_INTEREST_SEQ.remove(carId);
+                synchronized (ORCHESTRATOR_LOCK) {
+                    PREPARED_BODIES.remove(carId);
+                }
                 REQUESTED_INTEREST.remove(carId);
                 PREFETCH_IN_FLIGHT.remove(carId);
                 return;
@@ -454,7 +461,7 @@ public final class NeoForgeConsistClientBridge {
             SyncMessage.CellPatch patch = ConsistSyncProtocol.CELL_PATCH_CODEC.decode(payload);
             UUID carId = patch.carriageId();
             var before = BODY_CACHE.body(carId).orElse(null);
-            var impact = CarriageDynamicVisualEmitter.patchImpact(before, patch);
+            var impact = CarriageDynamicVisualEmitter.patchImpact(before, patch, externalActorDoor);
             var resync = BODY_CACHE.receive(patch, impact);
             if (resync.isPresent()) {
                 PREFETCH_IN_FLIGHT.put(carId, audioTickCounter);
@@ -474,7 +481,8 @@ public final class NeoForgeConsistClientBridge {
             }
             ClientRayPicker.invalidate();
             markConsistSnapshotDirty();
-            scheduleAsyncBake(carId, patch.interestSeq(), isPriorityCarriage(carId));
+            scheduleAsyncBake(carId, patch.interestSeq(), isPriorityCarriage(carId),
+                    before.layout() == after.layout() ? after.layout() : null);
         });
 
         HexieCore.network().register(PacketDirection.S2C, CarriageInteractionProtocol.ATTACHMENTS_S2C, (ctx, payload) -> {
@@ -499,15 +507,15 @@ public final class NeoForgeConsistClientBridge {
         if (rc != null) {
             rc.registerFrameCollector(NeoForgeConsistClientBridge::onRenderFrame);
             rc.setCarriageUuidResolver(NeoForgeConsistClientBridge::findCarriageIdForBodyGroup);
-            rc.setCarriageBodyPartsProvider((bodyGroupId, structureRev, anchorWorldPos) -> {
+            rc.setInstancedCarriageBodyPartsProvider((bodyGroupId, structureRev, anchorWorldPos, instances) -> {
                 UUID carId = findCarriageIdForBodyGroup(bodyGroupId);
                 if (carId == null) return null;
                 var bodyOpt = BODY_CACHE.body(carId);
                 if (bodyOpt.isEmpty()) return null;
                 Minecraft mc = Minecraft.getInstance();
                 ClientLevel level = mc != null ? mc.level : null;
-                return rc.compiler().compileCarriageBodyParts(
-                        bodyGroupId, structureRev, level, anchorWorldPos, bodyOpt.get().layout().cells());
+                return rc.compiler().compileCarriageLayout(
+                        bodyGroupId, structureRev, level, anchorWorldPos, bodyOpt.get().layout(), instances);
             });
             orchestrator().setSkipBodyPartList(true);
         }
@@ -560,10 +568,10 @@ public final class NeoForgeConsistClientBridge {
         return new ConsistVisualOrchestrator(
                 BODY_CACHE,
                 HexieNeoForgeClientInit.blockLightInspector(),
-                NeoForgeConsistClientBridge::isRainingAt,
+                ClientVisualQueries::isRainingAt,
                 HANDLE_LOOKUP,
                 ASSET_AVAILABILITY,
-                NeoForgeConsistClientBridge::resolveMountedDisplayLayout,
+                state -> ClientVisualQueries.mountedDisplay(HexieNeoForgeClientInit.blockLightInspector(), state),
                 HexieNeoForgeClientInit.partTriangleSource());
     }
 
@@ -619,6 +627,7 @@ public final class NeoForgeConsistClientBridge {
         DISPLAY_GLASS_CACHE.clear();
         ClientRayPicker.invalidate();
         synchronized (ORCHESTRATOR_LOCK) {
+            PREPARED_BODIES.clear();
             HUNTING.clear();
             ConsistVisualOrchestrator o = orchestrator;
             if (o != null) {
@@ -712,12 +721,100 @@ public final class NeoForgeConsistClientBridge {
     }
 
     private static void bakeBodyOffThread(UUID carriageId, long seq, long gen) {
+        bakeBodyOffThread(carriageId, seq, gen, null);
+    }
+
+    private static void bakeBodyOffThread(UUID carriageId, long seq, long gen, CarriageBody.Layout unchanged) {
         if (gen != SESSION_GENERATION.get()) return;
         var body = BODY_CACHE.body(carriageId).orElse(null);
         if (!needsBake(body)) return;
-        var baked = CarriageCollisionBaker.bake(body.collisionRevision(), body.cells(), attachmentsFor(carriageId), true);
-        if (gen == SESSION_GENERATION.get()) {
-            BODY_CACHE.installCollision(carriageId, seq, body.collisionRevision(), baked);
+        var attachments = attachmentsFor(carriageId);
+        var baked = CarriageCollisionBaker.bake(body.collisionRevision(), body.cells(), attachments, true);
+        if (gen != SESSION_GENERATION.get()
+                || !BODY_CACHE.installCollision(carriageId, seq, body.collisionRevision(), baked)
+                || body.cells().isEmpty()) return;
+        // Animated doors need fresh collision, but their body, decals and outlines stay live.
+        // Recheck identity here because a structural edit can overtake the queued task.
+        if (body.layout() == unchanged && CURR_POSES.containsKey(carriageId)) return;
+        if (TRACKED_INTEREST_SEQ.containsKey(carriageId) || isPriorityCarriage(carriageId)) {
+            prepareImages(body, attachments, gen);
+        }
+        if (CURR_POSES.containsKey(carriageId)) return;
+        // Collision is usable immediately. Do the two immutable scans before the first
+        // visible pose when the server sends the carriage in advance.
+        var consumer = HexieNeoForgeClientInit.renderConsumer();
+        if (consumer != null) consumer.compiler().prepareCarriageStates(body.layout().cells());
+        var ready = new PreparedBody(new ConsistVisualOrchestrator.PreparedCarriage(carriageId, body.layout()),
+                new CarriageRayScene.Owners(body.cells()), true);
+        synchronized (ORCHESTRATOR_LOCK) {
+            if (gen != SESSION_GENERATION.get() || CURR_POSES.containsKey(carriageId)
+                    || (seq >= 0 && !java.util.Objects.equals(seq, TRACKED_INTEREST_SEQ.get(carriageId)))) return;
+            rememberPrepared(carriageId, ready);
+        }
+    }
+
+    // Start local reads while the server is sending the rest of the train. Requests for
+    // absent images remain on the render path with its existing download limits.
+    private static void prepareImages(CarriageBody<?> body, Optional<CarriageAttachmentsMsg> attachments, long gen) {
+        var hashes = new java.util.HashSet<willow.train.hexie.base.asset.AssetHash>();
+        for (var cell : body.layout().cells().values()) {
+            var data = cell.payload().orElse(null);
+            if (data instanceof FreePaintPanelCellData || data instanceof FreePaintRoofCellData
+                    || data instanceof FreePaintOmniCellData) {
+                hashes.addAll(data.referencedAssets());
+            }
+        }
+        if (attachments.isPresent()) {
+            for (var entry : attachments.get().attachments()) {
+                if (entry.data().payload() instanceof StickerAttachmentPayload sticker) {
+                    hashes.addAll(sticker.referencedAssets());
+                }
+            }
+        }
+        for (var hash : hashes) {
+            if (gen != SESSION_GENERATION.get()) return;
+            CustomClientAssetCache.manager().rgbaForHashNonBlocking(hash.hex(), null);
+        }
+    }
+
+    // Called only under ORCHESTRATOR_LOCK. Prefetched and recently departed cars share one limit.
+    private static void rememberPrepared(UUID id, PreparedBody ready) {
+        PREPARED_BODIES.putLast(id, ready);
+        if (PREPARED_BODIES.size() > MAX_PREPARED_BODIES) PREPARED_BODIES.pollFirstEntry();
+    }
+
+    private static void rememberDeparting(ConsistVisualOrchestrator orch, UUID id) {
+        if (!TRACKED_INTEREST_SEQ.containsKey(id)) return;
+        var body = BODY_CACHE.body(id).orElse(null);
+        if (body == null || body.cells() != body.layout().cells() || body.cells().size() > 1024) return;
+        var visuals = orch.preparedCarriage(id, body.layout());
+        var bounds = pickScene.boundsOnly(id);
+        if (visuals != null && bounds != null) {
+            rememberPrepared(id, new PreparedBody(visuals, bounds, false));
+        }
+    }
+
+    // Spread model-dependent preparation over ticks when tracking starts before the first pose.
+    // No live scene entry is created. Earlier arrivals immediately use the regular assembly path.
+    private static void prepareNextBody() {
+        var consumer = HexieNeoForgeClientInit.renderConsumer();
+        if (consumer == null) return;
+        consumer.compiler().expireDepartedBodies();
+        synchronized (ORCHESTRATOR_LOCK) {
+            if (PREPARED_BODIES.isEmpty() || orchestrator == null) return;
+            for (var entry : PREPARED_BODIES.entrySet()) {
+                var ready = entry.getValue();
+                if (!ready.pending()) continue;
+                UUID id = entry.getKey();
+                if (CURR_POSES.containsKey(id) || !TRACKED_INTEREST_SEQ.containsKey(id)) continue;
+                var body = BODY_CACHE.body(id).orElse(null);
+                if (body == null || !ready.visuals().matches(body.layout())
+                        || body.layout().cells().size() > 1024) continue;
+                consumer.compiler().prepareCarriageLayout(body.layout());
+                var visuals = consumer.needsPointLights() ? orchestrator.prepareLamps(ready.visuals()) : ready.visuals();
+                entry.setValue(new PreparedBody(visuals, ready.owners(), false));
+                break;
+            }
         }
     }
 
@@ -760,6 +857,11 @@ public final class NeoForgeConsistClientBridge {
     }
 
     private static void scheduleAsyncBake(UUID carriageId, long seq, boolean highPriority) {
+        scheduleAsyncBake(carriageId, seq, highPriority, null);
+    }
+
+    private static void scheduleAsyncBake(UUID carriageId, long seq, boolean highPriority,
+                                          CarriageBody.Layout unchanged) {
         var body = BODY_CACHE.body(carriageId).orElse(null);
         if (!needsBake(body)) return;
         long gen = SESSION_GENERATION.get();
@@ -767,7 +869,7 @@ public final class NeoForgeConsistClientBridge {
         if (!BAKE_IN_FLIGHT.add(bakeKey)) return;
         submitWorkerTask(highPriority, () -> {
             try {
-                bakeBodyOffThread(carriageId, seq, gen);
+                bakeBodyOffThread(carriageId, seq, gen, unchanged);
             } finally {
                 BAKE_IN_FLIGHT.remove(bakeKey);
             }
@@ -965,13 +1067,19 @@ public final class NeoForgeConsistClientBridge {
             List<PreparedTickCarriage> prepared = new ArrayList<>(CURR_POSES.size());
             Map<UUID, ClientHuntingController.CarriageInput> huntingInputs = new LinkedHashMap<>(CURR_POSES.size() * 2);
 
-            Vec tickCamera = cameraVec();
+            Vec tickCamera = ClientVisualQueries.cameraPosition(Minecraft.getInstance());
             for (ClientCarriagePose curr : CURR_POSES.values()) {
                 UUID carId = curr.carriageId();
                 ClientCarriagePose prev = PREV_POSES.get(carId);
                 // AOI exit drops the render car but may leave server tracking active.
                 // The first pose back can be the only update, with no new body or attachments.
-                if (prev == null) restoreCachedAttachments(orch, carId);
+                if (prev == null) {
+                    PreparedBody ready = PREPARED_BODIES.remove(carId);
+                    if (ready != null && orch.acceptPreparedCarriage(ready.visuals())) {
+                        pickScene.prepare(carId, ready.owners());
+                    }
+                    restoreCachedAttachments(orch, carId);
+                }
                 RenderPose currBodyPose = ActionGroupGraph.toRenderPose(curr.bodyPose());
                 Vec currPos = currBodyPose.translation();
                 Quat currRot = currBodyPose.rotation().normalize();
@@ -1106,7 +1214,9 @@ public final class NeoForgeConsistClientBridge {
                         PREV_PLAYED_FRAMES.remove(oldCar);
                         CURR_PLAYED_FRAMES.remove(oldCar);
                         PRIORITY_CARRIAGES.remove(oldCar);
+                        rememberDeparting(orch, oldCar);
                         pickScene.remove(oldCar);
+                        DISPLAY_GLASS_CACHE.remove(oldCar);
                         ClientCarriagePose oldPose = PREV_POSES.get(oldCar);
                         if (oldPose != null) {
                             for (UUID bogeyId : oldPose.bogeys().keySet()) {
@@ -1150,8 +1260,10 @@ public final class NeoForgeConsistClientBridge {
             for (UUID carId : CURR_POSES.keySet()) {
                 // Physics collision and passenger carry MUST share the carbody's true rigid-body renderedPose
                 // (including hunting sway, roll/cant, and any future physical carbody motion).
-                orch.renderedPose(carId, 0.0f).ifPresent(rp -> PREV_PLAYED_FRAMES.put(carId, supportFrameFromRenderPose(rp)));
-                orch.renderedPose(carId, 1.0f).ifPresent(rp -> CURR_PLAYED_FRAMES.put(carId, supportFrameFromRenderPose(rp)));
+                var from = orch.renderedPose(carId, 0.0f).orElse(null);
+                var to = orch.renderedPose(carId, 1.0f).orElse(null);
+                if (from != null) PREV_PLAYED_FRAMES.put(carId, supportFrameFromRenderPose(from));
+                if (to != null) CURR_PLAYED_FRAMES.put(carId, supportFrameFromRenderPose(to));
                 var current = CURR_PLAYED_FRAMES.get(carId);
                 var previous = PREV_PLAYED_FRAMES.get(carId);
                 Vec end = current != null ? current.origin() : CURR_POSES.get(carId).bodyPose().worldPosition();
@@ -1546,6 +1658,13 @@ public final class NeoForgeConsistClientBridge {
         externalClientInteraction = interaction;
     }
 
+    private static volatile java.util.function.Predicate<BlockStateData> externalActorDoor;
+
+    /** The same integration that hides the static door leaf must supply its moving actor. */
+    public static void setExternalActorDoor(java.util.function.Predicate<BlockStateData> predicate) {
+        externalActorDoor = predicate;
+    }
+
     private static volatile java.util.function.Predicate<BlockStateData> externalInteractiveBlockPredicate;
 
     /** Registers an optional predicate marking non-HeXie carriage blocks interactive on empty-hand right-click. */
@@ -1633,11 +1752,12 @@ public final class NeoForgeConsistClientBridge {
         ClientLevel level = mc != null ? mc.level : null;
         if (level != null) {
             pumpPrefetchQueue();
+            prepareNextBody();
         }
         if (CURR_POSES.isEmpty() && !hadActiveConsist) return;
 
         if (level == null) return;
-        Vec cam = cameraVec();
+        Vec cam = ClientVisualQueries.cameraPosition(Minecraft.getInstance());
         for (ClientCarriagePose curr : CURR_POSES.values()) {
             if (hasScalarMotionStream && curr == PREV_POSES.get(curr.carriageId())) continue;
             double speedAbs = Math.abs(curr.speedMps());
@@ -1706,7 +1826,7 @@ public final class NeoForgeConsistClientBridge {
         long curCamChunk = lastEmittedCamChunk;
         boolean camChunkChanged = false;
         if (emitLights || needTrainEmit) {
-            cam = cameraVec();
+            cam = ClientVisualQueries.cameraPosition(Minecraft.getInstance());
             if (emitLights) {
                 curCamChunk = ((((long) ((int) Math.floor(cam.x()) >> 4)) & 0x3FFFFFL) << 42)
                         | ((((long) ((int) Math.floor(cam.z()) >> 4)) & 0x3FFFFFL) << 20)
@@ -1756,45 +1876,5 @@ public final class NeoForgeConsistClientBridge {
                 orch.emitFastWheelOverrides(frameCounter, pt);
             }
         }
-    }
-
-    private static Vec cameraVec() {
-        Minecraft mc = Minecraft.getInstance();
-        if (mc != null && mc.gameRenderer != null && mc.gameRenderer.getMainCamera() != null) {
-            Vec3 pos = mc.gameRenderer.getMainCamera().getPosition();
-            return new Vec(pos.x, pos.y, pos.z);
-        }
-        if (mc != null && mc.player != null) {
-            Vec3 pos = mc.player.position();
-            return new Vec(pos.x, pos.y, pos.z);
-        }
-        return Vec.ZERO;
-    }
-
-    private static boolean isRainingAt(Vec worldPos) {
-        Minecraft mc = Minecraft.getInstance();
-        ClientLevel level = mc != null ? mc.level : null;
-        if (level == null || worldPos == null) return false;
-        return level.isRainingAt(BlockPos.containing(worldPos.x(), worldPos.y(), worldPos.z()));
-    }
-
-    private static Optional<MountedDisplayLayout> resolveMountedDisplayLayout(BlockStateData stateData) {
-        if (stateData == null || stateData.isAir()) return Optional.empty();
-        BlockLightInspector inspector = HexieNeoForgeClientInit.blockLightInspector();
-        if (!(inspector instanceof NeoForgeBlockLightInspector neoInspector)) return Optional.empty();
-        BlockState mcState = neoInspector.resolveBlockState(stateData);
-        if (mcState == null || mcState.isAir()) return Optional.empty();
-        PassengerPanelModels.Layout layout = PassengerPanelModels.layout(mcState);
-        if (layout == null) return Optional.empty();
-        return Optional.of(new MountedDisplayLayout(
-                layout.signOrigin() != null ? toVec(layout.signOrigin()) : null,
-                layout.numberOrigin() != null ? toVec(layout.numberOrigin()) : null,
-                toVec(layout.right()),
-                toVec(layout.up()),
-                toVec(layout.normal())));
-    }
-
-    private static Vec toVec(Vec3 v) {
-        return new Vec(v.x, v.y, v.z);
     }
 }

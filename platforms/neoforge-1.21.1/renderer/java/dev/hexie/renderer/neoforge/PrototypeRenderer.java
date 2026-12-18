@@ -52,6 +52,10 @@ final class PrototypeRenderer implements RendererBackend {
         };
     }
 
+    void prepareSunPrograms() {
+        casters.prepareSunPrograms();
+    }
+
     void prepareWorldIfIdle(net.minecraft.client.multiplayer.ClientLevel level, RenderSettings settings) {
         if (settings.isDisabled()
                 || ClientRenderState.engine().route().tier() != RenderSettings.Tier.FULL
@@ -61,6 +65,7 @@ final class PrototypeRenderer implements RendererBackend {
         }
         int budget = settings.get(RenderSettings.Field.EXACT_RAYS);
         long start = System.nanoTime();
+        casters.prepareResidentModels();
         casters.prepare(level, null, volume, settings, ModList.get().isLoaded("sable"), budget);
         ClientRenderState.timings.prepareNs += System.nanoTime() - start;
     }

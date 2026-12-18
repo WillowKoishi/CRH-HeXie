@@ -53,7 +53,7 @@ public final class PhysicalHeadBlock extends Crh2aHeadBlocks.Crh2aHeadBlock {
         Direction facing = state.getValue(FACING);
         BlockPos control = root.relative(facing.getOpposite());
         Block block = controller.get();
-        BlockState previous = level instanceof Level world && !world.hasChunkAt(control)
+        BlockState previous = level instanceof Level world && !world.isLoaded(control)
                 ? block.defaultBlockState()
                 : level.getBlockState(control);
         cells.put(control, (previous.is(block) ? previous : block.defaultBlockState()).setValue(FACING, facing));

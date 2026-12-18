@@ -190,10 +190,14 @@ public final class CarriageInteractionEngine {
 
     // Only parts with a wrench action can be targeted through cladding. Ordinary use (e.g. seating)
     // still requires a direct hit. Bogeys, including attached ones, are resolved separately.
+    private static final Set<BlockId> BODY_SWITCHES = Set.of(
+            BLOCK_C25G_LADDER, BLOCK_C25G_CARPORT_MID, BLOCK_C25G_CARPORT_SIDE, BLOCK_C25G_FLOOR,
+            BLOCK_SS7D_CARPORT_MID, BLOCK_SS7D_FLOOR);
     private static final Set<BlockId> WRENCH_PARTS = Set.of(
-            BLOCK_C25G_FOLDING_DOOR, BLOCK_C25G_ENDFACE, BLOCK_C25G_LADDER, BLOCK_C25G_CARPORT_MID,
-            BLOCK_C25G_CARPORT_SIDE, BLOCK_C25G_FLOOR, BLOCK_SS7D_CARPORT_MID, BLOCK_SS7D_FLOOR,
-            BLOCK_SS7D_DOOR, BLOCK_CRH1A_FLOOR, BLOCK_CRH2A_ENDFACE, BLOCK_CRH2A_ANTENNA, BLOCK_FREE_PAINT_ROOF);
+            BLOCK_C25G_FOLDING_DOOR, BLOCK_C25G_ENDFACE, BLOCK_SS7D_DOOR, BLOCK_CRH1A_FLOOR,
+            BLOCK_CRH2A_ENDFACE, BLOCK_CRH2A_ANTENNA, BLOCK_FREE_PAINT_ROOF);
+    private static final Set<BlockId> SEATS = Set.of(
+            BLOCK_SEAT_YZ, BLOCK_YZ_SEAT22, BLOCK_SEAT_RZ, BLOCK_CRH2A_DRIVER_SEAT, BLOCK_CRH2A_CAB_SEAT);
 
     private static final List<String> SS7D_CENTER_CARPORT_APPEARANCES = List.of(
             "plain", "equipment_1", "equipment_2", "vent", "cables");
@@ -577,7 +581,8 @@ public final class CarriageInteractionEngine {
     }
 
     public static boolean isWrenchPart(BlockStateData state) {
-        return WRENCH_PARTS.contains(state.blockId()) || state.properties().containsKey("alternate")
+        return BODY_SWITCHES.contains(state.blockId()) || WRENCH_PARTS.contains(state.blockId())
+                || state.properties().containsKey("alternate")
                 || PanelConversionCatalog.displayLayout(state).hasNumber();
     }
 
@@ -640,7 +645,7 @@ public final class CarriageInteractionEngine {
         BlockId activeItem = activeHandItem(req);
         BlockId otherItem = otherHandItem(req);
 
-        // 2. White Brush (hexie:brush) is STRICTLY REMOVE-ONLY — removes matching decals only, never opens editors or mutates panels.
+        // A white brush can only remove decals.
         if (isWhiteBrush(activeItem) || (!msg.offhand() && isEmptyItem(req.mainHandItem()) && isWhiteBrush(req.offHandItem()))) {
             if (!req.mayBuild()) {
                 return InteractOutcome.NoOp.rejected("no_build_permission");
@@ -665,7 +670,7 @@ public final class CarriageInteractionEngine {
 
         BlockId blockId = state.blockId();
 
-        // 3. Harmony Wrench on bogey supports (all 16 standalone bogeys, addon bogeys, and CRH2A head floor part==17)
+        // Bogey supports take priority over the block underneath.
         Optional<Boolean> wrenchHand = resolveWrenchHand(req);
         if (wrenchHand.isPresent()) {
             Optional<BogeySupportResolver.ResolvedSupport> bogeySupport =
@@ -675,46 +680,26 @@ public final class CarriageInteractionEngine {
             }
         }
 
-        // 4. Carriage25G Pack moving interactions (all 5 blocks verbatim to Carriage25CreateCompat)
-        if (BLOCK_C25G_FOLDING_DOOR.equals(blockId)) {
-            return handleCarriage25gFoldingDoor(req, space, localCell, state, wrenchHand);
+        // 25G and SS7D share the two-half door and several single-cell switches.
+        if (BLOCK_C25G_FOLDING_DOOR.equals(blockId) || BLOCK_SS7D_DOOR.equals(blockId)) {
+            return handleHingedDoor(req, space, localCell, state, wrenchHand);
         }
         if (BLOCK_C25G_ENDFACE.equals(blockId)) {
             return handleCarriage25gEndFace(req, topology, space, def, localCell, state, wrenchHand);
         }
-        if (BLOCK_C25G_LADDER.equals(blockId)) {
-            return handleCarriage25gLadder(req, space, localCell, state, wrenchHand);
-        }
-        if (BLOCK_C25G_CARPORT_MID.equals(blockId) || BLOCK_C25G_CARPORT_SIDE.equals(blockId)) {
-            return handleCarriage25gCarport(req, space, localCell, state, wrenchHand);
-        }
-        if (BLOCK_C25G_FLOOR.equals(blockId)) {
-            return handleCarriage25gFloor(req, space, localCell, state, wrenchHand);
-        }
-
-        // 5. SS7D Pack moving interactions (all 4 contraption blocks + SS7D head plate/coupler)
-        if (BLOCK_SS7D_CARPORT_MID.equals(blockId)) {
-            return handleSs7dCenterCarport(req, space, localCell, state, wrenchHand);
-        }
-        if (BLOCK_SS7D_CARPORT_SIDE.equals(blockId)) {
-            return handleSs7dSideCarport(req, space, localCell, state);
-        }
-        if (BLOCK_SS7D_FLOOR.equals(blockId)) {
-            return handleSs7dFloor(req, space, localCell, state, wrenchHand);
-        }
-        if (BLOCK_SS7D_DOOR.equals(blockId)) {
-            return handleSs7dDoor(req, space, localCell, state, wrenchHand);
+        if (BODY_SWITCHES.contains(blockId) || BLOCK_SS7D_CARPORT_SIDE.equals(blockId)) {
+            return handleBodySwitch(req, space, localCell, state, wrenchHand);
         }
         if (BLOCK_SS7D_HEAD.equals(blockId)) {
             return handleSs7dHead(req, topology, space, def, localCell, state);
         }
 
-        // 6. CRH1A Pack moving interactions (door member, door, floor skirt, head cover + Scharfenberg)
+        // CRH1A
         if (BLOCK_CRH1A_PSG_DOOR_MEMBER.equals(blockId)) {
             return handleCrh1aDoorMember(req, space, localCell, state);
         }
         if (BLOCK_CRH1A_PSG_DOOR.equals(blockId)) {
-            return handleSimpleDoubleDoor(req, space, localCell, state);
+            return handleSimpleDoubleDoor(req, space, localCell);
         }
         if (BLOCK_CRH1A_FLOOR.equals(blockId)) {
             return handleCrh1aFloorSkirt(req, space, localCell, state);
@@ -723,7 +708,7 @@ public final class CarriageInteractionEngine {
             return handleCrh1aHead(req, topology, space, def, localCell, state);
         }
 
-        // 7. CRH2A Pack moving interactions (endface variant/coupler, antenna multi-cell variant, head, doors)
+        // CRH2A
         if (BLOCK_CRH2A_ENDFACE.equals(blockId)) {
             return handleCrh2aEndFace(req, topology, space, def, localCell, state, wrenchHand);
         }
@@ -737,33 +722,27 @@ public final class CarriageInteractionEngine {
         if (BLOCK_CRH2A_PSG_DOOR.equals(blockId)
                 || BLOCK_CRH2A_PSG_DOOR_WIDE.equals(blockId)
                 || BLOCK_CRH2A_CAB_DOOR.equals(blockId)) {
-            return handleSimpleDoubleDoor(req, space, localCell, state);
+            return handleSimpleDoubleDoor(req, space, localCell);
         }
 
-        // 8. ModelWorkbench moving couplers, doors & colliders (direct anchorOffset lookup)
+        // Workbench doors, couplers and colliders
         if (BLOCK_MODEL_WORKBENCH.equals(blockId) || BLOCK_MODEL_WORKBENCH_COLLIDER.equals(blockId)) {
             return handleModelWorkbenchInteraction(req, topology, space, def, localCell, state);
         }
 
-        // 9. FreePaint roof Harmony Wrench AC-cutout crown toggle
+        // Air conditioning cutout on a painted roof
         if (BLOCK_FREE_PAINT_ROOF.equals(blockId)) {
             return handleFreePaintRoof(req, space, localCell, state, wrenchHand);
         }
 
-        // 10. Standalone & registered couplers (canonical hexie:knuckle / crh2_auto / scharfenberg / crh1a_endface / datapack)
+        // Registered couplers
         if (isRegisteredCouplerBlock(state)) {
             return handleCouplerInteraction(req, topology, space, def, localCell, state);
         }
 
-        // 11. Seating (YZ 4-quadrant, RZ, CRH2A driver/cab seat, FreePlace seats) — ALLOWED even when !mayBuild!
-        if (BLOCK_SEAT_YZ.equals(blockId) || BLOCK_YZ_SEAT22.equals(blockId)) {
-            return handleYzSeat(req, msg.carriageId(), localCell, state);
-        }
-        if (BLOCK_SEAT_RZ.equals(blockId)) {
-            return handleRzSeat(req, msg.carriageId(), localCell);
-        }
-        if (BLOCK_CRH2A_DRIVER_SEAT.equals(blockId) || BLOCK_CRH2A_CAB_SEAT.equals(blockId)) {
-            return handleDriverSeat(req, msg.carriageId(), localCell, state);
+        // Seats can be used without build permission.
+        if (SEATS.contains(blockId)) {
+            return handleSeat(req, localCell, state, activeItem);
         }
         if (BLOCK_FREE_PLACE.equals(blockId) || state.payloadAs(FreePlaceCellData.class).isPresent()) {
             InteractOutcome fpOutcome = handleFreePlaceSeat(req, msg.carriageId(), localCell, state);
@@ -772,13 +751,13 @@ public final class CarriageInteractionEngine {
             }
         }
 
-        // 12. Moving-carriage signage & electronic passenger display editors (contentOnly=true)
+        // On-board signage editors
         InteractOutcome signageOutcome = handleMovingSignage(req, space, localCell, state, wrenchHand, activeItem, otherItem);
         if (signageOutcome != null) {
             return signageOutcome;
         }
 
-        // 13. Standard doors, windows, Series25/CR200J endfaces, ladders, pantograph, 25Z level window
+        // Standard doors, windows and other switches
         // With native block dispatch available, never infer a foreign block's behavior from its property names.
         InteractOutcome action = platformHandler != null && !blockId.isHexie()
                 ? InteractOutcome.NoOp.PASS : handleStandardCarbodySwitches(req, space, localCell, state, activeItem);
@@ -1070,43 +1049,33 @@ public final class CarriageInteractionEngine {
     }
 
     // =========================================================================
-    // Carriage25G Pack Handlers (Carriage25CreateCompat 1:1)
+    // 25G and SS7D
     // =========================================================================
 
-    private InteractOutcome handleCarriage25gFoldingDoor(
-            InteractRequest req,
-            CarriageBlockSpace space,
-            Cell localCell,
-            BlockStateData state,
-            Optional<Boolean> wrenchHand) {
-        if (!req.mayBuild()) {
-            return InteractOutcome.NoOp.rejected("no_build_permission");
+    private InteractOutcome handleHingedDoor(
+            InteractRequest req, CarriageBlockSpace space, Cell localCell,
+            BlockStateData state, Optional<Boolean> wrenchHand) {
+        if (!req.mayBuild()) return InteractOutcome.NoOp.rejected("no_build_permission");
+        List<Cell> pair = CarbodyPartSwitches.matchingDoorCells(space, localCell, true);
+        if (pair.isEmpty()) return InteractOutcome.NoOp.PASS;
+        if (wrenchHand.isPresent() && req.msg().sneaking()) {
+            return new InteractOutcome.SwitchWrenchMode(wrenchHand.get());
         }
-        DoorPair pair = resolveMatchingDoorPair(space, localCell, state, true);
-        if (pair == null) {
+        if (BLOCK_C25G_FOLDING_DOOR.equals(state.blockId()) && wrenchHand.isEmpty()
+                && (req.msg().offhand() || req.msg().sneaking())) {
             return InteractOutcome.NoOp.PASS;
         }
-        if (wrenchHand.isPresent()) {
-            if (req.msg().sneaking()) {
-                return new InteractOutcome.SwitchWrenchMode(wrenchHand.get());
-            }
-            if (!CarbodyPartSwitches.mirrorDoorHinge(space, pair.lowerCell())) {
-                return InteractOutcome.NoOp.PASS;
-            }
-            return new InteractOutcome.BlockStateUpdated(
-                    req.msg().carriageId(), List.of(pair.lowerCell(), pair.upperCell()), null, true);
-        }
-        if (req.msg().offhand() || req.msg().sneaking()) {
-            return InteractOutcome.NoOp.PASS;
-        }
-        if (!CarbodyPartSwitches.toggleDoor(space, pair.lowerCell())) {
-            return InteractOutcome.NoOp.PASS;
-        }
-        return new InteractOutcome.BlockStateUpdated(
-                req.msg().carriageId(),
-                List.of(pair.lowerCell(), pair.upperCell()),
-                null,
-                true);
+        return updateDoor(req, space, pair, wrenchHand.isPresent());
+    }
+
+    private static InteractOutcome updateDoor(
+            InteractRequest req, CarriageBlockSpace space, List<Cell> pair, boolean mirrorHinge) {
+        boolean changed = mirrorHinge
+                ? CarbodyPartSwitches.mirrorDoorHinge(space, pair.get(0))
+                : CarbodyPartSwitches.toggleDoor(space, pair.get(0));
+        return changed ? new InteractOutcome.BlockStateUpdated(
+                req.msg().carriageId(), pair, null, true)
+                : InteractOutcome.NoOp.PASS;
     }
 
     private InteractOutcome handleCarriage25gEndFace(
@@ -1147,243 +1116,93 @@ public final class CarriageInteractionEngine {
         }
 
         PickSubPart subPart = req.msg().subPart();
-        boolean holdingAdapter = resolveAdapter(activeHandItem(req)).isPresent();
-        boolean doorOpen = state.booleanProperty("open", false);
-
         if (subPart.isCouplerTarget()) {
             return handleCouplerInteraction(req, topology, space, def, localCell, state);
         }
-
-        if (subPart == PickSubPart.ENDFACE_DOOR) {
-            if (!holdingAdapter && !req.msg().offhand() && !req.msg().sneaking()) {
-                if (!req.mayBuild()) {
-                    return InteractOutcome.NoOp.rejected("no_build_permission");
-                }
-                boolean nextOpen = !doorOpen;
-                space.setBlock(localCell, state.withProperty("open", Boolean.toString(nextOpen)));
-                return new InteractOutcome.BlockStateUpdated(
-                        req.msg().carriageId(),
-                        List.of(localCell),
-                        null,
-                        true);
-            }
+        if (subPart != PickSubPart.ENDFACE_DOOR || req.msg().offhand() || req.msg().sneaking()
+                || resolveAdapter(activeHandItem(req)).isPresent()) {
             return InteractOutcome.NoOp.PASS;
         }
-
-        return InteractOutcome.NoOp.PASS;
+        if (!req.mayBuild()) return InteractOutcome.NoOp.rejected("no_build_permission");
+        return updateCell(req, space, localCell, toggle(state, "open"));
     }
 
-    private InteractOutcome handleCarriage25gLadder(
-            InteractRequest req,
-            CarriageBlockSpace space,
-            Cell localCell,
-            BlockStateData state,
-            Optional<Boolean> wrenchHand) {
-        if (!req.mayBuild()) {
-            return InteractOutcome.NoOp.rejected("no_build_permission");
-        }
-        if (wrenchHand.isPresent()) {
-            if (req.msg().sneaking()) {
-                return new InteractOutcome.SwitchWrenchMode(wrenchHand.get());
+    private InteractOutcome handleBodySwitch(
+            InteractRequest req, CarriageBlockSpace space, Cell cell,
+            BlockStateData state, Optional<Boolean> wrenchHand) {
+        if (!req.mayBuild()) return InteractOutcome.NoOp.rejected("no_build_permission");
+        BlockId id = state.blockId();
+        // The SS7D side cover uses a colored brush instead of a wrench.
+        if (BLOCK_SS7D_CARPORT_SIDE.equals(id)) {
+            Optional<Boolean> brush = resolveColoredBrushHand(req);
+            if (brush.isPresent() && space.setBlock(cell, toggle(state, "open"))) {
+                return new InteractOutcome.BlockStateUpdated(req.msg().carriageId(), List.of(cell), null,
+                        1.0f, 1.0f, true, null, !req.creative(), brush.get());
             }
-            String nextHinge = "left".equals(state.propertyOrDefault("hinge", "left")) ? "right" : "left";
-            space.setBlock(localCell, state.withProperty("hinge", nextHinge));
-            return new InteractOutcome.BlockStateUpdated(
-                    req.msg().carriageId(), List.of(localCell), null, true);
+        } else if (wrenchHand.isPresent()) {
+            if (req.msg().sneaking()) return new InteractOutcome.SwitchWrenchMode(wrenchHand.get());
+            return updateCell(req, space, cell, wrenchSwitchState(state, req.msg().hitFace()));
         }
-        if (req.msg().offhand() || req.msg().sneaking()) {
-            return InteractOutcome.NoOp.PASS;
+
+        if (req.msg().offhand()) return InteractOutcome.NoOp.PASS;
+        if (BLOCK_C25G_LADDER.equals(id)) {
+            if (req.msg().sneaking()) return InteractOutcome.NoOp.PASS;
+            BlockStateData next = toggle(state, "open");
+            String sound = next.booleanProperty("open", false) ? SOUND_IRON_TRAPDOOR_OPEN : SOUND_IRON_TRAPDOOR_CLOSE;
+            return updateCell(req, space, cell, next, sound);
         }
-        boolean nextOpen = !state.booleanProperty("open", false);
-        space.setBlock(localCell, state.withProperty("open", Boolean.toString(nextOpen)));
-        return new InteractOutcome.BlockStateUpdated(
-                req.msg().carriageId(),
-                List.of(localCell),
-                nextOpen ? SOUND_IRON_TRAPDOOR_OPEN : SOUND_IRON_TRAPDOOR_CLOSE,
-                true);
+        if (BLOCK_SS7D_FLOOR.equals(id)) return InteractOutcome.NoOp.PASS;
+        if (BLOCK_C25G_FLOOR.equals(id)) {
+            if (!isEmptyItem(req.mainHandItem()) || state.intProperty("equipment", 0) == 0) {
+                return InteractOutcome.NoOp.PASS;
+            }
+            return updateCell(req, space, cell, cycleIndex(state, "equipment_rotation", 4));
+        }
+        return isBothHandsEmpty(req)
+                ? updateCell(req, space, cell, flipHinge(state)) : InteractOutcome.NoOp.PASS;
     }
 
-    private InteractOutcome handleCarriage25gCarport(
-            InteractRequest req,
-            CarriageBlockSpace space,
-            Cell localCell,
-            BlockStateData state,
-            Optional<Boolean> wrenchHand) {
-        if (!req.mayBuild()) {
-            return InteractOutcome.NoOp.rejected("no_build_permission");
+    private static BlockStateData wrenchSwitchState(BlockStateData state, Face hit) {
+        BlockId id = state.blockId();
+        if (BLOCK_C25G_LADDER.equals(id)) return flipHinge(state);
+        if (BLOCK_SS7D_CARPORT_MID.equals(id)) {
+            String appearance = state.propertyOrDefault("appearance", "plain");
+            return state.withProperty("appearance", cycleValue(SS7D_CENTER_CARPORT_APPEARANCES, appearance));
         }
-        if (wrenchHand.isPresent()) {
-            if (req.msg().sneaking()) {
-                return new InteractOutcome.SwitchWrenchMode(wrenchHand.get());
-            }
-            boolean nextOpen = !state.booleanProperty("open", false);
-            space.setBlock(localCell, state.withProperty("open", Boolean.toString(nextOpen)));
-            return new InteractOutcome.BlockStateUpdated(
-                    req.msg().carriageId(), List.of(localCell), null, true);
+        if (BLOCK_C25G_CARPORT_MID.equals(id) || BLOCK_C25G_CARPORT_SIDE.equals(id)) {
+            return toggle(state, "open");
         }
-        if (!req.msg().offhand() && isBothHandsEmpty(req)) {
-            String nextHinge = "left".equals(state.propertyOrDefault("hinge", "left")) ? "right" : "left";
-            space.setBlock(localCell, state.withProperty("hinge", nextHinge));
-            return new InteractOutcome.BlockStateUpdated(
-                    req.msg().carriageId(), List.of(localCell), null, true);
-        }
-        return InteractOutcome.NoOp.PASS;
-    }
-
-    private InteractOutcome handleCarriage25gFloor(
-            InteractRequest req,
-            CarriageBlockSpace space,
-            Cell localCell,
-            BlockStateData state,
-            Optional<Boolean> wrenchHand) {
-        if (!req.mayBuild()) {
-            return InteractOutcome.NoOp.rejected("no_build_permission");
-        }
-        if (wrenchHand.isPresent()) {
-            if (req.msg().sneaking()) {
-                return new InteractOutcome.SwitchWrenchMode(wrenchHand.get());
-            }
+        if (BLOCK_C25G_FLOOR.equals(id) && hit != Face.UP && hit != Face.DOWN) {
             Face facing = horizontalFacingOrDefault(state, Face.NORTH);
-            Face hitFace = req.msg().hitFace();
-            BlockStateData nextState;
-            if (hitFace == facing) {
-                boolean next = !state.booleanProperty("side_beam_left", false);
-                nextState = state.withProperty("side_beam_left", Boolean.toString(next));
-            } else if (hitFace == facing.opposite()) {
-                boolean next = !state.booleanProperty("side_beam_right", false);
-                nextState = state.withProperty("side_beam_right", Boolean.toString(next));
-            } else if (hitFace == Face.UP || hitFace == Face.DOWN) {
-                int nextEq = (state.intProperty("equipment", 0) + 1) % 5;
-                nextState = state.withProperty("equipment", Integer.toString(nextEq));
-            } else {
-                return InteractOutcome.NoOp.PASS;
-            }
-            space.setBlock(localCell, nextState);
-            return new InteractOutcome.BlockStateUpdated(
-                    req.msg().carriageId(), List.of(localCell), null, true);
+            if (hit == facing) return toggle(state, "side_beam_left");
+            if (hit == facing.opposite()) return toggle(state, "side_beam_right");
+            return state;
         }
-        if (!req.msg().offhand() && isEmptyItem(req.mainHandItem())) {
-            int eq = state.intProperty("equipment", 0);
-            if (eq == 0) {
-                return InteractOutcome.NoOp.PASS;
-            }
-            int nextRot = (state.intProperty("equipment_rotation", 0) + 1) % 4;
-            space.setBlock(localCell, state.withProperty("equipment_rotation", Integer.toString(nextRot)));
-            return new InteractOutcome.BlockStateUpdated(
-                    req.msg().carriageId(), List.of(localCell), null, true);
-        }
-        return InteractOutcome.NoOp.PASS;
+        return cycleIndex(state, "equipment", 5);
     }
 
-    // =========================================================================
-    // SS7D Pack Handlers (SS7D*Interaction & LocoBlockInteract 1:1)
-    // =========================================================================
-
-    private InteractOutcome handleSs7dCenterCarport(
-            InteractRequest req,
-            CarriageBlockSpace space,
-            Cell localCell,
-            BlockStateData state,
-            Optional<Boolean> wrenchHand) {
-        if (!req.mayBuild()) {
-            return InteractOutcome.NoOp.rejected("no_build_permission");
-        }
-        if (wrenchHand.isPresent()) {
-            if (req.msg().sneaking()) {
-                return new InteractOutcome.SwitchWrenchMode(wrenchHand.get());
-            }
-            String cur = state.propertyOrDefault("appearance", "plain");
-            String next = cycleValue(SS7D_CENTER_CARPORT_APPEARANCES, cur);
-            space.setBlock(localCell, state.withProperty("appearance", next));
-            return new InteractOutcome.BlockStateUpdated(
-                    req.msg().carriageId(), List.of(localCell), null, true);
-        }
-        if (!req.msg().offhand() && isBothHandsEmpty(req)) {
-            String nextHinge = "left".equals(state.propertyOrDefault("hinge", "left")) ? "right" : "left";
-            space.setBlock(localCell, state.withProperty("hinge", nextHinge));
-            return new InteractOutcome.BlockStateUpdated(
-                    req.msg().carriageId(), List.of(localCell), null, true);
-        }
-        return InteractOutcome.NoOp.PASS;
+    private static BlockStateData flipHinge(BlockStateData state) {
+        return state.withProperty("hinge", "left".equals(state.propertyOrDefault("hinge", "left")) ? "right" : "left");
     }
 
-    private InteractOutcome handleSs7dSideCarport(
-            InteractRequest req,
-            CarriageBlockSpace space,
-            Cell localCell,
-            BlockStateData state) {
-        if (!req.mayBuild()) {
-            return InteractOutcome.NoOp.rejected("no_build_permission");
-        }
-        Optional<Boolean> brushHand = resolveColoredBrushHand(req);
-        if (brushHand.isPresent()) {
-            boolean nextOpen = !state.booleanProperty("open", false);
-            space.setBlock(localCell, state.withProperty("open", Boolean.toString(nextOpen)));
-            return new InteractOutcome.BlockStateUpdated(
-                    req.msg().carriageId(), List.of(localCell), null,
-                    1.0f, 1.0f, true, null, !req.creative(), brushHand.get());
-        }
-        if (!req.msg().offhand() && isBothHandsEmpty(req)) {
-            String nextHinge = "left".equals(state.propertyOrDefault("hinge", "left")) ? "right" : "left";
-            space.setBlock(localCell, state.withProperty("hinge", nextHinge));
-            return new InteractOutcome.BlockStateUpdated(
-                    req.msg().carriageId(), List.of(localCell), null, true);
-        }
-        return InteractOutcome.NoOp.PASS;
+    private static BlockStateData toggle(BlockStateData state, String key) {
+        return state.withProperty(key, Boolean.toString(!state.booleanProperty(key, false)));
     }
 
-    private InteractOutcome handleSs7dFloor(
-            InteractRequest req,
-            CarriageBlockSpace space,
-            Cell localCell,
-            BlockStateData state,
-            Optional<Boolean> wrenchHand) {
-        if (!req.mayBuild()) {
-            return InteractOutcome.NoOp.rejected("no_build_permission");
-        }
-        if (wrenchHand.isPresent()) {
-            if (req.msg().sneaking()) {
-                return new InteractOutcome.SwitchWrenchMode(wrenchHand.get());
-            }
-            int nextEq = (state.intProperty("equipment", 0) + 1) % 5;
-            space.setBlock(localCell, state.withProperty("equipment", Integer.toString(nextEq)));
-            return new InteractOutcome.BlockStateUpdated(
-                    req.msg().carriageId(), List.of(localCell), null, true);
-        }
-        return InteractOutcome.NoOp.PASS;
+    private static BlockStateData cycleIndex(BlockStateData state, String key, int count) {
+        return state.withProperty(key, Integer.toString((state.intProperty(key, 0) + 1) % count));
     }
 
-    private InteractOutcome handleSs7dDoor(
-            InteractRequest req,
-            CarriageBlockSpace space,
-            Cell localCell,
-            BlockStateData state,
-            Optional<Boolean> wrenchHand) {
-        if (!req.mayBuild()) {
-            return InteractOutcome.NoOp.rejected("no_build_permission");
-        }
-        DoorPair pair = resolveMatchingDoorPair(space, localCell, state, true);
-        if (pair == null) {
-            return InteractOutcome.NoOp.PASS;
-        }
-        if (wrenchHand.isPresent()) {
-            if (req.msg().sneaking()) {
-                return new InteractOutcome.SwitchWrenchMode(wrenchHand.get());
-            }
-            if (!CarbodyPartSwitches.mirrorDoorHinge(space, pair.lowerCell())) {
-                return InteractOutcome.NoOp.PASS;
-            }
-            return new InteractOutcome.BlockStateUpdated(
-                    req.msg().carriageId(), List.of(pair.lowerCell(), pair.upperCell()), null, true);
-        }
-        if (!CarbodyPartSwitches.toggleDoor(space, pair.lowerCell())) {
-            return InteractOutcome.NoOp.PASS;
-        }
-        return new InteractOutcome.BlockStateUpdated(
-                req.msg().carriageId(),
-                List.of(pair.lowerCell(), pair.upperCell()),
-                null,
-                true);
+    private static InteractOutcome updateCell(
+            InteractRequest req, CarriageBlockSpace space, Cell cell, BlockStateData next) {
+        return updateCell(req, space, cell, next, null);
+    }
+
+    private static InteractOutcome updateCell(
+            InteractRequest req, CarriageBlockSpace space, Cell cell, BlockStateData next, String sound) {
+        return space.setBlock(cell, next)
+                ? new InteractOutcome.BlockStateUpdated(req.msg().carriageId(), List.of(cell), sound, true)
+                : InteractOutcome.NoOp.PASS;
     }
 
     private InteractOutcome handleSs7dHead(
@@ -1422,7 +1241,7 @@ public final class CarriageInteractionEngine {
         if (!BLOCK_CRH1A_PSG_DOOR.equals(rootState.blockId())) {
             return InteractOutcome.NoOp.PASS;
         }
-        return handleSimpleDoubleDoor(req, space, rootCell, rootState);
+        return handleSimpleDoubleDoor(req, space, rootCell);
     }
 
     private InteractOutcome handleCrh1aFloorSkirt(
@@ -1452,10 +1271,7 @@ public final class CarriageInteractionEngine {
         } else {
             return InteractOutcome.NoOp.PASS;
         }
-        boolean next = !state.booleanProperty(key, false);
-        space.setBlock(localCell, state.withProperty(key, Boolean.toString(next)));
-        return new InteractOutcome.BlockStateUpdated(
-                req.msg().carriageId(), List.of(localCell), null, true);
+        return updateCell(req, space, localCell, toggle(state, key));
     }
 
     private InteractOutcome handleCrh1aHead(
@@ -2066,18 +1882,32 @@ public final class CarriageInteractionEngine {
     // Seating Handlers (Allowed even when !mayBuild!)
     // =========================================================================
 
-    private InteractOutcome handleYzSeat(
-            InteractRequest req, UUID carriageId, Cell localCell, BlockStateData state) {
-        if (req.msg().sneaking() || FreePlaceOccupancyPolicy.isCarriagePriorityToolId(activeHandItem(req))) {
+    private InteractOutcome handleSeat(InteractRequest req, Cell cell, BlockStateData state, BlockId activeItem) {
+        if (req.msg().sneaking() || FreePlaceOccupancyPolicy.isCarriagePriorityToolId(activeItem)) {
             return InteractOutcome.NoOp.PASS;
         }
+        UUID carriageId = req.msg().carriageId();
+        if (BLOCK_SEAT_RZ.equals(state.blockId())) {
+            Vec pos = new Vec(cell.x() + 0.5, cell.y(), cell.z() + 0.5);
+            return new InteractOutcome.MountSeat(carriageId, cell, pos, 0, SEAT_EYE_HEIGHT, true, false);
+        }
         Face facing = horizontalFacingOrDefault(state, Face.NORTH);
+        if (BLOCK_CRH2A_DRIVER_SEAT.equals(state.blockId()) || BLOCK_CRH2A_CAB_SEAT.equals(state.blockId())) {
+            Vec northEye = BLOCK_CRH2A_CAB_SEAT.equals(state.blockId())
+                    ? CRH2A_CAB_SEAT_NORTH_EYE : CRH2A_DRIVER_SEAT_NORTH_EYE;
+            Vec eye = BlockRotation.rotate(northEye, facing);
+            Vec pos = new Vec(cell.x() + eye.x(), cell.y(), cell.z() + eye.z());
+            return new InteractOutcome.MountSeat(carriageId, cell, pos, 0, eye.y(), true, false);
+        }
+        return handleYzSeat(req, carriageId, cell, facing);
+    }
+
+    private InteractOutcome handleYzSeat(InteractRequest req, UUID carriageId, Cell localCell, Face facing) {
         int preferred = (req.requestedYzQuadrant() >= 0 && req.requestedYzQuadrant() < 4)
                 ? req.requestedYzQuadrant()
                 : SeatLayout.getPositionForHit(facing, localCell, req.msg().localHitPoint());
-        boolean[] occupied = (req.yzSeatOccupied() != null && req.yzSeatOccupied().length >= 4)
-                ? req.yzSeatOccupied()
-                : new boolean[4];
+        boolean[] occupied = req.yzSeatOccupied();
+        if (occupied == null || occupied.length < 4) occupied = new boolean[4];
         int chosen = SeatLayout.getNearestAvailablePosition(facing, preferred, occupied);
         if (chosen < 0) {
             return InteractOutcome.NoOp.rejected("seat_full");
@@ -2088,28 +1918,6 @@ public final class CarriageInteractionEngine {
                 localCell.y() + offset.y(),
                 localCell.z() + offset.z());
         return new InteractOutcome.MountSeat(carriageId, localCell, localSeatPos, chosen, SEAT_EYE_HEIGHT, true, false);
-    }
-
-    private InteractOutcome handleRzSeat(InteractRequest req, UUID carriageId, Cell localCell) {
-        if (req.msg().sneaking() || FreePlaceOccupancyPolicy.isCarriagePriorityToolId(activeHandItem(req))) {
-            return InteractOutcome.NoOp.PASS;
-        }
-        Vec localSeatPos = new Vec(localCell.x() + 0.5, localCell.y(), localCell.z() + 0.5);
-        return new InteractOutcome.MountSeat(carriageId, localCell, localSeatPos, 0, SEAT_EYE_HEIGHT, true, false);
-    }
-
-    private InteractOutcome handleDriverSeat(
-            InteractRequest req, UUID carriageId, Cell localCell, BlockStateData state) {
-        if (req.msg().sneaking() || FreePlaceOccupancyPolicy.isCarriagePriorityToolId(activeHandItem(req))) {
-            return InteractOutcome.NoOp.PASS;
-        }
-        Face facing = horizontalFacingOrDefault(state, Face.NORTH);
-        Vec northEye = BLOCK_CRH2A_CAB_SEAT.equals(state.blockId())
-                ? CRH2A_CAB_SEAT_NORTH_EYE
-                : CRH2A_DRIVER_SEAT_NORTH_EYE;
-        Vec rotEye = BlockRotation.rotate(northEye, facing);
-        Vec localSeatPos = new Vec(localCell.x() + rotEye.x(), localCell.y(), localCell.z() + rotEye.z());
-        return new InteractOutcome.MountSeat(carriageId, localCell, localSeatPos, 0, rotEye.y(), true, false);
     }
 
     private InteractOutcome handleFreePlaceSeat(
@@ -2278,17 +2086,13 @@ public final class CarriageInteractionEngine {
             }
             if (isColoredBrush(activeItem)) {
                 int nextType = state.intProperty("type", 0) == 0 ? 1 : 0;
-                space.setBlock(localCell, state.withProperty("type", Integer.toString(nextType)));
-                return new InteractOutcome.BlockStateUpdated(
-                        req.msg().carriageId(), List.of(localCell), null, true);
+                return updateCell(req, space, localCell, state.withProperty("type", Integer.toString(nextType)));
             }
             if (!req.msg().offhand() && isEmptyItem(req.mainHandItem()) && !req.msg().sneaking()
                     && state.properties().containsKey("mirror")) {
-                boolean nextMirror = !state.booleanProperty("mirror", false);
-                space.setBlock(localCell, state.withProperty("mirror", Boolean.toString(nextMirror)));
-                return new InteractOutcome.BlockStateUpdated(
-                        req.msg().carriageId(), List.of(localCell),
-                        nextMirror ? SOUND_WOODEN_DOOR_OPEN : SOUND_WOODEN_DOOR_CLOSE, true);
+                BlockStateData next = toggle(state, "mirror");
+                String sound = next.booleanProperty("mirror", false) ? SOUND_WOODEN_DOOR_OPEN : SOUND_WOODEN_DOOR_CLOSE;
+                return updateCell(req, space, localCell, next, sound);
             }
             return InteractOutcome.NoOp.PASS;
         }
@@ -2299,10 +2103,7 @@ public final class CarriageInteractionEngine {
             if (!req.mayBuild()) {
                 return InteractOutcome.NoOp.rejected("no_build_permission");
             }
-            int nextType = (state.intProperty("type", 0) + 1) % 3;
-            space.setBlock(localCell, state.withProperty("type", Integer.toString(nextType)));
-            return new InteractOutcome.BlockStateUpdated(
-                    req.msg().carriageId(), List.of(localCell), null, true);
+            return updateCell(req, space, localCell, cycleIndex(state, "type", 3));
         }
 
         if (req.msg().offhand() || req.msg().sneaking()) {
@@ -2337,7 +2138,7 @@ public final class CarriageInteractionEngine {
         // Standard two-half doors (Series25 DOORS_25, CR200J doors, generic half+open doors)
         String half = state.properties().get("half");
         if (("lower".equals(half) || "upper".equals(half)) && state.properties().containsKey("open")) {
-            return handleSimpleDoubleDoor(req, space, localCell, state);
+            return handleSimpleDoubleDoor(req, space, localCell);
         }
 
         // Openable windows, Series25/CR200J endfaces, ladders, wooden trapdoors, and fence gates with "open"
@@ -2368,25 +2169,15 @@ public final class CarriageInteractionEngine {
     }
 
     private InteractOutcome handleSimpleDoubleDoor(
-            InteractRequest req, CarriageBlockSpace space, Cell localCell, BlockStateData state) {
+            InteractRequest req, CarriageBlockSpace space, Cell localCell) {
         if (req.msg().offhand() || req.msg().sneaking()) {
             return InteractOutcome.NoOp.PASS;
         }
         if (!req.mayBuild()) {
             return InteractOutcome.NoOp.rejected("no_build_permission");
         }
-        DoorPair pair = resolveMatchingDoorPair(space, localCell, state, false);
-        if (pair == null) {
-            return InteractOutcome.NoOp.PASS;
-        }
-        if (!CarbodyPartSwitches.toggleDoor(space, pair.lowerCell())) {
-            return InteractOutcome.NoOp.PASS;
-        }
-        return new InteractOutcome.BlockStateUpdated(
-                req.msg().carriageId(),
-                List.of(pair.lowerCell(), pair.upperCell()),
-                null,
-                true);
+        List<Cell> pair = CarbodyPartSwitches.matchingDoorCells(space, localCell, false);
+        return pair.isEmpty() ? InteractOutcome.NoOp.PASS : updateDoor(req, space, pair, false);
     }
 
     // =========================================================================
@@ -2712,39 +2503,6 @@ public final class CarriageInteractionEngine {
     // =========================================================================
     // Shared Structural, Geometry & Tool Utility Helpers
     // =========================================================================
-
-    private record DoorPair(Cell lowerCell, BlockStateData lowerState, Cell upperCell, BlockStateData upperState) {}
-
-
-    private static DoorPair resolveMatchingDoorPair(
-            CarriageBlockSpace space, Cell pos, BlockStateData state, boolean requireAllPropsMatch) {
-        String half = state.properties().get("half");
-        if (!"lower".equals(half) && !"upper".equals(half)) {
-            return null;
-        }
-        Cell lowerCell = "upper".equals(half) ? new Cell(pos.x(), pos.y() - 1, pos.z()) : pos;
-        Cell upperCell = new Cell(lowerCell.x(), lowerCell.y() + 1, lowerCell.z());
-        BlockStateData lower = space.getBlock(lowerCell);
-        BlockStateData upper = space.getBlock(upperCell);
-        if (!lower.blockId().equals(state.blockId()) || !upper.blockId().equals(state.blockId())) {
-            return null;
-        }
-        if (!"lower".equals(lower.properties().get("half")) || !"upper".equals(upper.properties().get("half"))) {
-            return null;
-        }
-        if (requireAllPropsMatch) {
-            if (lower.properties().size() != upper.properties().size()) {
-                return null;
-            }
-            for (Map.Entry<String, String> entry : lower.properties().entrySet()) {
-                if ("half".equals(entry.getKey())) continue;
-                if (!entry.getValue().equals(upper.properties().get(entry.getKey()))) {
-                    return null;
-                }
-            }
-        }
-        return new DoorPair(lowerCell, lower, upperCell, upper);
-    }
 
     private static Cell resolveOwnerRoot(CarriageBlockSpace space, Cell pos, BlockStateData state) {
         if (state.properties().containsKey("owner_x")

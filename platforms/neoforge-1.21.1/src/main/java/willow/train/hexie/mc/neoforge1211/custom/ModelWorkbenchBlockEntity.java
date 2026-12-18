@@ -18,6 +18,7 @@ import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.shapes.Shapes;
 import net.minecraft.world.phys.shapes.VoxelShape;
+import willow.train.hexie.animation.part.DoorKinematics;
 import willow.train.hexie.base.space.payload.ModelWorkbenchCellData;
 import willow.train.hexie.base.space.payload.WorkbenchColliderCellData;
 import willow.train.hexie.base.spatial.model.Cell;
@@ -26,7 +27,7 @@ import willow.train.hexie.custom.workbench.WorkbenchMeshData;
 import willow.train.hexie.custom.workbench.WorkbenchModels;
 import willow.train.hexie.custom.workbench.WorkbenchModels.CollisionBox;
 import willow.train.hexie.custom.workbench.WorkbenchModels.SceneConfig;
-import willow.train.hexie.mc.neoforge1211.base.HexieBlockEntity;
+import willow.train.hexie.mc.neoforge1211.base.AnimatedDoorBlockEntity;
 
 /**
  * Thin MC 1.21.1 BlockEntity holding the Model Workbench scene hierarchy, smooth door animation state,
@@ -37,7 +38,7 @@ import willow.train.hexie.mc.neoforge1211.base.HexieBlockEntity;
  * and server asset leases idempotently to {@link FreePaintServerStore} (NEVER releasing leases in
  * {@code setRemoved()} on chunk unload — released strictly in {@link ModelWorkbenchBlock#onRemove}).
  */
-public class ModelWorkbenchBlockEntity extends HexieBlockEntity {
+public class ModelWorkbenchBlockEntity extends AnimatedDoorBlockEntity {
     private static final ThreadLocal<Integer> INTERNAL_COLLIDER_MUTATION_DEPTH = ThreadLocal.withInitial(() -> 0);
 
     private SceneConfig config = SceneConfig.EMPTY;
@@ -48,21 +49,17 @@ public class ModelWorkbenchBlockEntity extends HexieBlockEntity {
     private float cachedShapeProgress = Float.NaN;
     private VoxelShape cachedAnchorShape = Shapes.empty();
 
-    private boolean open;
-    private boolean carriageDriven;
-    private float prevProgress;
-    private float currProgress;
-    private long lastAnimTick = Long.MIN_VALUE;
-    private BlockState lastSyncedState;
-    private boolean settled;
-
     public ModelWorkbenchBlockEntity(BlockPos pos, BlockState state) {
         super(NeoForgeCustomRegistries.MODEL_WORKBENCH_BE.get(), pos, state);
-        this.open = state.hasProperty(ModelWorkbenchBlock.OPEN) && state.getValue(ModelWorkbenchBlock.OPEN);
-        this.prevProgress = this.currProgress = this.open ? 1f : 0f;
     }
 
     public SceneConfig config() { return config; }
+
+    public ModelWorkbenchCellData snapshotCellData() {
+        // Preserve the cleanup performed by write() without serializing and re-reading the whole scene.
+        stripCopiedSceneComponent();
+        return toCellData();
+    }
 
     public ModelWorkbenchCellData toCellData() {
         return WorkbenchModels.toCellData(config, isDoorOpen(), spawnedColliderCellOffsets());
@@ -147,75 +144,24 @@ public class ModelWorkbenchBlockEntity extends HexieBlockEntity {
     public float doorProgress(float partialTick) {
         syncWorldAnimation();
         float t = Math.max(0f, Math.min(1f, partialTick));
-        return prevProgress + (currProgress - prevProgress) * t;
+        return chaser.previous() + (chaser.current() - chaser.previous()) * t;
     }
 
     public void setCarriageDoorAnimation(boolean open, float previous, float current) {
-        this.carriageDriven = true;
-        this.open = open;
-        this.prevProgress = previous;
-        this.currProgress = current;
+        setCarriageMotion(open, previous, current);
     }
 
     @Override
-    public void setBlockState(BlockState newState) {
-        if (!carriageDriven && level != null && newState != null && newState.hasProperty(ModelWorkbenchBlock.OPEN)) {
-            syncWorldAnimation();
-            boolean nextOpen = newState.getValue(ModelWorkbenchBlock.OPEN);
-            if (nextOpen != this.open) {
-                this.open = nextOpen;
-                this.lastAnimTick = level.getGameTime();
-                this.settled = false;
-                this.lastSyncedState = newState;
-            }
-        }
-        super.setBlockState(newState);
-    }
-
-    private void syncWorldAnimation() {
-        if (carriageDriven || level == null) return;
-        BlockState st = getBlockState();
-        if (settled && st == lastSyncedState) return;
-        boolean stateOpen = st.hasProperty(ModelWorkbenchBlock.OPEN) && st.getValue(ModelWorkbenchBlock.OPEN);
-        long nowTick = level.getGameTime();
-        if (lastAnimTick == Long.MIN_VALUE) {
-            this.open = stateOpen;
-            this.prevProgress = this.currProgress = stateOpen ? 1f : 0f;
-            this.lastAnimTick = nowTick;
-            this.lastSyncedState = st;
-            this.settled = true;
+    protected void advanceTicks(long elapsed) {
+        int duration = config.doorDurationTicks();
+        // Long gaps can cover the entire animation, including the final interpolation sample.
+        if (elapsed > duration + 1L) {
+            resetWorldProgress();
             return;
         }
-        if (stateOpen != this.open) {
-            advanceTicks(nowTick - lastAnimTick);
-            this.open = stateOpen;
-            this.lastAnimTick = nowTick;
-            this.lastSyncedState = st;
-            this.settled = false;
-            return;
-        }
-        long elapsed = nowTick - lastAnimTick;
-        if (elapsed > 0) {
-            advanceTicks(elapsed);
-            this.lastAnimTick = nowTick;
-        } else if (elapsed < 0) {
-            this.lastAnimTick = nowTick;
-        }
-        float target = this.open ? 1f : 0f;
-        this.lastSyncedState = st;
-        this.settled = (prevProgress == target && currProgress == target);
-    }
-
-    private void advanceTicks(long elapsed) {
-        if (elapsed <= 0) return;
-        int dur = Math.max(2, config.doorDurationTicks());
-        float step = 1.0f / dur;
-        float target = open ? 1f : 0f;
-        int n = (int) Math.min(elapsed, 128L);
-        for (int i = 0; i < n; i++) {
-            prevProgress = currProgress;
-            currProgress = open ? Math.min(1f, currProgress + step) : Math.max(0f, currProgress - step);
-            if (prevProgress == target && currProgress == target) break;
+        for (long i = 0; i < elapsed && !atTarget(); i++) {
+            float current = chaser.current();
+            chaser.set(current, DoorKinematics.stepWorkbenchDoor(current, open, duration));
         }
     }
 
@@ -224,14 +170,9 @@ public class ModelWorkbenchBlockEntity extends HexieBlockEntity {
     }
 
     public float currentDoorProgress() {
-        if (carriageDriven) {
-            return currProgress;
-        }
-        if (level != null) {
-            syncWorldAnimation();
-            return currProgress;
-        }
-        return isDoorOpen() ? 1.0f : 0.0f;
+        if (!carriageDriven() && level == null) return isDoorOpen() ? 1.0f : 0.0f;
+        syncWorldAnimation();
+        return chaser.current();
     }
 
     public VoxelShape anchorCellCollisionShape() {

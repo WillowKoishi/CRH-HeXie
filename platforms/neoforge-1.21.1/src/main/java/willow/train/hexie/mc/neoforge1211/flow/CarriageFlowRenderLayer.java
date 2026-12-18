@@ -17,31 +17,91 @@ public final class CarriageFlowRenderLayer implements AutoCloseable {
     private record Batch(RenderType type, VertexBuffer buffer) {}
     private final List<Batch> batches = new ArrayList<>();
     private static RenderTarget target;
+    private static int surfaceWidth, surfaceHeight;
 
-    public static CarriageFlowRenderLayer capture(Consumer<MultiBufferSource> render) {
-        var result = new CarriageFlowRenderLayer();
-        Map<RenderType, ByteBufferBuilder> memory = new LinkedHashMap<>();
-        Map<RenderType, BufferBuilder> builders = new LinkedHashMap<>();
-        try {
-            render.accept(type -> builders.computeIfAbsent(type, key -> {
-                var bytes = new ByteBufferBuilder(65536);
+    /** Reuse only fully consumed builders during one selection. No material or vertex
+     * data is kept alive by the pool after the selection completes or is cancelled. */
+    static final class Staging implements AutoCloseable {
+        private final Map<RenderType, ByteBufferBuilder> free = new IdentityHashMap<>();
+
+        ByteBufferBuilder borrow(RenderType type) {
+            var bytes = free.remove(type);
+            return bytes == null ? new ByteBufferBuilder(8192) : bytes;
+        }
+
+        void recycle(RenderType type, ByteBufferBuilder bytes, int length) {
+            // Keep at most four large streams. Never pool a failed or incomplete upload.
+            if (length >= 128 * 1024 && length <= 2 * 1024 * 1024
+                    && free.size() < 4 && free.putIfAbsent(type, bytes) == null) return;
+            bytes.close();
+        }
+
+        @Override public void close() {
+            free.values().forEach(ByteBufferBuilder::close);
+            free.clear();
+        }
+    }
+
+    /** Owns native staging memory until upload or cancellation. No GL binding spans frames. */
+    static final class Capture implements MultiBufferSource, AutoCloseable {
+        private final Map<RenderType, ByteBufferBuilder> memory = new HashMap<>();
+        private final Map<RenderType, BufferBuilder> builders = new LinkedHashMap<>();
+
+        private final Staging staging;
+
+        Capture() { this(null); }
+
+        Capture(Staging staging) { this.staging = staging; }
+
+        @Override
+        public VertexConsumer getBuffer(RenderType type) {
+            return builders.computeIfAbsent(type, key -> {
+                var bytes = staging == null ? new ByteBufferBuilder(8192) : staging.borrow(key);
                 memory.put(key, bytes);
                 return new BufferBuilder(bytes, key.mode(), key.format());
-            }));
-            for (var entry : builders.entrySet()) {
-                MeshData mesh = entry.getValue().build();
-                if (mesh == null) continue;
-                VertexBuffer buffer = new VertexBuffer(VertexBuffer.Usage.STATIC);
-                result.batches.add(new Batch(entry.getKey(), buffer));
-                buffer.bind();
-                buffer.upload(mesh);
-            }
-            return result;
-        } catch (RuntimeException e) { result.close(); throw e; }
-        finally {
-            VertexBuffer.unbind();
-            memory.values().forEach(ByteBufferBuilder::close);
+            });
         }
+
+        CarriageFlowRenderLayer upload() {
+            var result = new CarriageFlowRenderLayer();
+            try {
+                for (var entry : builders.entrySet()) {
+                    MeshData mesh = entry.getValue().build();
+                    if (mesh == null) continue;
+                    VertexBuffer buffer = new VertexBuffer(VertexBuffer.Usage.STATIC);
+                    result.batches.add(new Batch(entry.getKey(), buffer));
+                    buffer.bind();
+                    int length = mesh.vertexBuffer().remaining();
+                    buffer.upload(mesh); // closes the MeshData, returning the builder to its start
+                    var bytes = memory.remove(entry.getKey());
+                    if (staging != null) staging.recycle(entry.getKey(), bytes, length);
+                    else bytes.close();
+                }
+                return result;
+            } catch (RuntimeException | Error e) {
+                result.close();
+                throw e;
+            } finally {
+                VertexBuffer.unbind();
+            }
+        }
+
+        @Override public void close() {
+            memory.values().forEach(ByteBufferBuilder::close);
+            memory.clear();
+            builders.clear();
+        }
+    }
+
+    public static CarriageFlowRenderLayer capture(Consumer<MultiBufferSource> render) {
+        try (var capture = new Capture()) {
+            render.accept(capture);
+            return capture.upload();
+        }
+    }
+
+    boolean isEmpty() {
+        return batches.isEmpty();
     }
 
     public void drawNative(Matrix4f transform) {
@@ -71,26 +131,49 @@ public final class CarriageFlowRenderLayer implements AutoCloseable {
         int[] viewport = new int[4];
         GL11.glGetIntegerv(GL11.GL_VIEWPORT, viewport);
         boolean scissor = GL11.glIsEnabled(GL11.GL_SCISSOR_TEST);
+        // A clipped GUI only needs one texel per visible pixel. Keep the projection and
+        // pixel centers unchanged. Draw the dithered composite at the original screen origin.
+        int left = 0, bottom = 0, width = main.width, height = main.height;
+        if (scissor && viewport[0] == 0 && viewport[1] == 0
+                && viewport[2] == main.width && viewport[3] == main.height) {
+            int[] clip = new int[4];
+            GL11.glGetIntegerv(GL11.GL_SCISSOR_BOX, clip);
+            left = Math.max(0, clip[0]);
+            bottom = Math.max(0, clip[1]);
+            width = Math.min(main.width, clip[0] + clip[2]) - left;
+            height = Math.min(main.height, clip[1] + clip[3]) - bottom;
+            if (width <= 0 || height <= 0) return;
+        }
         float fogStart = RenderSystem.getShaderFogStart(), fogEnd = RenderSystem.getShaderFogEnd();
         float[] color = RenderSystem.getShaderColor().clone();
         try {
-            // Clear the entire scratch image, while retaining the caller's GUI clipping for drawing.
             GL11.glDisable(GL11.GL_SCISSOR_TEST);
-            if (target == null) target = new TextureTarget(main.width, main.height, true, Minecraft.ON_OSX);
-            else if (target.width != main.width || target.height != main.height)
-                target.resize(main.width, main.height, Minecraft.ON_OSX);
+            // The miniature strip and main preview alternate every frame. Reuse the larger
+            // allocation until the display changes to avoid a resize on every switch.
+            if (target != null && surfaceWidth == main.width && surfaceHeight == main.height) {
+                width = Math.max(width, target.width);
+                height = Math.max(height, target.height);
+            }
+            surfaceWidth = main.width;
+            surfaceHeight = main.height;
+            if (target == null) target = new TextureTarget(width, height, true, Minecraft.ON_OSX);
+            else if (target.width != width || target.height != height)
+                target.resize(width, height, Minecraft.ON_OSX);
             target.setClearColor(0, 0, 0, 0);
             RenderSystem.depthMask(true);
             RenderSystem.colorMask(true, true, true, true);
             target.clear(Minecraft.ON_OSX);
             target.bindWrite(false);
-            if (scissor) GL11.glEnable(GL11.GL_SCISSOR_TEST);
+            RenderSystem.viewport(viewport[0] - left, viewport[1] - bottom, viewport[2], viewport[3]);
             RenderSystem.setShaderColor(1, 1, 1, 1);
             RenderSystem.setShaderFogStart(Float.MAX_VALUE);
             RenderSystem.setShaderFogEnd(Float.MAX_VALUE);
             draw.run();
             GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, previous);
-            RenderSystem.viewport(viewport[0], viewport[1], viewport[2], viewport[3]);
+            if (scissor) GL11.glEnable(GL11.GL_SCISSOR_TEST);
+            if (width == main.width && height == main.height && left == 0 && bottom == 0)
+                RenderSystem.viewport(viewport[0], viewport[1], viewport[2], viewport[3]);
+            else RenderSystem.viewport(left, bottom, width, height);
             RenderSystem.enableDepthTest();
             RenderSystem.depthFunc(GL11.GL_LEQUAL);
             RenderSystem.depthMask(true);

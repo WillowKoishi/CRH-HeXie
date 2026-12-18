@@ -44,7 +44,7 @@ final class GeometryProgram {
         GeometryProgram get(boolean lighting) {
             int index = lighting ? 1 : 0;
             if (programs[index] == null) {
-                int id = ShaderBinaryCache.linkVertexFragment(name(lighting), vertexSource(), fragmentSource(lighting));
+                int id = ShaderBinaryCache.linkResidentVertexFragment(name(lighting), vertexSource(), fragmentSource(lighting));
                 if (id != 0) programs[index] = new GeometryProgram(id, lighting);
             }
             return programs[index];
@@ -55,10 +55,9 @@ final class GeometryProgram {
     private static final float[] IDENTITY = {1, 0, 0, 0, 1, 0, 0, 0, 1};
 
     static void prewarm() {
-        for (Kind kind : KINDS) {
-            ShaderBinaryCache.prewarmVertexFragment(kind.name(false), kind.vertexSource(), kind.fragmentSource(false));
-            ShaderBinaryCache.prewarmVertexFragment(kind.name(true), kind.vertexSource(), kind.fragmentSource(true));
-        }
+        // Build both variants during resource loading. A later light switch only selects a live program.
+        ready(false);
+        ready(true);
     }
 
     static boolean ready(boolean lighting) {
@@ -80,7 +79,7 @@ final class GeometryProgram {
 
     private final int id;
     private final boolean lighting;
-    private final int volumeOrigin, volumeSize, cutout, translucent, modelView, projection, fogStart, fogEnd, fogColor;
+    private final int volumeOrigin, volumeSize, cutout, textureMode, modelView, projection, fogStart, fogEnd, fogColor;
 
     private GeometryProgram(int id, boolean lighting) {
         this.id = id;
@@ -88,7 +87,7 @@ final class GeometryProgram {
         volumeOrigin = glGetUniformLocation(id, "u_VolumeOrigin");
         volumeSize = glGetUniformLocation(id, "u_VolumeSize");
         cutout = glGetUniformLocation(id, "u_Cutout");
-        translucent = glGetUniformLocation(id, "u_Translucent");
+        textureMode = glGetUniformLocation(id, "u_TextureMode");
         modelView = glGetUniformLocation(id, "u_ModelView");
         projection = glGetUniformLocation(id, "u_Projection");
         fogStart = glGetUniformLocation(id, "u_FogStart");
@@ -96,8 +95,14 @@ final class GeometryProgram {
         fogColor = glGetUniformLocation(id, "u_FogColor");
     }
 
-    void setTranslucentMode(int mode) {
-        glUniform1i(translucent, mode);
+    private int activeTextureMode = -1;
+
+    void selectTexture(boolean translucent, boolean atlas) {
+        int mode = (translucent ? 1 : 0) | (atlas ? 0 : 2);
+        if (activeTextureMode != mode) {
+            glUniform1i(textureMode, mode);
+            activeTextureMode = mode;
+        }
     }
 
     void draw(Pass pass, Vec eye, WorldLightVolume.Grid grid, float[] mv, float[] proj,
@@ -110,7 +115,6 @@ final class GeometryProgram {
             glUniform3f(volumeSize, 0, 0, 0);
         }
         glUniform1i(cutout, pass == Pass.CUTOUT ? 1 : 0);
-        setTranslucentMode(pass == Pass.TRANSLUCENT ? 1 : 0);
         glUniformMatrix4fv(modelView, false, mv);
         glUniformMatrix4fv(projection, false, proj);
         glUniform1f(fogStart, start);
@@ -196,7 +200,7 @@ final class GeometryProgram {
         layout(binding = 2) uniform sampler2D u_Lightmap;
         uniform vec3 u_VolumeOrigin, u_VolumeSize;
         uniform int u_Cutout;
-        uniform int u_Translucent;
+        uniform int u_TextureMode; // bit 0 translucent, bit 1 non-atlas
         uniform float u_FogStart;
         uniform float u_FogEnd;
         uniform vec4 u_FogColor;
@@ -205,7 +209,8 @@ final class GeometryProgram {
 
     private static final String FRAGMENT = """
         void main() {
-            vec4 tex = texture(u_Tex, v_Uv);
+            // Preserve finer atlas details without bleeding adjacent sprites or changing host sampler state.
+            vec4 tex = texture(u_Tex, v_Uv, u_TextureMode < 2 ? -0.5 : 0.0);
             float baseAlpha = tex.a * v_Color.a;
         #ifdef INSTANCE_STYLE
             float cutoutThresh = v_StyleMeta.w >= 0.0 ? v_StyleMeta.w : 0.5;
@@ -234,21 +239,21 @@ final class GeometryProgram {
             const bool hasBlockOverride = false;
         #endif
         #ifdef FORWARD_LIGHT
-            float hexieLocal = smoothstep(124.0, 108.0, length(v_Pos));
+            float hexieLocal = 1.0 - smoothstep(108.0, 124.0, length(v_Pos));
             float blockScale = (hexieEnabled != 0 && !hasBlockOverride) ? mix(1.0, 0.0, hexieLocal) : 1.0;
         #else
             const float blockScale = 1.0;
         #endif
             vec2 uv = (light * vec2(blockScale, 1.0) * 15.0 + 0.5) / 16.0;
             vec3 vanillaLight = texture(u_Lightmap, uv).rgb;
-            if (u_Translucent == 2 && baseAlpha < 0.004) discard;
+            if (u_TextureMode == 3 && baseAlpha < 0.004) discard;
         #ifdef FORWARD_LIGHT
         #ifdef INSTANCE_STYLE
             float specStrength = v_ShaderParams.x != 0.0 ? clamp(0.30 + v_ShaderParams.x, 0.0, 1.0) : 0.30;
         #else
             const float specStrength = 0.30;
         #endif
-            vec4 shaded = u_Translucent == 1
+            vec4 shaded = u_TextureMode == 1
                     ? hexieShadeGlass(v_Pos, albedo, baseAlpha, nrm, vanillaLight, light.y)
                     : vec4(hexieShadeSurface(v_Pos, albedo, nrm, vanillaLight, light.y, specStrength), baseAlpha);
         #else

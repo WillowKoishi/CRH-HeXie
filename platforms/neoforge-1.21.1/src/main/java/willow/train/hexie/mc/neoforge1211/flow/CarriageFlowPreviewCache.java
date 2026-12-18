@@ -45,6 +45,7 @@ final class CarriageFlowPreviewCache {
     private static final Map<net.minecraft.resources.ResourceLocation, CarriageFlowPreview> PREVIEWS = new java.util.HashMap<>();
     private static final java.util.Set<net.minecraft.resources.ResourceLocation> FAILED = new java.util.HashSet<>();
     private static net.minecraft.client.multiplayer.ClientLevel previewLevel;
+    private static boolean previewsReady;
 
     private static void clearPreviews() {
         // Views borrow meshes; only the cache owns their lifetime.
@@ -53,30 +54,36 @@ final class CarriageFlowPreviewCache {
         PREVIEWS.clear();
         FAILED.clear();
         previewLevel = null;
+        previewsReady = false;
         CrhBlueprintFlowAdapter.clearCache();
         CarriageFlowRenderLayer.releaseTarget();
     }
 
     static void tickCache(net.neoforged.neoforge.client.event.ClientTickEvent.Post event) {
         var mc = net.minecraft.client.Minecraft.getInstance();
-        if (previewLevel != mc.level) clearPreviews();
-        // Model/texture reload must finish before capturing native renderers.
-        if (mc.level != null && mc.getOverlay() == null) warmPreviews();
+        if (previewLevel != mc.level) changeLevel(mc.level);
+        if (!previewsReady && mc.level != null && mc.getOverlay() == null) warmPreviews();
+    }
+
+    private static void changeLevel(net.minecraft.client.multiplayer.ClientLevel level) {
+        clearPreviews();
+        previewLevel = level;
     }
 
     static void warmPreviews() {
-        var mc = net.minecraft.client.Minecraft.getInstance();
-        if (previewLevel != mc.level) clearPreviews();
-        if (mc.level == null) return;
-        previewLevel = mc.level;
+        var level = net.minecraft.client.Minecraft.getInstance().level;
+        if (previewLevel != level) changeLevel(level);
+        if (level == null || previewsReady) return;
+        var geometry = new CarriageFlowPreview.PickGeometryPool();
         for (var model : assets.models()) {
             if (PREVIEWS.containsKey(model.id()) || FAILED.contains(model.id())) continue;
-            try { PREVIEWS.put(model.id(), new CarriageFlowPreview(model)); }
+            try { PREVIEWS.put(model.id(), new CarriageFlowPreview(model, geometry)); }
             catch (RuntimeException e) {
                 FAILED.add(model.id());
                 HexieNeoForgeMod.LOGGER.warn("Could not bake carriage preview {}", model.id(), e);
             }
         }
+        previewsReady = true;
     }
 
     static CarriageFlowAssets.Catalog catalog(CarriageFlowPages.Page page) {

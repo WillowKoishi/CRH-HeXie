@@ -12,7 +12,7 @@ import willow.train.hexie.mc.neoforge1211.signage.NeoForgeSignageRegistries;
  * ({@code D3-16}) on {@link RegisterMenuScreensEvent} and installing pure-client static head
  * shell SAT collision ({@code P1-21}).
  */
-@EventBusSubscriber(modid = HexieCore.MOD_ID, bus = EventBusSubscriber.Bus.MOD, value = Dist.CLIENT)
+@EventBusSubscriber(modid = HexieCore.MOD_ID, value = Dist.CLIENT)
 public final class PackClientInit {
     private PackClientInit() {}
 

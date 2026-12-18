@@ -175,6 +175,20 @@ public record CrhArchive(
         }
     }
 
+    /** Gear retained when an archive has no corresponding blocks or attachments in the world. */
+    public record RunningGear(List<BogeySnapshot> bogeys, List<CouplerSnapshot> couplers) {
+        public static final RunningGear EMPTY = new RunningGear(List.of(), List.of());
+
+        public RunningGear {
+            bogeys = List.copyOf(bogeys);
+            couplers = List.copyOf(couplers);
+        }
+
+        public boolean isEmpty() {
+            return bogeys.isEmpty() && couplers.isEmpty();
+        }
+    }
+
     /**
      * Single canonical-North carriage entry inside a {@link CrhArchive}.
      *

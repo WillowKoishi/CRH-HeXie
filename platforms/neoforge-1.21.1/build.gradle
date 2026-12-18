@@ -1,3 +1,6 @@
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+
 plugins {
     id 'java-library'
     id 'net.neoforged.moddev'
@@ -19,6 +22,16 @@ def willowTrackerSourceJars = [
 
 base {
     archivesName = "Hexie-${mc_1_21_1_version}-${artifactLoaderName}"
+}
+
+// The distributed client keeps file names and line numbers for stack traces.
+// Leave full local-variable information available in ordinary developer builds.
+if (providers.gradleProperty('hexieRelease1211').map { it.toBoolean() }.getOrElse(false)) {
+    tasks.withType(JavaCompile).configureEach {
+        if (name == 'compileJava' || name == 'compileCreateCompatJava') {
+            options.debugOptions.debugLevel = 'source,lines'
+        }
+    }
 }
 
 java {
@@ -311,6 +324,31 @@ def generateMedia = tasks.register('generateMedia', Exec) {
     args '-Djava.awt.headless=true', mediaArt.asFile, mediaSources, mediaOutput.get().asFile
 }
 
+// The rear strip ends 0.05 model units short of each side. Two neighbouring roof
+// pieces then expose the sky between them. Keep the shared sources for other versions.
+def roofModels = ['carport_25bgzk', 'carport_25bgzk_air_condition_all', 'carport_25t', 'carport_25t_toilet']
+        .collect { "assets/hexie/models/block/${it}.json".toString() }
+def roofSources = rootProject.file('resources/packs/series25')
+def roofOutput = layout.buildDirectory.dir('generated/coachRoofs')
+def prepareCoachRoofs = tasks.register('prepareCoachRoofs') {
+    inputs.files(roofModels.collect { new File(roofSources, it) })
+    outputs.dir(roofOutput)
+    doLast {
+        roofModels.each { path ->
+            def model = new groovy.json.JsonSlurper().parse(new File(roofSources, path), 'UTF-8')
+            def strips = model.elements.findAll {
+                it.from == [0.05, 0, 15] && (it.to == [15.95, 7, 16] || it.to == [15.95, 3, 16])
+            }
+            if (strips.size() != 1) throw new GradleException("Review changed roof joint in $path")
+            strips[0].from[0] = 0
+            strips[0].to[0] = 16
+            def dest = roofOutput.get().file(path).asFile
+            dest.parentFile.mkdirs()
+            dest.setText(groovy.json.JsonOutput.toJson(model), 'UTF-8')
+        }
+    }
+}
+
 tasks.named('processResources', ProcessResources).configure {
     dependsOn(rootProject.ext.hexieMergeLangTask, rootProject.ext.hexieMergeCatalogTask)
     duplicatesStrategy = DuplicatesStrategy.FAIL
@@ -333,11 +371,17 @@ tasks.named('processResources', ProcessResources).configure {
     rootProject.ext.hexieSharedResourceDirs().each { dir ->
         from(dir) {
             exclude 'assets/hexie/lang/**'
+            // Local models separate the solid panel and the hand-held sign from the dynamic text layer.
+            exclude roofModels
+            exclude 'assets/hexie/models/block/train_panel_sign.json'
+            exclude 'assets/hexie/models/block/sign/carriage_type_sign_block.json'
+            exclude 'assets/hexie/models/item/carriage_type_sign.json'
             exclude 'assets/hexie/textures/item/harmony_floppy.png', 'assets/hexie/textures/item/harmony_magneto_optical_disc.png'
             exclude 'data/hexie/creative_catalog/**'
         }
     }
     from(generateMedia)
+    from(prepareCoachRoofs)
     from(rootProject.ext.hexieMergedLangDir)
     from(rootProject.ext.hexieMergedCreativeCatalogDir)
 }
@@ -517,6 +561,31 @@ tasks.named('jar', Jar).configure {
     from(jarJarMetadataFile) { into 'META-INF/jarjar' }
     exclude rootProject.ext.hexieFontResourcePatterns
     duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+
+    // Gradle's Jar task exposes only DEFLATED or STORED. Repack at level 9 to keep
+    // all original models, textures and nested jars byte-for-byte at a smaller size.
+    // ZIP paths already describe their parent directories, so omit duplicate directory entries.
+    doLast {
+        def original = archiveFile.get().asFile
+        def compact = new File(temporaryDir, 'compact.jar')
+        def manifestPath = 'META-INF/MANIFEST.MF'
+        def timestamp = new java.util.zip.ZipFile(original).withCloseable { zip ->
+            zip.getEntry(manifestPath).time.toString()
+        }
+        Files.deleteIfExists(compact.toPath())
+        try {
+            ant.zip(destfile: compact, filesonly: true, level: 9, duplicate: 'fail', encoding: 'UTF-8',
+                    roundup: false, modificationtime: timestamp, zip64Mode: 'never') {
+                zipfileset(src: original, includes: manifestPath)
+                zipfileset(src: original, excludes: manifestPath)
+            }
+            if (compact.length() < original.length()) {
+                Files.move(compact.toPath(), original.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            }
+        } finally {
+            Files.deleteIfExists(compact.toPath())
+        }
+    }
 }
 
 tasks.named('assemble').configure {

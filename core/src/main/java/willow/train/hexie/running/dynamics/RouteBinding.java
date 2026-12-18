@@ -31,6 +31,16 @@ public record RouteBinding(String dimensionId, TrackRoute route, List<DirectedEd
     /** Inclusive segment indices of the contiguous track belonging to the provider under the leading bogey. */
     public record Section(int first, int head, int last) {}
 
+    /** Check existing directed joins against the live topology without selecting a different turnout. */
+    public boolean connectedSpan(int first, int last) {
+        if (network == null) return true;
+        if (first == last) return network.hasEdge(edges.get(first).edgeId());
+        for (int i = first + 1; i <= last; i++) {
+            if (!network.isConnected(edges.get(i - 1), edges.get(i))) return false;
+        }
+        return true;
+    }
+
     /** At a joint use the segment being entered, including when travelling backwards. */
     public Section sectionAt(double headDistanceM, int travelDirection, LongPredicate ownsEdge) {
         if (!Double.isFinite(headDistanceM)) return null;

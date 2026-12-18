@@ -27,7 +27,7 @@ public class GroundStationSignMenu extends BlockEntityEditMenu<GroundStationSign
 
     @Override
     public boolean stillValid(Player player) {
-        return player != null && player.mayBuild() && !player.isSpectator() && player.level().hasChunkAt(pos)
+        return player != null && player.mayBuild() && !player.isSpectator() && player.level().isLoaded(pos)
                 && player.level().getBlockEntity(pos) instanceof GroundStationSignEntity sign
                 && target != null && sign == target && !target.isRemoved()
                 && player.distanceToSqr(pos.getX() + 0.5, pos.getY() + 1.5, pos.getZ() + 0.5) <= 64.0;

@@ -1,0 +1,91 @@
+package willow.train.hexie.base.network;
+
+import java.io.DataInput;
+import java.io.DataInputStream;
+import java.io.DataOutput;
+import java.io.EOFException;
+import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.StandardCharsets;
+import java.util.UUID;
+import willow.train.hexie.base.spatial.model.Cell;
+
+/** Shared primitive fields for byte-array packets. Counts and string sizes are protocol-specific. */
+public final class PacketIO {
+    private PacketIO() {}
+
+    public static void writeUuid(DataOutput out, UUID id) throws IOException {
+        out.writeLong(id.getMostSignificantBits());
+        out.writeLong(id.getLeastSignificantBits());
+    }
+
+    public static UUID readUuid(DataInput in) throws IOException {
+        return new UUID(in.readLong(), in.readLong());
+    }
+
+    public static void writeCell(DataOutput out, Cell cell) throws IOException {
+        out.writeInt(cell.x());
+        out.writeInt(cell.y());
+        out.writeInt(cell.z());
+    }
+
+    public static Cell readCell(DataInput in) throws IOException {
+        return new Cell(in.readInt(), in.readInt(), in.readInt());
+    }
+
+    public static void writeString(DataOutput out, String text, int maxBytes) throws IOException {
+        byte[] bytes = text.getBytes(StandardCharsets.UTF_8);
+        if (bytes.length > maxBytes) {
+            throw new IOException("UTF-8 string exceeds max length " + maxBytes + ": " + bytes.length);
+        }
+        out.writeInt(bytes.length);
+        out.write(bytes);
+    }
+
+    /** For protocols using a four-byte byte count and replacement of malformed UTF-8. */
+    public static String readString(DataInputStream in, int maxBytes) throws IOException {
+        int length = in.readInt();
+        if (length < 0 || length > maxBytes || length > in.available()) {
+            throw new EOFException("Invalid string length (max=" + maxBytes + "): " + length);
+        }
+        if (length == 0) return "";
+        byte[] bytes = new byte[length];
+        in.readFully(bytes);
+        return new String(bytes, StandardCharsets.UTF_8);
+    }
+
+    /** Signage and coupler data require valid UTF-8 even when the length is in bounds. */
+    public static String decodeStrictUtf8(byte[] bytes) throws CharacterCodingException {
+        return StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString();
+    }
+
+    public static float readFiniteFloat(DataInput in, String label) throws IOException {
+        float v = in.readFloat();
+        if (!Float.isFinite(v)) {
+            throw new IOException("Non-finite " + label + ": " + v);
+        }
+        return v;
+    }
+
+    public static double readFiniteDouble(DataInput in, String label) throws IOException {
+        double v = in.readDouble();
+        if (!Double.isFinite(v)) {
+            throw new IOException("Non-finite " + label + ": " + v);
+        }
+        return v;
+    }
+
+    public static int requireBounded(int count, int max, String label) throws IOException {
+        if (count < 0 || count > max) {
+            throw new IOException(label + " out of bounds (max=" + max + "): " + count);
+        }
+        return count;
+    }
+
+    public static void requireEncodeCount(int count, int max, String label) {
+        if (count < 0 || count > max) {
+            throw new IllegalArgumentException(label + " out of bounds (max=" + max + "): " + count);
+        }
+    }
+}

@@ -192,6 +192,7 @@ public final class CustomClientAssetManager {
     private static final int PAINT_CHECK_BATCH = DEFAULT_MAX_BATCH_REQUEST * 4;
     private final Set<String> pendingPaintChecks = new LinkedHashSet<>();
     private final Set<String> renderPaints = ConcurrentHashMap.newKeySet();
+    private final Set<String> geometryPaints = ConcurrentHashMap.newKeySet();
     private final Set<String> renderStickers = ConcurrentHashMap.newKeySet();
     private CompletableFuture<Map<String, Boolean>> paintCheck;
     private long pendingPaintAck = -1L;
@@ -238,11 +239,25 @@ public final class CustomClientAssetManager {
 
     private void publish(String key) {
         synchronized (publications) {
-            long version = generation.incrementAndGet();
-            publications[(int) (version % publications.length)] = key;
-            historyFloor = key == null ? version : Math.max(historyFloor, version - publications.length);
+            long version = generation.get() + 1;
+            recordPublication(version, key);
+            generation.set(version);
         }
     }
+
+    private void publishPaintBatch(List<String> changed) {
+        synchronized (publications) {
+            long version = generation.get();
+            for (String key : changed) recordPublication(++version, key);
+            generation.set(version);
+        }
+    }
+
+    private void recordPublication(long version, String key) {
+        publications[(int) (version % publications.length)] = key;
+        historyFloor = key == null ? version : Math.max(historyFloor, version - publications.length);
+    }
+
     private final AtomicLong presetRevision = new AtomicLong(1L);
     private volatile long serverManifestVersion = 0L;
 
@@ -352,7 +367,7 @@ public final class CustomClientAssetManager {
             this.knownPresentDiskHashes.clear();
             this.knownMissingDiskHashes.clear();
             this.loadingImages.clear();
-        this.loadingMeshes.clear();
+            this.loadingMeshes.clear();
             this.paintIndexLoaded = false;
         }
     }
@@ -438,6 +453,7 @@ public final class CustomClientAssetManager {
         pendingRequests.clear();
         resetPaintSync();
         renderPaints.clear();
+        geometryPaints.clear();
         renderStickers.clear();
         paintRequestQueue.clear();
         incomingAssets.clear();
@@ -493,6 +509,10 @@ public final class CustomClientAssetManager {
     }
 
     public boolean putBlob(AssetKind kind, String hash, byte[] rawBytes, boolean persistToDisk) {
+        return putBlob(kind, hash, rawBytes, persistToDisk, null);
+    }
+
+    private boolean putBlob(AssetKind kind, String hash, byte[] rawBytes, boolean persistToDisk, List<String> staged) {
         String key = normalizeHash(hash);
         if (key == null || rawBytes == null || rawBytes.length == 0) {
             return false;
@@ -523,10 +543,7 @@ public final class CustomClientAssetManager {
         }
         boolean changed = copy == null;
         if (changed) copy = rawBytes.clone();
-        if (persistToDisk) {
-            persistBlobAppendOnly(resolvedKind, key, copy);
-            knownPresentDiskHashes.add(key);
-        }
+        if (persistToDisk) persistBlobAppendOnly(resolvedKind, key, copy);
         synchronized (blobCacheLock) {
             rawBlobCache.put(key, copy);
         }
@@ -549,12 +566,19 @@ public final class CustomClientAssetManager {
         }
         negativeImageHashes.remove(key);
         negativeMeshHashes.remove(key);
-        if (changed) publish(key);
+        if (changed) {
+            if (staged == null) publish(key);
+            else staged.add(key);
+        }
+        finishRequests(key);
+        return true;
+    }
+
+    private void finishRequests(String key) {
         pendingRequests.remove(key);
         paintRequestQueue.onReceived(key);
         stickerRequestQueue.onReceived(key);
         assetRequestQueue.onReceived(key);
-        return true;
     }
 
     public boolean hasCachedBlob(String hash) {
@@ -662,10 +686,7 @@ public final class CustomClientAssetManager {
             synchronized (blobCacheLock) {
                 rawBlobCache.put(key, disk);
             }
-            pendingRequests.remove(key);
-            paintRequestQueue.onReceived(key);
-            stickerRequestQueue.onReceived(key);
-            assetRequestQueue.onReceived(key);
+            finishRequests(key);
             return disk;
         }
         return null;
@@ -692,40 +713,29 @@ public final class CustomClientAssetManager {
 
     /** Decodes a cached image blob to top-down RGBA bytes (bounded LRU + negative decode cache). */
     public RgbaImage rgbaForHash(String hash) {
-        String key = normalizeHash(hash);
-        if (key == null) {
-            return null;
-        }
-        synchronized (decodedImageLock) {
-            RgbaImage cached = decodedImages.get(key);
-            if (cached != null) {
-                return cached;
-            }
-        }
-        if (negativeImageHashes.contains(key)) {
-            return null;
-        }
-        byte[] raw = cachedBytes(key);
-        if (raw == null) {
-            return null;
-        }
-        return decodeAndCacheImageIfAbsent(key, raw);
+        return findImage(normalizeHash(hash), false, null);
     }
 
     /** Keep the render intent even when a different caller already started the disk read. */
     public RgbaImage paintForRender(String hash) {
         String key = normalizeHash(hash);
         if (key == null) return null;
-        RgbaImage image = rgbaForHashNonBlocking(key, null);
+        RgbaImage image = findImage(key, true, null);
         if (image == null) renderPaints.add(key);
         return image;
+    }
+
+    /** Prioritize already demanded images which change clipped panels when they arrive. */
+    public void prioritizePaintForRender(String hash) {
+        String key = normalizeHash(hash);
+        if (key != null && renderPaints.contains(key)) geometryPaints.add(key);
     }
 
     /** Decals use the sticker channel even on carriages without a world chunk entry. */
     public RgbaImage stickerForRender(String hash) {
         String key = normalizeHash(hash);
         if (key == null) return null;
-        RgbaImage image = rgbaForHashNonBlocking(key, null);
+        RgbaImage image = findImage(key, true, null);
         if (image == null) renderStickers.add(key);
         return image;
     }
@@ -735,35 +745,33 @@ public final class CustomClientAssetManager {
      * decode, including when the compressed bytes are already in RAM.
      */
     public RgbaImage rgbaForHashNonBlocking(String hash, Consumer<String> onDiskMiss) {
-        String key = normalizeHash(hash);
-        if (key == null) {
-            return null;
-        }
-        synchronized (decodedImageLock) {
-            RgbaImage cached = decodedImages.get(key);
-            if (cached != null) {
-                return cached;
-            }
-        }
-        if (negativeImageHashes.contains(key)) {
-            return null;
-        }
-        if (incomingAssets.containsKey(key)) return null;
-        byte[] memRaw;
-        synchronized (blobCacheLock) {
-            memRaw = rawBlobCache.get(key);
-        }
-        if (memRaw == null && (knownMissingDiskHashes.contains(key) || unusableDiskHashes.contains(key))) {
-            if (onDiskMiss != null) {
-                onDiskMiss.accept(key);
-            }
-            return null;
-        }
-        scheduleBackgroundLoad(key, memRaw, true, onDiskMiss);
-        return null;
+        return findImage(normalizeHash(hash), true, onDiskMiss);
     }
 
-    private void scheduleBackgroundLoad(String key, byte[] compressed, boolean image, Consumer<String> onDiskMiss) {
+    private RgbaImage findImage(String key, boolean async, Consumer<String> onDiskMiss) {
+        if (key == null) return null;
+        synchronized (decodedImageLock) {
+            RgbaImage cached = decodedImages.get(key);
+            if (cached != null) return cached;
+        }
+        if (negativeImageHashes.contains(key)) return null;
+        if (async) {
+            if (!incomingAssets.containsKey(key)) scheduleBackgroundLoad(key, true, onDiskMiss);
+            return null;
+        }
+        byte[] raw = cachedBytes(key);
+        return raw == null ? null : decodeAndCacheImageIfAbsent(key, raw);
+    }
+
+    private void scheduleBackgroundLoad(String key, boolean image, Consumer<String> onDiskMiss) {
+        byte[] compressed;
+        synchronized (blobCacheLock) {
+            compressed = rawBlobCache.get(key);
+        }
+        if (compressed == null && (knownMissingDiskHashes.contains(key) || unusableDiskHashes.contains(key))) {
+            if (onDiskMiss != null) onDiskMiss.accept(key);
+            return;
+        }
         Set<String> loading = image ? loadingImages : loadingMeshes;
         if (!loading.add(key)) return;
         long session = sessionId;
@@ -870,68 +878,30 @@ public final class CustomClientAssetManager {
 
     /** Resolves a cached {@link WorkbenchMeshData} by SHA-256 hash or {@code builtin:cube}. */
     public WorkbenchMeshData meshForHash(String hash) {
-        if (hash == null || hash.isEmpty()) {
-            return WorkbenchMeshData.EMPTY;
-        }
-        if (WorkbenchModels.Node.BUILTIN_CUBE_HASH.equals(hash)) {
-            return WorkbenchMeshData.BUILTIN_CUBE;
-        }
+        return findMesh(hash, false, null);
+    }
+
+    /** Compressed RAM hits still need background decompression. */
+    public WorkbenchMeshData meshForHashNonBlocking(String hash, Consumer<String> onDiskMiss) {
+        return findMesh(hash, true, onDiskMiss);
+    }
+
+    private WorkbenchMeshData findMesh(String hash, boolean async, Consumer<String> onDiskMiss) {
+        if (WorkbenchModels.Node.BUILTIN_CUBE_HASH.equals(hash)) return WorkbenchMeshData.BUILTIN_CUBE;
         String key = normalizeHash(hash);
-        if (key == null) {
-            return WorkbenchMeshData.EMPTY;
-        }
+        if (key == null) return WorkbenchMeshData.EMPTY;
         synchronized (decodedMeshLock) {
             WorkbenchMeshData cached = decodedMeshes.get(key);
-            if (cached != null) {
-                return cached;
-            }
+            if (cached != null) return cached;
         }
-        if (negativeMeshHashes.contains(key)) {
+        if (negativeMeshHashes.contains(key)) return WorkbenchMeshData.EMPTY;
+        if (async) {
+            scheduleBackgroundLoad(key, false, onDiskMiss);
             return WorkbenchMeshData.EMPTY;
         }
         byte[] raw = cachedBytes(key);
-        if (raw == null) {
-            return WorkbenchMeshData.EMPTY;
-        }
-        WorkbenchMeshData decoded = decodeAndCacheMeshIfAbsent(key, raw);
+        WorkbenchMeshData decoded = raw == null ? null : decodeAndCacheMeshIfAbsent(key, raw);
         return decoded != null ? decoded : WorkbenchMeshData.EMPTY;
-    }
-
-    /**
-     * As for images, compressed RAM hits still need background decompression.
-     */
-    public WorkbenchMeshData meshForHashNonBlocking(String hash, Consumer<String> onDiskMiss) {
-        if (hash == null || hash.isEmpty()) {
-            return WorkbenchMeshData.EMPTY;
-        }
-        if (WorkbenchModels.Node.BUILTIN_CUBE_HASH.equals(hash)) {
-            return WorkbenchMeshData.BUILTIN_CUBE;
-        }
-        String key = normalizeHash(hash);
-        if (key == null) {
-            return WorkbenchMeshData.EMPTY;
-        }
-        synchronized (decodedMeshLock) {
-            WorkbenchMeshData cached = decodedMeshes.get(key);
-            if (cached != null) {
-                return cached;
-            }
-        }
-        if (negativeMeshHashes.contains(key)) {
-            return WorkbenchMeshData.EMPTY;
-        }
-        byte[] memRaw;
-        synchronized (blobCacheLock) {
-            memRaw = rawBlobCache.get(key);
-        }
-        if (memRaw == null && (knownMissingDiskHashes.contains(key) || unusableDiskHashes.contains(key))) {
-            if (onDiskMiss != null) {
-                onDiskMiss.accept(key);
-            }
-            return WorkbenchMeshData.EMPTY;
-        }
-        scheduleBackgroundLoad(key, memRaw, false, onDiskMiss);
-        return WorkbenchMeshData.EMPTY;
     }
 
     private WorkbenchMeshData decodeAndCacheMeshIfAbsent(String key, byte[] raw) {
@@ -1246,37 +1216,33 @@ public final class CustomClientAssetManager {
     /** Stage metadata only. The first connected client tick starts the cache comparison. */
     public void applyManifest(
             long manifestVersion, Collection<String> serverHashes, List<PaintPresetEntry> presets) {
+        if (manifestVersion < serverManifestVersion) return;
         resetPaintSync();
         manifestReceived = true;
-        serverManifestVersion = Math.max(0L, manifestVersion);
-        pendingPaintAck = serverManifestVersion;
+        serverManifestVersion = manifestVersion;
+        pendingPaintAck = manifestVersion;
+        Set<String> previous = Set.copyOf(serverKnownHashes);
         serverKnownHashes.clear();
-        if (serverHashes != null) {
-            for (String h : serverHashes) {
-                String key = normalizeHash(h);
-                if (key != null) {
-                    serverKnownHashes.add(key);
-                    paintRequestQueue.availableAgain(key);
-                    // An early render miss may have been queued before the hash was classified.
-                    assetRequestQueue.onReceived(key);
-                }
-            }
+        // Check presets before the rest of the world, including unrendered cells.
+        updatePresets(true, presets, null);
+        stagePaintHashes(serverHashes);
+        for (String key : previous) {
+            if (!pendingPaintChecks.contains(key)) paintRequestQueue.onReceived(key);
         }
-        synchronized (presetsLock) {
-            savedPresets.clear();
-            if (presets != null) {
-                for (PaintPresetEntry p : presets) {
-                    if (p != null && !p.id().isEmpty()) {
-                        savedPresets.put(p.id(), p);
-                        queuePaintChecks(p.allReferencedHashes());
-                    }
-                }
-            }
+        publishPresets();
+    }
+
+    private void stagePaintHashes(Collection<String> hashes) {
+        if (hashes == null) return;
+        for (String hash : hashes) {
+            String key = normalizeHash(hash);
+            if (key == null) continue;
+            serverKnownHashes.add(key);
+            pendingPaintChecks.add(key);
+            paintRequestQueue.availableAgain(key);
+            // The renderer may have requested an unclassified asset before its manifest page arrived.
+            assetRequestQueue.onReceived(key);
         }
-        // Presets first, then ordinary world and carriage paints, including unrendered cells.
-        pendingPaintChecks.addAll(serverKnownHashes);
-        presetRevision.incrementAndGet();
-        notifyPresetListeners();
     }
 
     private void resetPaintSync() {
@@ -1284,13 +1250,6 @@ public final class CustomClientAssetManager {
         paintCheck = null;
         pendingPaintChecks.clear();
         pendingPaintAck = -1L;
-    }
-
-    private void queuePaintChecks(Collection<String> hashes) {
-        for (String h : hashes) {
-            String key = normalizeHash(h);
-            if (key != null) pendingPaintChecks.add(key);
-        }
     }
 
     /** A nonnegative version denotes the one login ACK. Subsequent requests use the batch packet. */
@@ -1304,7 +1263,10 @@ public final class CustomClientAssetManager {
         if (advancePaintChecks() && pendingPaintAck >= 0) {
             long version = pendingPaintAck;
             pendingPaintAck = -1L;
-            return Optional.of(new PaintRequest(version, drainPendingRequests(max)));
+            long now = clockMs.getAsLong();
+            List<String> missing = paintRequestQueue.pollDue(now, paintRequestQueue.paintSlots(now, max),
+                    this::hasCachedBlob, serverKnownHashes::contains);
+            return Optional.of(new PaintRequest(version, missing));
         }
         // Rendered paints may be absent from the login snapshot. Use a normal paint
         // request for them, since the server filters the ACK against that snapshot.
@@ -1319,15 +1281,21 @@ public final class CustomClientAssetManager {
         limit = paintRequestQueue.paintSlots(now, limit);
         if (limit <= 0) return List.of();
         List<String> due = new ArrayList<>(limit);
-        for (String key : renderPaints) {
+        if (!geometryPaints.isEmpty()) drainPaints(geometryPaints, due, limit, now);
+        if (due.size() < limit) drainPaints(renderPaints, due, limit, now);
+        return List.copyOf(due);
+    }
+
+    private void drainPaints(Set<String> pending, List<String> due, int limit, long now) {
+        for (String key : pending) {
             if (loadingImages.contains(key) || incomingAssets.containsKey(key)) continue;
-            renderPaints.remove(key);
+            geometryPaints.remove(key);
+            if (!renderPaints.remove(key)) continue;
             if (!knownMissingDiskHashes.contains(key) && !unusableDiskHashes.contains(key)) continue;
             assetRequestQueue.onReceived(key);
             if (paintRequestQueue.claimMissing(key, now)) due.add(key);
             if (due.size() == limit) break;
         }
-        return List.copyOf(due);
     }
 
     private boolean advancePaintChecks() {
@@ -1347,9 +1315,9 @@ public final class CustomClientAssetManager {
                     synchronized (blobCacheLock) {
                         if (rawBlobCache.containsKey(key)) continue;
                     }
-                    indexedPaintHashes.remove(key);
                     knownPresentDiskHashes.remove(key);
                     knownMissingDiskHashes.add(key);
+                    indexedPaintHashes.remove(key);
                     paintRequestQueue.markMissing(key);
                 }
             }
@@ -1414,52 +1382,50 @@ public final class CustomClientAssetManager {
             Collection<String> removed,
             List<PaintPresetEntry> upserted,
             Collection<String> removedPresetIds) {
-        this.serverManifestVersion = Math.max(this.serverManifestVersion, manifestVersion);
-        if (added != null) {
-            for (String h : added) {
-                String key = normalizeHash(h);
-                if (key != null) {
-                    serverKnownHashes.add(key);
-                    paintRequestQueue.availableAgain(key);
-                    pendingPaintChecks.add(key);
-                }
+        // A large login manifest arrives as a full snapshot and same-version delta pages.
+        if (manifestVersion < serverManifestVersion) return;
+        serverManifestVersion = manifestVersion;
+        stagePaintHashes(added);
+        // A server eviction cancels requests but leaves local files available for recovery.
+        if (removed != null) {
+            for (String hash : removed) {
+                String key = normalizeHash(hash);
+                if (key == null) continue;
+                serverKnownHashes.remove(key);
+                pendingPaintChecks.remove(key);
+                paintRequestQueue.onReceived(key);
             }
         }
-        // Never evict or delete cached client blobs.
-        if (removed != null && !removed.isEmpty()) {
-            for (String h : removed) {
-                String key = normalizeHash(h);
-                if (key != null) {
-                    serverKnownHashes.remove(key);
-                    pendingPaintChecks.remove(key);
-                    paintRequestQueue.onReceived(key);
-                }
-            }
-        }
-        boolean presetsChanged = false;
+        if (updatePresets(false, upserted, removedPresetIds)) publishPresets();
+    }
+
+    private boolean updatePresets(boolean replace, List<PaintPresetEntry> upserted, Collection<String> removedIds) {
+        boolean changed = replace;
         synchronized (presetsLock) {
-            if (removedPresetIds != null) {
-                for (String id : removedPresetIds) {
-                    if (id != null && savedPresets.remove(id.trim()) != null) {
-                        presetsChanged = true;
-                    }
+            if (replace) savedPresets.clear();
+            if (removedIds != null) {
+                for (String id : removedIds) {
+                    if (id != null && savedPresets.remove(id.trim()) != null) changed = true;
                 }
             }
             if (upserted != null) {
-                for (PaintPresetEntry p : upserted) {
-                    if (p == null || p.id().isEmpty()) {
-                        continue;
+                for (PaintPresetEntry preset : upserted) {
+                    if (preset == null || preset.id().isEmpty()) continue;
+                    savedPresets.put(preset.id(), preset);
+                    changed = true;
+                    for (String hash : preset.allReferencedHashes()) {
+                        String key = normalizeHash(hash);
+                        if (key != null) pendingPaintChecks.add(key);
                     }
-                    savedPresets.put(p.id(), p);
-                    presetsChanged = true;
-                    queuePaintChecks(p.allReferencedHashes());
                 }
             }
         }
-        if (presetsChanged) {
-            presetRevision.incrementAndGet();
-            notifyPresetListeners();
-        }
+        return changed;
+    }
+
+    private void publishPresets() {
+        presetRevision.incrementAndGet();
+        notifyPresetListeners();
     }
 
     public void enqueuePaintRecovery(Collection<String> hashes) {
@@ -1501,15 +1467,27 @@ public final class CustomClientAssetManager {
         });
         paintWriteSession = session;
         paintWrites = paintWrites.handleAsync((ignored, failure) -> {
-            boolean changed = false;
-            for (var entry : batch.entrySet()) {
-                if (session != sessionId) break;
-                String key = entry.getKey();
-                if (putBlob(AssetKind.PAINT_PNG, key, entry.getValue(), false)) {
-                    if (paintDiskStore != null) changed |= persistPaintBlob(key, entry.getValue());
-                } else if (session == sessionId) {
-                    paintRequestQueue.interrupted(key, clockMs.getAsLong());
+            // Complete one packet in memory first. Interleaving each PNG with a durable
+            // write used to invalidate the same cut-out panels on successive render frames.
+            List<String> staged = new ArrayList<>(batch.size());
+            List<String> verified = new ArrayList<>(batch.size());
+            try {
+                for (var entry : batch.entrySet()) {
+                    if (session != sessionId) break;
+                    String key = entry.getKey();
+                    if (putBlob(AssetKind.PAINT_PNG, key, entry.getValue(), false, staged)) {
+                        verified.add(key);
+                    } else if (session == sessionId) {
+                        paintRequestQueue.interrupted(key, clockMs.getAsLong());
+                    }
                 }
+            } finally {
+                if (session == sessionId && !staged.isEmpty()) publishPaintBatch(staged);
+            }
+            boolean changed = false;
+            for (String key : verified) {
+                if (session != sessionId || paintDiskStore == null) break;
+                changed |= persistPaintBlob(key, batch.get(key));
             }
             if (changed) scheduleIndexFlush();
             return null;
@@ -1680,33 +1658,15 @@ public final class CustomClientAssetManager {
     }
 
     public List<PaintPresetEntry> savedPanelPresets() {
-        List<PaintPresetEntry> out = new ArrayList<>();
-        for (PaintPresetEntry p : savedPresets()) {
-            if (p.isFlatPanel()) {
-                out.add(p);
-            }
-        }
-        return List.copyOf(out);
+        return savedPresets().stream().filter(PaintPresetEntry::isFlatPanel).toList();
     }
 
     public List<PaintPresetEntry> savedRoofPresets() {
-        List<PaintPresetEntry> out = new ArrayList<>();
-        for (PaintPresetEntry p : savedPresets()) {
-            if (p.isRoof()) {
-                out.add(p);
-            }
-        }
-        return List.copyOf(out);
+        return savedPresets().stream().filter(PaintPresetEntry::isRoof).toList();
     }
 
     public List<PaintPresetEntry> savedOmniPresets() {
-        List<PaintPresetEntry> out = new ArrayList<>();
-        for (PaintPresetEntry p : savedPresets()) {
-            if (p.isOmni()) {
-                out.add(p);
-            }
-        }
-        return List.copyOf(out);
+        return savedPresets().stream().filter(PaintPresetEntry::isOmni).toList();
     }
 
     public void addPresetChangeListener(Runnable listener) {
@@ -1831,6 +1791,9 @@ public final class CustomClientAssetManager {
             Path paintDir = cachePaths.paintDir();
             if (paintDir != null) {
                 loadPaintIndexOnceLocked(paintDir);
+                // An asynchronous index read can finish after a manifest or render probe.
+                indexedPaintHashes.removeAll(knownMissingDiskHashes);
+                indexedPaintHashes.removeAll(unusableDiskHashes);
             }
             paintIndexLoaded = true;
         }
@@ -1894,7 +1857,9 @@ public final class CustomClientAssetManager {
                 .execute(() -> {
                     long changes = pendingIndexChanges.get();
                     try {
-                        persistPaintIndexBestEffort(cachePaths.paintDir());
+                        synchronized (diskConfigLock) {
+                            if (paintIndexLoaded) persistPaintIndexBestEffort(cachePaths.paintDir());
+                        }
                     } finally {
                         if (pendingIndexChanges.addAndGet(-changes) != 0) queueIndexFlush();
                     }
@@ -1967,7 +1932,7 @@ public final class CustomClientAssetManager {
             ContentAddressedBlobStore ss = stickerDiskStore;
             if (ss != null) {
                 try {
-                    ss.put(key, bytes);
+                    if (ss.put(key, bytes) != null) knownPresentDiskHashes.add(key);
                 } catch (IOException ignored) {
                     // Best-effort disk write; in-memory cache still holds bytes
                 }
@@ -1975,10 +1940,7 @@ public final class CustomClientAssetManager {
             return;
         }
         Path target = safeResolve(paths.workbenchDir(), null, key + ".bin");
-        if (target == null) {
-            return;
-        }
-        writeBlobAppendOnly(target, bytes);
+        if (target != null && writeBlobAppendOnly(target, bytes)) knownPresentDiskHashes.add(key);
     }
 
     private boolean existsOnDiskNonImageCategory(String key) {
@@ -2081,9 +2043,9 @@ public final class CustomClientAssetManager {
      * Strictly append-only blob write: skips if target already exists; writes to temp file with
      * {@code CREATE_NEW} and moves atomically WITHOUT {@code REPLACE_EXISTING}.
      */
-    private static void writeBlobAppendOnly(Path target, byte[] bytes) {
+    private static boolean writeBlobAppendOnly(Path target, byte[] bytes) {
         if (Files.exists(target)) {
-            return;
+            return false;
         }
         Path parent = target.getParent();
         Path tmp = null;
@@ -2095,13 +2057,14 @@ public final class CustomClientAssetManager {
             tmp = tmpDir.resolve(".tmp-" + UUID.randomUUID() + ".blob");
             Files.write(tmp, bytes, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
             if (Files.exists(target)) {
-                return;
+                return false;
             }
             try {
                 Files.move(tmp, target, StandardCopyOption.ATOMIC_MOVE);
             } catch (AtomicMoveNotSupportedException ignored) {
                 Files.move(tmp, target);
             }
+            return true;
         } catch (FileAlreadyExistsException ignored) {
             // Strictly append-only: immutable digest already materialized concurrently
         } catch (IOException ignored) {
@@ -2115,6 +2078,7 @@ public final class CustomClientAssetManager {
                 }
             }
         }
+        return false;
     }
 
     private static Path safeResolve(Path root, String subDir, String fileName) {

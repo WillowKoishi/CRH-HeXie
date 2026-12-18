@@ -170,7 +170,7 @@ public final class BallastCurveBuffers {
                 continue;
             }
             for (var target : track.getConnections().keySet()) {
-                if (cachedLevel.hasChunkAt(target)
+                if (cachedLevel.isLoaded(target)
                         && cachedLevel.getBlockEntity(target) instanceof TrackBlockEntity other) {
                     changed.putIfAbsent(other, false);
                 }

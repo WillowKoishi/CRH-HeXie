@@ -1,6 +1,8 @@
 package willow.train.hexie.carbody;
 
+import java.util.List;
 import java.util.Objects;
+import java.util.function.UnaryOperator;
 import willow.train.hexie.base.space.BlockSpace;
 import willow.train.hexie.base.space.BlockStateData;
 import willow.train.hexie.base.space.payload.DoorCellData;
@@ -23,26 +25,7 @@ public final class CarbodyPartSwitches {
         BlockStateData state = space.getBlock(pos);
         if (state.isAir() || !state.properties().containsKey("open")) return false;
         boolean nextOpen = !"true".equals(state.properties().get("open"));
-
-        String half = state.properties().get("half");
-        if ("lower".equals(half) || "upper".equals(half)) {
-            Cell lowerPos = "upper".equals(half) ? new Cell(pos.x(), pos.y() - 1, pos.z()) : pos;
-            Cell upperPos = new Cell(lowerPos.x(), lowerPos.y() + 1, lowerPos.z());
-            BlockStateData lower = space.getBlock(lowerPos);
-            BlockStateData upper = space.getBlock(upperPos);
-            if (!lower.blockId().equals(state.blockId()) || !upper.blockId().equals(state.blockId())) {
-                return false;
-            }
-            if (!space.setBlock(lowerPos, withDoorOpen(lower, nextOpen))) {
-                return false;
-            }
-            if (!space.setBlock(upperPos, withDoorOpen(upper, nextOpen))) {
-                space.setBlock(lowerPos, lower);
-                return false;
-            }
-            return true;
-        }
-        return space.setBlock(pos, withDoorOpen(state, nextOpen));
+        return updateDoor(space, pos, state, half -> withDoorOpen(half, nextOpen));
     }
 
     /** Mirrors {@code hinge=left/right} across both halves of a double door (Harmony Wrench right-click). */
@@ -52,26 +35,60 @@ public final class CarbodyPartSwitches {
         BlockStateData state = space.getBlock(pos);
         if (state.isAir() || !state.properties().containsKey("hinge")) return false;
         String nextHinge = "left".equals(state.properties().get("hinge")) ? "right" : "left";
+        return updateDoor(space, pos, state, half -> half.withProperty("hinge", nextHinge));
+    }
 
-        String half = state.properties().get("half");
-        if ("lower".equals(half) || "upper".equals(half)) {
-            Cell lowerPos = "upper".equals(half) ? new Cell(pos.x(), pos.y() - 1, pos.z()) : pos;
-            Cell upperPos = new Cell(lowerPos.x(), lowerPos.y() + 1, lowerPos.z());
-            BlockStateData lower = space.getBlock(lowerPos);
-            BlockStateData upper = space.getBlock(upperPos);
-            if (!lower.blockId().equals(state.blockId()) || !upper.blockId().equals(state.blockId())) {
-                return false;
-            }
-            if (!space.setBlock(lowerPos, lower.withProperty("hinge", nextHinge))) {
-                return false;
-            }
-            if (!space.setBlock(upperPos, upper.withProperty("hinge", nextHinge))) {
-                space.setBlock(lowerPos, lower);
-                return false;
+    /** Returns lower then upper, or an empty list for an incomplete or incompatible double door. */
+    public static List<Cell> matchingDoorCells(BlockSpace space, Cell pos, boolean requireMatchingProperties) {
+        DoorPair pair = doorPair(space, pos, space.getBlock(pos));
+        if (pair == null || (requireMatchingProperties && !pair.propertiesMatch())) return List.of();
+        return List.of(pair.lowerPos, pair.upperPos);
+    }
+
+    private record DoorPair(Cell lowerPos, BlockStateData lower, Cell upperPos, BlockStateData upper) {
+        boolean propertiesMatch() {
+            if (lower.properties().size() != upper.properties().size()) return false;
+            for (var entry : lower.properties().entrySet()) {
+                if ("half".equals(entry.getKey())) continue;
+                if (!entry.getValue().equals(upper.properties().get(entry.getKey()))) return false;
             }
             return true;
         }
-        return space.setBlock(pos, state.withProperty("hinge", nextHinge));
+    }
+
+    private static DoorPair doorPair(BlockSpace space, Cell pos, BlockStateData state) {
+        String half = state.properties().get("half");
+        if (!"lower".equals(half) && !"upper".equals(half)) return null;
+        boolean atLower = "lower".equals(half);
+        Cell lowerPos = atLower ? pos : new Cell(pos.x(), pos.y() - 1, pos.z());
+        Cell upperPos = atLower ? new Cell(pos.x(), pos.y() + 1, pos.z()) : pos;
+        BlockStateData lower = atLower ? state : space.getBlock(lowerPos);
+        BlockStateData upper = atLower ? space.getBlock(upperPos) : state;
+        if (!lower.blockId().equals(upper.blockId())
+                || !"lower".equals(lower.properties().get("half"))
+                || !"upper".equals(upper.properties().get("half"))) {
+            return null;
+        }
+        return new DoorPair(lowerPos, lower, upperPos, upper);
+    }
+
+    private static boolean updateDoor(BlockSpace space, Cell pos, BlockStateData state,
+                                      UnaryOperator<BlockStateData> update) {
+        String half = state.properties().get("half");
+        if (!"lower".equals(half) && !"upper".equals(half)) {
+            return space.setBlock(pos, update.apply(state));
+        }
+        DoorPair pair = doorPair(space, pos, state);
+        if (pair == null) return false;
+        BlockStateData nextLower = update.apply(pair.lower);
+        BlockStateData nextUpper = update.apply(pair.upper);
+        // In a partially updated door one half may already match. A no-op write would return false.
+        boolean changeLower = !pair.lower.equals(nextLower);
+        if (changeLower && !space.setBlock(pair.lowerPos, nextLower)) return false;
+        if (pair.upper.equals(nextUpper)) return changeLower;
+        if (space.setBlock(pair.upperPos, nextUpper)) return true;
+        if (changeLower) space.setBlock(pair.lowerPos, pair.lower);
+        return false;
     }
 
     /** Toggles an openable carriage window ({@code open=true/false}). */

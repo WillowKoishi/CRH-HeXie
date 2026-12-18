@@ -7,8 +7,6 @@ import net.minecraft.core.Direction;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
-import net.minecraft.sounds.SoundEvents;
-import net.minecraft.sounds.SoundSource;
 import net.minecraft.world.InteractionResult;
 import net.minecraft.world.SimpleMenuProvider;
 import net.minecraft.world.entity.player.Player;
@@ -67,7 +65,7 @@ public final class BogeyToolItem extends Item {
 
         // CRH2A fish-head (root or any of its 44 HeadFloor45Block cells) -> target canonical part==17 mount cell
         BlockPos crh2aRoot = Crh2aHeadBlocks.owner(level, pos, state);
-        if (crh2aRoot != null && level.hasChunkAt(crh2aRoot)) {
+        if (crh2aRoot != null && level.isLoaded(crh2aRoot)) {
             BlockState rootState = level.getBlockState(crh2aRoot);
             if (rootState.getBlock() instanceof Crh2aHeadBlocks.Crh2aHeadBlock) {
                 return handleCrh2aHeadUse(level, player, crh2aRoot, rootState);
@@ -127,7 +125,7 @@ public final class BogeyToolItem extends Item {
             Level level, Player player, BlockPos root, BlockState rootState) {
         Direction facing = rootState.getValue(Crh2aHeadBlocks.Crh2aHeadBlock.FACING);
         BlockPos mount = Crh2aHeadBlocks.bogeyMount(root, facing);
-        if (!level.hasChunkAt(mount) || !level.mayInteract(player, mount)) {
+        if (!level.isLoaded(mount) || !level.mayInteract(player, mount)) {
             return InteractionResult.FAIL;
         }
         Optional<BogeyAttachmentPayload> existing = BogeyAttachmentStore.find(level, mount);

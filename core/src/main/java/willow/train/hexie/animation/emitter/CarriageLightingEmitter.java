@@ -239,12 +239,22 @@ public final class CarriageLightingEmitter {
             return List.of();
         }
         List<LampCandidate> candidates = new ArrayList<>();
+        // The same inspector and block palette often serve every carriage in a consist.
+        // Only state analysis is shared, never light IDs, positions or lamp clusters.
+        Map<BlockStateData, CellLightInfo> palette = null;
         for (int ci = 0, cn = carriages.size(); ci < cn; ci++) {
             CarriageLightInput input = carriages.get(ci);
             if (input == null || input.cells().isEmpty()) {
                 continue;
             }
-            CachedCarriageLamps cached = getOrBuildLocalLamps(input, inspector);
+            UUID id = input.carriageId();
+            CachedCarriageLamps cached = cache.get(id);
+            if (cached == null || cached.contentRevision != input.contentRevision()
+                    || cached.cellCount != input.cells().size() || cached.inspectorRef != inspector) {
+                if (palette == null) palette = new HashMap<>();
+                cached = buildLocalLamps(id, input.contentRevision(), input.cells().size(), input.cells(), inspector, palette);
+                cache.put(id, cached);
+            }
             List<LocalLamp> localLamps = cached.localLamps;
             if (localLamps.isEmpty()) {
                 continue;
@@ -263,7 +273,7 @@ public final class CarriageLightingEmitter {
                 cached.lastPose = pose;
                 positionsStale = true;
             }
-            if (cameraFocus != null && !pose.hasNonUniformScale()) {
+            if (cameraFocus != null && pose.isRigidUnitScale()) {
                 double reach = MAX_RANGE_METERS + cached.localBoundsRadius;
                 if (distSq(worldCenter, cameraFocus) > reach * reach) {
                     if (positionsStale) {
@@ -342,6 +352,31 @@ public final class CarriageLightingEmitter {
         return Collections.unmodifiableList(out);
     }
 
+    // The local clusters have no world positions or attachments. A resumed carriage will
+    // still run the normal revision, cell count and inspector checks before using them.
+    record LocalLayout(long revision, int count, BlockLightInspector inspector,
+                       List<LocalLamp> lamps, Vec center, double radius) {}
+
+    LocalLayout preview(UUID id, long revision, Map<Cell, BlockStateData> cells, BlockLightInspector inspector) {
+        return localCopy(buildLocalLamps(id, revision, cells.size(), cells, inspector, new HashMap<>()));
+    }
+
+    LocalLayout localCopy(UUID id) {
+        return localCopy(cache.get(id));
+    }
+
+    private static LocalLayout localCopy(CachedCarriageLamps old) {
+        return old == null ? null : new LocalLayout(old.contentRevision, old.cellCount,
+                old.inspectorRef, old.localLamps, old.localBoundsCenter, old.localBoundsRadius);
+    }
+
+    void resume(UUID id, LocalLayout local) {
+        if (local != null) {
+            cache.putIfAbsent(id, new CachedCarriageLamps(local.revision, local.count,
+                    local.inspector, local.lamps, local.center, local.radius));
+        }
+    }
+
     /** Invalidates cached local lamps for a single carriage (e.g. carriage removed or cells replaced). */
     public void invalidateCarriage(UUID carriageId) {
         if (carriageId != null) {
@@ -416,34 +451,18 @@ public final class CarriageLightingEmitter {
         return new Vec(x, y, z);
     }
 
-    private CachedCarriageLamps getOrBuildLocalLamps(CarriageLightInput input, BlockLightInspector inspector) {
-        UUID carriageId = input.carriageId();
-        long rev = input.contentRevision();
-        int cellCount = input.cells().size();
-        CachedCarriageLamps existing = cache.get(carriageId);
-        if (existing != null
-                && existing.contentRevision == rev
-                && existing.cellCount == cellCount
-                && existing.inspectorRef == inspector) {
-            return existing;
-        }
-        CachedCarriageLamps built = buildLocalLamps(carriageId, rev, cellCount, input.cells(), inspector);
-        cache.put(carriageId, built);
-        return built;
-    }
-
     private static CachedCarriageLamps buildLocalLamps(
             UUID carriageId,
             long contentRevision,
             int cellCount,
             Map<Cell, BlockStateData> cells,
-            BlockLightInspector inspector) {
+            BlockLightInspector inspector,
+            Map<BlockStateData, CellLightInfo> infoCache) {
         if (cells.isEmpty()) {
             return CachedCarriageLamps.empty(contentRevision, cellCount, inspector);
         }
 
         long carriageSalt = computeCarriageSalt(carriageId);
-        Map<BlockStateData, CellLightInfo> infoCache = new HashMap<>();
         List<StripEmitter> stripEmitters = new ArrayList<>();
         List<PointLampEntry> pointEntries = new ArrayList<>();
 

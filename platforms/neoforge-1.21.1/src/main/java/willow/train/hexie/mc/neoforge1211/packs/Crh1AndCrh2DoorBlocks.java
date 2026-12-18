@@ -8,8 +8,6 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerLevel;
-import net.minecraft.sounds.SoundEvents;
-import net.minecraft.sounds.SoundSource;
 import net.minecraft.util.RandomSource;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.ItemInteractionResult;
@@ -403,7 +401,7 @@ public final class Crh1AndCrh2DoorBlocks {
                     return ItemInteractionResult.FAIL;
                 }
                 BlockPos lower = state.getValue(DoorBlock.HALF) == DoubleBlockHalf.UPPER ? pos.below() : pos;
-                if (!level.hasChunkAt(lower) || !level.getBlockState(lower).is(this)
+                if (!level.isLoaded(lower) || !level.getBlockState(lower).is(this)
                         || !(level.getBlockEntity(lower) instanceof CustomRenderedDoorEntity door)) {
                     return ItemInteractionResult.FAIL;
                 }

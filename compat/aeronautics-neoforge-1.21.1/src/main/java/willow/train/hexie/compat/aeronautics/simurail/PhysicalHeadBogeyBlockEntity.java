@@ -20,7 +20,6 @@ import org.joml.Vector3d;
 import org.joml.Vector3dc;
 import willow.train.hexie.base.math.Point3;
 import willow.train.hexie.base.space.payload.BogeyCellData;
-import willow.train.hexie.mc.neoforge1211.codec.BlockEntityPayloadCodec;
 import willow.train.hexie.mc.neoforge1211.packs.blocks.Crh2aHeadBlocks;
 import willow.train.hexie.mc.neoforge1211.world.NeoForgeLevelBlockSpace;
 import willow.train.hexie.running.bogey.BogeyTuning;
@@ -111,7 +110,7 @@ public final class PhysicalHeadBogeyBlockEntity extends PhysicsBogeyBlockEntity
     }
 
     private Crh2aHeadBlocks.Crh2aHeadBlockEntity head() {
-        if (level == null || !level.hasChunkAt(headRoot())) return null;
+        if (level == null || !level.isLoaded(headRoot())) return null;
         BlockState state = level.getBlockState(headRoot());
         return state.getBlock() instanceof PhysicalHeadBlock
                 && state.getValue(Crh2aHeadBlocks.Crh2aHeadBlock.FACING) == getFacing()

@@ -76,7 +76,7 @@ public class ModelWorkbenchColliderBlock extends Block implements EntityBlock {
         if (level.getBlockEntity(pos) instanceof ModelWorkbenchColliderBlockEntity proxy) {
             BlockPos anchor = proxy.anchorPos();
             if (anchor != null && !anchor.equals(pos)
-                    && (!(level instanceof LevelReader lr) || lr.hasChunkAt(anchor))) {
+                    && (!(level instanceof LevelReader lr) || lr.isAreaLoaded(anchor, 0))) {
                 BlockState anchorState = level.getBlockState(anchor);
                 if (anchorState.getBlock() instanceof ModelWorkbenchBlock) {
                     return anchorState.getDestroyProgress(player, level, anchor);

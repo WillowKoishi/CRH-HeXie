@@ -334,6 +334,12 @@ public final class DefaultRailDynamicsSolver implements DynamicsSolver {
                 }
             }
         }
+        // A short section removed between two bogeys can be crossed in one tick. After
+        // attempted route repair, reject any remaining break before advancing the wheels.
+        if (input.disconnectedTrack()) {
+            return captureDerailedState(input.runtime(), defs, Reason.MISSING_TRACK_EDGE,
+                    "Disconnected track between bogeys", 0.0, false);
+        }
         return null;
     }
 

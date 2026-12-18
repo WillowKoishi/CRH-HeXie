@@ -163,17 +163,8 @@ public final class TicketSystem {
 
         /** Advances one 20Hz tick; returns true if the open/closed gate state changed. */
         public boolean tick() {
-            if (timer > 0) {
-                boolean wasOpen = open;
-                open = true;
-                timer--;
-                return !wasOpen;
-            }
-            if (open) {
-                open = false;
-                return true;
-            }
-            return false;
+            GateTransition transition = tickTransition(open);
+            return transition == GateTransition.OPENED || transition == GateTransition.CLOSED;
         }
     }
 

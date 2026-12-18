@@ -19,6 +19,7 @@ public record GroupPose(long groupId, long attachParentId, Pose evaluatedOrCurr,
     }
 
     public Pose localAt(float partialTick) {
-        return prevForInterp.map(p -> p.interpolate(evaluatedOrCurr, partialTick)).orElse(evaluatedOrCurr);
+        return prevForInterp.isPresent()
+                ? prevForInterp.get().interpolate(evaluatedOrCurr, partialTick) : evaluatedOrCurr;
     }
 }

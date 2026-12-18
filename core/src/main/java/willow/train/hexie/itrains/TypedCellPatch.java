@@ -1,7 +1,6 @@
 package willow.train.hexie.itrains;
 
 import java.util.Collection;
-import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -11,11 +10,13 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import willow.train.hexie.base.asset.AssetHash;
+import willow.train.hexie.base.panel.PanelCellEdit;
+import willow.train.hexie.base.panel.PanelCellView;
+import willow.train.hexie.base.panel.PanelFacet;
 import willow.train.hexie.base.space.AttachmentData;
 import willow.train.hexie.base.space.BlockSpace;
 import willow.train.hexie.base.space.BlockSpaceOps;
 import willow.train.hexie.base.space.BlockStateData;
-import willow.train.hexie.base.space.payload.BogeyAttachmentPayload;
 import willow.train.hexie.base.space.payload.CellPayload;
 import willow.train.hexie.base.space.payload.SignageAttachmentPayload;
 import willow.train.hexie.base.space.payload.StickerAttachmentPayload;
@@ -36,7 +37,7 @@ public record TypedCellPatch(
         boolean clearNonStickerAttachments,
         List<AttachmentData> attachmentUpserts,
         Set<UUID> attachmentRemovals
-) {
+) implements PanelCellEdit {
     /**
      * Exact mutation telemetry returned when applying one or more {@link TypedCellPatch}es to a
      * {@link BlockSpace} or {@link BlockSpaceOps.Transaction}.
@@ -79,10 +80,10 @@ public record TypedCellPatch(
 
     public TypedCellPatch {
         Objects.requireNonNull(cell, "cell");
-        propertyUpdates = copyProperties(propertyUpdates);
+        propertyUpdates = PanelCellEdit.copyProperties(propertyUpdates);
         updatedPayload = updatedPayload == null ? Optional.empty() : updatedPayload;
-        attachmentUpserts = copyUpserts(attachmentUpserts);
-        attachmentRemovals = copyRemovals(attachmentRemovals);
+        attachmentUpserts = PanelCellEdit.copyUpserts(attachmentUpserts);
+        attachmentRemovals = PanelCellEdit.copyRemovals(attachmentRemovals);
     }
 
     /**
@@ -160,15 +161,7 @@ public record TypedCellPatch(
 
     /** Creates an attachment removal patch deleting the specified attachment UUIDs. */
     public static TypedCellPatch removeAttachments(Cell cell, Collection<UUID> attachmentIds) {
-        return new TypedCellPatch(cell, Map.of(), Optional.empty(), false, List.of(), copyRemovals(attachmentIds));
-    }
-
-    public boolean hasPropertyUpdates() {
-        return !propertyUpdates.isEmpty();
-    }
-
-    public boolean hasPayloadUpdate() {
-        return updatedPayload.isPresent();
+        return new TypedCellPatch(cell, Map.of(), Optional.empty(), false, List.of(), PanelCellEdit.copyRemovals(attachmentIds));
     }
 
     /** Returns the unwrapped replacement {@link CellPayload}, or {@code null} if payload is unchanged. */
@@ -181,54 +174,13 @@ public record TypedCellPatch(
         return updatedPayload.filter(type::isInstance).map(type::cast);
     }
 
-    /** Implicit panel cleanup must preserve mechanical mounts as well as stickers. */
-    static boolean clearedByPanelEdit(AttachmentData att) {
-        return !(att.payload() instanceof StickerAttachmentPayload)
-                && !(att.payload() instanceof BogeyAttachmentPayload);
-    }
-
-    public boolean hasAttachmentMutations() {
-        return clearNonStickerAttachments || !attachmentUpserts.isEmpty() || !attachmentRemovals.isEmpty();
-    }
-
-    public boolean isEmpty() {
-        return !hasPropertyUpdates() && !hasPayloadUpdate() && !hasAttachmentMutations();
-    }
-
-    /** Alias for {@link #isEmpty()}. */
     public boolean isNoOp() {
         return isEmpty();
     }
 
     /** Returns all content-addressed SHA-256 {@link AssetHash}es referenced by this patch's payload and upserts. */
     public Set<AssetHash> referencedAssets() {
-        Set<AssetHash> payloadAssets = updatedPayload.map(CellPayload::referencedAssets).orElse(Set.of());
-        if (attachmentUpserts.isEmpty()) {
-            return payloadAssets;
-        }
-        Set<AssetHash> out = new LinkedHashSet<>(payloadAssets);
-        for (AttachmentData att : attachmentUpserts) {
-            out.addAll(att.referencedAssets());
-        }
-        return out.isEmpty() ? Set.of() : Collections.unmodifiableSet(out);
-    }
-
-    /**
-     * Computes the next {@link BlockStateData} for {@code current} without mutating air cells.
-     */
-    public BlockStateData applyToBlockState(BlockStateData current) {
-        Objects.requireNonNull(current, "current");
-        if (current.isAir()) {
-            return current;
-        }
-        BlockStateData next = current;
-        if (!propertyUpdates.isEmpty()) {
-            next = next.withProperties(propertyUpdates);
-        }
-        if (updatedPayload.isPresent()) {
-            next = next.withPayload(updatedPayload);
-        }
-        return next;
+        return PanelCellView.referencedAssets(updatedPayload, attachmentUpserts);
     }
 
     /**
@@ -248,125 +200,19 @@ public record TypedCellPatch(
      * {@link ApplyOutcome#attachmentsMutated()} is {@code true}).
      */
     public ApplyOutcome applyTo(BlockSpace space, BlockSpace.WriteMode mode) {
-        Objects.requireNonNull(space, "space");
-        Objects.requireNonNull(mode, "mode");
-        if (isEmpty() || !space.inBounds(cell)) {
-            return ApplyOutcome.NOOP;
-        }
-
-        boolean blockMutated = false;
-        if (hasPropertyUpdates() || hasPayloadUpdate()) {
-            BlockStateData current = space.getBlock(cell);
-            if (current != null && !current.isAir()) {
-                BlockStateData next = applyToBlockState(current);
-                if (!next.equals(current)) {
-                    blockMutated = space.setBlock(cell, next, mode);
-                }
-            }
-        }
-
-        int removed = 0;
-        int upserted = 0;
-        if (hasAttachmentMutations()) {
-            Collection<AttachmentData> liveAttachments = space.attachmentsAt(cell);
-            List<AttachmentData> existing = (liveAttachments == null || liveAttachments.isEmpty())
-                    ? List.of() : List.copyOf(liveAttachments);
-            Map<UUID, AttachmentData> existingById = existing.isEmpty()
-                    ? Map.of() : indexById(existing);
-            Set<UUID> attemptedRemovals = new LinkedHashSet<>();
-            Set<UUID> actuallyRemovedIds = new LinkedHashSet<>();
-
-            if (clearNonStickerAttachments) {
-                for (AttachmentData att : existing) {
-                    if (clearedByPanelEdit(att)) {
-                        UUID id = att.attachmentId();
-                        if (attemptedRemovals.add(id) && space.removeAttachment(id)) {
-                            actuallyRemovedIds.add(id);
-                            removed++;
-                        }
-                    }
-                }
-            }
-            for (UUID id : attachmentRemovals) {
-                if (existingById.containsKey(id) && attemptedRemovals.add(id) && space.removeAttachment(id)) {
-                    actuallyRemovedIds.add(id);
-                    removed++;
-                }
-            }
-            for (AttachmentData att : attachmentUpserts) {
-                UUID id = att.attachmentId();
-                if (!actuallyRemovedIds.contains(id) && att.equals(existingById.get(id))) {
-                    continue;
-                }
-                space.putAttachment(cell, att);
-                upserted++;
-            }
-        }
-
-        return new ApplyOutcome(blockMutated, removed > 0 || upserted > 0, removed, upserted);
+        return outcome(PanelCellEdit.apply(this, space, mode));
     }
 
-    /**
-     * Applies this patch through an atomic rollback-capable {@link BlockSpaceOps.Transaction},
-     * recording every mutated block and attachment for safe rollback on failure.
-     */
+    /** Route every write through the transaction so the entire patch can be rolled back. */
     public ApplyOutcome applyTo(BlockSpaceOps.Transaction tx) {
-        Objects.requireNonNull(tx, "tx");
-        BlockSpace space = tx.space();
-        if (isEmpty() || !space.inBounds(cell)) {
-            return ApplyOutcome.NOOP;
-        }
+        return outcome(PanelCellEdit.apply(this, tx));
+    }
 
-        boolean blockMutated = false;
-        if (hasPropertyUpdates() || hasPayloadUpdate()) {
-            BlockStateData current = space.getBlock(cell);
-            if (current != null && !current.isAir()) {
-                BlockStateData next = applyToBlockState(current);
-                if (!next.equals(current)) {
-                    blockMutated = tx.setBlock(cell, next);
-                }
-            }
-        }
-
-        int removed = 0;
-        int upserted = 0;
-        if (hasAttachmentMutations()) {
-            Collection<AttachmentData> liveAttachments = space.attachmentsAt(cell);
-            List<AttachmentData> existing = (liveAttachments == null || liveAttachments.isEmpty())
-                    ? List.of() : List.copyOf(liveAttachments);
-            Map<UUID, AttachmentData> existingById = existing.isEmpty()
-                    ? Map.of() : indexById(existing);
-            Set<UUID> attemptedRemovals = new LinkedHashSet<>();
-            Set<UUID> actuallyRemovedIds = new LinkedHashSet<>();
-
-            if (clearNonStickerAttachments) {
-                for (AttachmentData att : existing) {
-                    if (clearedByPanelEdit(att)) {
-                        UUID id = att.attachmentId();
-                        if (attemptedRemovals.add(id) && tx.removeAttachment(cell, id)) {
-                            actuallyRemovedIds.add(id);
-                            removed++;
-                        }
-                    }
-                }
-            }
-            for (UUID id : attachmentRemovals) {
-                if (existingById.containsKey(id) && attemptedRemovals.add(id) && tx.removeAttachment(cell, id)) {
-                    actuallyRemovedIds.add(id);
-                    removed++;
-                }
-            }
-            for (AttachmentData att : attachmentUpserts) {
-                UUID id = att.attachmentId();
-                if (!actuallyRemovedIds.contains(id) && att.equals(existingById.get(id))) {
-                    continue;
-                }
-                tx.putAttachment(cell, att);
-                upserted++;
-            }
-        }
-
-        return new ApplyOutcome(blockMutated, removed > 0 || upserted > 0, removed, upserted);
+    private static ApplyOutcome outcome(PanelFacet.ApplyOutcome result) {
+        return result.anyMutated()
+                ? new ApplyOutcome(result.blockMutated(), result.attachmentsMutated(),
+                        result.removedAttachments(), result.upsertedAttachments())
+                : ApplyOutcome.NOOP;
     }
 
     /** Applies an ordered batch of patches to {@code space} using {@link BlockSpace.WriteMode#NORMAL}. */
@@ -444,7 +290,9 @@ public record TypedCellPatch(
 
         Map<UUID, AttachmentData> mergedUpserts = new LinkedHashMap<>();
         for (AttachmentData att : this.attachmentUpserts) {
-            if (later.clearNonStickerAttachments && clearedByPanelEdit(att)) {
+            if (later.clearNonStickerAttachments && PanelCellEdit.clearedByPanelEdit(att)) {
+                // The first upsert may have replaced a protected attachment with the same id.
+                mergedRemovals.add(att.attachmentId());
                 continue;
             }
             if (later.attachmentRemovals.contains(att.attachmentId())) {
@@ -464,49 +312,5 @@ public record TypedCellPatch(
                 mergedUpserts.isEmpty() ? List.of() : List.copyOf(mergedUpserts.values()),
                 mergedRemovals
         );
-    }
-
-    private static Map<UUID, AttachmentData> indexById(List<AttachmentData> list) {
-        Map<UUID, AttachmentData> map = new LinkedHashMap<>(list.size());
-        for (AttachmentData att : list) {
-            map.put(att.attachmentId(), att);
-        }
-        return map;
-    }
-
-    private static Map<String, String> copyProperties(Map<String, String> raw) {
-        if (raw == null || raw.isEmpty()) {
-            return Map.of();
-        }
-        Map<String, String> copy = new LinkedHashMap<>(raw.size());
-        for (Map.Entry<String, String> entry : raw.entrySet()) {
-            String k = Objects.requireNonNull(entry.getKey(), "property key");
-            String v = Objects.requireNonNull(entry.getValue(), "property value");
-            copy.put(k, v);
-        }
-        return Collections.unmodifiableMap(copy);
-    }
-
-    private static List<AttachmentData> copyUpserts(List<AttachmentData> raw) {
-        if (raw == null || raw.isEmpty()) {
-            return List.of();
-        }
-        Map<UUID, AttachmentData> deduped = new LinkedHashMap<>(raw.size());
-        for (AttachmentData att : raw) {
-            Objects.requireNonNull(att, "attachmentUpsert");
-            deduped.put(att.attachmentId(), att);
-        }
-        return List.copyOf(deduped.values());
-    }
-
-    private static Set<UUID> copyRemovals(Collection<UUID> raw) {
-        if (raw == null || raw.isEmpty()) {
-            return Set.of();
-        }
-        Set<UUID> copy = new LinkedHashSet<>(raw.size());
-        for (UUID id : raw) {
-            copy.add(Objects.requireNonNull(id, "attachmentRemoval"));
-        }
-        return Collections.unmodifiableSet(copy);
     }
 }

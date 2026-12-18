@@ -7,6 +7,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.DoubleUnaryOperator;
+import willow.train.hexie.base.math.MathClamp;
 import willow.train.hexie.base.math.Point3;
 import willow.train.hexie.consist.model.BogeyDefinition;
 import willow.train.hexie.consist.model.BogeyMount;
@@ -80,8 +81,8 @@ final class VehicleRouteTransfers {
         VehicleRuntime.finite(secondOffset, "second route offset");
         VehicleRuntime.restoreSavedState(first, target);
         VehicleRuntime.restoreSavedState(second, target);
-        Checkpoint a = remapCheckpoint(first, firstOffset, false);
-        Checkpoint b = remapCheckpoint(second, secondOffset, reverseSecond);
+        Checkpoint a = remapCheckpoint(first, target, firstOffset, false);
+        Checkpoint b = remapCheckpoint(second, target, secondOffset, reverseSecond);
         var carriages = new ArrayList<>(a.carriages());
         carriages.addAll(b.carriages());
         var links = new ArrayList<>(a.connections());
@@ -102,8 +103,16 @@ final class VehicleRouteTransfers {
                 new Solution(bodies, bogeys, endpoints), speeds, cursors), target);
     }
 
-    private static Checkpoint remapCheckpoint(Checkpoint source, double offset, boolean reverse) {
+    private static Checkpoint remapCheckpoint(Checkpoint source, TrackPath target, double offset, boolean reverse) {
         double sign = reverse ? -1 : 1;
+        double min = target.minimumDistance();
+        double max = target.maximumDistance();
+        DoubleUnaryOperator mapDistance = distance -> {
+            double mapped = sign * distance + offset;
+            // Absorb endpoint roundoff only. Real overruns must still fail route validation.
+            double bounded = MathClamp.clamp(mapped, min, max);
+            return Math.abs(mapped - bounded) <= VehicleRuntime.EPSILON ? bounded : mapped;
+        };
         var carriages = new ArrayList<SavedCarriage>();
         for (SavedCarriage saved : source.carriages()) {
             CarriageDefinition definition = saved.definition();
@@ -121,7 +130,8 @@ final class VehicleRouteTransfers {
             var controls = new LinkedHashMap<UUID, TrainCommand>();
             saved.controls().forEach((id, control) -> controls.put(id, reverse
                     ? new TrainCommand(-control.throttle(), control.brake()) : control));
-            carriages.add(new SavedCarriage(definition, sign * saved.distance() + offset, sign * saved.speed(), controls));
+            carriages.add(new SavedCarriage(definition, mapDistance.applyAsDouble(saved.distance()),
+                    sign * saved.speed(), controls));
         }
         var bodies = new LinkedHashMap<UUID, VehicleConstraintSolver.BodyPose>();
         source.placement().bodyPoses().forEach((id, pose) -> bodies.put(id, reverse
@@ -134,7 +144,7 @@ final class VehicleRouteTransfers {
                 sample = TrackGeometry.Sample.restoreNormalized(sample.position(), sample.tangent().scale(-1),
                         sample.normal(), -sample.cantRadians());
             }
-            bogeys.put(id, new VehicleConstraintSolver.BogeyPosition(sign * support.distance() + offset,
+            bogeys.put(id, new VehicleConstraintSolver.BogeyPosition(mapDistance.applyAsDouble(support.distance()),
                     sign * support.lateral(), support.vertical(), sample, support.pivot(), support.attachment(),
                     support.position(), sign * support.suspensionLateral(), support.offRailOffset()));
         });
@@ -142,7 +152,7 @@ final class VehicleRouteTransfers {
         source.bogeySpeeds().forEach((id, speed) -> speeds.put(id, sign * speed));
         return new Checkpoint(carriages, source.connections(), source.approaches(),
                 new Solution(bodies, bogeys, source.placement().endpointPoses()), speeds,
-                mapDistances(source.motionDistances(), distance -> sign * distance + offset), source.legacyCouplerAxes());
+                mapDistances(source.motionDistances(), mapDistance), source.legacyCouplerAxes());
     }
 
     private static Point3 halfTurn(Point3 point) {
@@ -222,7 +232,7 @@ final class VehicleRouteTransfers {
 
     VehicleRuntime reversedSubset(Set<UUID> carriageIds, TrackPath reversedPath, double offset) {
         var subset = VehicleRuntime.subsetCheckpoint(runtime.checkpoint(), carriageIds);
-        return restoreSubset(remapCheckpoint(subset, offset, true), reversedPath);
+        return restoreSubset(remapCheckpoint(subset, reversedPath, offset, true), reversedPath);
     }
 
     private VehicleRuntime restoreSubset(Checkpoint subset, TrackPath path) {

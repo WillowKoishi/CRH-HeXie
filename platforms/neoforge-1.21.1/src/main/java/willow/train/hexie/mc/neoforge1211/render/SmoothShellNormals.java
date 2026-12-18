@@ -12,6 +12,7 @@ import net.minecraft.client.renderer.block.BlockModelShaper;
 import net.minecraft.client.renderer.block.model.BakedQuad;
 import net.minecraft.client.resources.model.BakedModel;
 import net.minecraft.client.resources.model.ModelResourceLocation;
+import net.minecraft.client.resources.model.SimpleBakedModel;
 import net.minecraft.core.Direction;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.ResourceLocation;
@@ -45,13 +46,14 @@ public final class SmoothShellNormals {
 
     public static void register(ModelEvent.ModifyBakingResult event) {
         Map<ModelResourceLocation, BakedModel> models = event.getModels();
+        var pool = new BakedQuadPool();
         for (Block block : BuiltInRegistries.BLOCK) {
             ResourceLocation id = BuiltInRegistries.BLOCK.getKey(block);
             if (id == null || !HexieCore.MOD_ID.equals(id.getNamespace())) continue;
             if (!shouldSmoothBlock(id.getPath())) continue;
             for (BlockState state : block.getStateDefinition().getPossibleStates()) {
                 var key = BlockModelShaper.stateToModelLocation(state);
-                models.computeIfPresent(key, (k, m) -> smooth(m, state));
+                models.computeIfPresent(key, (k, m) -> smooth(m, state, pool));
             }
         }
         // Also smooth standalone CRH1A nose covers, CR200J fairings & CRH1/CRH2 door leaf models
@@ -59,7 +61,7 @@ public final class SmoothShellNormals {
             if (!HexieCore.MOD_ID.equals(loc.id().getNamespace())) continue;
             String p = loc.id().getPath();
             if (p.contains("/head/cover_") || p.contains("/door/") || p.contains("/head/coupler_fairing")) {
-                models.computeIfPresent(loc, (k, m) -> smooth(m, null));
+                models.computeIfPresent(loc, (k, m) -> smooth(m, null, pool));
             }
         }
     }
@@ -80,6 +82,10 @@ public final class SmoothShellNormals {
     }
 
     public static BakedModel smooth(BakedModel original, BlockState state) {
+        return smooth(original, state, null);
+    }
+
+    private static BakedModel smooth(BakedModel original, BlockState state, BakedQuadPool pool) {
         if (original == null || original instanceof SmoothedModel) return original;
         var rand = RandomSource.create(42L);
         var rawBuckets = new HashMap<BucketKey, List<BakedQuad>>();
@@ -132,6 +138,7 @@ public final class SmoothShellNormals {
         }
         if (totalQuads == 0) return original;
 
+        if (pool != null) pool.beginModel();
         var smoothedBuckets = new HashMap<BucketKey, List<BakedQuad>>(rawBuckets.size());
         for (var e : rawBuckets.entrySet()) {
             var srcList = e.getValue();
@@ -175,8 +182,9 @@ public final class SmoothShellNormals {
                     float nz = len > 1e-6f ? sz / len : fi.nz;
                     copy[o + 7] = packNormal(nx, ny, nz);
                 }
-                dstList.add(new BakedQuad(copy, q.getTintIndex(), q.getDirection(), q.getSprite(),
-                        q.isShade(), q.hasAmbientOcclusion()));
+                var smoothed = new BakedQuad(copy, q.getTintIndex(), q.getDirection(), q.getSprite(),
+                        q.isShade(), q.hasAmbientOcclusion());
+                dstList.add(pool == null ? smoothed : pool.share(smoothed));
             }
             smoothedBuckets.put(e.getKey(), List.copyOf(dstList));
         }
@@ -239,7 +247,16 @@ public final class SmoothShellNormals {
         return bx | (by << 8) | (bz << 16);
     }
 
+    /** Smoothing only replaces normals. Keep placement independence for plain models. */
+    static boolean isSmoothedSimple(BakedModel model) {
+        return model instanceof SmoothedModel smooth && smooth.isSimple();
+    }
+
     private static final class SmoothedModel extends BakedModelWrapper<BakedModel> {
+        private boolean isSimple() {
+            return originalModel.getClass() == SimpleBakedModel.class;
+        }
+
         private final Map<BucketKey, List<BakedQuad>> buckets;
         private final boolean layerAgnostic;
 

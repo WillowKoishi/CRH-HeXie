@@ -17,8 +17,6 @@ import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
-import net.minecraft.sounds.SoundEvents;
-import net.minecraft.sounds.SoundSource;
 import net.minecraft.world.level.storage.LevelResource;
 import net.neoforged.neoforge.common.NeoForge;
 import net.neoforged.neoforge.event.entity.player.PlayerEvent;
@@ -453,8 +451,9 @@ public final class NeoForgeHexieServerState {
             public void addEdge(RailwayGraph.TrackEdge edge) {
                 if (net == null || edge == null) return;
                 net.addEdge(edge);
-                registerTrackEdgeId(dim, edge.geometry().edgeId());
-                if (level != null) TrackNetworkSavedData.getOrCreate(level).putEdge(edge);
+                long id = edge.geometry().edgeId();
+                registerTrackEdgeId(dim, id);
+                if (level != null) TrackNetworkSavedData.getOrCreate(level).putEdge(net.graph().trackEdge(id));
             }
 
             @Override
@@ -486,8 +485,10 @@ public final class NeoForgeHexieServerState {
                 }
                 if (replacements != null) {
                     for (RailwayGraph.TrackEdge e : replacements) {
-                        registerTrackEdgeId(dim, e.geometry().edgeId());
-                        if (store != null) store.putEdge(e);
+                        long id = e.geometry().edgeId();
+                        registerTrackEdgeId(dim, id);
+                        // editChunk advances the graph revision even after removal and reinsertion.
+                        if (store != null) store.putEdge(net.graph().trackEdge(id));
                     }
                 }
                 TrainSimulationWorld sim = simulationWorld;

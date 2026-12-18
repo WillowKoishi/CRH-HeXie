@@ -5,6 +5,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.OptionalInt;
 import java.util.Random;
+import willow.train.hexie.base.panel.ITrainsPresets;
 import willow.train.hexie.render.RenderPose;
 import willow.train.hexie.render.VectorTextSurface;
 
@@ -16,47 +17,27 @@ import willow.train.hexie.render.VectorTextSurface;
  * and {@code NativePanelText}.
  */
 public final class SignTypography {
-    public static final double CONVERSION_LENGTH_UNIT_METERS = 11.0;
+    public static final double CONVERSION_LENGTH_UNIT_METERS = ITrainsPresets.CONVERSION_LENGTH_UNIT_METERS;
 
     /** Exact 7 legacy RGB presets + EMU dark ink color from {@code PanelMarkingColors.java:9-16}. */
-    public static final int YELLOW = 16776961;
-    public static final int YELLOW2 = 16776960;
-    public static final int RED = 15216648;
-    public static final int BLUE = 22220;
-    public static final int BLUE2 = 0x60A0B0;
-    public static final int BLUE3 = 468326;
-    public static final int BLACK = 789516;
+    public static final int YELLOW = ITrainsPresets.YELLOW;
+    public static final int YELLOW2 = ITrainsPresets.YELLOW2;
+    public static final int RED = ITrainsPresets.RED;
+    public static final int BLUE = ITrainsPresets.BLUE;
+    public static final int BLUE2 = ITrainsPresets.BLUE2;
+    public static final int BLUE3 = ITrainsPresets.BLUE3;
+    public static final int BLACK = ITrainsPresets.BLACK;
     public static final int EMU_DARK = 0x171717;
 
-    public static final int[] COLOR_PRESETS = {YELLOW, YELLOW2, RED, BLUE, BLUE2, BLUE3, BLACK};
+    public static final int[] COLOR_PRESETS = ITrainsPresets.RAILWAY_COLOR_PRESETS.clone();
+    public static final String[] LEGACY_PRESET_KEYS = ITrainsPresets.COLOR_LANG_KEYS.clone();
+    public static final List<String> BUILTIN_FONTS = ITrainsPresets.PANEL_TEXT_FONTS;
+    public static final String[] RANDOM_TYPE_CODES = ITrainsPresets.RANDOM_TYPE_CODES.clone();
 
-    public static final String[] LEGACY_PRESET_KEYS = {
-            "container.hexie.carriage_type_sign_edit_menu.color.yellow",
-            "container.hexie.carriage_type_sign_edit_menu.color.yellow_2",
-            "container.hexie.carriage_type_sign_edit_menu.color.red",
-            "container.hexie.carriage_type_sign_edit_menu.color.blue",
-            "container.hexie.carriage_type_sign_edit_menu.color.blue_2",
-            "container.hexie.carriage_type_sign_edit_menu.color.blue_3",
-            "container.hexie.carriage_type_sign_edit_menu.color.black"
-    };
-
-    /** Exact 6 real panel-text font profiles from {@code PanelTextScreen.java:18-19} &amp; {@code iTrainsPresets.java:36-43}. */
-    public static final List<String> BUILTIN_FONTS = List.of(
-            "hexie:carriage_marking_chinese",
-            "hexie:route_service",
-            "hexie:station_name_serif",
-            "hexie:head_number",
-            "hexie:vehicle_code",
-            "minecraft:default"
-    );
-
-    /** Exact 8 Chinese railway passenger/service type codes (verbatim — NO {@code SR}). */
-    public static final String[] RANDOM_TYPE_CODES = {"YZ", "RZ", "YW", "RW", "XL", "CA", "KD", "UZ"};
-
-    public static final int MAX_SIGN_TEXT = 384;
-    public static final int MAX_MARKING_TEXT = 128;
-    public static final int MAX_HEAD_NUMBER = 32;
-    public static final int MAX_SS7D_UNIT = 12;
+    public static final int MAX_SIGN_TEXT = ITrainsPresets.MAX_SIGN_TEXT;
+    public static final int MAX_MARKING_TEXT = ITrainsPresets.MAX_MARKING_TEXT;
+    public static final int MAX_HEAD_NUMBER = ITrainsPresets.MAX_HEAD_NUMBER;
+    public static final int MAX_SS7D_UNIT = ITrainsPresets.MAX_SS7D_UNIT;
 
     /** Exact physical dimensions, canvas size, 94% bezel mask, &amp; LED colors from {@code PassengerPanelRenderer.java}. */
     public static final double PIS_WIDTH_M = 9.34 / 16.0;
@@ -109,39 +90,16 @@ public final class SignTypography {
 
     /** Filters ISO control characters, section sign (0xA7), and Unicode FORMAT code points verbatim. */
     public static String clean(String value, int maxCodePoints) {
-        if (value == null || value.isEmpty() || maxCodePoints <= 0) return "";
-        StringBuilder out = new StringBuilder();
-        value.codePoints()
-                .filter(c -> !Character.isISOControl(c) && c != 0xA7 && Character.getType(c) != Character.FORMAT)
-                .limit(maxCodePoints)
-                .forEach(out::appendCodePoint);
-        return out.toString();
+        return ITrainsPresets.clean(value, maxCodePoints);
     }
 
     /** Validates pure-Java namespaced resource identifier syntax ({@code namespace:path}, max 128 chars). */
     public static boolean isValidResourceId(String id) {
-        if (id == null || id.isEmpty() || id.length() > 128) return false;
-        int colon = id.indexOf(':');
-        if (colon <= 0 || colon >= id.length() - 1 || id.indexOf(':', colon + 1) >= 0) {
-            return false;
-        }
-        for (int i = 0; i < colon; i++) {
-            char c = id.charAt(i);
-            if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '.' || c == '-')) {
-                return false;
-            }
-        }
-        for (int i = colon + 1; i < id.length(); i++) {
-            char c = id.charAt(i);
-            if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '.' || c == '-' || c == '/')) {
-                return false;
-            }
-        }
-        return true;
+        return id != null && id.indexOf(':') > 0 && ITrainsPresets.isValidResourceId(id);
     }
 
     public static String cleanFont(String font) {
-        String cleaned = clean(font, 128);
+        String cleaned = clean(font, ITrainsPresets.MAX_FONT_ID);
         if (!isValidResourceId(cleaned)) {
             return BUILTIN_FONTS.get(0);
         }
@@ -149,13 +107,11 @@ public final class SignTypography {
     }
 
     public static boolean validSs7dDigits(String value) {
-        return value != null && value.length() == 4 && value.chars().allMatch(c -> c >= '0' && c <= '9');
+        return ITrainsPresets.validSs7dDigits(value);
     }
 
     public static boolean validSs7dUnit(String value) {
-        return value != null && value.length() <= MAX_SS7D_UNIT
-                && value.codePoints().noneMatch(c -> Character.isISOControl(c)
-                || Character.getType(c) == Character.FORMAT || c == 0xA7);
+        return ITrainsPresets.validSs7dUnit(value);
     }
 
     /**
@@ -201,13 +157,12 @@ public final class SignTypography {
 
     /** Formats a 24-bit RGB integer verbatim to {@code iTrainsPresets.formatHexColor}: {@code "0x%06X"}. */
     public static String formatHexColor(int color) {
-        return String.format(Locale.ROOT, "0x%06X", color & 0xFFFFFF);
+        return ITrainsPresets.formatHexColor(color);
     }
 
     /** Exact port of {@code iTrainsPresets.stripPlaceholder}. */
     public static String stripPlaceholder(String value, String placeholder) {
-        if (value == null) return "";
-        return placeholder != null && placeholder.equals(value) ? "" : value;
+        return ITrainsPresets.stripPlaceholder(value, placeholder);
     }
 
     /**
@@ -216,31 +171,7 @@ public final class SignTypography {
      * integer range; returns {@code null} if invalid or {@code bound <= min}.
      */
     public static String randomCarriageNumber(String codeOrValue, String minText, String maxText, Random random) {
-        if (random == null) return null;
-        String key = codeOrValue == null ? "" : codeOrValue.trim().toLowerCase(Locale.ROOT);
-        int min;
-        int bound;
-        switch (key) {
-            case "yz" -> { min = 300000; bound = 309999; }
-            case "rz" -> { min = 110000; bound = 119999; }
-            case "yw" -> { min = 600000; bound = 699999; }
-            case "rw" -> { min = 500000; bound = 599999; }
-            case "xl" -> { min = 200000; bound = 299999; }
-            case "ca" -> { min = 800000; bound = 899999; }
-            case "kd" -> { min = 900000; bound = 999999; }
-            case "uz" -> { min = 8000; bound = 8999; }
-            default -> {
-                if (minText == null || maxText == null) return null;
-                try {
-                    min = Integer.parseInt(minText.trim());
-                    bound = Integer.parseInt(maxText.trim());
-                } catch (NumberFormatException ignored) {
-                    return null;
-                }
-            }
-        }
-        if (bound <= min) return null;
-        return Integer.toString(random.nextInt(min, bound));
+        return ITrainsPresets.generateSignNumber(codeOrValue, minText, maxText, random);
     }
 
     /** Probability test in percent [0, 100), matching {@code RandomTestUtil.randomBoolean}. */
@@ -260,27 +191,7 @@ public final class SignTypography {
 
     /** Generates a carriage serial matching legacy {@code iTrainsPresets.generateRandomNumber} exact ranges. */
     public static String generateRandomSerial(String typeCode, int minValue, int maxValue, Random random) {
-        String code = typeCode == null ? "" : typeCode.trim().toLowerCase(Locale.ROOT);
-        int min;
-        int bound;
-        switch (code) {
-            case "yz" -> { min = 300000; bound = 309999; }
-            case "rz" -> { min = 110000; bound = 119999; }
-            case "yw" -> { min = 600000; bound = 699999; }
-            case "rw" -> { min = 500000; bound = 599999; }
-            case "xl" -> { min = 200000; bound = 299999; }
-            case "ca" -> { min = 800000; bound = 899999; }
-            case "kd" -> { min = 900000; bound = 999999; }
-            case "uz" -> { min = 8000; bound = 8999; }
-            default -> {
-                min = Math.min(minValue, maxValue);
-                bound = Math.max(minValue, maxValue);
-            }
-        }
-        if (bound <= min) return Integer.toString(min);
-        int span = bound - min;
-        int generated = min + (span == Integer.MAX_VALUE ? random.nextInt(Integer.MAX_VALUE) : random.nextInt(span + 1));
-        return Integer.toString(generated);
+        return ITrainsPresets.generateRandomNumber(typeCode, minValue, maxValue, random);
     }
 
     /** Measures unbounded advance width via the installed {@link SignMetricsProvider} ({@code D3-17}). */
@@ -310,8 +221,7 @@ public final class SignTypography {
     }
 
     public static String formatConversionLength(int lengthBlocks) {
-        if (lengthBlocks <= 0) return "0.0";
-        return String.format(Locale.ROOT, "%.1f", lengthBlocks / CONVERSION_LENGTH_UNIT_METERS);
+        return ITrainsPresets.formatConversionLength(lengthBlocks);
     }
 
     /**

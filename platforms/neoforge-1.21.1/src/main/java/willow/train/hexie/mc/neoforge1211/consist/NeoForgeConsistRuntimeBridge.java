@@ -329,9 +329,15 @@ public final class NeoForgeConsistRuntimeBridge {
         }
     }
 
-    static void broadcastSpaceCellPatch(CarriageBlockSpace space, long baseRevision, List<Cell> fallbackCells) {
+    /** Send one revision step, including any earlier edits still queued on the same carriage. */
+    public static void broadcastSpaceCellPatch(CarriageBlockSpace space, long baseRevision) {
+        broadcastSpaceCellPatch(space, baseRevision, List.of());
+    }
+
+    public static void broadcastSpaceCellPatch(CarriageBlockSpace space, long baseRevision, List<Cell> fallbackCells) {
         if (space == null || space.revision() <= baseRevision) return;
-        if (space.hasPendingCellChanges()) baseRevision = space.pendingCellBaseRevision();
+        // An attachment can change the revision before the first block write in this edit.
+        baseRevision = Math.min(baseRevision, space.pendingCellBaseRevision());
         List<SyncMessage.CellChange> changes = space.drainPendingCellChanges();
         if (changes.isEmpty() && fallbackCells != null && !fallbackCells.isEmpty()) {
             changes = new ArrayList<>(fallbackCells.size());
@@ -420,9 +426,8 @@ public final class NeoForgeConsistRuntimeBridge {
             for (UUID cid : topo.orderedCarriages()) {
                 mgr.blockSpace(cid).ifPresent(space -> {
                     if (!space.hasPendingCellChanges()) return;
-                    long baseRev = space.pendingCellBaseRevision();
-                    List<SyncMessage.CellChange> changes = space.drainPendingCellChanges();
-                    if (hasPlayers) broadcastCarriageCellPatch(cid, baseRev, space.revision(), changes);
+                    if (hasPlayers) broadcastSpaceCellPatch(space, space.pendingCellBaseRevision());
+                    else space.drainPendingCellChanges();
                 });
             }
         }

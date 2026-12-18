@@ -5,6 +5,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.SortedMap;
 import java.util.TreeMap;
 import java.util.UUID;
 import willow.train.hexie.animation.bogey.BogeyRenderEmitter;
@@ -35,21 +36,22 @@ public final class CarriageRenderEmitter {
     private CarriageRenderEmitter() {}
 
     /** Canonical property-preserving blockstate geometry key understood by platform mesh compilers. */
-    public static String blockStateGeometryId(BlockStateData b) {
-        if (b == null || b.isAir()) return "";
-        if (b.properties().isEmpty()) {
-            return "block:" + b.blockId();
+    public static String blockStateGeometryId(BlockStateData state) {
+        return state == null || state.isAir() ? ""
+                : blockStateGeometryId(state.blockId().toString(), state.properties());
+    }
+
+    /** Used by model preloading as well as live rendering. Property order must be stable. */
+    public static String blockStateGeometryId(String id, Map<String, String> properties) {
+        if (properties.isEmpty()) return "block:" + id;
+        var sorted = properties instanceof SortedMap<String, String> map && map.comparator() == null
+                ? map : new TreeMap<>(properties);
+        var key = new StringBuilder("blockstate:").append(id).append('[');
+        for (var entry : sorted.entrySet()) {
+            key.append(entry.getKey()).append('=').append(entry.getValue()).append(',');
         }
-        TreeMap<String, String> sorted = new TreeMap<>(b.properties());
-        StringBuilder sb = new StringBuilder("blockstate:").append(b.blockId()).append('[');
-        boolean first = true;
-        for (Map.Entry<String, String> e : sorted.entrySet()) {
-            if (!first) sb.append(',');
-            first = false;
-            sb.append(e.getKey()).append('=').append(e.getValue());
-        }
-        sb.append(']');
-        return sb.toString();
+        key.setCharAt(key.length() - 1, ']');
+        return key.toString();
     }
 
     public static RenderSubmission emitConsist(

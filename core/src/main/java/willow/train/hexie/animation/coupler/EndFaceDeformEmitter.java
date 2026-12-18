@@ -1,7 +1,8 @@
 package willow.train.hexie.animation.coupler;
 
-import java.util.ArrayList;
+import java.lang.ref.WeakReference;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -11,6 +12,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.LongBinaryOperator;
+import java.util.function.Supplier;
 import willow.train.hexie.base.math.Mat4;
 import willow.train.hexie.base.math.MathClamp;
 import willow.train.hexie.base.math.Quat;
@@ -22,6 +24,7 @@ import willow.train.hexie.render.DeformedMeshSubmission;
 import willow.train.hexie.render.InstanceParams;
 import willow.train.hexie.render.ModelPartRef;
 import willow.train.hexie.render.PartTriangleSource;
+import willow.train.hexie.render.PartTriangleSource.TriangleVertex;
 import willow.train.hexie.render.RenderPose;
 import willow.train.hexie.render.RenderSubmission;
 
@@ -102,7 +105,22 @@ public final class EndFaceDeformEmitter {
             new BellowsSpec("bt", CouplerRenderEmitter.CARRIAGE25_END_BELLOWS_TOP, C25_SIDE_BASE_Z, C25_TOP_FRONT_Z, C25_SIDE_MAX),
             new BellowsSpec("bb", CouplerRenderEmitter.CARRIAGE25_END_BELLOWS_BOTTOM, C25_BOTTOM_BASE_Z, C25_FRONT_Z, C25_BOTTOM_MAX));
 
+    private record EndFaceModel(List<BellowsSpec> bellows, BellowsDeformation.ContactSpan span, Vec pivot) {}
+
+    private static final EndFaceModel CRH2 = new EndFaceModel(CRH2_BELLOWS, EMU_CONTACT_SPAN, PIVOT_CRH2);
+    private static final EndFaceModel CRH1 = new EndFaceModel(CRH1_BELLOWS, EMU_CONTACT_SPAN, PIVOT_CRH1);
+    private static final EndFaceModel C25 = new EndFaceModel(C25_BELLOWS, C25_CONTACT_SPAN, PIVOT_C25);
+
     private EndFaceDeformEmitter() {}
+
+    private static EndFaceModel modelFor(String path) {
+        return switch (normalizeEndFacePath(path)) {
+            case CRH2A_ENDFACE_PATH -> CRH2;
+            case CRH1A_ENDFACE_PATH -> CRH1;
+            case CARRIAGE25G_ENDFACE_PATH -> C25;
+            default -> null;
+        };
+    }
 
     /** Normalizes either a bare block path or a namespaced block id (e.g. {@code "hexie:crh2a_endface"}). */
     public static String normalizeEndFacePath(String path) {
@@ -113,8 +131,7 @@ public final class EndFaceDeformEmitter {
 
     /** Returns true if {@code path} identifies one of the 3 deformable end-face blocks (CRH2A, CRH1A, 25G). */
     public static boolean isSupportedEndFace(String path) {
-        String p = normalizeEndFacePath(path);
-        return CRH2A_ENDFACE_PATH.equals(p) || CRH1A_ENDFACE_PATH.equals(p) || CARRIAGE25G_ENDFACE_PATH.equals(p);
+        return modelFor(path) != null;
     }
 
     /**
@@ -156,9 +173,22 @@ public final class EndFaceDeformEmitter {
 
     /** Exact 25G DC600V door pose in block/carriage coordinates for {@code (cell, facing, doorProgress)}. */
     public static RenderPose carriage25DoorPose(Cell cell, Face facing, float doorProgress) {
-        RenderPose cellFacingPose = RenderPose.translated(cell.x(), cell.y(), cell.z())
-                .compose(RenderPose.fromMat4(InterCarriageVisualEmitter.blockFacingTransform(facing)));
-        return cellFacingPose.compose(RenderPose.fromMat4(carriage25DoorLocalMatrix(doorProgress)));
+        return cellPose(cell, facing).compose(RenderPose.fromMat4(carriage25DoorLocalMatrix(doorProgress)));
+    }
+
+    private static RenderPose cellPose(Cell cell, Face facing) {
+        Face direction = facing == null ? Face.NORTH : facing;
+        return RenderPose.translated(cell.x(), cell.y(), cell.z())
+                .compose(RenderPose.fromMat4(InterCarriageVisualEmitter.blockFacingTransform(direction)));
+    }
+
+    private static void emitDoor(RenderSubmission.Builder builder, long gid, long parent, RenderPose pose, float progress) {
+        RenderPose doorPose = pose.compose(RenderPose.fromMat4(carriage25DoorLocalMatrix(progress)));
+        builder.addGroup(new ActionGroupFrame(
+                gid, parent, ActionGroupFrame.GroupKind.DOOR_OR_MOVING_PART, 1L,
+                doorPose, Optional.empty(),
+                List.of(ModelPartRef.of(CouplerRenderEmitter.CARRIAGE25_END_DOOR, "cutout")),
+                InstanceParams.DEFAULT));
     }
 
     /** Emits textured bellows, optional swinging 25G end door, and coupled cables on a running carriage. */
@@ -202,12 +232,11 @@ public final class EndFaceDeformEmitter {
             LongBinaryOperator nextRevFn,
             boolean emitDoor
     ) {
-        BellowsDeformation.Parameters bParams = partnerInBlockFrame != null
-                ? new BellowsDeformation.Parameters(true, partnerInBlockFrame, 0.0, 0.0, 0.0)
-                : new BellowsDeformation.Parameters(false, null, 0.0, 0.0, 0.0);
+        var bParams = new BellowsDeformation.Parameters(
+                partnerInBlockFrame != null, partnerInBlockFrame, 0.0, 0.0, 0.0);
         emitCarriageEndFaceWithParameters(
                 builder, triangleSource, carId, bodyGid, cell, path, facing, variant, doorProgress,
-                bParams, partnerCarId, partnerPath, partnerVariant, liveChildren, nextRevFn, emitDoor);
+                bParams, partnerCarId, partnerPath, partnerVariant, liveChildren, emitDoor);
     }
 
     /**
@@ -232,7 +261,7 @@ public final class EndFaceDeformEmitter {
             LongBinaryOperator nextRevFn
     ) {
         emitCarriageEndFaceWithParameters(builder, triangleSource, carId, bodyGid, cell, path, facing, variant,
-                doorProgress, bellowsParameters, partnerCarId, partnerPath, partnerVariant, liveChildren, nextRevFn, true);
+                doorProgress, bellowsParameters, partnerCarId, partnerPath, partnerVariant, liveChildren, true);
     }
 
     private static void emitCarriageEndFaceWithParameters(
@@ -250,37 +279,14 @@ public final class EndFaceDeformEmitter {
             String partnerPath,
             String partnerVariant,
             Set<Long> liveChildren,
-            LongBinaryOperator nextRevFn,
             boolean emitDoor
     ) {
         Objects.requireNonNull(builder, "builder");
         Objects.requireNonNull(cell, "cell");
+        EndFaceModel model = modelFor(path);
+        if (model == null) return;
         PartTriangleSource source = triangleSource != null ? triangleSource : PartTriangleSource.EMPTY;
-        LongBinaryOperator revFn = nextRevFn != null ? nextRevFn : (gid, sig) -> sig == 0L ? 1L : sig;
-        Face safeFacing = facing != null ? facing : Face.NORTH;
-        String normPath = normalizeEndFacePath(path);
-
-        List<BellowsSpec> specs;
-        BellowsDeformation.ContactSpan span;
-        Vec pivot;
-        if (CRH2A_ENDFACE_PATH.equals(normPath)) {
-            specs = CRH2_BELLOWS;
-            span = EMU_CONTACT_SPAN;
-            pivot = PIVOT_CRH2;
-        } else if (CRH1A_ENDFACE_PATH.equals(normPath)) {
-            specs = CRH1_BELLOWS;
-            span = EMU_CONTACT_SPAN;
-            pivot = PIVOT_CRH1;
-        } else if (CARRIAGE25G_ENDFACE_PATH.equals(normPath)) {
-            specs = C25_BELLOWS;
-            span = C25_CONTACT_SPAN;
-            pivot = PIVOT_C25;
-        } else {
-            return;
-        }
-
-        RenderPose cellFacingPose = RenderPose.translated(cell.x(), cell.y(), cell.z())
-                .compose(RenderPose.fromMat4(InterCarriageVisualEmitter.blockFacingTransform(safeFacing)));
+        RenderPose cellFacingPose = cellPose(cell, facing);
         String cellKey = cell.x() + "," + cell.y() + "," + cell.z();
 
         BellowsDeformation.Parameters bParams = bellowsParameters != null
@@ -288,61 +294,38 @@ public final class EndFaceDeformEmitter {
                 : new BellowsDeformation.Parameters(false, null, 0.0, 0.0, 0.0);
         BellowsDeformation.PartnerMount partnerInBlockFrame = bParams.partnerMount();
 
-        for (BellowsSpec spec : specs) {
+        boolean restFree = !bParams.coupled() && partnerInBlockFrame == null
+                && Math.abs(bParams.yawRad()) < 1e-6 && Math.abs(bParams.pitchRad()) < 1e-6
+                && Math.abs(bParams.extension()) < 1e-6;
+        for (BellowsSpec spec : model.bellows()) {
             long gid = endFaceGroupId(carId, "ef_" + spec.suffix() + ":" + cellKey);
-            boolean restFree = !bParams.coupled()
-                    && partnerInBlockFrame == null
-                    && Math.abs(bParams.yawRad()) < 1e-6
-                    && Math.abs(bParams.pitchRad()) < 1e-6
-                    && Math.abs(bParams.extension()) < 1e-6;
             if (restFree) {
-                ActionGroupFrame.GroupKind bellowsKind = bodyGid == ActionGroupFrame.ROOT_PARENT
-                        ? ActionGroupFrame.GroupKind.STATIC_WORLD
-                        : ActionGroupFrame.GroupKind.ATTACHMENT;
-                if (emitDeformedBellowsPart(builder, source, gid, bodyGid, bellowsKind,
-                        cellFacingPose, spec.modelId(),
-                        () -> BellowsDeformation.free(spec.baseZ(), spec.frontZ(), spec.maxThickness()).withContactSpan(span),
-                        1L) && liveChildren != null) {
-                    liveChildren.add(gid);
-                }
+                emitFreeBellows(builder, source, gid, bodyGid, cellFacingPose, spec, model.span(), liveChildren);
             } else {
                 BellowsDeformation def = BellowsDeformation.of(
-                        pivot, spec.baseZ(), spec.frontZ(), spec.maxThickness(), bParams, 0.5)
-                        .withContactSpan(span);
-                // Millimetre-scale movement matters here. Ignore only floating point noise
-                // from converting world coordinates into the local mounting plane.
-                long deformSig = mixPose(17L, def.deltaAtOrigin());
-                deformSig = mixPose(deformSig, def.slopeX());
-                deformSig = mixPose(deformSig, def.slopeY());
-                long deformRev = canonicalDeformRev(deformSig);
-                if (emitDeformedBellowsPart(builder, source, gid, bodyGid, ActionGroupFrame.GroupKind.ATTACHMENT,
-                        cellFacingPose, spec.modelId(), () -> def, deformRev) && liveChildren != null) {
-                    liveChildren.add(gid);
-                }
+                        model.pivot(), spec.baseZ(), spec.frontZ(), spec.maxThickness(), bParams, 0.5)
+                        .withContactSpan(model.span());
+                // Ignore only floating point noise in the local mounting plane.
+                long sig = mixPose(17L, def.deltaAtOrigin());
+                sig = mixPose(sig, def.slopeX());
+                sig = mixPose(sig, def.slopeY());
+                emitDeformedPart(builder, source, gid, bodyGid, ActionGroupFrame.GroupKind.ATTACHMENT,
+                        cellFacingPose, spec.modelId(), () -> def, canonicalDeformRev(sig), liveChildren);
             }
         }
 
-        // 25G DC600V outward-swinging end door (Carriage25EndFaceRenderer.java:133-143)
-        if (emitDoor && CARRIAGE25G_ENDFACE_PATH.equals(normPath)) {
-            long dGid = endFaceGroupId(carId, "ef_door:" + cellKey);
-            if (liveChildren != null) liveChildren.add(dGid);
-            RenderPose doorPose = cellFacingPose.compose(RenderPose.fromMat4(carriage25DoorLocalMatrix(doorProgress)));
-            builder.addGroup(new ActionGroupFrame(
-                    dGid, bodyGid, ActionGroupFrame.GroupKind.DOOR_OR_MOVING_PART, 1L,
-                    doorPose, Optional.empty(),
-                    List.of(ModelPartRef.of(CouplerRenderEmitter.CARRIAGE25_END_DOOR, "cutout")),
-                    InstanceParams.DEFAULT));
+        if (emitDoor && model == C25) {
+            long gid = endFaceGroupId(carId, "ef_door:" + cellKey);
+            if (liveChildren != null) liveChildren.add(gid);
+            emitDoor(builder, gid, bodyGid, cellFacingPose, doorProgress);
         }
 
         // Inter-car textured cables & air hoses (strictly partner-block & variant validated per CRH2EndFaceRenderer / Carriage25EndFaceRenderer)
         if (partnerInBlockFrame == null) return;
-        String normPartnerPath = normalizeEndFacePath(partnerPath);
+        if (modelFor(partnerPath) != model) return;
         boolean primaryOwner = isPrimaryOwner(carId, partnerCarId);
 
-        if (CRH2A_ENDFACE_PATH.equals(normPath)
-                && primaryOwner
-                && CRH2A_ENDFACE_PATH.equals(normPartnerPath)
-                && blackCableCompatible(variant, partnerVariant)) {
+        if (model == CRH2 && primaryOwner && blackCableCompatible(variant, partnerVariant)) {
             boolean horizontal = isCrh2HorizontalVariant(variant);
             String modelId = horizontal
                     ? CouplerRenderEmitter.CRH2_END_CABLE_HORIZONTAL
@@ -352,24 +335,21 @@ public final class EndFaceDeformEmitter {
                     : BuiltinCableShapes.CRH2A_TILTED;
             long cGid = endFaceGroupId(carId, "ef_cable:" + cellKey);
             long cSig = cablePoseSignature(partnerInBlockFrame) ^ (horizontal ? 0L : 1L);
-            long cRev = canonicalDeformRev(cSig);
-            if (emitDeformedCablePart(builder, source, cGid, bodyGid, cellFacingPose, modelId,
-                    () -> solvePartnerCable(rest, partnerInBlockFrame, false), cRev) && liveChildren != null) {
-                liveChildren.add(cGid);
-            }
-        } else if (CARRIAGE25G_ENDFACE_PATH.equals(normPath)
-                && CARRIAGE25G_ENDFACE_PATH.equals(normPartnerPath)) {
+            emitDeformedPart(builder, source, cGid, bodyGid, ActionGroupFrame.GroupKind.ATTACHMENT,
+                    cellFacingPose, modelId, () -> solvePartnerCable(rest, partnerInBlockFrame, false),
+                    canonicalDeformRev(cSig), liveChildren);
+        } else if (model == C25) {
             long pSig = cablePoseSignature(partnerInBlockFrame);
-            emit25gCable(builder, source, carId, bodyGid, cellKey, cellFacingPose, liveChildren, revFn,
+            emit25gCable(builder, source, carId, bodyGid, cellKey, cellFacingPose, liveChildren,
                     "c_empty", CouplerRenderEmitter.CARRIAGE25_END_CABLE_EMPTY, BuiltinCableShapes.CARRIAGE25_EMPTY, partnerInBlockFrame, pSig ^ 1L);
-            emit25gCable(builder, source, carId, bodyGid, cellKey, cellFacingPose, liveChildren, revFn,
+            emit25gCable(builder, source, carId, bodyGid, cellKey, cellFacingPose, liveChildren,
                     "c_dc600", CouplerRenderEmitter.CARRIAGE25_END_CABLE_DC600, BuiltinCableShapes.CARRIAGE25_DC600, partnerInBlockFrame, pSig ^ 2L);
-            emit25gCable(builder, source, carId, bodyGid, cellKey, cellFacingPose, liveChildren, revFn,
+            emit25gCable(builder, source, carId, bodyGid, cellKey, cellFacingPose, liveChildren,
                     "c_ctrl", CouplerRenderEmitter.CARRIAGE25_END_CABLE_CONTROL, BuiltinCableShapes.CARRIAGE25_CONTROL, partnerInBlockFrame, pSig ^ 3L);
-            emit25gCable(builder, source, carId, bodyGid, cellKey, cellFacingPose, liveChildren, revFn,
+            emit25gCable(builder, source, carId, bodyGid, cellKey, cellFacingPose, liveChildren,
                     "c_110v", CouplerRenderEmitter.CARRIAGE25_END_CABLE_110V, BuiltinCableShapes.CARRIAGE25_POWER_110V, partnerInBlockFrame, pSig ^ 4L);
             if (primaryOwner) {
-                emit25gCable(builder, source, carId, bodyGid, cellKey, cellFacingPose, liveChildren, revFn,
+                emit25gCable(builder, source, carId, bodyGid, cellKey, cellFacingPose, liveChildren,
                         "c_hose", CouplerRenderEmitter.CARRIAGE25_END_AIR_HOSE, BuiltinCableShapes.CARRIAGE25_AIR_HOSE, partnerInBlockFrame, pSig ^ 5L);
             }
         }
@@ -388,45 +368,29 @@ public final class EndFaceDeformEmitter {
         Objects.requireNonNull(builder, "builder");
         Objects.requireNonNull(cell, "cell");
         PartTriangleSource source = triangleSource != null ? triangleSource : PartTriangleSource.EMPTY;
-        Face safeFacing = facing != null ? facing : Face.NORTH;
-        String normPath = normalizeEndFacePath(path);
-
-        List<BellowsSpec> specs;
-        BellowsDeformation.ContactSpan span;
-        if (CRH2A_ENDFACE_PATH.equals(normPath)) {
-            specs = CRH2_BELLOWS;
-            span = EMU_CONTACT_SPAN;
-        } else if (CRH1A_ENDFACE_PATH.equals(normPath)) {
-            specs = CRH1_BELLOWS;
-            span = EMU_CONTACT_SPAN;
-        } else if (CARRIAGE25G_ENDFACE_PATH.equals(normPath)) {
-            specs = C25_BELLOWS;
-            span = C25_CONTACT_SPAN;
-        } else {
-            return;
-        }
-
-        RenderPose cellFacingPose = RenderPose.translated(cell.x(), cell.y(), cell.z())
-                .compose(RenderPose.fromMat4(InterCarriageVisualEmitter.blockFacingTransform(safeFacing)));
-
-        for (int i = 0; i < specs.size(); i++) {
-            BellowsSpec spec = specs.get(i);
+        EndFaceModel model = modelFor(path);
+        if (model == null) return;
+        RenderPose pose = cellPose(cell, facing);
+        for (int i = 0; i < model.bellows().size(); i++) {
             long gid = baseGid ^ ((long) (i + 1) << 40);
-            emitDeformedBellowsPart(builder, source, gid, ActionGroupFrame.ROOT_PARENT,
-                    ActionGroupFrame.GroupKind.STATIC_WORLD, cellFacingPose, spec.modelId(),
-                    () -> BellowsDeformation.free(spec.baseZ(), spec.frontZ(), spec.maxThickness()).withContactSpan(span),
-                    1L);
+            emitFreeBellows(builder, source, gid, ActionGroupFrame.ROOT_PARENT, pose,
+                    model.bellows().get(i), model.span(), null);
         }
+        if (model == C25) {
+            emitDoor(builder, baseGid ^ (5L << 40), ActionGroupFrame.ROOT_PARENT, pose, doorProgress);
+        }
+    }
 
-        if (CARRIAGE25G_ENDFACE_PATH.equals(normPath)) {
-            long dGid = baseGid ^ (5L << 40);
-            RenderPose doorPose = cellFacingPose.compose(RenderPose.fromMat4(carriage25DoorLocalMatrix(doorProgress)));
-            builder.addGroup(new ActionGroupFrame(
-                    dGid, ActionGroupFrame.ROOT_PARENT, ActionGroupFrame.GroupKind.DOOR_OR_MOVING_PART, 1L,
-                    doorPose, Optional.empty(),
-                    List.of(ModelPartRef.of(CouplerRenderEmitter.CARRIAGE25_END_DOOR, "cutout")),
-                    InstanceParams.DEFAULT));
-        }
+    private static void emitFreeBellows(
+            RenderSubmission.Builder builder, PartTriangleSource source,
+            long gid, long parent, RenderPose pose, BellowsSpec spec,
+            BellowsDeformation.ContactSpan span, Set<Long> liveChildren
+    ) {
+        var kind = parent == ActionGroupFrame.ROOT_PARENT
+                ? ActionGroupFrame.GroupKind.STATIC_WORLD : ActionGroupFrame.GroupKind.ATTACHMENT;
+        emitDeformedPart(builder, source, gid, parent, kind, pose, spec.modelId(),
+                () -> BellowsDeformation.free(spec.baseZ(), spec.frontZ(), spec.maxThickness()).withContactSpan(span),
+                1L, liveChildren);
     }
 
     /** Primary-owner tiebreaker matching {@code endpoint.compareTo(partner.endpoint()) < 0}. */
@@ -438,24 +402,39 @@ public final class EndFaceDeformEmitter {
     private static void emit25gCable(
             RenderSubmission.Builder builder, PartTriangleSource source,
             UUID carId, long bodyGid, String cellKey, RenderPose cellFacingPose,
-            Set<Long> liveChildren, LongBinaryOperator revFn,
+            Set<Long> liveChildren,
             String keySuffix, String modelId, CableDeformation.RestShape rest,
             BellowsDeformation.PartnerMount partner, long sig
     ) {
         long gid = endFaceGroupId(carId, "ef_" + keySuffix + ":" + cellKey);
-        long cRev = canonicalDeformRev(sig);
-        if (emitDeformedCablePart(builder, source, gid, bodyGid, cellFacingPose, modelId,
-                () -> solvePartnerCable(rest, partner, true), cRev) && liveChildren != null) {
-            liveChildren.add(gid);
+        emitDeformedPart(builder, source, gid, bodyGid, ActionGroupFrame.GroupKind.ATTACHMENT,
+                cellFacingPose, modelId, () -> solvePartnerCable(rest, partner, true),
+                canonicalDeformRev(sig), liveChildren);
+    }
+
+    /** One topology per immutable rest shape. Include the normal to preserve sharp edges. */
+    private record RestCorners(List<TriangleVertex> vertices, int[] first) {
+        static RestCorners of(List<TriangleVertex> source) {
+            var vertices = List.copyOf(source);
+            int[] first = new int[vertices.size()];
+            var seen = new HashMap<TriangleVertex, Integer>();
+            for (int i = 0; i < first.length; i++) {
+                Integer prior = seen.putIfAbsent(vertices.get(i), i);
+                first[i] = prior == null ? i : prior;
+            }
+            return new RestCorners(vertices, first);
         }
     }
 
-    private record SharedDeformGeometry(List<Vec> vertices, List<Vec> normals) {}
+    private record SharedDeformGeometry(RestCorners rest, List<Vec> vertices, List<Vec> normals) {}
     private record SharedDeformKey(String modelId, long deformRev) {}
-    private record CachedDeform(String modelId, DeformedMeshSubmission mesh) {}
+    private record CachedDeform(String modelId, SharedDeformGeometry geometry, DeformedMeshSubmission mesh) {}
 
     private static final Map<Long, CachedDeform> DEFORM_SUBMISSION_CACHE = boundedCache(4096);
-    private static final Map<SharedDeformKey, SharedDeformGeometry> SHARED_GEOMETRY_CACHE = boundedCache(512);
+    // Live groups own their current geometry. The lookup for other cars must not
+    // pin hundreds of obsolete full vertex/normal arrays as the train moves.
+    private static final Map<SharedDeformKey, WeakReference<SharedDeformGeometry>> SHARED_GEOMETRY_CACHE =
+            boundedCache(512);
 
     // Continuously changing poses must not evict every stationary train at once.
     private static <K, V> Map<K, V> boundedCache(int limit) {
@@ -479,83 +458,55 @@ public final class EndFaceDeformEmitter {
         return (h <= 1L) ? 2L : h;
     }
 
-    private static boolean emitDeformedBellowsPart(
+    private static void emitDeformedPart(
             RenderSubmission.Builder builder, PartTriangleSource source,
-            long gid, long parentGid, ActionGroupFrame.GroupKind kind,
-            RenderPose groupPose, String modelId,
-            java.util.function.Supplier<BellowsDeformation> defSupplier, long deformRev
+            long gid, long parent, ActionGroupFrame.GroupKind kind,
+            RenderPose pose, String modelId, Supplier<MeshDeformation> solver,
+            long revision, Set<Long> liveChildren
     ) {
-        List<PartTriangleSource.TriangleVertex> verts = source.trianglesFor(modelId, "cutout");
-        if (verts == null || verts.isEmpty() || verts.size() % 3 != 0) return false;
+        List<TriangleVertex> rest = source.trianglesFor(modelId, "cutout");
+        if (rest == null || rest.isEmpty() || rest.size() % 3 != 0) return;
         builder.addGroup(new ActionGroupFrame(
-                gid, parentGid, kind, Integer.toUnsignedLong(modelId.hashCode()), groupPose, Optional.empty(),
+                gid, parent, kind, Integer.toUnsignedLong(modelId.hashCode()), pose, Optional.empty(),
                 List.of(ModelPartRef.of(modelId, "cutout")), InstanceParams.DEFAULT));
+        if (liveChildren != null) liveChildren.add(gid);
 
-        int n = verts.size();
-        CachedDeform entry = DEFORM_SUBMISSION_CACHE.get(gid);
-        DeformedMeshSubmission cached = entry != null && modelId.equals(entry.modelId()) ? entry.mesh() : null;
-        if (cached != null && cached.poseRevision() == deformRev && cached.vertices().size() == n) {
-            builder.addDeformedMesh(cached);
-            return true;
+        // A resource reload may change coordinates or normals without changing the vertex count.
+        // The platform returns the same immutable list on a hit. Other sources may reuse mutable lists.
+        CachedDeform cached = DEFORM_SUBMISSION_CACHE.get(gid);
+        boolean sameShape = cached != null && modelId.equals(cached.modelId())
+                && cached.geometry().rest().vertices().equals(rest);
+        if (sameShape && cached.mesh().poseRevision() == revision) {
+            builder.addDeformedMesh(cached.mesh());
+            return;
         }
-        SharedDeformKey sharedKey = new SharedDeformKey(modelId, deformRev);
-        SharedDeformGeometry geom = SHARED_GEOMETRY_CACHE.get(sharedKey);
-        if (geom == null || geom.vertices().size() != n) {
-            BellowsDeformation def = defSupplier.get();
-            List<Vec> outVerts = new ArrayList<>(n);
-            List<Vec> outNormals = new ArrayList<>(n);
-            for (int i = 0; i < n; i++) {
-                PartTriangleSource.TriangleVertex tv = verts.get(i);
-                Vec p = tv.pos();
-                outVerts.add(def.deformVertex(p));
-                outNormals.add(def.deformNormal(p, tv.normal()));
-            }
-            geom = new SharedDeformGeometry(List.copyOf(outVerts), List.copyOf(outNormals));
-            SHARED_GEOMETRY_CACHE.put(sharedKey, geom);
+        SharedDeformKey key = new SharedDeformKey(modelId, revision);
+        var shared = SHARED_GEOMETRY_CACHE.get(key);
+        SharedDeformGeometry geometry = shared == null ? null : shared.get();
+        if (geometry == null || !geometry.rest().vertices().equals(rest)) {
+            geometry = deform(sameShape ? cached.geometry().rest() : RestCorners.of(rest), solver.get());
+            SHARED_GEOMETRY_CACHE.put(key, new WeakReference<>(geometry));
         }
-        DeformedMeshSubmission built = new DeformedMeshSubmission(gid, gid, deformRev, geom.vertices(), geom.normals());
-        DEFORM_SUBMISSION_CACHE.put(gid, new CachedDeform(modelId, built));
-        builder.addDeformedMesh(built);
-        return true;
+        var mesh = new DeformedMeshSubmission(gid, gid, revision, geometry.vertices(), geometry.normals());
+        DEFORM_SUBMISSION_CACHE.put(gid, new CachedDeform(modelId, geometry, mesh));
+        builder.addDeformedMesh(mesh);
     }
 
-    private static boolean emitDeformedCablePart(
-            RenderSubmission.Builder builder, PartTriangleSource source,
-            long gid, long bodyGid, RenderPose groupPose,
-            String modelId, java.util.function.Supplier<CableDeformation> defSupplier, long deformRev
-    ) {
-        List<PartTriangleSource.TriangleVertex> verts = source.trianglesFor(modelId, "cutout");
-        if (verts == null || verts.isEmpty() || verts.size() % 3 != 0) return false;
-        builder.addGroup(new ActionGroupFrame(
-                gid, bodyGid, ActionGroupFrame.GroupKind.ATTACHMENT, Integer.toUnsignedLong(modelId.hashCode()), groupPose, Optional.empty(),
-                List.of(ModelPartRef.of(modelId, "cutout")), InstanceParams.DEFAULT));
-
-        int n = verts.size();
-        CachedDeform entry = DEFORM_SUBMISSION_CACHE.get(gid);
-        DeformedMeshSubmission cached = entry != null && modelId.equals(entry.modelId()) ? entry.mesh() : null;
-        if (cached != null && cached.poseRevision() == deformRev && cached.vertices().size() == n) {
-            builder.addDeformedMesh(cached);
-            return true;
-        }
-        SharedDeformKey sharedKey = new SharedDeformKey(modelId, deformRev);
-        SharedDeformGeometry geom = SHARED_GEOMETRY_CACHE.get(sharedKey);
-        if (geom == null || geom.vertices().size() != n) {
-            CableDeformation def = defSupplier.get();
-            List<Vec> outVerts = new ArrayList<>(n);
-            List<Vec> outNormals = new ArrayList<>(n);
-            for (int i = 0; i < n; i++) {
-                PartTriangleSource.TriangleVertex tv = verts.get(i);
-                Vec p = tv.pos();
-                outVerts.add(def.position(p));
-                outNormals.add(def.normal(p, tv.normal()));
+    private static SharedDeformGeometry deform(RestCorners rest, MeshDeformation solver) {
+        Vec[] vertices = new Vec[rest.first().length];
+        Vec[] normals = new Vec[vertices.length];
+        for (int i = 0; i < vertices.length; i++) {
+            int first = rest.first()[i];
+            if (first != i) {
+                vertices[i] = vertices[first];
+                normals[i] = normals[first];
+            } else {
+                TriangleVertex vertex = rest.vertices().get(i);
+                vertices[i] = solver.deformVertex(vertex.pos());
+                normals[i] = solver.deformNormal(vertex.pos(), vertex.normal());
             }
-            geom = new SharedDeformGeometry(List.copyOf(outVerts), List.copyOf(outNormals));
-            SHARED_GEOMETRY_CACHE.put(sharedKey, geom);
         }
-        DeformedMeshSubmission built = new DeformedMeshSubmission(gid, gid, deformRev, geom.vertices(), geom.normals());
-        DEFORM_SUBMISSION_CACHE.put(gid, new CachedDeform(modelId, built));
-        builder.addDeformedMesh(built);
-        return true;
+        return new SharedDeformGeometry(rest, List.of(vertices), List.of(normals));
     }
 
     /** Exact verbatim partner cable endpoint solver from {@code CRH2EndFaceRenderer} &amp; {@code Carriage25EndFaceRenderer}. */

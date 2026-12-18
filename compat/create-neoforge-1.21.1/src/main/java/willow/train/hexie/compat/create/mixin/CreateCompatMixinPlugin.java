@@ -40,7 +40,8 @@ public final class CreateCompatMixinPlugin implements IMixinConfigPlugin {
             return hasRailx();
         }
         if (mixinClassName != null) {
-            String mod = mixinClassName.contains("MixinCrn") ? "createrailwaysnavigator"
+            String mod = mixinClassName.contains("MixinGecko") ? "geckolib"
+                    : mixinClassName.contains("MixinCrn") ? "createrailwaysnavigator"
                     : mixinClassName.contains("MixinSnr") ? "railways"
                     : mixinClassName.contains("MixinCee") ? "electroenergetics"
                     : mixinClassName.contains("MixinPaw") ? "pantographsandwires" : null;

@@ -10,6 +10,7 @@ import net.minecraft.client.renderer.RenderType;
 import net.minecraft.client.renderer.texture.OverlayTexture;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.ResourceLocation;
+import net.neoforged.neoforge.client.model.data.ModelData;
 import org.joml.Quaternionf;
 import willow.train.hexie.base.space.payload.FreePlaceCellData;
 import willow.train.hexie.base.spatial.model.Cell;
@@ -53,7 +54,7 @@ final class ITrainsDynamicLayer {
                 dispatcher.getModelRenderer().renderModel(
                         pose.last(), buffers.getBuffer(RenderType.cutoutMipped()),
                         target, dispatcher.getBlockModel(target), 1f, 1f, 1f,
-                        LightTexture.FULL_BRIGHT, OverlayTexture.NO_OVERLAY);
+                        LightTexture.FULL_BRIGHT, OverlayTexture.NO_OVERLAY, ModelData.EMPTY, null);
                 pose.popPose();
             }
 

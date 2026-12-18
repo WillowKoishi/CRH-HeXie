@@ -3,49 +3,28 @@ package willow.train.hexie.mc.neoforge1211.custom.client;
 import java.io.IOException;
 import java.util.Collections;
 import java.util.EnumMap;
-import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.function.Consumer;
 import net.minecraft.client.gui.GuiGraphics;
-import net.minecraft.client.gui.screens.Screen;
-import net.minecraft.network.chat.Component;
 import net.minecraft.util.Mth;
-import net.minecraft.world.InteractionHand;
-import willow.train.hexie.base.asset.AssetKind;
 import willow.train.hexie.custom.paint.CrhPanelBinaryCodec;
 import willow.train.hexie.custom.paint.FreePaintConfigs.PaintPresetEntry;
 import willow.train.hexie.custom.paint.FreePaintConfigs.RoofConfig;
-import willow.train.hexie.custom.paint.FreePaintRoofCanvasSession;
 import willow.train.hexie.custom.paint.FreePaintRoofCanvasSession.SurfaceGroup;
-import willow.train.hexie.custom.paint.ImageCropResampler;
+import willow.train.hexie.custom.paint.FreePaintRoofCanvasSession;
 import willow.train.hexie.custom.paint.PaintTypes.PaintLimits;
 import willow.train.hexie.custom.paint.PaintTypes.PaintResolution;
 import willow.train.hexie.custom.paint.PaintTypes.RoofPaintSlot;
 import willow.train.hexie.mc.neoforge1211.base.client.AquaColorPicker;
-import willow.train.hexie.mc.neoforge1211.base.client.AquaEditBox;
 import willow.train.hexie.mc.neoforge1211.base.client.AquaTheme;
-import willow.train.hexie.mc.neoforge1211.custom.CustomNetworkHandlers;
-import willow.train.hexie.mc.neoforge1211.render.NeoForgeGenieEffectBridge;
 
-/**
- * Thin NeoForge 1.21.1 Mac OS X Aqua (iTrains style) 3D+2D Free Paint Roof (随心涂·车棚)
- * 3-Zone / 9-Slot Parametric Studio shell.
- *
- * <p>Delegates 100% of 9-slot pixel buffers, stitched {@code SIDE+MID} {@link SurfaceGroup}
- * coordinate mapping, tools, 12 railway roof swatches, 36-step undo/redo, parametric geometry,
- * 2D stitched canvas layout/picking, PNG/SHA-256 export, and {@code .crhpanel} roof conversion
- * to {@code :core} {@link FreePaintRoofCanvasSession}; 3D viewport rendering to
- * {@link FreePaintRoof3DViewportV3}; 6-style world fly-in to {@link FreePaintEntranceAnimator};
- * and Aqua Genie window transitions to {@link NeoForgeGenieEffectBridge}.</p>
- */
-public final class FreePaintRoofStudioScreen extends Screen {
-    // Logical window design dimensions verbatim from original FreePaintRoofScreen
+/** Roof paint controls and preview layout. */
+public final class FreePaintRoofStudioScreen
+        extends PaintStudioScreen<RoofConfig, FreePaintRoofCanvasSession, FreePaintRoof3DViewportV3> {
     private static final int WIN_W = 524;
     private static final int WIN_H = 316;
     private static final int SIDEBAR_W = 104;
     private static final int HEADER_H = 24;
-    private static final int FOOTER_H = 26;
 
     private static final int VIEW_X = 110;
     private static final int VIEW_Y = 66;
@@ -54,7 +33,6 @@ public final class FreePaintRoofStudioScreen extends Screen {
 
     private static final int RIGHT_X = 362;
     private static final int RIGHT_W = 154;
-    private static final int PRESET_VISIBLE_ROWS = 6;
 
     private static final Map<RoofPaintSlot, String> PREVIEW_SLOT_HASHES = buildPreviewSlotHashes();
 
@@ -66,47 +44,18 @@ public final class FreePaintRoofStudioScreen extends Screen {
         return Collections.unmodifiableMap(map);
     }
 
-    private final FreePaintRoofCanvasSession session;
-    private final String titleSuffix;
-    private final Consumer<RoofConfig> onApply;
-    private final FreePaintEntranceAnimator.WorldAnchor worldAnchor;
+    private static final Layout LAYOUT = new Layout(WIN_W, WIN_H,
+            new Rect(VIEW_X, VIEW_Y, VIEW_W, VIEW_H),
+            new PaintPresetList(PaintPresetList.Style.ROOF,
+                    new Rect(RIGHT_X, 42, RIGHT_W, PRESET_VISIBLE_ROWS * 31 + 4),
+                    new Rect(RIGHT_X + 4, 239, 96, 18),
+                    new Rect(RIGHT_X + 103, 240, 51, 16),
+                    new Rect(RIGHT_X + 4, 261, 150, 18)));
 
-    private final NeoForgeGenieEffectBridge genieEffect = new NeoForgeGenieEffectBridge();
-    private final FreePaintRoof3DViewportV3 viewport3D = new FreePaintRoof3DViewportV3();
-    private final FreePaintEntranceAnimator entranceAnimator = new FreePaintEntranceAnimator();
-    private final Runnable presetListener = this::clampPresetScroll;
-
-    private boolean entranceStarted = false;
-    private boolean genieOpenTriggered = false;
-
-    private int screenWinX;
-    private int screenWinY;
-    private int scaledWinW = WIN_W;
-    private int scaledWinH = WIN_H;
-    private float uiScale = 1.0f;
-
-    private static final double SLIDER_FINE_PX_PER_TENTH = 4.0;
-    private static final double VIEWPORT_FINE_PX_PER_TENTH = 3.0;
-
-    private boolean orbiting3D = false;
-    private boolean panning3D = false;
     private boolean draggingWallHeightSlider = false;
     private boolean draggingVOffsetSlider = false;
-    private boolean sliderFineMode = false;
-    private double sliderFineAccum = 0.0;
-    private int viewportCtrlDragMode = 0; // 0=none, 1=Ctrl+Left verticalOffset, 2=Ctrl+Right wallHeight
     private double viewportCtrlAccum = 0.0;
     private FreePaintRoof3DViewportV3.PickHit lastHoverHit = null;
-
-    private int presetScroll = 0;
-    private String statusMsg = "";
-    private long statusUntilMs = 0L;
-
-    private AquaEditBox presetNameBox;
-    private AquaColorPicker colorPicker;
-    private CarriageTexturePickerPopup texturePicker;
-    private ImageImportCropOverlay cropOverlay;
-    private CrhRoofSharePopup sharePopup;
 
     public FreePaintRoofStudioScreen(RoofConfig initial, Consumer<RoofConfig> onApply) {
         this(initial, "", FreePaintEntranceAnimator.WorldAnchor.NONE, false, onApply);
@@ -130,68 +79,13 @@ public final class FreePaintRoofStudioScreen extends Screen {
                                      FreePaintEntranceAnimator.WorldAnchor worldAnchor,
                                      boolean initialAcCutout,
                                      Consumer<RoofConfig> onApply) {
-        super(Component.translatable("gui.hexie.free_paint_roof.title"));
-        this.session = new FreePaintRoofCanvasSession(
-                initial != null ? initial : RoofConfig.DEFAULT,
-                initialAcCutout,
-                CustomClientAssetCache::getRawBlob);
-        this.titleSuffix = titleSuffix != null ? titleSuffix : "";
-        this.worldAnchor = worldAnchor != null ? worldAnchor : FreePaintEntranceAnimator.WorldAnchor.NONE;
-        this.onApply = onApply;
+        super("gui.hexie.free_paint_roof", titleSuffix, LAYOUT,
+                new FreePaintRoofCanvasSession(initial, initialAcCutout, CustomClientAssetCache::getRawBlob),
+                new FreePaintRoof3DViewportV3(), worldAnchor, CustomClientAssetCache::savedRoofPresets, onApply);
     }
 
     private RoofConfig livePreviewConfig() {
         return session.livePreviewConfig(PREVIEW_SLOT_HASHES);
-    }
-
-    private double toLocalX(double screenX) {
-        return (screenX - screenWinX) / uiScale;
-    }
-
-    private double toLocalY(double screenY) {
-        return (screenY - screenWinY) / uiScale;
-    }
-
-    private boolean hasModalPopup() {
-        return colorPicker != null || texturePicker != null || cropOverlay != null || sharePopup != null;
-    }
-
-    private String currentPresetName() {
-        return presetNameBox != null ? presetNameBox.getValue().trim() : session.presetName();
-    }
-
-    private void syncNameBoxFromSession() {
-        if (presetNameBox != null) {
-            presetNameBox.setValue(session.presetName());
-        }
-    }
-
-    private void syncDirtySlots() {
-        Set<RoofPaintSlot> dirty = session.consumeDirtySlots();
-        if (dirty.isEmpty()) return;
-        for (RoofPaintSlot slot : dirty) {
-            viewport3D.markSlotDirty(slot);
-        }
-    }
-
-    private void setStatus(String msg) {
-        this.statusMsg = msg != null ? msg : "";
-        this.statusUntilMs = System.currentTimeMillis() + 3500L;
-    }
-
-    private void flushSessionStatus() {
-        FreePaintRoofCanvasSession.StatusHint hint = session.consumeStatus();
-        if (hint == null) return;
-        if (hint.arg().isEmpty()) {
-            setStatus(tr(hint.langKey()));
-        } else {
-            setStatus(tr(hint.langKey(), hint.arg()));
-        }
-    }
-
-    private void clampPresetScroll() {
-        int maxScroll = Math.max(0, CustomClientAssetCache.savedRoofPresets().size() - PRESET_VISIBLE_ROWS);
-        presetScroll = Math.max(0, Math.min(presetScroll, maxScroll));
     }
 
     private void selectSurface(SurfaceGroup group) {
@@ -207,147 +101,7 @@ public final class FreePaintRoofStudioScreen extends Screen {
     }
 
     @Override
-    protected void init() {
-        String existingName = presetNameBox != null ? presetNameBox.getValue() : session.presetName();
-        super.init();
-
-        float sx = (width - 8.0f) / (float) WIN_W;
-        float sy = (height - 8.0f) / (float) WIN_H;
-        uiScale = Math.max(0.45f, Math.min(1.0f, Math.min(sx, sy)));
-        scaledWinW = Math.round(WIN_W * uiScale);
-        scaledWinH = Math.round(WIN_H * uiScale);
-        screenWinX = Math.max(2, (width - scaledWinW) / 2);
-        screenWinY = Math.max(2, (height - scaledWinH) / 2);
-
-        presetNameBox = new AquaEditBox(font, RIGHT_X + 4, 239, 96, 18,
-                Component.translatable("gui.hexie.free_paint.preset_name"));
-        presetNameBox.setMaxLength(PaintLimits.MAX_PRESET_NAME_LENGTH);
-        presetNameBox.setValue(existingName != null ? existingName : "");
-        presetNameBox.setHint(Component.translatable("gui.hexie.free_paint.preset_name_hint"));
-        addWidget(presetNameBox);
-
-        if (!entranceStarted) {
-            entranceStarted = true;
-            CustomClientAssetCache.addPresetChangeListener(presetListener);
-            if (!session.isView2DMode()) {
-                // Start the 3D fly-in first; Genie opens once entrance hits 0.72f.
-                entranceAnimator.startRandom(worldAnchor);
-            } else {
-                genieOpenTriggered = true;
-                genieEffect.startOpen();
-                entranceAnimator.startRandom(worldAnchor);
-            }
-        } else if (genieEffect.isClosing()) {
-            finishClosingNow();
-        } else if (genieEffect.isOpening()) {
-            genieEffect.finishImmediately();
-        }
-        clampPresetScroll();
-    }
-
-    @Override
-    public void onClose() {
-        closePopups();
-        entranceAnimator.finishImmediately();
-        if (genieEffect.isClosing()) {
-            finishClosingNow();
-            return;
-        }
-        endAllInteractions();
-        setDragging(false);
-        clearFocus();
-        if (!genieOpenTriggered) {
-            finishClosingNow();
-            return;
-        }
-        genieEffect.startClose();
-    }
-
-    private void closePopups() {
-        if (cropOverlay != null) {
-            cropOverlay.close();
-            cropOverlay = null;
-        }
-        if (sharePopup != null) {
-            sharePopup.close();
-            sharePopup = null;
-        }
-        colorPicker = null;
-        texturePicker = null;
-    }
-
-    private void endAllInteractions() {
-        session.endStroke();
-        orbiting3D = false;
-        panning3D = false;
-        draggingWallHeightSlider = false;
-        draggingVOffsetSlider = false;
-        sliderFineMode = false;
-        sliderFineAccum = 0.0;
-        viewportCtrlDragMode = 0;
-        viewportCtrlAccum = 0.0;
-    }
-
-    private void finishClosingNow() {
-        genieEffect.finishImmediately();
-        super.onClose();
-    }
-
-    @Override
-    public void removed() {
-        CustomClientAssetCache.removePresetChangeListener(presetListener);
-        closePopups();
-        endAllInteractions();
-        genieEffect.close();
-        super.removed();
-    }
-
-    // ---- Preset & Export Actions (Delegated to :core FreePaintRoofCanvasSession) ----
-
-    private void commitApply() {
-        try {
-            session.setPresetName(currentPresetName());
-            FreePaintRoofCanvasSession.ExportedRoof exported = session.exportConfig(
-                    CustomClientAssetCache::serverKnowsHash,
-                    CustomClientAssetCache::putLocalBlob);
-            for (Map.Entry<String, byte[]> entry : exported.dirtyPngBlobs().entrySet()) {
-                if (!CustomNetworkHandlers.sendAssetUpload(AssetKind.PAINT_PNG, entry.getKey(), entry.getValue())) return;
-            }
-            RoofConfig result = exported.config();
-            CustomClientAssetCache.setActiveBrushRoofConfig(result);
-            if (onApply != null) {
-                onApply.accept(result);
-            }
-            onClose();
-        } catch (IOException ex) {
-            setStatus(tr("gui.hexie.free_paint.encode_failed", ex.getMessage()));
-        }
-    }
-
-    private void commitSavePreset() {
-        try {
-            FreePaintRoofCanvasSession.ExportedRoof exported = session.exportForPresetSave(
-                    currentPresetName(),
-                    tr("gui.hexie.free_paint_roof.default_preset_name"),
-                    CustomClientAssetCache::serverKnowsHash,
-                    CustomClientAssetCache::putLocalBlob);
-            RoofConfig withPreset = exported.config();
-            if (presetNameBox != null) {
-                presetNameBox.setValue(withPreset.presetName());
-            }
-            CustomNetworkHandlers.sendPaintPresetSaveRoof(
-                    withPreset.presetId(),
-                    withPreset.presetName(),
-                    withPreset,
-                    exported.dirtyPngBlobs());
-            CustomClientAssetCache.setActiveBrushRoofConfig(withPreset);
-            setStatus(tr("gui.hexie.free_paint.preset_saved", withPreset.presetName()));
-        } catch (IOException ex) {
-            setStatus(tr("gui.hexie.free_paint.encode_failed", ex.getMessage()));
-        }
-    }
-
-    private void exportPresetToFile(PaintPresetEntry entry) {
+    void exportPresetToFile(PaintPresetEntry entry) {
         if (entry == null || !entry.isRoof() || entry.roofConfig() == null) return;
         try {
             CrhPanelBinaryCodec.RoofData data = FreePaintRoofCanvasSession.buildCrhRoofDataFromPreset(
@@ -355,106 +109,86 @@ public final class FreePaintRoofStudioScreen extends Screen {
             CrhPanelStorage.SaveOutcome out = CrhPanelStorage.saveRoofToLibrary(data, entry.name());
             setStatus(tr("gui.hexie.free_paint_roof.share_exported",
                     out.file().getFileName().toString(), out.byteSize()));
-        } catch (Throwable ex) {
+        } catch (IOException | RuntimeException ex) {
             setStatus(ex.getMessage());
         }
     }
 
-    // ---- Rendering (Strict Mac OS X Aqua + Heiti Typography) ----
-
     @Override
-    public void renderBackground(GuiGraphics gui, int mouseX, int mouseY, float partialTick) {
-        // Rendered inside render() to preserve Aqua Genie capture & transition cleanly.
+    void openSharePopup() {
+        sharePopup = new CrhRoofSharePopup(width, height, currentPresetName(),
+                () -> session.toCrhRoofData(currentPresetName(), CrhPanelStorage.currentAuthorName()),
+                imported -> {
+                    session.importCrhRoofData(imported);
+                    sharePopup = null;
+                    syncNameBoxFromSession();
+                    flushSessionStatus();
+                }, () -> sharePopup = null);
     }
 
     @Override
-    public void render(GuiGraphics gui, int mouseX, int mouseY, float partialTick) {
-        syncDirtySlots();
-        float entranceT = entranceAnimator.updateFrame();
-        boolean entranceActiveThisFrame = entranceAnimator.isActive();
+    void resetGeometryDrag() {
+        draggingWallHeightSlider = false;
+        draggingVOffsetSlider = false;
+        viewportCtrlAccum = 0.0;
+    }
+
+    @Override
+    void selectSurfaceByIndex(int index) {
+        selectSurface(SurfaceGroup.values()[index]);
+    }
+
+    @Override
+    boolean waitForEntrance() {
+        return true;
+    }
+
+    @Override
+    int localPixel(double value) {
+        return (int) Math.round(value);
+    }
+
+    @Override
+    int popupDepth() {
+        return 0;
+    }
+
+    @Override
+    void prepareEntrance() {
         RoofConfig liveCfg = livePreviewConfig();
-
-        // Phase 1: Wait until the 3D roof reaches 72% arrival before launching the Aqua Genie window.
-        if (!genieOpenTriggered) {
-            viewport3D.prepareTargetForEntrance(
-                    screenWinX, screenWinY, uiScale,
-                    VIEW_X, VIEW_Y, VIEW_W, VIEW_H,
-                    session.revision(), liveCfg, session::slotPixels);
-            if (!entranceActiveThisFrame || entranceAnimator.shouldTriggerGenie(entranceT)) {
-                genieOpenTriggered = true;
-                genieEffect.startOpen();
-            } else {
-                entranceAnimator.renderRoofOverlay(
-                        gui, width, height, viewport3D, liveCfg, session.isPreviewAcCutout(), entranceT);
-                return;
-            }
-        }
-
-        if (genieEffect.isAnimating()) {
-            boolean wasClosing = genieEffect.isClosing();
-            boolean still = genieEffect.renderFrame(
-                    gui, width, height, screenWinX, screenWinY, scaledWinW, scaledWinH,
-                    InteractionHand.MAIN_HAND,
-                    () -> renderScaledWindow(gui, -1000, -1000, partialTick, !wasClosing));
-            if (still) {
-                if (!wasClosing && !session.isView2DMode()) {
-                    if (entranceActiveThisFrame) {
-                        entranceAnimator.renderRoofOverlay(
-                                gui, width, height, viewport3D, liveCfg, session.isPreviewAcCutout(), entranceT);
-                    } else {
-                        entranceAnimator.renderRoofLandedOverlay(
-                                gui, width, height, viewport3D, liveCfg, session.isPreviewAcCutout());
-                    }
-                }
-                return;
-            }
-            if (wasClosing) {
-                finishClosingNow();
-                return;
-            }
-        }
-
-        renderTransparentBackground(gui);
-        boolean hideViewportBody = !session.isView2DMode() && entranceActiveThisFrame;
-        renderScaledWindow(gui, mouseX, mouseY, partialTick, hideViewportBody);
-
-        if (hideViewportBody) {
-            entranceAnimator.renderRoofOverlay(
-                    gui, width, height, viewport3D, liveCfg, session.isPreviewAcCutout(), entranceT);
-        }
-
-        if (colorPicker != null) colorPicker.render(gui, font, mouseX, mouseY);
-        if (texturePicker != null) texturePicker.render(gui, font, mouseX, mouseY);
-        if (cropOverlay != null) cropOverlay.render(gui, font, mouseX, mouseY);
-        if (sharePopup != null) sharePopup.render(gui, font, mouseX, mouseY);
+        viewport3D.prepareTargetForEntrance(
+                screenWinX, screenWinY, uiScale,
+                VIEW_X, VIEW_Y, VIEW_W, VIEW_H,
+                session.revision(), liveCfg, session::slotPixels);
     }
 
-    private void renderScaledWindow(GuiGraphics gui, int mouseX, int mouseY, float partialTick,
-                                    boolean hideViewportBody) {
-        int lmx = hasModalPopup() ? -1000 : (int) Math.round(toLocalX(mouseX));
-        int lmy = hasModalPopup() ? -1000 : (int) Math.round(toLocalY(mouseY));
-
-        gui.pose().pushPose();
-        gui.pose().translate(screenWinX, screenWinY, 0.0f);
-        if (uiScale < 0.999f) {
-            gui.pose().scale(uiScale, uiScale, 1.0f);
+    @Override
+    void renderEntrance(GuiGraphics gui, float progress, boolean landed) {
+        RoofConfig liveCfg = livePreviewConfig();
+        if (landed) {
+            entranceAnimator.renderRoofLandedOverlay(gui, width, height, viewport3D,
+                    liveCfg, session.isPreviewAcCutout());
+        } else {
+            entranceAnimator.renderRoofOverlay(gui, width, height, viewport3D,
+                    liveCfg, session.isPreviewAcCutout(), progress);
         }
+    }
 
-        // Main Mac OS X Aqua brushed-silver + pinstripe + Finder blue-gray sidebar chrome
+    @Override
+    void renderWindowLocal(GuiGraphics gui, int lmx, int lmy, int mouseX, int mouseY,
+                           float partialTick, boolean hideViewportBody) {
         AquaTheme.drawWindowFrame(gui, 0, 0, WIN_W, WIN_H, HEADER_H, HEADER_H, SIDEBAR_W, FOOTER_H, false);
 
         renderTitlebar(gui, lmx, lmy, hideViewportBody);
         renderLeftSidebar(gui, lmx, lmy);
         renderCenterStage(gui, lmx, lmy, mouseX, mouseY, hideViewportBody);
         renderGeometryBar(gui, lmx, lmy);
-        renderRightSidebar(gui, lmx, lmy, partialTick);
+        renderPresets(gui, lmx, lmy, partialTick);
         renderFooter(gui, lmx, lmy);
-
-        gui.pose().popPose();
     }
 
     private void renderTitlebar(GuiGraphics gui, int lmx, int lmy, boolean hideViewportBody) {
-        boolean closeHov = inRect(lmx, lmy, 8, 8, 8, 8);
+        boolean closeHov = hit(lmx, lmy, 8, 8, 8, 8);
         AquaTheme.drawCloseOrb(gui, 8, 8, closeHov);
 
         String header = tr("gui.hexie.free_paint_roof.title")
@@ -477,14 +211,14 @@ public final class FreePaintRoofStudioScreen extends Screen {
 
         // Right-side titlebar pills: [3D/2D] [AC Cutout] [Lit/Unlit] [Reset]
         drawPill(gui, 352, 4, 36, 16, session.isView2DMode() ? "2D" : "3D",
-                inRect(lmx, lmy, 352, 4, 36, 16), session.isView2DMode());
+                hit(lmx, lmy, 352, 4, 36, 16), session.isView2DMode());
         drawPill(gui, 391, 4, 52, 16, tr("gui.hexie.free_paint_roof.preview_ac"),
-                inRect(lmx, lmy, 391, 4, 52, 16), session.isPreviewAcCutout());
+                hit(lmx, lmy, 391, 4, 52, 16), session.isPreviewAcCutout());
         drawPill(gui, 446, 4, 36, 16,
                 viewport3D.isShadingEnabled() ? tr("gui.hexie.free_paint.lit") : tr("gui.hexie.free_paint.unlit"),
-                inRect(lmx, lmy, 446, 4, 36, 16), viewport3D.isShadingEnabled());
+                hit(lmx, lmy, 446, 4, 36, 16), viewport3D.isShadingEnabled());
         drawPill(gui, 485, 4, 32, 16, tr("gui.hexie.free_paint.cam_reset"),
-                inRect(lmx, lmy, 485, 4, 32, 16), false);
+                hit(lmx, lmy, 485, 4, 32, 16), false);
     }
 
     private void renderLeftSidebar(GuiGraphics gui, int lmx, int lmy) {
@@ -497,26 +231,26 @@ public final class FreePaintRoofStudioScreen extends Screen {
             int bx = 6 + col * 47;
             int by = 42 + row * 18;
             drawPill(gui, bx, by, 45, 16, tr(tools[i].langKey()),
-                    inRect(lmx, lmy, bx, by, 45, 16), session.tool() == tools[i]);
+                    hit(lmx, lmy, bx, by, 45, 16), session.tool() == tools[i]);
         }
 
         // Undo / Redo / Grid
-        drawPill(gui, 6, 99, 30, 15, "↩", inRect(lmx, lmy, 6, 99, 30, 15), false);
-        drawPill(gui, 38, 99, 30, 15, "↪", inRect(lmx, lmy, 38, 99, 30, 15), false);
+        drawPill(gui, 6, 99, 30, 15, "↩", hit(lmx, lmy, 6, 99, 30, 15), false);
+        drawPill(gui, 38, 99, 30, 15, "↪", hit(lmx, lmy, 38, 99, 30, 15), false);
         drawPill(gui, 70, 99, 28, 15, tr("gui.hexie.free_paint.grid"),
-                inRect(lmx, lmy, 70, 99, 28, 15), session.isShowGrid());
+                hit(lmx, lmy, 70, 99, 28, 15), session.isShowGrid());
 
         // Resolution toggle (16x16 / 32x32)
         AquaTheme.drawText(gui, font, tr("gui.hexie.free_paint_roof.resolution"), 8, 120, AquaTheme.TEXT_HEADER_NAVY);
         drawPill(gui, 6, 131, 45, 15, "16×16",
-                inRect(lmx, lmy, 6, 131, 45, 15), session.resolution() == PaintResolution.RES_16);
+                hit(lmx, lmy, 6, 131, 45, 15), session.resolution() == PaintResolution.RES_16);
         drawPill(gui, 53, 131, 45, 15, "32×32",
-                inRect(lmx, lmy, 53, 131, 45, 15), session.resolution() == PaintResolution.RES_32);
+                hit(lmx, lmy, 53, 131, 45, 15), session.resolution() == PaintResolution.RES_32);
 
         // Active color + railway swatches
         int curRgb = session.currentColorRgb();
         AquaTheme.drawText(gui, font, tr("gui.hexie.free_paint.color"), 8, 152, AquaTheme.TEXT_HEADER_NAVY);
-        AquaTheme.drawClickableSwatch(gui, 6, 163, 28, 16, curRgb, inRect(lmx, lmy, 6, 163, 28, 16));
+        AquaTheme.drawClickableSwatch(gui, 6, 163, 28, 16, curRgb, hit(lmx, lmy, 6, 163, 28, 16));
         AquaTheme.drawText(gui, font, String.format("#%06X", curRgb), 38, 167, AquaTheme.TEXT_SECONDARY);
 
         int swCount = FreePaintRoofCanvasSession.swatchCount();
@@ -526,7 +260,7 @@ public final class FreePaintRoofStudioScreen extends Screen {
             int sx = 6 + col * 15;
             int sy = 183 + row * 14;
             int sw = FreePaintRoofCanvasSession.swatchRgb(i);
-            AquaTheme.drawClickableSwatch(gui, sx, sy, 13, 12, sw, inRect(lmx, lmy, sx, sy, 13, 12));
+            AquaTheme.drawClickableSwatch(gui, sx, sy, 13, 12, sw, hit(lmx, lmy, sx, sy, 13, 12));
             if (sw == curRgb) {
                 gui.renderOutline(sx - 1, sy - 1, 15, 14, AquaTheme.AQUA_BLUE);
             }
@@ -534,11 +268,11 @@ public final class FreePaintRoofStudioScreen extends Screen {
 
         // Quick extract / import / reset buttons
         drawPill(gui, 6, 217, 92, 16, tr("gui.hexie.free_paint.extract_btn"),
-                inRect(lmx, lmy, 6, 217, 92, 16), false);
+                hit(lmx, lmy, 6, 217, 92, 16), false);
         drawPill(gui, 6, 236, 92, 16, tr("gui.hexie.free_paint.import_btn"),
-                inRect(lmx, lmy, 6, 236, 92, 16), false);
+                hit(lmx, lmy, 6, 236, 92, 16), false);
         drawPill(gui, 6, 255, 92, 16, tr("gui.hexie.free_paint_roof.reset_25g"),
-                inRect(lmx, lmy, 6, 255, 92, 16), false);
+                hit(lmx, lmy, 6, 255, 92, 16), false);
     }
 
     private void renderCenterStage(GuiGraphics gui, int lmx, int lmy, int rawMouseX, int rawMouseY,
@@ -548,28 +282,28 @@ public final class FreePaintRoofStudioScreen extends Screen {
 
         // Row 1 (y=28): 3-Zone selector bar with color-coded dots (Red=Wall, Yellow=Eave, Blue=Crown)
         drawZoneTab(gui, 110, 28, 80, 16, 0xFFE04842, tr("gui.hexie.free_paint_roof.zone.wall"),
-                inRect(lmx, lmy, 110, 28, 80, 16), zone == RoofPaintSlot.Zone.WALL);
+                hit(lmx, lmy, 110, 28, 80, 16), zone == RoofPaintSlot.Zone.WALL);
         drawZoneTab(gui, 193, 28, 86, 16, 0xFFE5A424, tr("gui.hexie.free_paint_roof.zone.eave"),
-                inRect(lmx, lmy, 193, 28, 86, 16), zone == RoofPaintSlot.Zone.EAVE);
+                hit(lmx, lmy, 193, 28, 86, 16), zone == RoofPaintSlot.Zone.EAVE);
         drawZoneTab(gui, 282, 28, 74, 16, 0xFF2882EC, tr("gui.hexie.free_paint_roof.zone.crown"),
-                inRect(lmx, lmy, 282, 28, 74, 16), zone == RoofPaintSlot.Zone.CROWN);
+                hit(lmx, lmy, 282, 28, 74, 16), zone == RoofPaintSlot.Zone.CROWN);
 
         // Row 2 (y=47): Sub-surface pills for the active zone
         if (zone == RoofPaintSlot.Zone.WALL) {
             drawPill(gui, 110, 47, 74, 15, tr(SurfaceGroup.WALL_OUTER.langKey()),
-                    inRect(lmx, lmy, 110, 47, 74, 15), active == SurfaceGroup.WALL_OUTER);
+                    hit(lmx, lmy, 110, 47, 74, 15), active == SurfaceGroup.WALL_OUTER);
             drawPill(gui, 187, 47, 74, 15, tr(SurfaceGroup.WALL_INNER.langKey()),
-                    inRect(lmx, lmy, 187, 47, 74, 15), active == SurfaceGroup.WALL_INNER);
+                    hit(lmx, lmy, 187, 47, 74, 15), active == SurfaceGroup.WALL_INNER);
         } else if (zone == RoofPaintSlot.Zone.EAVE) {
             drawPill(gui, 110, 47, 78, 15, tr(SurfaceGroup.EAVE_OUTER.langKey()),
-                    inRect(lmx, lmy, 110, 47, 78, 15), active == SurfaceGroup.EAVE_OUTER);
+                    hit(lmx, lmy, 110, 47, 78, 15), active == SurfaceGroup.EAVE_OUTER);
             drawPill(gui, 191, 47, 82, 15, tr(SurfaceGroup.CEILING.langKey()),
-                    inRect(lmx, lmy, 191, 47, 82, 15), active == SurfaceGroup.CEILING);
+                    hit(lmx, lmy, 191, 47, 82, 15), active == SurfaceGroup.CEILING);
             drawPill(gui, 276, 47, 80, 15, tr(SurfaceGroup.AC_DECK.langKey()),
-                    inRect(lmx, lmy, 276, 47, 80, 15), active == SurfaceGroup.AC_DECK);
+                    hit(lmx, lmy, 276, 47, 80, 15), active == SurfaceGroup.AC_DECK);
         } else {
             drawPill(gui, 110, 47, 118, 15, tr(SurfaceGroup.CROWN.langKey()),
-                    inRect(lmx, lmy, 110, 47, 118, 15), active == SurfaceGroup.CROWN);
+                    hit(lmx, lmy, 110, 47, 118, 15), active == SurfaceGroup.CROWN);
             AquaTheme.drawText(gui, font, tr("gui.hexie.free_paint_roof.crown_split_hint"),
                     234, 51, AquaTheme.TEXT_SECONDARY);
         }
@@ -666,12 +400,12 @@ public final class FreePaintRoofStudioScreen extends Screen {
         AquaTheme.drawText(gui, font,
                 AquaTheme.trimText(font, tr("gui.hexie.free_paint_roof.wall_height") + " " + PaintLimits.formatTenth(wallHeight), 44),
                 gx + 12, ry1 + 3, wFine ? AquaTheme.TEXT_HEADER_NAVY : AquaTheme.TEXT_PRIMARY);
-        drawPill(gui, gx + 58, ry1, 14, 14, "-", inRect(lmx, lmy, gx + 58, ry1, 14, 14), false);
+        drawPill(gui, gx + 58, ry1, 14, 14, "-", hit(lmx, lmy, gx + 58, ry1, 14, 14), false);
         float wNorm = (wallHeight - RoofConfig.MIN_WALL_HEIGHT)
                 / Math.max(1.0f, RoofConfig.MAX_WALL_HEIGHT - RoofConfig.MIN_WALL_HEIGHT);
-        boolean wSliderHov = draggingWallHeightSlider || inRect(lmx, lmy, gx + 75, ry1, 148, 14);
+        boolean wSliderHov = draggingWallHeightSlider || hit(lmx, lmy, gx + 75, ry1, 148, 14);
         AquaTheme.drawAquaSlider(gui, gx + 75, ry1, 148, wNorm, wSliderHov);
-        drawPill(gui, gx + 226, ry1, 14, 14, "+", inRect(lmx, lmy, gx + 226, ry1, 14, 14), false);
+        drawPill(gui, gx + 226, ry1, 14, 14, "+", hit(lmx, lmy, gx + 226, ry1, 14, 14), false);
 
         // Row 2 (y=253): Vertical Offset (-8..+8) Aqua Slider + Steppers + Reset 0
         int ry2 = gy + 19;
@@ -680,13 +414,13 @@ public final class FreePaintRoofStudioScreen extends Screen {
         AquaTheme.drawText(gui, font,
                 AquaTheme.trimText(font, tr("gui.hexie.free_paint_roof.v_offset") + " " + PaintLimits.formatSignedTenth(verticalOffset), 44),
                 gx + 12, ry2 + 3, oFine ? AquaTheme.TEXT_HEADER_NAVY : AquaTheme.TEXT_PRIMARY);
-        drawPill(gui, gx + 58, ry2, 14, 14, "-", inRect(lmx, lmy, gx + 58, ry2, 14, 14), false);
+        drawPill(gui, gx + 58, ry2, 14, 14, "-", hit(lmx, lmy, gx + 58, ry2, 14, 14), false);
         float oNorm = (verticalOffset - RoofConfig.MIN_VERTICAL_OFFSET)
                 / Math.max(1.0f, RoofConfig.MAX_VERTICAL_OFFSET - RoofConfig.MIN_VERTICAL_OFFSET);
-        boolean oSliderHov = draggingVOffsetSlider || inRect(lmx, lmy, gx + 75, ry2, 126, 14);
+        boolean oSliderHov = draggingVOffsetSlider || hit(lmx, lmy, gx + 75, ry2, 126, 14);
         AquaTheme.drawAquaSlider(gui, gx + 75, ry2, 126, oNorm, oSliderHov);
-        drawPill(gui, gx + 204, ry2, 14, 14, "+", inRect(lmx, lmy, gx + 204, ry2, 14, 14), false);
-        drawPill(gui, gx + 220, ry2, 20, 14, "0", inRect(lmx, lmy, gx + 220, ry2, 20, 14), false);
+        drawPill(gui, gx + 204, ry2, 14, 14, "+", hit(lmx, lmy, gx + 204, ry2, 14, 14), false);
+        drawPill(gui, gx + 220, ry2, 20, 14, "0", hit(lmx, lmy, gx + 220, ry2, 20, 14), false);
 
         // Row 3 (y=269): Rain Gutter toggle + color swatch + Edge Trim color swatch
         int ry3 = gy + 35;
@@ -694,14 +428,14 @@ public final class FreePaintRoofStudioScreen extends Screen {
                 session.isGutterEnabled()
                         ? tr("gui.hexie.free_paint_roof.gutter_on")
                         : tr("gui.hexie.free_paint_roof.gutter_off"),
-                inRect(lmx, lmy, gx + 5, ry3, 52, 15), session.isGutterEnabled());
+                hit(lmx, lmy, gx + 5, ry3, 52, 15), session.isGutterEnabled());
         AquaTheme.drawText(gui, font, tr("gui.hexie.free_paint_roof.gutter_col"), gx + 62, ry3 + 4, AquaTheme.TEXT_SECONDARY);
         AquaTheme.drawClickableSwatch(gui, gx + 98, ry3 + 1, 20, 14, session.gutterColorRgb(),
-                inRect(lmx, lmy, gx + 98, ry3 + 1, 20, 14));
+                hit(lmx, lmy, gx + 98, ry3 + 1, 20, 14));
 
         AquaTheme.drawText(gui, font, tr("gui.hexie.free_paint_roof.edge_col"), gx + 128, ry3 + 4, AquaTheme.TEXT_SECONDARY);
         AquaTheme.drawClickableSwatch(gui, gx + 164, ry3 + 1, 20, 14, session.edgeColorRgb(),
-                inRect(lmx, lmy, gx + 164, ry3 + 1, 20, 14));
+                hit(lmx, lmy, gx + 164, ry3 + 1, 20, 14));
 
         AquaTheme.drawText(gui, font, tr("gui.hexie.free_paint_roof.wrench_badge"),
                 gx + 190, ry3 + 4, AquaTheme.TEXT_SECONDARY);
@@ -725,62 +459,6 @@ public final class FreePaintRoofStudioScreen extends Screen {
         session.setVerticalOffset(next);
     }
 
-    private void renderRightSidebar(GuiGraphics gui, int lmx, int lmy, float partialTick) {
-        AquaTheme.drawText(gui, font, tr("gui.hexie.free_paint_roof.presets_title"),
-                RIGHT_X + 2, 30, AquaTheme.TEXT_HEADER_NAVY);
-
-        List<PaintPresetEntry> presets = CustomClientAssetCache.savedRoofPresets();
-        int lx = RIGHT_X, ly = 42, lw = RIGHT_W - 8, lh = PRESET_VISIBLE_ROWS * 31 + 4;
-        gui.fill(lx, ly, lx + lw, ly + lh, 0xFFF7F9FC);
-        gui.renderOutline(lx, ly, lw, lh, AquaTheme.BORDER_INNER);
-
-        if (presets.isEmpty()) {
-            AquaTheme.drawTextCentered(gui, font, tr("gui.hexie.free_paint.no_presets"),
-                    lx + lw / 2, ly + lh / 2 - 4, AquaTheme.TEXT_SECONDARY);
-        } else {
-            int maxScroll = Math.max(0, presets.size() - PRESET_VISIBLE_ROWS);
-            presetScroll = Math.max(0, Math.min(presetScroll, maxScroll));
-            for (int i = 0; i < PRESET_VISIBLE_ROWS; i++) {
-                int idx = presetScroll + i;
-                if (idx >= presets.size()) break;
-                PaintPresetEntry entry = presets.get(idx);
-                int ry = ly + 2 + i * 31;
-                boolean hov = inRect(lmx, lmy, lx + 2, ry, lw - 4, 29);
-                boolean active = !session.presetId().isEmpty() && entry.id().equals(session.presetId());
-                gui.fill(lx + 2, ry, lx + lw - 2, ry + 29,
-                        active ? 0xFFD5E8FC : (hov ? 0xFFE8F1FC : ((i & 1) == 0 ? 0xFFFFFFFF : 0xFFF2F5FA)));
-
-                String trimmed = AquaTheme.trimText(font, entry.name(), lw - 44);
-                AquaTheme.drawText(gui, font, trimmed, lx + 6, ry + 4, AquaTheme.TEXT_PRIMARY);
-                RoofConfig rc = entry.roofConfig();
-                String sub = rc != null ? (rc.resolution().size() + "px · H" + PaintLimits.formatTenth(rc.wallHeight())) : "";
-                AquaTheme.drawText(gui, font, sub, lx + 6, ry + 16, AquaTheme.TEXT_SECONDARY);
-
-                int expX = lx + lw - 38;
-                int delX = lx + lw - 20;
-                drawPill(gui, expX, ry + 7, 16, 14, "^", inRect(lmx, lmy, expX, ry + 7, 16, 14), false);
-                drawPill(gui, delX, ry + 7, 16, 14, "×", inRect(lmx, lmy, delX, ry + 7, 16, 14), false);
-            }
-            AquaTheme.drawVerticalScrollbar(gui, lx + lw + 2, ly, lh,
-                    presetScroll, maxScroll, PRESET_VISIBLE_ROWS, presets.size());
-        }
-
-        // Preset name box + Save to Creative Tab
-        if (hasModalPopup()) {
-            AquaTheme.blitNineSlice(gui, RIGHT_X + 4, 239, 96, 18, 0, 120, 64, 18, 4, 4);
-            AquaTheme.drawText(gui, font, AquaTheme.trimText(font, currentPresetName(), 88),
-                    RIGHT_X + 8, 244, AquaTheme.TEXT_SECONDARY);
-        } else if (presetNameBox != null) {
-            presetNameBox.render(gui, lmx, lmy, partialTick);
-        }
-        drawPill(gui, RIGHT_X + 103, 240, 51, 16, tr("gui.hexie.free_paint.save_preset"),
-                inRect(lmx, lmy, RIGHT_X + 103, 240, 51, 16), true);
-
-        // .crhpanel Share / Import button
-        AquaTheme.drawAquaPill(gui, font, RIGHT_X + 4, 261, 150, 18, tr("gui.hexie.free_paint.share_btn"),
-                inRect(lmx, lmy, RIGHT_X + 4, 261, 150, 18), false, false);
-    }
-
     private void renderFooter(GuiGraphics gui, int lmx, int lmy) {
         int fy = WIN_H - FOOTER_H;
         String footerInfo;
@@ -796,9 +474,9 @@ public final class FreePaintRoofStudioScreen extends Screen {
         AquaTheme.drawText(gui, font, AquaTheme.trimText(font, footerInfo, 370), 10, fy + 9, AquaTheme.TEXT_SECONDARY);
 
         AquaTheme.drawAquaPill(gui, font, WIN_W - 134, fy + 4, 56, 18, tr("gui.hexie.free_paint_roof.cancel"),
-                inRect(lmx, lmy, WIN_W - 134, fy + 4, 56, 18), false, false);
+                hit(lmx, lmy, WIN_W - 134, fy + 4, 56, 18), false, false);
         AquaTheme.drawAquaPill(gui, font, WIN_W - 72, fy + 4, 64, 18, tr("gui.hexie.free_paint.apply"),
-                inRect(lmx, lmy, WIN_W - 72, fy + 4, 64, 18), true, true);
+                hit(lmx, lmy, WIN_W - 72, fy + 4, 64, 18), true, true);
     }
 
     private void drawPill(GuiGraphics gui, int x, int y, int w, int h, String label, boolean hovered, boolean active) {
@@ -818,41 +496,19 @@ public final class FreePaintRoofStudioScreen extends Screen {
                 x + 14, y + (h - 8) / 2f, active ? 0xFFFFFFFF : AquaTheme.TEXT_PRIMARY);
     }
 
-    // ---- Mouse & Keyboard Input ----
-
     @Override
-    public boolean mouseClicked(double mouseX, double mouseY, int button) {
-        if (genieEffect.isAnimating()) return true;
-        if (entranceAnimator.isActive()) {
-            entranceAnimator.finishImmediately();
-            if (!genieOpenTriggered) {
-                genieOpenTriggered = true;
-                genieEffect.startOpen();
-            }
-            return true;
-        }
+    boolean clickStudio(double mouseX, double mouseY, int button, double lmx, double lmy) {
+        if (clickViewport(mouseX, mouseY, button, lmx, lmy)) return true;
+        if (button != 0) return false;
+        return clickTitle(lmx, lmy)
+                || clickTools(mouseX, mouseY, lmx, lmy)
+                || clickSurface(lmx, lmy)
+                || clickGeometry(mouseX, mouseY, lmx, lmy)
+                || clickFooter(lmx, lmy);
+    }
 
-        if (colorPicker != null) return colorPicker.mouseClicked(mouseX, mouseY, button);
-        if (texturePicker != null) return texturePicker.mouseClicked(mouseX, mouseY, button);
-        if (cropOverlay != null) return cropOverlay.mouseClicked(mouseX, mouseY, button);
-        if (sharePopup != null) return sharePopup.mouseClicked(mouseX, mouseY, button);
-
-        double lmx = toLocalX(mouseX);
-        double lmy = toLocalY(mouseY);
-
-        if (presetNameBox != null) {
-            if (inRect(lmx, lmy, RIGHT_X + 4, 239, 96, 18)) {
-                setFocused(presetNameBox);
-                presetNameBox.setFocused(true);
-                return presetNameBox.mouseClicked(lmx, lmy, button);
-            } else if (getFocused() == presetNameBox || presetNameBox.isFocused()) {
-                presetNameBox.setFocused(false);
-                setFocused(null);
-            }
-        }
-
-        // Viewport interactions
-        if (inRect(lmx, lmy, VIEW_X, VIEW_Y, VIEW_W, VIEW_H)) {
+    private boolean clickViewport(double mouseX, double mouseY, int button, double lmx, double lmy) {
+        if (hit(lmx, lmy, VIEW_X, VIEW_Y, VIEW_W, VIEW_H)) {
             if (session.isView2DMode()) {
                 FreePaintRoofCanvasSession.Canvas2DRect cr = session.compute2DCanvasRect(VIEW_X, VIEW_Y, VIEW_W, VIEW_H);
                 int[] hit2D = session.pick2DStitchedPixel(lmx, lmy, cr);
@@ -897,15 +553,15 @@ public final class FreePaintRoofStudioScreen extends Screen {
                 }
             }
         }
+        return false;
+    }
 
-        if (button != 0) return super.mouseClicked(mouseX, mouseY, button);
-
-        // Titlebar buttons
-        if (inRect(lmx, lmy, 8, 8, 8, 8)) { onClose(); return true; }
-        if (inRect(lmx, lmy, 352, 4, 36, 16)) { session.toggleView2DMode(); return true; }
-        if (inRect(lmx, lmy, 391, 4, 52, 16)) { session.togglePreviewAcCutout(); return true; }
-        if (inRect(lmx, lmy, 446, 4, 36, 16)) { viewport3D.toggleShading(); return true; }
-        if (inRect(lmx, lmy, 485, 4, 32, 16)) {
+    private boolean clickTitle(double lmx, double lmy) {
+        if (hit(lmx, lmy, 8, 8, 8, 8)) { onClose(); return true; }
+        if (hit(lmx, lmy, 352, 4, 36, 16)) { session.toggleView2DMode(); return true; }
+        if (hit(lmx, lmy, 391, 4, 52, 16)) { session.togglePreviewAcCutout(); return true; }
+        if (hit(lmx, lmy, 446, 4, 36, 16)) { viewport3D.toggleShading(); return true; }
+        if (hit(lmx, lmy, 485, 4, 32, 16)) {
             viewport3D.snapIsoReset();
             if (hasShiftDown() && !session.isView2DMode()) {
                 entranceAnimator.startRandom(worldAnchor);
@@ -913,25 +569,27 @@ public final class FreePaintRoofStudioScreen extends Screen {
             }
             return true;
         }
+        return false;
+    }
 
-        // Left sidebar tools
+    private boolean clickTools(double mouseX, double mouseY, double lmx, double lmy) {
         FreePaintRoofCanvasSession.Tool[] tools = FreePaintRoofCanvasSession.Tool.values();
         for (int i = 0; i < tools.length; i++) {
             int bx = 6 + (i % 2) * 47;
             int by = 42 + (i / 2) * 18;
-            if (inRect(lmx, lmy, bx, by, 45, 16)) {
+            if (hit(lmx, lmy, bx, by, 45, 16)) {
                 session.setTool(tools[i]);
                 return true;
             }
         }
-        if (inRect(lmx, lmy, 6, 99, 30, 15)) { session.undo(); return true; }
-        if (inRect(lmx, lmy, 38, 99, 30, 15)) { session.redo(); return true; }
-        if (inRect(lmx, lmy, 70, 99, 28, 15)) { session.toggleShowGrid(); return true; }
-        if (inRect(lmx, lmy, 6, 131, 45, 15)) { session.changeResolution(PaintResolution.RES_16); return true; }
-        if (inRect(lmx, lmy, 53, 131, 45, 15)) { session.changeResolution(PaintResolution.RES_32); return true; }
+        if (hit(lmx, lmy, 6, 99, 30, 15)) { session.undo(); return true; }
+        if (hit(lmx, lmy, 38, 99, 30, 15)) { session.redo(); return true; }
+        if (hit(lmx, lmy, 70, 99, 28, 15)) { session.toggleShowGrid(); return true; }
+        if (hit(lmx, lmy, 6, 131, 45, 15)) { session.changeResolution(PaintResolution.RES_16); return true; }
+        if (hit(lmx, lmy, 53, 131, 45, 15)) { session.changeResolution(PaintResolution.RES_32); return true; }
 
         // Active color swatch -> AquaColorPicker
-        if (inRect(lmx, lmy, 6, 163, 28, 16)) {
+        if (hit(lmx, lmy, 6, 163, 28, 16)) {
             colorPicker = new AquaColorPicker((int) mouseX, (int) mouseY, width, height, session.currentColorRgb(),
                     session::setCurrentColorRgb, () -> colorPicker = null);
             return true;
@@ -940,69 +598,62 @@ public final class FreePaintRoofStudioScreen extends Screen {
         for (int i = 0; i < swCount; i++) {
             int sx = 6 + (i % 6) * 15;
             int sy = 183 + (i / 6) * 14;
-            if (inRect(lmx, lmy, sx, sy, 13, 12)) {
+            if (hit(lmx, lmy, sx, sy, 13, 12)) {
                 session.selectSwatch(i);
                 return true;
             }
         }
 
         // Extract carriage texture / Import local image / Reset 25G default
-        if (inRect(lmx, lmy, 6, 217, 92, 16)) {
+        if (hit(lmx, lmy, 6, 217, 92, 16)) {
             final SurfaceGroup targetGroup = session.activeSurface();
-            texturePicker = new CarriageTexturePickerPopup(width, height, session.resolutionSize(), pixels -> {
-                session.applyExtractedTexture(targetGroup, pixels);
-                flushSessionStatus();
-            }, () -> texturePicker = null);
+            extractTexture(pixels -> session.applyExtractedTexture(targetGroup, pixels));
             return true;
         }
-        if (inRect(lmx, lmy, 6, 236, 92, 16)) {
+        if (hit(lmx, lmy, 6, 236, 92, 16)) {
             final SurfaceGroup targetGroup = session.activeSurface();
             final int tw = session.stitchedWidth();
             final int th = session.stitchedHeight(targetGroup);
-            ImageImportCropOverlay.openFilePickerAsync(img -> {
-                if (cropOverlay != null) cropOverlay.close();
-                cropOverlay = new ImageImportCropOverlay(width, height, tw, th, img, result -> {
-                    session.applyImportedCrop(targetGroup, new ImageCropResampler.CropResult(
-                            result.width(), result.height(), result.argbPixels(), result.compositeAlpha()));
-                    cropOverlay = null;
-                    flushSessionStatus();
-                }, () -> cropOverlay = null);
-            }, this::setStatus);
+            importImage(tw, th, result -> session.applyImportedCrop(targetGroup, result));
             return true;
         }
-        if (inRect(lmx, lmy, 6, 255, 92, 16)) {
+        if (hit(lmx, lmy, 6, 255, 92, 16)) {
             session.resetActiveGroupToDefault();
             flushSessionStatus();
             return true;
         }
+        return false;
+    }
 
-        // 3-Zone Tabs
-        if (inRect(lmx, lmy, 110, 28, 80, 16)) { selectSurface(SurfaceGroup.WALL_OUTER); return true; }
-        if (inRect(lmx, lmy, 193, 28, 86, 16)) { selectSurface(SurfaceGroup.EAVE_OUTER); return true; }
-        if (inRect(lmx, lmy, 282, 28, 74, 16)) { selectSurface(SurfaceGroup.CROWN); return true; }
+    private boolean clickSurface(double lmx, double lmy) {
+        if (hit(lmx, lmy, 110, 28, 80, 16)) { selectSurface(SurfaceGroup.WALL_OUTER); return true; }
+        if (hit(lmx, lmy, 193, 28, 86, 16)) { selectSurface(SurfaceGroup.EAVE_OUTER); return true; }
+        if (hit(lmx, lmy, 282, 28, 74, 16)) { selectSurface(SurfaceGroup.CROWN); return true; }
 
         // Sub-surface buttons
         RoofPaintSlot.Zone zone = session.activeZone();
         if (zone == RoofPaintSlot.Zone.WALL) {
-            if (inRect(lmx, lmy, 110, 47, 74, 15)) { selectSurface(SurfaceGroup.WALL_OUTER); return true; }
-            if (inRect(lmx, lmy, 187, 47, 74, 15)) { selectSurface(SurfaceGroup.WALL_INNER); return true; }
+            if (hit(lmx, lmy, 110, 47, 74, 15)) { selectSurface(SurfaceGroup.WALL_OUTER); return true; }
+            if (hit(lmx, lmy, 187, 47, 74, 15)) { selectSurface(SurfaceGroup.WALL_INNER); return true; }
         } else if (zone == RoofPaintSlot.Zone.EAVE) {
-            if (inRect(lmx, lmy, 110, 47, 78, 15)) { selectSurface(SurfaceGroup.EAVE_OUTER); return true; }
-            if (inRect(lmx, lmy, 191, 47, 82, 15)) { selectSurface(SurfaceGroup.CEILING); return true; }
-            if (inRect(lmx, lmy, 276, 47, 80, 15)) { selectSurface(SurfaceGroup.AC_DECK); return true; }
+            if (hit(lmx, lmy, 110, 47, 78, 15)) { selectSurface(SurfaceGroup.EAVE_OUTER); return true; }
+            if (hit(lmx, lmy, 191, 47, 82, 15)) { selectSurface(SurfaceGroup.CEILING); return true; }
+            if (hit(lmx, lmy, 276, 47, 80, 15)) { selectSurface(SurfaceGroup.AC_DECK); return true; }
         } else {
-            if (inRect(lmx, lmy, 110, 47, 118, 15)) { selectSurface(SurfaceGroup.CROWN); return true; }
+            if (hit(lmx, lmy, 110, 47, 118, 15)) { selectSurface(SurfaceGroup.CROWN); return true; }
         }
+        return false;
+    }
 
-        // Geometry bar controls (gy = 234, rows at ry1 = 237, ry2 = 253, ry3 = 269)
+    private boolean clickGeometry(double mouseX, double mouseY, double lmx, double lmy) {
         int gx = VIEW_X, gy = 234;
         int ry1 = gy + 3, ry2 = gy + 19, ry3 = gy + 35;
         float stepDelta = hasControlDown() ? 0.1f : 1.0f;
-        if (inRect(lmx, lmy, gx + 58, ry1, 14, 14)) {
+        if (hit(lmx, lmy, gx + 58, ry1, 14, 14)) {
             session.stepWallHeight(-stepDelta);
             return true;
         }
-        if (inRect(lmx, lmy, gx + 75, ry1, 148, 14)) {
+        if (hit(lmx, lmy, gx + 75, ry1, 148, 14)) {
             draggingWallHeightSlider = true;
             sliderFineAccum = 0.0;
             sliderFineMode = hasControlDown();
@@ -1011,15 +662,15 @@ public final class FreePaintRoofStudioScreen extends Screen {
             }
             return true;
         }
-        if (inRect(lmx, lmy, gx + 226, ry1, 14, 14)) {
+        if (hit(lmx, lmy, gx + 226, ry1, 14, 14)) {
             session.stepWallHeight(stepDelta);
             return true;
         }
-        if (inRect(lmx, lmy, gx + 58, ry2, 14, 14)) {
+        if (hit(lmx, lmy, gx + 58, ry2, 14, 14)) {
             session.stepVerticalOffset(-stepDelta);
             return true;
         }
-        if (inRect(lmx, lmy, gx + 75, ry2, 126, 14)) {
+        if (hit(lmx, lmy, gx + 75, ry2, 126, 14)) {
             draggingVOffsetSlider = true;
             sliderFineAccum = 0.0;
             sliderFineMode = hasControlDown();
@@ -1028,97 +679,40 @@ public final class FreePaintRoofStudioScreen extends Screen {
             }
             return true;
         }
-        if (inRect(lmx, lmy, gx + 204, ry2, 14, 14)) {
+        if (hit(lmx, lmy, gx + 204, ry2, 14, 14)) {
             session.stepVerticalOffset(stepDelta);
             return true;
         }
-        if (inRect(lmx, lmy, gx + 220, ry2, 20, 14)) {
+        if (hit(lmx, lmy, gx + 220, ry2, 20, 14)) {
             session.resetVerticalOffset();
             return true;
         }
-        if (inRect(lmx, lmy, gx + 5, ry3, 52, 15)) {
+        if (hit(lmx, lmy, gx + 5, ry3, 52, 15)) {
             session.toggleGutterEnabled();
             return true;
         }
-        if (inRect(lmx, lmy, gx + 98, ry3 + 1, 20, 14)) {
+        if (hit(lmx, lmy, gx + 98, ry3 + 1, 20, 14)) {
             colorPicker = new AquaColorPicker((int) mouseX, (int) mouseY, width, height, session.gutterColorRgb(),
                     session::setGutterColorRgb, () -> colorPicker = null);
             return true;
         }
-        if (inRect(lmx, lmy, gx + 164, ry3 + 1, 20, 14)) {
+        if (hit(lmx, lmy, gx + 164, ry3 + 1, 20, 14)) {
             colorPicker = new AquaColorPicker((int) mouseX, (int) mouseY, width, height, session.edgeColorRgb(),
                     session::setEdgeColorRgb, () -> colorPicker = null);
             return true;
         }
+        return false;
+    }
 
-        // Right sidebar presets
-        List<PaintPresetEntry> presets = CustomClientAssetCache.savedRoofPresets();
-        int lx = RIGHT_X, ly = 42, lw = RIGHT_W - 8;
-        for (int i = 0; i < PRESET_VISIBLE_ROWS; i++) {
-            int idx = presetScroll + i;
-            if (idx >= presets.size()) break;
-            PaintPresetEntry entry = presets.get(idx);
-            int ry = ly + 2 + i * 31;
-            int expX = lx + lw - 38;
-            int delX = lx + lw - 20;
-            if (inRect(lmx, lmy, expX, ry + 7, 16, 14)) {
-                exportPresetToFile(entry);
-                return true;
-            }
-            if (inRect(lmx, lmy, delX, ry + 7, 16, 14)) {
-                CustomNetworkHandlers.sendPaintPresetDelete(entry.id());
-                if (entry.id().equals(session.presetId())) {
-                    session.setPresetId("");
-                }
-                return true;
-            }
-            if (inRect(lmx, lmy, lx + 2, ry, lw - 4, 29)) {
-                if (session.loadPreset(entry, CustomClientAssetCache::getRawBlob)) {
-                    syncNameBoxFromSession();
-                    flushSessionStatus();
-                }
-                return true;
-            }
-        }
-        if (inRect(lmx, lmy, RIGHT_X + 103, 240, 51, 16)) {
-            commitSavePreset();
-            return true;
-        }
-        if (inRect(lmx, lmy, RIGHT_X + 4, 261, 150, 18)) {
-            if (sharePopup != null) sharePopup.close();
-            sharePopup = new CrhRoofSharePopup(
-                    width, height, currentPresetName(),
-                    () -> session.toCrhRoofData(currentPresetName(), CrhPanelStorage.currentAuthorName()),
-                    imported -> {
-                        sharePopup = null;
-                        session.importCrhRoofData(imported);
-                        syncNameBoxFromSession();
-                        flushSessionStatus();
-                    },
-                    () -> {
-                        if (sharePopup != null) {
-                            sharePopup.close();
-                            sharePopup = null;
-                        }
-                    });
-            return true;
-        }
-
-        // Footer Cancel / Apply
+    private boolean clickFooter(double lmx, double lmy) {
         int fy = WIN_H - FOOTER_H;
-        if (inRect(lmx, lmy, WIN_W - 134, fy + 4, 56, 18)) { onClose(); return true; }
-        if (inRect(lmx, lmy, WIN_W - 72, fy + 4, 64, 18)) { commitApply(); return true; }
-
-        return super.mouseClicked(mouseX, mouseY, button);
+        if (hit(lmx, lmy, WIN_W - 134, fy + 4, 56, 18)) { onClose(); return true; }
+        if (hit(lmx, lmy, WIN_W - 72, fy + 4, 64, 18)) { commitApplyAndClose(); return true; }
+        return false;
     }
 
     @Override
-    public boolean mouseDragged(double mouseX, double mouseY, int button, double dragX, double dragY) {
-        if (genieEffect.isAnimating() || entranceAnimator.isActive()) return true;
-        if (colorPicker != null) return colorPicker.mouseDragged(mouseX, mouseY);
-        if (cropOverlay != null) return cropOverlay.mouseDragged(mouseX, mouseY, button);
-        if (hasModalPopup()) return true;
-
+    boolean dragStudio(double mouseX, double mouseY, int button, double dragX, double dragY) {
         if (draggingWallHeightSlider) {
             if (hasControlDown()) {
                 if (!sliderFineMode) { sliderFineMode = true; sliderFineAccum = 0.0; }
@@ -1192,113 +786,6 @@ public final class FreePaintRoofStudioScreen extends Screen {
             }
             return true;
         }
-        return super.mouseDragged(toLocalX(mouseX), toLocalY(mouseY), button, dragX / uiScale, dragY / uiScale);
-    }
-
-    @Override
-    public boolean mouseReleased(double mouseX, double mouseY, int button) {
-        if (genieEffect.isAnimating()) return true;
-        if (sharePopup != null) return true;
-        if (colorPicker != null) return colorPicker.mouseReleased();
-        if (cropOverlay != null) return cropOverlay.mouseReleased();
-        endAllInteractions();
-        return super.mouseReleased(toLocalX(mouseX), toLocalY(mouseY), button);
-    }
-
-    @Override
-    public boolean mouseScrolled(double mouseX, double mouseY, double deltaX, double deltaY) {
-        if (genieEffect.isAnimating() || entranceAnimator.isActive()) return true;
-        if (texturePicker != null) return texturePicker.mouseScrolled(deltaY);
-        if (cropOverlay != null) return cropOverlay.mouseScrolled(deltaY);
-        if (sharePopup != null) return sharePopup.mouseScrolled(mouseX, mouseY, deltaY);
-        if (hasModalPopup()) return true;
-
-        double lmx = toLocalX(mouseX);
-        double lmy = toLocalY(mouseY);
-        if (!session.isView2DMode() && inRect(lmx, lmy, VIEW_X, VIEW_Y, VIEW_W, VIEW_H)) {
-            viewport3D.zoom(deltaY);
-            return true;
-        }
-        if (inRect(lmx, lmy, RIGHT_X, 42, RIGHT_W, PRESET_VISIBLE_ROWS * 31 + 4)) {
-            int maxScroll = Math.max(0, CustomClientAssetCache.savedRoofPresets().size() - PRESET_VISIBLE_ROWS);
-            presetScroll = Math.max(0, Math.min(maxScroll, presetScroll + (deltaY > 0 ? -1 : 1)));
-            return true;
-        }
-        return super.mouseScrolled(lmx, lmy, deltaX, deltaY);
-    }
-
-    @Override
-    public boolean keyPressed(int keyCode, int scanCode, int modifiers) {
-        if (keyCode == 256) {
-            if (colorPicker != null) {
-                colorPicker.cancelAndClose();
-                return true;
-            }
-            if (hasModalPopup()) {
-                closePopups();
-                return true;
-            }
-            if (presetNameBox != null && presetNameBox.isFocused()) {
-                presetNameBox.setFocused(false);
-                setFocused(null);
-                return true;
-            }
-            onClose();
-            return true;
-        }
-        if (genieEffect.isAnimating()) return true;
-        if (texturePicker != null) return texturePicker.keyPressed(keyCode);
-        if (cropOverlay != null) return cropOverlay.keyPressed(keyCode);
-        if (sharePopup != null) return sharePopup.keyPressed(keyCode);
-        if (colorPicker != null) return true;
-
-        if (presetNameBox != null && presetNameBox.isFocused()) {
-            return presetNameBox.keyPressed(keyCode, scanCode, modifiers);
-        }
-        if (hasControlDown()) {
-            if (keyCode == 90) { session.undo(); return true; }
-            if (keyCode == 89) { session.redo(); return true; }
-        }
-        if (keyCode >= 49 && keyCode <= 54) {
-            selectSurface(SurfaceGroup.values()[keyCode - 49]);
-            return true;
-        }
-        if (keyCode == 82) {
-            viewport3D.snapIsoReset();
-            if (hasShiftDown() && !session.isView2DMode()) {
-                entranceAnimator.startRandom(worldAnchor);
-                setStatus(tr(entranceAnimator.currentStyle().langKey()));
-            }
-            return true;
-        }
-        if (keyCode == 71) {
-            session.toggleShowGrid();
-            return true;
-        }
-        return super.keyPressed(keyCode, scanCode, modifiers);
-    }
-
-    @Override
-    public boolean charTyped(char codePoint, int modifiers) {
-        if (genieEffect.isAnimating()) return true;
-        if (texturePicker != null) return texturePicker.charTyped(codePoint);
-        if (hasModalPopup()) return true;
-        if (presetNameBox != null && presetNameBox.isFocused()) {
-            return presetNameBox.charTyped(codePoint, modifiers);
-        }
-        return super.charTyped(codePoint, modifiers);
-    }
-
-    private static boolean inRect(double mx, double my, int x, int y, int w, int h) {
-        return mx >= x && mx < x + w && my >= y && my < y + h;
-    }
-
-    private static String tr(String key, Object... args) {
-        return Component.translatable(key, args).getString();
-    }
-
-    @Override
-    public boolean isPauseScreen() {
         return false;
     }
 }

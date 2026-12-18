@@ -1,6 +1,5 @@
 package willow.train.hexie.mc.neoforge1211.signage;
 
-import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import net.minecraft.core.BlockPos;
@@ -20,7 +19,6 @@ import willow.train.hexie.base.space.BlockStateData;
 import willow.train.hexie.base.space.payload.SignageCellData;
 import willow.train.hexie.base.spatial.model.Cell;
 import willow.train.hexie.consist.sync.CarriageBlockSpace;
-import willow.train.hexie.consist.sync.SyncMessage;
 import willow.train.hexie.mc.neoforge1211.base.BlockEntityEditMenu;
 import willow.train.hexie.mc.neoforge1211.consist.NeoForgeConsistRuntimeBridge;
 import willow.train.hexie.signage.PanelTextData;
@@ -191,11 +189,7 @@ public final class PanelTextMenu extends BlockEntityEditMenu<VehicleMarkingPartE
             boolean changed = service.applyPanelText(
                     space, moving.cell(), new SignageProtocol.PanelTextSubmit(containerId, moving, slot, locked));
             if (changed) {
-                List<SyncMessage.CellChange> changes = space.drainPendingCellChanges();
-                if (!changes.isEmpty()) {
-                    NeoForgeConsistRuntimeBridge.broadcastCarriageCellPatch(
-                            moving.carriageId(), baseRev, space.revision(), changes);
-                }
+                NeoForgeConsistRuntimeBridge.broadcastSpaceCellPatch(space, baseRev);
             }
             return changed;
         }
@@ -236,7 +230,7 @@ public final class PanelTextMenu extends BlockEntityEditMenu<VehicleMarkingPartE
         if (contentOnly()) {
             return super.stillValid(player);
         }
-        if (!player.level().hasChunkAt(pos) || !player.level().mayInteract(player, pos)) return false;
+        if (!player.level().isLoaded(pos) || !player.level().mayInteract(player, pos)) return false;
         if (!(player.level().getBlockEntity(pos) instanceof VehicleMarkingPartEntity entity) || entity.isRemoved()) {
             return false;
         }

@@ -41,6 +41,7 @@ import willow.train.hexie.mc.neoforge1211.HexieNeoForgeMod;
 import willow.train.hexie.mc.neoforge1211.builder.NeoForgeBuilderRegistries;
 import willow.train.hexie.mc.neoforge1211.builder.NeoForgeMediaItemCodec;
 import willow.train.hexie.mc.neoforge1211.codec.BlockEntityPayloadCodec;
+import willow.train.hexie.mc.neoforge1211.codec.BlockStateCodec;
 import willow.train.hexie.mc.neoforge1211.world.NeoForgeHexieServerState;
 import willow.train.hexie.running.bogey.BogeyRegistry;
 import willow.train.hexie.running.bogey.BogeyTuning;
@@ -502,7 +503,7 @@ public final class CarriageFlowPrefabBridge {
                 }
                 state = withPropertyValue(state, property, propsTag.getString(propName));
             }
-            Map<String, String> propMap = extractBlockProperties(state);
+            Map<String, String> propMap = BlockStateCodec.properties(state);
             if (state.isAir() || isTrackState(state, blockId, propMap)) {
                 palette.add(PaletteEntry.SKIPPED);
             } else {
@@ -528,22 +529,6 @@ public final class CarriageFlowPrefabBridge {
         }
         ResourceLocation rl = ResourceLocation.tryBuild(id.namespace(), id.path());
         return rl != null && BuiltInRegistries.BLOCK.containsKey(rl);
-    }
-
-    static Map<String, String> extractBlockProperties(BlockState state) {
-        var props = state.getProperties();
-        if (props.isEmpty()) {
-            return Map.of();
-        }
-        Map<String, String> map = new LinkedHashMap<>(props.size());
-        for (Property<?> prop : props) {
-            map.put(prop.getName(), propertyValueName(state, prop));
-        }
-        return Map.copyOf(map);
-    }
-
-    static <T extends Comparable<T>> String propertyValueName(BlockState state, Property<T> prop) {
-        return prop.getName(state.getValue(prop));
     }
 
     static <T extends Comparable<T>> BlockState withPropertyValue(

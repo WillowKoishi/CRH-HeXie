@@ -2,6 +2,7 @@ package willow.train.hexie.track.engine;
 
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -34,7 +35,7 @@ public final class RailwayGraph {
     // Stable slots let a directed ID fit in one long even when the backend uses all 64 edge-ID bits.
     private record EdgeVersion(long revision, int slot) {}
     private final Map<Long, EdgeVersion> history = new HashMap<>();
-    private final List<Long> backendIds = new ArrayList<>();
+    private List<Long> backendIds;
     private final Map<Long, Set<Long>> byChunk = new HashMap<>();
     private final Map<RegionKey, Page> pages = new HashMap<>();
     private final Map<Long, Set<DirectedEdge>> exits = new HashMap<>();
@@ -85,8 +86,8 @@ public final class RailwayGraph {
         long id = geometry.edgeId();
         edges.put(id, track);
         var previous = history.get(id);
-        int slot = previous == null ? backendIds.size() : previous.slot();
-        if (previous == null) backendIds.add(id);
+        int slot = previous == null ? history.size() : previous.slot();
+        if (previous == null && backendIds != null) backendIds.add(id);
         history.put(id, new EdgeVersion(geometry.geometryRevision(), slot));
         for (long chunk : track.chunks()) byChunk.computeIfAbsent(chunk, k -> new LinkedHashSet<>()).add(id);
         for (var key : regions(track)) page(key).edges.add(id);
@@ -202,8 +203,14 @@ public final class RailwayGraph {
 
     /** Resolves an entry of SearchStep.Cycle in the network that produced it. */
     public DirectedEdge directedEdge(long directedId) {
+        // Most graphs never produce a cycle result. Reconstruct the reverse lookup only on
+        // demand, including deleted edges whose slots must survive removal and reinsertion.
+        if (backendIds == null) {
+            backendIds = new ArrayList<>(Collections.nCopies(history.size(), 0L));
+            history.forEach((id, version) -> backendIds.set(version.slot(), id));
+        }
         return new DirectedEdge(backendIds.get(Math.toIntExact(directedId >>> 1)),
-                                (directedId & 1) == 0 ? Direction.FORWARD : Direction.BACKWARD);
+                (directedId & 1) == 0 ? Direction.FORWARD : Direction.BACKWARD);
     }
 
     RegionKey switchRegion(long node) { return switchRegions.get(node); }
@@ -228,10 +235,15 @@ public final class RailwayGraph {
 
     public boolean hasEdge(long id) { return edges.containsKey(id); }
 
-    public EdgeGeometry geometry(long id) {
+    /** The indexed revision and the backend's actual chunk footprint, both immutable. */
+    public TrackEdge trackEdge(long id) {
         TrackEdge edge = edges.get(id);
         if (edge == null) throw new IllegalArgumentException("Unknown edge " + id);
-        return edge.geometry();
+        return edge;
+    }
+
+    public EdgeGeometry geometry(long id) {
+        return trackEdge(id).geometry();
     }
 
     public RegionSnapshot snapshot(RegionKey key) {

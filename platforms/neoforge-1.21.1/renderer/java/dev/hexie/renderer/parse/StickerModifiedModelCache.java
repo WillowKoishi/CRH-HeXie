@@ -68,6 +68,10 @@ public final class StickerModifiedModelCache {
     private static final char[] HEX_DIGITS = "0123456789abcdef".toCharArray();
 
     private static final ConcurrentHashMap<CacheKey, WorldCutResult> WORLD_CACHE = new ConcurrentHashMap<>();
+    // Only a completed, unpublished-to-disk carriage can own a cut memo. There is no
+    // global owner: dropping the original mesh releases its derivative as well.
+    record CarriageCut(CacheKey key, CompiledMesh result) {}
+
     private static final ConcurrentHashMap<CacheKey, CompiledMesh> STRUCTURE_CACHE = new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<CacheKey, java.util.concurrent.CompletableFuture<WorldCutResult>> IN_FLIGHT_WORLD =
             new ConcurrentHashMap<>();
@@ -118,7 +122,8 @@ public final class StickerModifiedModelCache {
 
     /** Registers this cache as {@link HexieRenderEngine}'s opening/decal CSG mesh resolver. */
     public static void install() {
-        HexieRenderEngine.setOpeningMeshResolver(StickerModifiedModelCache::getOrBuildStructureWithOpenings);
+        HexieRenderEngine.setOpeningMeshResolver(
+                (HexieRenderEngine.ParallelOpeningResolver) StickerModifiedModelCache::getOrBuildStructureWithOpenings);
     }
 
     /** Configures an explicit persistent directory, or {@code null} to follow {@link MeshDiskCache#cacheDir()}. */
@@ -246,7 +251,8 @@ public final class StickerModifiedModelCache {
             return host;
         }
 
-        boolean effectivePersist = persistToCache && host.diskCacheable() && !isAnyOpeningTransient(openings);
+        boolean committed = persistToCache && !isAnyOpeningTransient(openings);
+        boolean effectivePersist = committed && host.diskCacheable();
         CacheKey key = hashStructureOpenings(host, openings);
         CompiledMesh ramHit = STRUCTURE_CACHE.get(key);
         if (ramHit != null) {
@@ -254,8 +260,19 @@ public final class StickerModifiedModelCache {
         }
 
         if (!effectivePersist) {
-            // CP1 F-03: transient Gizmo-drag frame computes strictly in memory (zero RAM/disk persistence).
-            return computeStructureWithOpenings(host, openings).withoutDiskCache();
+            var target = openings.getFirst().target();
+            boolean shell = committed && target != null && target.geometryId() != null
+                    && target.geometryId().startsWith("carriage_body:");
+            if (!shell) return computeStructureWithOpenings(host, openings).withoutDiskCache();
+            // Two copies of the same carriage may arrive in the same frame. Serialize
+            // only this shell, without holding the global cache or the render engine.
+            synchronized (host) {
+                CarriageCut previous = host.carriageCut;
+                if (previous != null && previous.key().equals(key)) return previous.result();
+                CompiledMesh result = computeStructureWithOpenings(host, openings).withoutDiskCache();
+                host.carriageCut = new CarriageCut(key, result);
+                return result;
+            }
         }
 
         var own = new java.util.concurrent.CompletableFuture<CompiledMesh>();
@@ -330,6 +347,7 @@ public final class StickerModifiedModelCache {
         CompiledMesh curHost = host;
         List<CompiledMesh> overlayParts = new ArrayList<>(openings.size());
         boolean overlayOnly = true;
+        CoplanarLayerCutter.WindowBatch batch = null;
 
         for (int i = 0; i < openings.size(); i++) {
             StructureRevision.OpeningRequest req = openings.get(i);
@@ -348,11 +366,18 @@ public final class StickerModifiedModelCache {
                         p.getOrDefault("width", 1.0),
                         p.getOrDefault("height", 1.0),
                         p.getOrDefault("rotation", 0.0));
-                CompiledMesh decal = DecalProjector.project(curHost, frame, spec);
+                CompiledMesh decal = DecalProjector.project(curHost, frame, spec, batch);
                 if (!decal.isEmpty()) overlayParts.add(decal);
             } else {
                 overlayOnly = false;
                 ParametricWindowSpec winSpec = ParametricWindowSpec.fromOpening(req);
+                if (batch == null && curHost.triangles().size() >= 256 && openings.size() - i >= 4) {
+                    batch = new CoplanarLayerCutter.WindowBatch(curHost);
+                }
+                if (batch != null) {
+                    batch.add(frame, winSpec, overlayParts);
+                    continue;
+                }
                 CoplanarLayerCutter.CutResult cut = CoplanarLayerCutter.cutAndBuildWindow(curHost, frame, winSpec);
                 curHost = cut.cutHost();
                 if (!cut.windowFrame().isEmpty()) overlayParts.add(cut.windowFrame());
@@ -360,6 +385,7 @@ public final class StickerModifiedModelCache {
             }
         }
 
+        if (batch != null) curHost = batch.finish();
         if (!overlayOnly && overlayParts.isEmpty()) {
             return stripBackProbesAndCanonicalize(curHost);
         }
@@ -400,7 +426,7 @@ public final class StickerModifiedModelCache {
     private static CompiledMesh mergeAndCanonicalize(List<CompiledMesh> parts) {
         if (parts == null || parts.isEmpty()) return CompiledMesh.EMPTY;
         if (parts.size() == 1) return canonicalOnce(parts.getFirst());
-        return CompiledMesh.merge(parts).canonicalize();
+        return CompiledMesh.mergeAndBake(parts);
     }
 
     private static CompiledMesh canonicalOnce(CompiledMesh mesh) {

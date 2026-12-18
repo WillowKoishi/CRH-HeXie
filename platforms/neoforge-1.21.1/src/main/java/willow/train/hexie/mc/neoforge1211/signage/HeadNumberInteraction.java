@@ -45,7 +45,7 @@ public final class HeadNumberInteraction {
 
     /** Resolves a CRH2A or SS7D head block or one of its occupied floor/member cells to its root cell. */
     public static BlockPos owner(Level level, BlockPos pos) {
-        if (level == null || pos == null || !level.hasChunkAt(pos)) return null;
+        if (level == null || pos == null || !level.isLoaded(pos)) return null;
         var selected = NeoForgeRayPickBridge.currentPick(pos);
         if (selected != null && selected.part() != PickSubPart.SIGNAGE_SURFACE) return null;
         BlockState state = level.getBlockState(pos);
@@ -57,7 +57,7 @@ public final class HeadNumberInteraction {
         }
         if (state.getBlock() instanceof PartStructure part && part.isPartMember()) {
             BlockPos root = part.partRoot(level, pos, state);
-            if (root != null && level.hasChunkAt(root) && isSupportedHead(level.getBlockState(root))) {
+            if (root != null && level.isLoaded(root) && isSupportedHead(level.getBlockState(root))) {
                 return root.immutable();
             }
         }
@@ -78,7 +78,7 @@ public final class HeadNumberInteraction {
 
     /** Hand-explicit overload enforcing {@link SignageToolService#canOpenEditor} for CRH2A and SS7D heads. */
     public static InteractionResult open(Level level, Player player, BlockPos root, InteractionHand hand) {
-        if (root == null || level == null || player == null || level != player.level() || !level.hasChunkAt(root)) {
+        if (root == null || level == null || player == null || level != player.level() || !level.isLoaded(root)) {
             return InteractionResult.PASS;
         }
         BlockState state = level.getBlockState(root);

@@ -58,11 +58,9 @@ import willow.train.hexie.base.spatial.model.Cell;
 import willow.train.hexie.base.spatial.model.Face;
 
 /**
- * Deterministic, crash-safe binary codec for all 13 sealed {@link CellPayload} subtypes ({@code 0x01..0x0D})
- * and all 3 sealed {@link AttachmentPayload} subtypes ({@code 0x01..0x03}).
- *
- * <p>Enforces strict pre-allocation length caps and recursion depth limits on every read so malformed
- * or hostile wire/disk streams fail cleanly with {@link IOException} instead of OOM or stack overflow.
+ * Shared big-endian layouts for cell and attachment payloads. Persistence readers wrap invalid
+ * fields as {@link IOException}. Typed packet readers check the tag before reading the body and
+ * report malformed fields as {@link IllegalArgumentException}, leaving stream failures as I/O errors.
  */
 public final class CellPayloadBinaryCodec {
     public static final int MAX_STRING_BYTES = 65_536;
@@ -152,26 +150,45 @@ public final class CellPayloadBinaryCodec {
         Objects.requireNonNull(in, "in");
         int tag = in.readUnsignedByte();
         try {
-            return switch (tag) {
-                case CellPayload.TAG_BOGEY -> readBogey(in);
-                case CellPayload.TAG_HEAD -> readHead(in);
-                case CellPayload.TAG_COUPLER -> readCoupler(in);
-                case CellPayload.TAG_DOOR -> readDoor(in);
-                case CellPayload.TAG_CONSOLE -> readConsole(in);
-                case CellPayload.TAG_SIGNAGE -> readSignage(in);
-                case CellPayload.TAG_FREE_PAINT_PANEL -> readFreePaintPanel(in);
-                case CellPayload.TAG_FREE_PAINT_ROOF -> readFreePaintRoof(in);
-                case CellPayload.TAG_FREE_PAINT_OMNI -> readFreePaintOmni(in);
-                case CellPayload.TAG_FREE_PLACE -> readFreePlace(in);
-                case CellPayload.TAG_MODEL_WORKBENCH -> readModelWorkbench(in);
-                case CellPayload.TAG_WORKBENCH_COLLIDER -> readWorkbenchCollider(in);
-                case CellPayload.TAG_STATION_DEVICE -> readStationDevice(in);
-                case CellPayload.TAG_OPAQUE_NBT -> readOpaqueNbt(in);
-                default -> throw new IOException("Unknown CellPayload tag: 0x" + Integer.toHexString(tag));
-            };
+            return readCellBody(in, tag, false);
         } catch (IllegalArgumentException e) {
             throw new IOException("Invalid CellPayload field (tag=0x" + Integer.toHexString(tag) + "): " + e.getMessage(), e);
         }
+    }
+
+    /** Read the expected type without dispatching untrusted tags to an unrelated decoder. */
+    public static <T extends CellPayload> T readExpected(DataInput in, int expectedTag, Class<T> type) throws IOException {
+        expectTag(in, expectedTag, type.getSimpleName());
+        return type.cast(readCellBody(in, expectedTag, true));
+    }
+
+    public static void expectTag(DataInput in, int expectedTag, String label) throws IOException {
+        int tag = in.readUnsignedByte();
+        if (tag != expectedTag) {
+            throw new IllegalArgumentException(
+                    "Unexpected binary tag for " + label + " (expected 0x" + Integer.toHexString(expectedTag)
+                            + "): 0x" + Integer.toHexString(tag));
+        }
+    }
+
+    private static CellPayload readCellBody(DataInput in, int tag, boolean strict) throws IOException {
+        return switch (tag) {
+            case CellPayload.TAG_BOGEY -> readBogey(in);
+            case CellPayload.TAG_HEAD -> readHead(in);
+            case CellPayload.TAG_COUPLER -> readCoupler(in);
+            case CellPayload.TAG_DOOR -> readDoor(in);
+            case CellPayload.TAG_CONSOLE -> readConsole(in);
+            case CellPayload.TAG_SIGNAGE -> readSignage(in);
+            case CellPayload.TAG_FREE_PAINT_PANEL -> readFreePaintPanel(in);
+            case CellPayload.TAG_FREE_PAINT_ROOF -> readFreePaintRoof(in);
+            case CellPayload.TAG_FREE_PAINT_OMNI -> readFreePaintOmni(in, strict);
+            case CellPayload.TAG_FREE_PLACE -> readFreePlace(in);
+            case CellPayload.TAG_MODEL_WORKBENCH -> readModelWorkbench(in);
+            case CellPayload.TAG_WORKBENCH_COLLIDER -> readWorkbenchCollider(in);
+            case CellPayload.TAG_STATION_DEVICE -> readStationDevice(in);
+            case CellPayload.TAG_OPAQUE_NBT -> readOpaqueNbt(in);
+            default -> throw new IOException("Unknown CellPayload tag: 0x" + Integer.toHexString(tag));
+        };
     }
 
     // -------------------------------------------------------------------------
@@ -699,7 +716,7 @@ public final class CellPayloadBinaryCodec {
         int validMask = (1 << slots.length) - 1;
         int mask = in.readUnsignedShort();
         if ((mask & ~validMask) != 0) {
-            throw new IOException("Invalid FreePaintRoofCellData slot bitmask: 0x" + Integer.toHexString(mask));
+            throw new IllegalArgumentException("Invalid FreePaintRoofCellData slot bitmask: 0x" + Integer.toHexString(mask));
         }
         EnumMap<RoofSlot, String> hashes = new EnumMap<>(RoofSlot.class);
         for (RoofSlot slot : slots) {
@@ -746,7 +763,7 @@ public final class CellPayloadBinaryCodec {
         writeUtf(out, o.presetName(), 256);
     }
 
-    private static FreePaintOmniCellData readFreePaintOmni(DataInput in) throws IOException {
+    private static FreePaintOmniCellData readFreePaintOmni(DataInput in, boolean strict) throws IOException {
         String front = readUtf(in, 80);
         String back = readUtf(in, 80);
         String top = readUtf(in, 80);
@@ -760,8 +777,13 @@ public final class CellPayloadBinaryCodec {
         float ox = in.readFloat();
         float oy = in.readFloat();
         float oz = in.readFloat();
-        FreePaintOmniCellData.UvMode uv = FreePaintOmniCellData.UvMode.fromId(in.readUnsignedByte());
-        FreePaintOmniCellData.FaceMode fm = FreePaintOmniCellData.FaceMode.fromId(in.readUnsignedByte());
+        // Old saves fall back on unknown modes. Custom packets have always required valid ordinals.
+        FreePaintOmniCellData.UvMode uv = strict
+                ? readEnum(in, FreePaintOmniCellData.UvMode.values(), "UvMode")
+                : FreePaintOmniCellData.UvMode.fromId(in.readUnsignedByte());
+        FreePaintOmniCellData.FaceMode fm = strict
+                ? readEnum(in, FreePaintOmniCellData.FaceMode.values(), "FaceMode")
+                : FreePaintOmniCellData.FaceMode.fromId(in.readUnsignedByte());
         boolean noCol = in.readBoolean();
         int edgeColor = in.readInt();
         String presetId = readUtf(in, 256);
@@ -798,88 +820,76 @@ public final class CellPayloadBinaryCodec {
     // -------------------------------------------------------------------------
 
     private static void writeModelWorkbench(DataOutput out, ModelWorkbenchCellData w) throws IOException {
-        boolean hasDibs = hasAnyDoorInteractBoxes(w.roots(), 0);
-        boolean hasPresets = hasAnyDoorPresets(w.roots(), 0);
-        boolean hasLayers = hasAnyRenderLayers(w.roots(), 0);
-        boolean hasV5 = hasAnyV5Features(w.roots(), 0);
-        int wireVersion = w.version();
-        if (hasDibs) wireVersion = Math.max(2, wireVersion);
-        if (hasPresets) wireVersion = Math.max(3, wireVersion);
-        if (hasLayers) wireVersion = Math.max(4, wireVersion);
-        if (hasV5) wireVersion = Math.max(5, wireVersion);
-        out.writeInt(wireVersion);
+        // The immutable payload already selected a lossless version and bounded both lists.
+        out.writeInt(w.version());
         out.writeBoolean(w.doorOpen());
-        int rootCount = Math.min(w.roots().size(), ModelWorkbenchCellData.MAX_ROOTS);
-        out.writeInt(rootCount);
-        for (int i = 0; i < rootCount; i++) {
-            writeWorkbenchNode(out, w.roots().get(i), 0, wireVersion);
+        out.writeInt(w.roots().size());
+        for (WorkbenchNode root : w.roots()) {
+            writeWorkbenchNode(out, root, 0, w.version());
         }
-        int offsetCount = Math.min(w.spawnedColliderOffsets().size(), ModelWorkbenchCellData.MAX_SPAWNED_COLLIDERS);
-        out.writeInt(offsetCount);
-        for (int i = 0; i < offsetCount; i++) {
-            Cell off = w.spawnedColliderOffsets().get(i);
-            out.writeInt(off.x());
-            out.writeInt(off.y());
-            out.writeInt(off.z());
+        out.writeInt(w.spawnedColliderOffsets().size());
+        for (Cell offset : w.spawnedColliderOffsets()) {
+            out.writeInt(offset.x());
+            out.writeInt(offset.y());
+            out.writeInt(offset.z());
         }
-    }
-
-    private static boolean hasAnyDoorInteractBoxes(List<WorkbenchNode> nodes, int depth) {
-        if (nodes == null || nodes.isEmpty() || depth > WorkbenchNode.MAX_DEPTH) return false;
-        for (WorkbenchNode n : nodes) {
-            if (!n.doorInteractBoxes().isEmpty()) return true;
-            if (hasAnyDoorInteractBoxes(n.children(), depth + 1)) return true;
-        }
-        return false;
-    }
-
-    private static boolean hasAnyDoorPresets(List<WorkbenchNode> nodes, int depth) {
-        if (nodes == null || nodes.isEmpty() || depth > WorkbenchNode.MAX_DEPTH) return false;
-        for (WorkbenchNode n : nodes) {
-            if (n.doorPreset() != null) return true;
-            if (hasAnyDoorPresets(n.children(), depth + 1)) return true;
-        }
-        return false;
-    }
-
-    private static boolean hasAnyRenderLayers(List<WorkbenchNode> nodes, int depth) {
-        if (nodes == null || nodes.isEmpty() || depth > WorkbenchNode.MAX_DEPTH) return false;
-        for (WorkbenchNode n : nodes) {
-            if (n.renderLayer() != RenderLayer.AUTO) return true;
-            if (hasAnyRenderLayers(n.children(), depth + 1)) return true;
-        }
-        return false;
-    }
-
-    private static boolean hasAnyV5Features(List<WorkbenchNode> nodes, int depth) {
-        if (nodes == null || nodes.isEmpty() || depth > WorkbenchNode.MAX_DEPTH) return false;
-        for (WorkbenchNode n : nodes) {
-            if (n.nodeType() == NodeType.COUPLER) return true;
-            if (n.lampSpec() != null && n.lampSpec().isEnabled()) return true;
-            if (Math.abs(n.glassOpacity() - WorkbenchNode.DEFAULT_GLASS_OPACITY) > 1e-4f) return true;
-            if (hasAnyV5Features(n.children(), depth + 1)) return true;
-        }
-        return false;
     }
 
     private static ModelWorkbenchCellData readModelWorkbench(DataInput in) throws IOException {
         int version = in.readInt();
         boolean doorOpen = in.readBoolean();
         int rootCount = readCount(in, ModelWorkbenchCellData.MAX_ROOTS, "ModelWorkbench roots");
-        List<WorkbenchNode> roots = new ArrayList<>(rootCount);
+        List<WorkbenchNode> roots = rootCount == 0 ? List.of() : new ArrayList<>(Math.min(rootCount, 64));
         for (int i = 0; i < rootCount; i++) {
             roots.add(readWorkbenchNode(in, 0, version));
         }
         int offsetCount = readCount(in, ModelWorkbenchCellData.MAX_SPAWNED_COLLIDERS, "ModelWorkbench collider offsets");
-        List<Cell> offsets = new ArrayList<>(offsetCount);
+        List<Cell> offsets = offsetCount == 0 ? List.of() : new ArrayList<>(Math.min(offsetCount, 256));
         for (int i = 0; i < offsetCount; i++) {
             offsets.add(new Cell(in.readInt(), in.readInt(), in.readInt()));
         }
         return new ModelWorkbenchCellData(roots, version, doorOpen, offsets);
     }
 
+    /** Standalone custom nodes have no scene version prefix and always use the v5 layout. */
+    public static void writeWorkbenchNode(DataOutput out, WorkbenchNode node, int depth) throws IOException {
+        writeWorkbenchNode(out, node, depth, 5);
+    }
+
+    public static WorkbenchNode readWorkbenchNode(DataInput in, int depth) throws IOException {
+        return readWorkbenchNode(in, depth, 5);
+    }
+
+    private static void writeCollisionBoxes(DataOutput out, List<CollisionBox> boxes, String label) throws IOException {
+        if (boxes.size() > WorkbenchNode.MAX_COLLISION_BOXES) {
+            throw new IOException(label + " count exceeded: " + boxes.size());
+        }
+        out.writeInt(boxes.size());
+        for (CollisionBox box : boxes) {
+            writeUtf(out, box.id(), 192);
+            writeUtf(out, box.name(), 512);
+            out.writeFloat(box.minX()); out.writeFloat(box.minY()); out.writeFloat(box.minZ());
+            out.writeFloat(box.maxX()); out.writeFloat(box.maxY()); out.writeFloat(box.maxZ());
+            out.writeBoolean(box.enabled());
+        }
+    }
+
+    private static List<CollisionBox> readCollisionBoxes(DataInput in, String label) throws IOException {
+        int count = readCount(in, WorkbenchNode.MAX_COLLISION_BOXES, label);
+        if (count == 0) return List.of();
+        List<CollisionBox> boxes = new ArrayList<>(count);
+        for (int i = 0; i < count; i++) {
+            boxes.add(new CollisionBox(
+                    readUtf(in, 192), readUtf(in, 512),
+                    in.readFloat(), in.readFloat(), in.readFloat(),
+                    in.readFloat(), in.readFloat(), in.readFloat(),
+                    in.readBoolean()));
+        }
+        return boxes;
+    }
+
     private static void writeWorkbenchNode(DataOutput out, WorkbenchNode n, int depth, int wireVersion) throws IOException {
-        if (depth > WorkbenchNode.MAX_DEPTH) {
+        if (depth < 0 || depth > WorkbenchNode.MAX_DEPTH) {
             throw new IOException("WorkbenchNode depth exceeded: " + depth);
         }
         writeUtf(out, n.id(), 192);
@@ -908,32 +918,9 @@ public final class CellPayloadBinaryCodec {
             out.writeFloat(kf.rotX()); out.writeFloat(kf.rotY()); out.writeFloat(kf.rotZ());
         }
 
-        List<CollisionBox> collisionBoxes = n.collisionBoxes();
-        if (collisionBoxes.size() > WorkbenchNode.MAX_COLLISION_BOXES) {
-            throw new IOException("WorkbenchNode collisionBoxes count exceeded: " + collisionBoxes.size());
-        }
-        out.writeInt(collisionBoxes.size());
-        for (CollisionBox cb : collisionBoxes) {
-            writeUtf(out, cb.id(), 192);
-            writeUtf(out, cb.name(), 512);
-            out.writeFloat(cb.minX()); out.writeFloat(cb.minY()); out.writeFloat(cb.minZ());
-            out.writeFloat(cb.maxX()); out.writeFloat(cb.maxY()); out.writeFloat(cb.maxZ());
-            out.writeBoolean(cb.enabled());
-        }
-
+        writeCollisionBoxes(out, n.collisionBoxes(), "WorkbenchNode collisionBoxes");
         if (wireVersion >= 2) {
-            List<CollisionBox> doorInteractBoxes = n.doorInteractBoxes();
-            if (doorInteractBoxes.size() > WorkbenchNode.MAX_COLLISION_BOXES) {
-                throw new IOException("WorkbenchNode doorInteractBoxes count exceeded: " + doorInteractBoxes.size());
-            }
-            out.writeInt(doorInteractBoxes.size());
-            for (CollisionBox cb : doorInteractBoxes) {
-                writeUtf(out, cb.id(), 192);
-                writeUtf(out, cb.name(), 512);
-                out.writeFloat(cb.minX()); out.writeFloat(cb.minY()); out.writeFloat(cb.minZ());
-                out.writeFloat(cb.maxX()); out.writeFloat(cb.maxY()); out.writeFloat(cb.maxZ());
-                out.writeBoolean(cb.enabled());
-            }
+            writeCollisionBoxes(out, n.doorInteractBoxes(), "WorkbenchNode doorInteractBoxes");
         }
 
         if (wireVersion >= 3) {
@@ -984,8 +971,8 @@ public final class CellPayloadBinaryCodec {
     }
 
     private static WorkbenchNode readWorkbenchNode(DataInput in, int depth, int wireVersion) throws IOException {
-        if (depth > WorkbenchNode.MAX_DEPTH) {
-            throw new IOException("WorkbenchNode depth exceeded: " + depth);
+        if (depth < 0 || depth > WorkbenchNode.MAX_DEPTH) {
+            throw new IllegalArgumentException("WorkbenchNode depth exceeded: " + depth);
         }
         String id = readUtf(in, 192);
         String name = readUtf(in, 1024);
@@ -1003,7 +990,7 @@ public final class CellPayloadBinaryCodec {
         int doorDuration = in.readInt();
 
         int kfCount = readCount(in, WorkbenchNode.MAX_KEYFRAMES, "WorkbenchNode doorKeyframes");
-        List<DoorKeyframe> kfs = new ArrayList<>(kfCount);
+        List<DoorKeyframe> kfs = kfCount == 0 ? List.of() : new ArrayList<>(kfCount);
         for (int i = 0; i < kfCount; i++) {
             kfs.add(new DoorKeyframe(
                     in.readFloat(),
@@ -1011,28 +998,9 @@ public final class CellPayloadBinaryCodec {
                     in.readFloat(), in.readFloat(), in.readFloat()));
         }
 
-        int cbCount = readCount(in, WorkbenchNode.MAX_COLLISION_BOXES, "WorkbenchNode collisionBoxes");
-        List<CollisionBox> cbs = new ArrayList<>(cbCount);
-        for (int i = 0; i < cbCount; i++) {
-            cbs.add(new CollisionBox(
-                    readUtf(in, 192), readUtf(in, 512),
-                    in.readFloat(), in.readFloat(), in.readFloat(),
-                    in.readFloat(), in.readFloat(), in.readFloat(),
-                    in.readBoolean()));
-        }
-
-        List<CollisionBox> dibs = List.of();
-        if (wireVersion >= 2) {
-            int dibCount = readCount(in, WorkbenchNode.MAX_COLLISION_BOXES, "WorkbenchNode doorInteractBoxes");
-            dibs = dibCount == 0 ? List.of() : new ArrayList<>(dibCount);
-            for (int i = 0; i < dibCount; i++) {
-                dibs.add(new CollisionBox(
-                        readUtf(in, 192), readUtf(in, 512),
-                        in.readFloat(), in.readFloat(), in.readFloat(),
-                        in.readFloat(), in.readFloat(), in.readFloat(),
-                        in.readBoolean()));
-            }
-        }
+        List<CollisionBox> cbs = readCollisionBoxes(in, "WorkbenchNode collisionBoxes");
+        List<CollisionBox> dibs = wireVersion >= 2
+                ? readCollisionBoxes(in, "WorkbenchNode doorInteractBoxes") : List.of();
 
         DoorPreset doorPreset = null;
         if (wireVersion >= 3 && in.readBoolean()) {
@@ -1069,9 +1037,9 @@ public final class CellPayloadBinaryCodec {
 
         int chCount = readCount(in, WorkbenchNode.MAX_CHILDREN, "WorkbenchNode children");
         if (depth >= WorkbenchNode.MAX_DEPTH && chCount > 0) {
-            throw new IOException("WorkbenchNode children exceed max depth " + WorkbenchNode.MAX_DEPTH);
+            throw new IllegalArgumentException("WorkbenchNode children exceed max depth " + WorkbenchNode.MAX_DEPTH);
         }
-        List<WorkbenchNode> children = new ArrayList<>(chCount);
+        List<WorkbenchNode> children = chCount == 0 ? List.of() : new ArrayList<>(Math.min(chCount, 64));
         for (int i = 0; i < chCount; i++) {
             children.add(readWorkbenchNode(in, depth + 1, wireVersion));
         }
@@ -1132,13 +1100,13 @@ public final class CellPayloadBinaryCodec {
 
     private static List<AABB> readAabbList(DataInput in, String label) throws IOException {
         int count = readCount(in, WorkbenchColliderCellData.MAX_BOXES, label);
-        List<AABB> boxes = new ArrayList<>(count);
+        List<AABB> boxes = count == 0 ? List.of() : new ArrayList<>(Math.min(count, 64));
         for (int i = 0; i < count; i++) {
             double x0 = in.readDouble(), y0 = in.readDouble(), z0 = in.readDouble();
             double x1 = in.readDouble(), y1 = in.readDouble(), z1 = in.readDouble();
             if (!Double.isFinite(x0) || !Double.isFinite(y0) || !Double.isFinite(z0)
                     || !Double.isFinite(x1) || !Double.isFinite(y1) || !Double.isFinite(z1)) {
-                throw new IOException("Non-finite AABB coordinate in " + label);
+                throw new IllegalArgumentException("Non-finite AABB coordinate in " + label);
             }
             boxes.add(new AABB(x0, y0, z0, x1, y1, z1));
         }
@@ -1229,6 +1197,12 @@ public final class CellPayloadBinaryCodec {
         out.writeLong(s.revision());
     }
 
+    /** Read a tagged network sticker. Reject other attachment types before decoding any fields. */
+    public static StickerAttachmentPayload readExpectedSticker(DataInput in) throws IOException {
+        expectTag(in, AttachmentPayload.TAG_STICKER, "StickerAttachmentPayload");
+        return readStickerAttachment(in);
+    }
+
     private static StickerAttachmentPayload readStickerAttachment(DataInput in) throws IOException {
         UUID id = new UUID(in.readLong(), in.readLong());
         Kind kind = readEnum(in, Kind.values(), "StickerAttachmentPayload.Kind");
@@ -1313,7 +1287,7 @@ public final class CellPayloadBinaryCodec {
         int cap = Math.min(maxBytes, MAX_STRING_BYTES);
         int len = in.readInt();
         if (len < 0 || len > cap) {
-            throw new IOException("UTF-8 string length out of bounds (max=" + cap + "): " + len);
+            throw new IllegalArgumentException("UTF-8 string length out of bounds (max=" + cap + "): " + len);
         }
         if (len == 0) return "";
         byte[] bytes = new byte[len];
@@ -1348,7 +1322,7 @@ public final class CellPayloadBinaryCodec {
         int cap = Math.min(max, MAX_COLLECTION_SIZE);
         int count = in.readInt();
         if (count < 0 || count > cap) {
-            throw new IOException(label + " count out of bounds (max=" + cap + "): " + count);
+            throw new IllegalArgumentException(label + " count out of bounds (max=" + cap + "): " + count);
         }
         return count;
     }
@@ -1356,7 +1330,7 @@ public final class CellPayloadBinaryCodec {
     private static <E extends Enum<E>> E readEnum(DataInput in, E[] values, String label) throws IOException {
         int ord = in.readUnsignedByte();
         if (ord < 0 || ord >= values.length) {
-            throw new IOException("Invalid " + label + " ordinal: " + ord);
+            throw new IllegalArgumentException("Invalid " + label + " ordinal: " + ord);
         }
         return values[ord];
     }

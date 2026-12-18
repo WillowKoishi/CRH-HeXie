@@ -148,7 +148,7 @@ public final class BogeyAttachmentStore {
     public static void upsert(ServerLevel level, BogeyAttachmentPayload payload) {
         if (level == null || payload == null) return;
         BlockPos pos = new BlockPos(payload.anchorCell().x(), payload.anchorCell().y(), payload.anchorCell().z());
-        if (!level.hasChunkAt(pos)) return;
+        if (!level.isLoaded(pos)) return;
         LevelChunk chunk = level.getChunkAt(pos);
         ChunkBogeyData data = chunk.getData(BogeyAttachments.CHUNK_BOGEYS.get());
         data.put(payload);
@@ -157,7 +157,7 @@ public final class BogeyAttachmentStore {
     }
 
     public static boolean remove(ServerLevel level, BlockPos pos) {
-        if (level == null || pos == null || !level.hasChunkAt(pos)) return false;
+        if (level == null || pos == null || !level.isLoaded(pos)) return false;
         LevelChunk chunk = level.getChunkAt(pos);
         if (!chunk.hasData(BogeyAttachments.CHUNK_BOGEYS.get())) return false;
         ChunkBogeyData data = chunk.getData(BogeyAttachments.CHUNK_BOGEYS.get());
@@ -168,7 +168,7 @@ public final class BogeyAttachmentStore {
     }
 
     public static boolean removeById(ServerLevel level, BlockPos pos, UUID id) {
-        if (level == null || pos == null || id == null || !level.hasChunkAt(pos)) return false;
+        if (level == null || pos == null || id == null || !level.isLoaded(pos)) return false;
         LevelChunk chunk = level.getChunkAt(pos);
         if (!chunk.hasData(BogeyAttachments.CHUNK_BOGEYS.get())) return false;
         ChunkBogeyData data = chunk.getData(BogeyAttachments.CHUNK_BOGEYS.get());
@@ -229,7 +229,7 @@ public final class BogeyAttachmentStore {
         ServerLevel level = player.serverLevel();
         BlockPos pos = req.pos();
         double reachPad = Crh2aHeadBlocks.owner(level, pos) != null ? 8.0 : 2.0;
-        if (!level.hasChunkAt(pos) || !level.mayInteract(player, pos) || !player.canInteractWithBlock(pos, reachPad)) {
+        if (!level.isLoaded(pos) || !level.mayInteract(player, pos) || !player.canInteractWithBlock(pos, reachPad)) {
             return;
         }
         BogeySelectionMenu temp = new BogeySelectionMenu(-1, player.getInventory(), pos);

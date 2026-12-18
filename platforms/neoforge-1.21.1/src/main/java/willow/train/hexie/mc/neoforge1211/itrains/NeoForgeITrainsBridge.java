@@ -52,7 +52,6 @@ import willow.train.hexie.base.spatial.model.Vec;
 import willow.train.hexie.consist.model.ConsistTopology;
 import willow.train.hexie.consist.sync.BodyCells;
 import willow.train.hexie.consist.sync.CarriageBlockSpace;
-import willow.train.hexie.consist.sync.SyncMessage;
 import willow.train.hexie.itrains.ITrainsCategory;
 import willow.train.hexie.itrains.ITrainsConsistController;
 import willow.train.hexie.itrains.ITrainsConsistOp;
@@ -1031,12 +1030,8 @@ public final class NeoForgeITrainsBridge {
     private static void broadcastSpaceMutations(
             CarriageBlockSpace space, long baseRev, boolean attachmentsMutated) {
         if (space == null) return;
-        List<SyncMessage.CellChange> changes = space.drainPendingCellChanges();
-        // An attached bogey can change the space revision without changing its host floor.
-        if ((!changes.isEmpty() || attachmentsMutated) && space.revision() > baseRev) {
-            NeoForgeConsistRuntimeBridge.broadcastCarriageCellPatch(
-                    space.spaceId(), baseRev, space.revision(), changes);
-        }
+        // Attachment-only writes still advance the revision, even with no changed cells.
+        NeoForgeConsistRuntimeBridge.broadcastSpaceCellPatch(space, baseRev);
         if (attachmentsMutated) {
             NeoForgeConsistRuntimeBridge.broadcastCarriageAttachments(space);
         }

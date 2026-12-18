@@ -1,11 +1,7 @@
 package willow.train.hexie.mc.neoforge1211.render;
 
-import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
-import net.minecraft.core.registries.BuiltInRegistries;
-import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.level.EmptyBlockGetter;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
@@ -14,9 +10,7 @@ import net.minecraft.world.level.block.RedstoneTorchBlock;
 import net.minecraft.world.level.block.TorchBlock;
 import net.minecraft.world.level.block.WallTorchBlock;
 import net.minecraft.world.level.block.state.BlockState;
-import net.minecraft.world.level.block.state.properties.Property;
 import willow.train.hexie.animation.emitter.BlockLightInspector;
-import willow.train.hexie.base.space.BlockId;
 import willow.train.hexie.base.space.BlockStateData;
 import willow.train.hexie.base.spatial.model.Face;
 
@@ -30,33 +24,20 @@ import willow.train.hexie.base.spatial.model.Face;
  * {@code CreateContraptionCasters.java:312-319, 548-607}.
  */
 public final class NeoForgeBlockLightInspector implements BlockLightInspector {
-    private record StateKey(BlockId blockId, Map<String, String> properties) {}
-
     private final NeoForgeModelMeshCompiler compiler;
-    /** Strictly append-only BlockState reconstruction cache (zero chunk-unload eviction per Override #3). */
-    private final ConcurrentHashMap<StateKey, BlockState> stateCache = new ConcurrentHashMap<>();
+    private final NeoForgeModelMeshCompiler.BlockStates states;
 
     public NeoForgeBlockLightInspector(NeoForgeModelMeshCompiler compiler) {
         this.compiler = compiler;
+        states = compiler != null ? compiler.blockStates : new NeoForgeModelMeshCompiler.BlockStates();
     }
 
     public static NeoForgeBlockLightInspector forConsumer(HexieV3NeoForgeRenderConsumer consumer) {
         return new NeoForgeBlockLightInspector(consumer != null ? consumer.compiler() : null);
     }
 
-    /** Reconstructs (and append-only caches) the real Minecraft {@link BlockState} for {@code data}. */
     public BlockState resolveBlockState(BlockStateData data) {
-        if (data == null || data.isAir()) {
-            return Blocks.AIR.defaultBlockState();
-        }
-        StateKey key = new StateKey(data.blockId(), data.properties());
-        BlockState cached = stateCache.get(key);
-        if (cached != null) {
-            return cached;
-        }
-        BlockState rebuilt = rebuildBlockState(data);
-        BlockState prev = stateCache.putIfAbsent(key, rebuilt);
-        return prev != null ? prev : rebuilt;
+        return states.resolve(data);
     }
 
     @Override
@@ -99,32 +80,6 @@ public final class NeoForgeBlockLightInspector implements BlockLightInspector {
         }
 
         return new CellLightInfo(emission, ceilingY, mountKind, wallFacing, colorKind, solidBlocker);
-    }
-
-    private static BlockState rebuildBlockState(BlockStateData data) {
-        BlockId id = data.blockId();
-        ResourceLocation rl = ResourceLocation.tryBuild(id.namespace(), id.path());
-        if (rl == null || !BuiltInRegistries.BLOCK.containsKey(rl)) {
-            return Blocks.AIR.defaultBlockState();
-        }
-        Block block = BuiltInRegistries.BLOCK.get(rl);
-        BlockState state = block.defaultBlockState();
-        Map<String, String> props = data.properties();
-        if (!props.isEmpty()) {
-            var stateDef = block.getStateDefinition();
-            for (Map.Entry<String, String> entry : props.entrySet()) {
-                Property<?> prop = stateDef.getProperty(entry.getKey());
-                if (prop != null) {
-                    state = applyProperty(state, prop, entry.getValue());
-                }
-            }
-        }
-        return state;
-    }
-
-    private static <T extends Comparable<T>> BlockState applyProperty(BlockState state, Property<T> prop, String raw) {
-        if (raw == null) return state;
-        return prop.getValue(raw).map(v -> state.setValue(prop, v)).orElse(state);
     }
 
     /** Exact 5-tier color priority table verbatim from {@code CreateContraptionCasters.java:596-602}. */

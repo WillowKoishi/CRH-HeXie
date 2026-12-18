@@ -93,7 +93,10 @@ public final class HexieWillowAudioManager {
 
     public void onSoundEngineLoaded() {
         stopAll();
-        prewarmDefaultTrack(null);
+        // SoundEngineLoadEvent also fires before the initial pack list is installed.
+        // The resource listener warms that first load. Later device changes can change sample rate.
+        Minecraft mc = Minecraft.getInstance();
+        if (mc != null && mc.isGameLoadFinished()) prewarmDefaultTrack(mc.getResourceManager());
     }
 
     public void onResourceReload() {

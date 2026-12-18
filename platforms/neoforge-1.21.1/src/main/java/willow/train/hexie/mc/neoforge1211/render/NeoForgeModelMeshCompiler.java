@@ -1,18 +1,24 @@
 package willow.train.hexie.mc.neoforge1211.render;
 
-import com.mojang.blaze3d.platform.NativeImage;
 import dev.hexie.renderer.Pose;
+import dev.hexie.renderer.StructureRevision;
 import dev.hexie.renderer.Vec;
+import dev.hexie.renderer.neoforge.BlockModelLayers;
 import dev.hexie.renderer.neoforge.OpeningCutoutController;
 import dev.hexie.renderer.parse.CompiledMesh;
 import dev.hexie.renderer.parse.IndexedLodMesh;
 import dev.hexie.renderer.parse.MeshDiskCache;
 import dev.hexie.renderer.parse.StickerModifiedModelCache;
+import java.lang.ref.SoftReference;
+import java.lang.ref.WeakReference;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.EnumSet;
+import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
@@ -22,13 +28,11 @@ import java.util.concurrent.atomic.AtomicLong;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.color.block.BlockColors;
 import net.minecraft.client.multiplayer.ClientLevel;
-import net.minecraft.client.renderer.ItemBlockRenderTypes;
 import net.minecraft.client.renderer.RenderType;
 import net.minecraft.client.renderer.block.model.BakedQuad;
-import net.minecraft.client.renderer.texture.SpriteContents;
-import net.minecraft.client.renderer.texture.TextureAtlasSprite;
 import net.minecraft.client.resources.model.BakedModel;
 import net.minecraft.client.resources.model.ModelResourceLocation;
+import net.minecraft.client.resources.model.SimpleBakedModel;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.registries.BuiltInRegistries;
@@ -49,8 +53,10 @@ import net.minecraft.world.level.material.FluidState;
 import net.minecraft.nbt.CompoundTag;
 import net.neoforged.neoforge.client.model.data.ModelData;
 import willow.train.hexie.HexieCore;
+import willow.train.hexie.base.space.payload.OpaqueNbtFallback;
 import willow.train.hexie.mc.neoforge1211.HexieNeoForgeMod;
 import willow.train.hexie.mc.neoforge1211.codec.BlockEntityPayloadCodec;
+import willow.train.hexie.mc.neoforge1211.codec.BlockStateCodec;
 import willow.train.hexie.mc.neoforge1211.compat.CopycatPanels;
 import willow.train.hexie.animation.bogey.BogeyRenderEmitter;
 import willow.train.hexie.animation.coupler.CouplerRenderEmitter;
@@ -59,6 +65,7 @@ import willow.train.hexie.animation.part.DoorRenderEmitter;
 import willow.train.hexie.animation.coupler.EndFaceDeformEmitter;
 import willow.train.hexie.base.space.BlockStateData;
 import willow.train.hexie.base.spatial.model.Cell;
+import willow.train.hexie.consist.sync.CarriageBody;
 import willow.train.hexie.mc.neoforge1211.running.BogeyTopModel;
 import willow.train.hexie.mc.neoforge1211.running.StandaloneBogeyBlock;
 import willow.train.hexie.render.PartTriangleSource;
@@ -84,6 +91,7 @@ public final class NeoForgeModelMeshCompiler implements PartTriangleSource {
     }
 
     private static final int[] EMPTY_INT_ARRAY = new int[0];
+    private static final Direction[] SIDES = Direction.values();
     private static final Class<?> BASE_GET_MODEL_DATA_DECLARING_CLASS = resolveBaseGetModelDataDeclaringClass();
 
     private static Class<?> resolveBaseGetModelDataDeclaringClass() {
@@ -103,7 +111,43 @@ public final class NeoForgeModelMeshCompiler implements PartTriangleSource {
             CompiledMesh bodyMesh,
             String bodyModelKey) {}
 
+    // Repeated carriage shells share immutable group-local model references, never world poses.
+    // Deferred cells still go through the regular biome, neighbor and mod hooks.
+    private record Placement(Cell deferred, StructureRevision.ModelRef model, CompiledMesh mesh) {
+        Placement(Cell cell) {
+            this(cell, null, null);
+        }
+    }
+
+    private static final class LayoutPlan {
+        WeakReference<Map<Cell, BlockStateData>> source;
+        final List<Placement> order;
+        long sum;
+        long xor;
+        int shared;
+
+        LayoutPlan(Map<Cell, BlockStateData> cells) {
+            source = new WeakReference<>(cells);
+            order = new ArrayList<>(cells.size());
+        }
+
+        boolean matches(Map<Cell, BlockStateData> cells) {
+            if (source.refersTo(cells)) return true;
+            var previous = source.get();
+            if (previous == null || previous.size() != cells.size()) return false;
+            // Preserve the exact order of translucent parts even across equal, colliding maps.
+            var before = previous.entrySet().iterator();
+            for (var next : cells.entrySet()) if (!next.equals(before.next())) return false;
+            // A matching train can outlive the one that first populated the plan.
+            source = new WeakReference<>(cells);
+            return true;
+        }
+    }
+
+    private final List<LayoutPlan> layouts = new ArrayList<>();
     private record SpecialCarriageCell(BlockPos pos, BlockStateData raw, BlockState state) {}
+    private record CarriageState(BlockState state, boolean dynamic, String key, CompiledMesh resident,
+                                 JoinedPanel panel) {}
 
     private final Map<String, CompiledMesh> explicitMeshes = new ConcurrentHashMap<>();
     private final Map<String, Long> explicitMeshRevisions = new ConcurrentHashMap<>();
@@ -128,6 +172,8 @@ public final class NeoForgeModelMeshCompiler implements PartTriangleSource {
         pickSurfaces.remove(key);
     }
     private final Map<String, BlockState> keyedBlockStates = new ConcurrentHashMap<>();
+    // Only plain, untinted models without culled faces are invariant under carriage placement.
+    private final Set<BlockState> instancedStates = ConcurrentHashMap.newKeySet();
     private final Map<BlockState, CompiledMesh> blockStateMeshCache = new ConcurrentHashMap<>();
     private final Map<BlockState, int[]> blockStateTintIndicesCache = new ConcurrentHashMap<>();
     private final Map<BlockState, String> canonicalBlockStateKeyCache = new ConcurrentHashMap<>();
@@ -138,6 +184,15 @@ public final class NeoForgeModelMeshCompiler implements PartTriangleSource {
     private final Map<Class<?>, Boolean> modelOverridesModelDataCache = new ConcurrentHashMap<>();
     /** Content-addressable shared face-culled low-poly/special carriage batches (deduplicated across identical cars). */
     private final Map<String, CompiledMesh> sharedCarriageBatchCache = new ConcurrentHashMap<>();
+    private final Map<Long, String> carriageKeys = new java.util.HashMap<>();
+    private static final int MAX_DEPARTED_FACES = 65_536;
+    private static final long RETURN_GRACE_NS = 12_000_000_000L;
+    private record Departed(SoftReference<CompiledMesh> mesh, long time) {}
+    private final java.util.LinkedHashMap<String, Departed> departed = new java.util.LinkedHashMap<>();
+    private volatile Map<CompiledMesh, JoinedPanel> panelModels = Map.of();
+    private final Set<JoinedPanel> activePanels = Collections.newSetFromMap(new IdentityHashMap<>());
+    private final LinkedHashSet<BlockState> pendingShadows = new LinkedHashSet<>();
+    private boolean prepareShadows;
     private final Map<BlockState, List<CompiledMesh.Tri>> opaqueShadowCache = new ConcurrentHashMap<>();
     private final Map<BlockState, Double> ceilingEmitterCache = new ConcurrentHashMap<>();
     private final Map<Block, Boolean> hexieBlockCache = new ConcurrentHashMap<>();
@@ -147,6 +202,10 @@ public final class NeoForgeModelMeshCompiler implements PartTriangleSource {
     private final Set<ResourceLocation> standaloneModelsToBake = ConcurrentHashMap.newKeySet();
     private final List<CustomBlockCompiler> customBlockCompilers = new java.util.concurrent.CopyOnWriteArrayList<>();
     private final AtomicLong modelGeneration = new AtomicLong(1L);
+    final BlockStates blockStates = new BlockStates();
+    // One table per model bake. Background readers can finish on a retired
+    // table without republishing old geometry after resource reload.
+    private volatile ConcurrentHashMap<BlockStateData, CarriageState> carriageStates = new ConcurrentHashMap<>(256);
 
     public NeoForgeModelMeshCompiler() {
         registerAllRequiredModels(BogeyRenderEmitter.allRequiredModelPaths());
@@ -278,17 +337,21 @@ public final class NeoForgeModelMeshCompiler implements PartTriangleSource {
         resolvedModelCache.clear();
         partTriangleCache.clear();
         pickSurfaces.clear();
+        carriageStates = null;
+        panelModels = Map.of();
+        instancedStates.clear();
         blockStateMeshCache.clear();
         blockStateTintIndicesCache.clear();
         canonicalMeshByContent.clear();
         canonicalModelKeyByMesh.clear();
         compiledByBlockFp.clear();
         modelOverridesModelDataCache.clear();
-        sharedCarriageBatchCache.clear();
+        clearCarriageBatches();
+        pendingShadows.clear();
         opaqueShadowCache.clear();
         ceilingEmitterCache.clear();
         staticShellBoundsCache.clear();
-        SPRITE_ALPHA_CACHE.clear();
+        BakedQuadCompiler.clear();
         modelGeneration.incrementAndGet();
     }
 
@@ -423,11 +486,63 @@ public final class NeoForgeModelMeshCompiler implements PartTriangleSource {
         return compileBlockState(state);
     }
 
-    public void evictCarriageSpecialCache(long bodyGroupId) {
-        // Content-addressable sharedCarriageBatchCache is globally shared across carriages and persistent until reload.
+    /** Keep a shared body while it has a live owner, including repeated cars of the same type. */
+    public synchronized void evictCarriageSpecialCache(long bodyGroupId) {
+        retire(carriageKeys.remove(bodyGroupId));
     }
 
-    /** Session revisions and per-cell model names may recur with different content in the next world. */
+    // A departing train immediately releases all GPU ownership. Keep only a small,
+    // pressure-sensitive set of completed CPU shells through a short tracking interruption.
+    private void retire(String key) {
+        if (key == null || carriageKeys.containsValue(key)) return;
+        CompiledMesh previous = sharedCarriageBatchCache.remove(key);
+        if (previous == null || previous.retainedTriangleCount() > MAX_DEPARTED_FACES) return;
+        departed.putLast(key, new Departed(new SoftReference<>(previous), System.nanoTime()));
+        long remaining = MAX_DEPARTED_FACES;
+        var it = departed.reversed().values().iterator();
+        int count = 0;
+        while (it.hasNext()) {
+            var mesh = it.next().mesh().get();
+            if (mesh == null || ++count > 16 || (remaining -= mesh.retainedTriangleCount()) < 0) it.remove();
+        }
+    }
+
+    public synchronized void expireDepartedBodies() {
+        if (departed.isEmpty()) return;
+        long now = System.nanoTime();
+        while (!departed.isEmpty()) {
+            var entry = departed.firstEntry().getValue();
+            if (now - entry.time() < RETURN_GRACE_NS && !entry.mesh().refersTo(null)) break;
+            departed.pollFirstEntry();
+        }
+    }
+
+    private synchronized CompiledMesh recentCarriageBatch(String key) {
+        expireDepartedBodies();
+        var entry = departed.get(key);
+        return entry == null ? null : entry.mesh().get();
+    }
+
+    private synchronized CompiledMesh retainCarriageBatch(long groupId, String key, CompiledMesh mesh) {
+        String old = carriageKeys.put(groupId, key);
+        if (!key.equals(old)) retire(old);
+        departed.remove(key);
+        CompiledMesh previous = sharedCarriageBatchCache.putIfAbsent(key, mesh);
+        return previous == null ? mesh : previous;
+    }
+
+    synchronized void clearCarriageBatches() {
+        layouts.clear();
+        carriageKeys.clear();
+        sharedCarriageBatchCache.clear();
+        departed.clear();
+    }
+
+    void clearPanelParts(java.util.function.Consumer<String> unregister) {
+        for (JoinedPanel panel : activePanels) panel.release(unregister);
+        activePanels.clear();
+    }
+
     public void clearSessionProceduralMeshes(java.util.function.Consumer<String> unregister) {
         for (String id : sessionProceduralIds) {
             explicitMeshRevisions.remove(id);
@@ -519,16 +634,13 @@ public final class NeoForgeModelMeshCompiler implements PartTriangleSource {
         Minecraft mc = Minecraft.getInstance();
         if (mc == null) return CompiledMesh.EMPTY;
         BakedModel model = mc.getBlockRenderer().getBlockModel(state);
-        long fp = bakedBlockFingerprint(model, state, ModelData.EMPTY);
+        ModelFaces faces = ModelFaces.block(model, state, ModelData.EMPTY);
+        long fp = faces.fingerprint();
         CompiledMesh mesh = compiledByBlockFp.get(fp);
         if (mesh == null) {
-            mesh = internCompiledMesh(compileBlockStateModel(model, state, ModelData.EMPTY));
-            if (!mesh.isEmpty()) {
-                CompiledMesh prevFp = compiledByBlockFp.putIfAbsent(fp, mesh);
-                if (prevFp != null) mesh = prevFp;
-            }
+            mesh = shareBlockMesh(fp, compile(faces));
         } else {
-            blockStateTintIndicesCache.putIfAbsent(state, collectBlockTintIndices(model, state, ModelData.EMPTY));
+            blockStateTintIndicesCache.putIfAbsent(state, faces.tints);
         }
         CompiledMesh prev = blockStateMeshCache.putIfAbsent(state, mesh);
         CompiledMesh resolved = prev != null ? prev : mesh;
@@ -540,12 +652,10 @@ public final class NeoForgeModelMeshCompiler implements PartTriangleSource {
     }
 
     public String canonicalBlockStateKey(BlockState state) {
-        if (state == null) return "";
-        return canonicalBlockStateKeyCache.computeIfAbsent(state, st -> {
-            ResourceLocation id = BuiltInRegistries.BLOCK.getKey(st.getBlock());
-            return canonicalBlockStateGeometryId(id, st);
-        });
+        return state == null ? "" : canonicalBlockStateKeyCache.computeIfAbsent(state, BlockStateCodec::geometryId);
     }
+
+    private boolean initialBakeComplete;
 
     /** Resolve current baked resources only. Custom meshes are looked up by content on demand. */
     public void prewarmModelCaches(Map<ModelResourceLocation, BakedModel> bakedModels) {
@@ -553,62 +663,16 @@ public final class NeoForgeModelMeshCompiler implements PartTriangleSource {
         int warmedStandalone = 0;
         int warmedBlockStates = 0;
         int uniqueBlockModels = 0;
-        int diskHits = 0;
-
+        ModelPrewarm prewarm = new ModelPrewarm();
         for (ResourceLocation loc : standaloneModelsToBake) {
             BakedModel model = bakedModels.get(ModelResourceLocation.standalone(loc));
-            if (model == null) continue;
-            long baseFp = bakedStandaloneFingerprint(model, null);
-            String baseId = loc.toString();
-            String prefixedId = "model:" + loc;
-            long[] baseDiskKey = MeshDiskCache.compiledKeyHash("standalone:" + baseId, baseFp);
-            CompiledMesh mesh = MeshDiskCache.loadCompiled(baseDiskKey[0], baseDiskKey[1]);
-            if (mesh != null) {
-                mesh = internCompiledMesh(mesh);
-                diskHits++;
-            } else {
-                mesh = internCompiledMesh(compileStandaloneModel(model, null));
-                if (!mesh.isEmpty()) {
-                    mesh = MeshDiskCache.saveCompiledAsync(baseDiskKey[0], baseDiskKey[1], mesh);
-                }
-            }
-            if (!mesh.isEmpty()) {
-                resolvedModelCache.put(baseId, mesh);
-                resolvedModelCache.put(prefixedId, mesh);
-                // Pre-populate layer-qualified keys used by resolvePartMesh(..., "cutout"|"solid"|"translucent")
-                // so standalone models (bogeys, doors, couplers, wipers, plates) achieve 100% first-render cache hits.
-                for (String hint : new String[]{"cutout", "solid", "translucent"}) {
-                    long layerFp = bakedStandaloneFingerprint(model, hint);
-                    long[] layerDiskKey = MeshDiskCache.compiledKeyHash("standalone:" + baseId + "|layer=" + hint, layerFp);
-                    CompiledMesh layerMesh = MeshDiskCache.loadCompiled(layerDiskKey[0], layerDiskKey[1]);
-                    if (layerMesh != null) {
-                        layerMesh = internCompiledMesh(layerMesh);
-                        diskHits++;
-                    } else {
-                        layerMesh = internCompiledMesh(compileStandaloneModel(model, hint));
-                        if (!layerMesh.isEmpty()) {
-                            layerMesh = MeshDiskCache.saveCompiledAsync(layerDiskKey[0], layerDiskKey[1], layerMesh);
-                        }
-                    }
-                    CompiledMesh effective = layerMesh.isEmpty() ? mesh : layerMesh;
-                    resolvedModelCache.put(baseId + "|layer=" + hint, effective);
-                    resolvedModelCache.put(prefixedId + "|layer=" + hint, effective);
-                    if (effective != mesh) {
-                        IndexedLodMesh.prewarmAsync(effective);
-                        MeshDiskCache.notifyCompiledReady(effective);
-                    }
-                }
-                IndexedLodMesh.prewarmAsync(mesh);
-                MeshDiskCache.notifyCompiledReady(mesh);
-                warmedStandalone++;
-            }
+            if (model != null && prewarm.standalone(loc.toString(), model)) warmedStandalone++;
         }
 
-        // Deduplicate ALL block states by BakedModel identity (for SimpleBakedModel) AND by actual
-        // baked quad+sprite fingerprint + compiled content hash (works across SmoothedModel, StaticShellModel,
-        // MultiPartBakedModel, and cross-block identical geometry!).
+        // Simple models with no tint are independent of state. Others share by actual face data.
         Map<BakedModel, CompiledMesh> seenBaked = new IdentityHashMap<>(512);
-        Map<BakedModel, int[]> seenTinted = new IdentityHashMap<>(512);
+        Set<BakedModel> plainModels = Collections.newSetFromMap(new IdentityHashMap<>());
+        Map<CompiledMesh, JoinedPanel> panels = new IdentityHashMap<>();
         for (ResourceLocation id : BuiltInRegistries.BLOCK.keySet()) {
             if (!HexieCore.MOD_ID.equals(id.getNamespace())) continue;
             Block block = BuiltInRegistries.BLOCK.get(id);
@@ -620,46 +684,39 @@ public final class NeoForgeModelMeshCompiler implements PartTriangleSource {
                 ModelResourceLocation mrl = net.minecraft.client.renderer.block.BlockModelShaper.stateToModelLocation(state);
                 BakedModel model = bakedModels.get(mrl);
                 if (model == null) continue;
-                String canonicalKey = canonicalBlockStateGeometryId(id, state);
-                boolean canDedupe = model instanceof net.minecraft.client.resources.model.SimpleBakedModel;
-                CompiledMesh mesh = canDedupe ? seenBaked.get(model) : null;
+                String canonicalKey = BlockStateCodec.geometryId(id, state);
+                CompiledMesh mesh = seenBaked.get(model);
                 if (mesh == null) {
-                    long fp = bakedBlockFingerprint(model, state, ModelData.EMPTY);
+                    ModelFaces faces = ModelFaces.block(model, state, ModelData.EMPTY);
+                    long fp = faces.fingerprint();
                     mesh = compiledByBlockFp.get(fp);
-                    if (mesh != null) {
-                        blockStateTintIndicesCache.putIfAbsent(state, collectBlockTintIndices(model, state, ModelData.EMPTY));
-                    } else {
-                        // States with the same geometry and sprites share a single compiled cache entry.
-                        long[] diskKey = MeshDiskCache.compiledKeyHash("blkfp:" + Long.toUnsignedString(fp, 16), fp);
-                        mesh = MeshDiskCache.loadCompiled(diskKey[0], diskKey[1]);
-                        if (mesh != null) {
-                            mesh = internCompiledMesh(mesh);
-                            diskHits++;
-                            blockStateTintIndicesCache.putIfAbsent(state, collectBlockTintIndices(model, state, ModelData.EMPTY));
-                        } else {
-                            mesh = internCompiledMesh(compileBlockStateModel(model, state, ModelData.EMPTY));
-                            if (!mesh.isEmpty()) {
-                                mesh = MeshDiskCache.saveCompiledAsync(diskKey[0], diskKey[1], mesh);
-                            }
-                        }
+                    if (mesh == null) {
+                        mesh = prewarm.load("blkfp:" + Long.toUnsignedString(fp, 16), faces, fp);
                         if (!mesh.isEmpty()) {
-                            CompiledMesh prevFp = compiledByBlockFp.putIfAbsent(fp, mesh);
-                            if (prevFp != null) mesh = prevFp;
-                            IndexedLodMesh.prewarmAsync(mesh);
-                            MeshDiskCache.notifyCompiledReady(mesh);
+                            mesh = shareBlockMesh(fp, mesh);
+                            prewarm.ready(mesh);
                             uniqueBlockModels++;
                         }
                     }
-                    if (canDedupe) {
-                        seenBaked.put(model, mesh);
-                        int[] ti = blockStateTintIndicesCache.getOrDefault(state, EMPTY_INT_ARRAY);
-                        seenTinted.put(model, ti);
+                    blockStateTintIndicesCache.putIfAbsent(state, faces.tints);
+                    if (model instanceof SimpleBakedModel && faces.tints.length == 0) seenBaked.put(model, mesh);
+                    if ((faces.model.getClass() == SimpleBakedModel.class || SmoothShellNormals.isSmoothedSimple(faces.model))
+                            && faces.tints.length == 0
+                            && faces.untintedFaces == 0 && faces.fallbackMaterial != null) {
+                        plainModels.add(model);
                     }
                 } else {
-                    blockStateTintIndicesCache.putIfAbsent(state, seenTinted.getOrDefault(model, EMPTY_INT_ARRAY));
+                    blockStateTintIndicesCache.putIfAbsent(state, EMPTY_INT_ARRAY);
                 }
                 if (!mesh.isEmpty()) {
                     blockStateMeshCache.put(state, mesh);
+                    if (plainModels.contains(model)) {
+                        instancedStates.add(state);
+                        // Inspect each distinct mesh once, including unmodified carriage number plates.
+                        if (mesh.triangles().size() == 12 && !panels.containsKey(mesh)) {
+                            panels.put(mesh, JoinedPanel.inspect(canonicalKey, mesh));
+                        }
+                    }
                     if (staticShellOwnerStates.contains(state)) {
                         staticShellBoundsCache.put(state, computeMeshBounds(mesh));
                     }
@@ -670,46 +727,11 @@ public final class NeoForgeModelMeshCompiler implements PartTriangleSource {
                     canonicalBlockStateKeyCache.put(state, canonicalKey);
                     resolvedModelCache.put(canonicalKey, mesh);
                     if (block instanceof StandaloneBogeyBlock) {
-                        ModelData bolsterData = BogeyTopModel.bolsterOnlyModelData();
-                        long bFp = bakedBlockFingerprint(model, state, bolsterData);
-                        long[] bKey = MeshDiskCache.compiledKeyHash("modblock:" + canonicalKey + CarriageDynamicVisualEmitter.BOGEY_BOLSTER_SUFFIX, bFp);
-                        CompiledMesh bolsterMesh = MeshDiskCache.loadCompiled(bKey[0], bKey[1]);
-                        if (bolsterMesh != null) {
-                            diskHits++;
-                        } else {
-                            bolsterMesh = compileBlockStateModel(model, state, bolsterData);
-                            if (!bolsterMesh.isEmpty()) {
-                                bolsterMesh = MeshDiskCache.saveCompiledAsync(bKey[0], bKey[1], bolsterMesh);
-                            }
-                        }
-                        if (!bolsterMesh.isEmpty()) {
-                            IndexedLodMesh.prewarmAsync(bolsterMesh);
-                            MeshDiskCache.notifyCompiledReady(bolsterMesh);
-                            resolvedModelCache.put(canonicalKey + CarriageDynamicVisualEmitter.BOGEY_BOLSTER_SUFFIX, bolsterMesh);
-                            if (state == defaultState) {
-                                resolvedModelCache.put("block:" + id + CarriageDynamicVisualEmitter.BOGEY_BOLSTER_SUFFIX, bolsterMesh);
-                            }
-                        }
-                        ModelData floorData = BogeyTopModel.floorOnlyModelData();
-                        long fFp = bakedBlockFingerprint(model, state, floorData);
-                        long[] fKey = MeshDiskCache.compiledKeyHash("modblock:" + canonicalKey + CarriageDynamicVisualEmitter.BOGEY_FLOOR_SUFFIX, fFp);
-                        CompiledMesh floorMesh = MeshDiskCache.loadCompiled(fKey[0], fKey[1]);
-                        if (floorMesh != null) {
-                            diskHits++;
-                        } else {
-                            floorMesh = compileBlockStateModel(model, state, floorData);
-                            if (!floorMesh.isEmpty()) {
-                                floorMesh = MeshDiskCache.saveCompiledAsync(fKey[0], fKey[1], floorMesh);
-                            }
-                        }
-                        if (!floorMesh.isEmpty()) {
-                            IndexedLodMesh.prewarmAsync(floorMesh);
-                            MeshDiskCache.notifyCompiledReady(floorMesh);
-                            resolvedModelCache.put(canonicalKey + CarriageDynamicVisualEmitter.BOGEY_FLOOR_SUFFIX, floorMesh);
-                            if (state == defaultState) {
-                                resolvedModelCache.put("block:" + id + CarriageDynamicVisualEmitter.BOGEY_FLOOR_SUFFIX, floorMesh);
-                            }
-                        }
+                        String alias = state == defaultState ? "block:" + id : null;
+                        prewarm.bogey(canonicalKey, alias, CarriageDynamicVisualEmitter.BOGEY_BOLSTER_SUFFIX,
+                                ModelFaces.block(model, state, BogeyTopModel.bolsterOnlyModelData()));
+                        prewarm.bogey(canonicalKey, alias, CarriageDynamicVisualEmitter.BOGEY_FLOOR_SUFFIX,
+                                ModelFaces.block(model, state, BogeyTopModel.floorOnlyModelData()));
                     }
                     warmedBlockStates++;
                 }
@@ -718,74 +740,250 @@ public final class NeoForgeModelMeshCompiler implements PartTriangleSource {
 
         HexieNeoForgeMod.LOGGER.info(
                 "HeXie prewarmed {} standalone models and {} unique block models ({} states), with {} compiled cache hits",
-                warmedStandalone, uniqueBlockModels, warmedBlockStates, diskHits);
+                warmedStandalone, uniqueBlockModels, warmedBlockStates, prewarm.diskHits);
+        panels.values().removeIf(java.util.Objects::isNull);
+        panelModels = panels;
+        carriageStates = new ConcurrentHashMap<>(256);
+        initialBakeComplete = true;
     }
 
-    /** Fast deterministic fingerprint of a baked standalone model (auto-invalidates if resource pack sprites or geometry change). */
-    private static long bakedStandaloneFingerprint(BakedModel model, String layerHint) {
-        if (model instanceof StaticShellModel ssm) model = ssm.originalModel();
-        RenderType rt = null;
-        if ("translucent".equals(layerHint)) rt = RenderType.translucent();
-        else if ("solid".equals(layerHint)) rt = RenderType.solid();
-        else if ("cutout".equals(layerHint)) rt = RenderType.cutoutMipped();
-        long h = 0xCBF29CE484222325L;
-        RandomSource rand = RandomSource.create(42L);
-        for (int side = -1; side < 6; side++) {
-            rand.setSeed(42L);
-            Direction dir = side < 0 ? null : Direction.values()[side];
-            List<BakedQuad> quads = model.getQuads(null, dir, rand, ModelData.EMPTY, rt);
-            h = mixFp(h, quads.size() * 31L + (side + 2));
-            for (int i = 0, n = quads.size(); i < n; i++) {
-                h = mixQuadFp(h, quads.get(i));
-            }
-        }
-        return h;
+    private CompiledMesh shareBlockMesh(long fingerprint, CompiledMesh mesh) {
+        if (mesh.isEmpty()) return mesh;
+        CompiledMesh existing = compiledByBlockFp.putIfAbsent(fingerprint, mesh);
+        return existing == null ? mesh : existing;
     }
 
-    /** Fast deterministic fingerprint of a baked blockstate model (auto-invalidates if resource pack sprites or geometry change). */
-    private static long bakedBlockFingerprint(BakedModel model, BlockState state, ModelData data) {
-        if (model instanceof StaticShellModel ssm) model = ssm.originalModel();
-        ModelData md = data != null ? data : ModelData.EMPTY;
-        long h = 0x9E3779B97F4A7C15L;
-        RandomSource rand = RandomSource.create(42L);
-        var renderTypes = model.getRenderTypes(state, rand, md);
-        int totalQuads = 0;
-        for (RenderType layer : renderTypes) {
-            h = mixFp(h, materialForRenderType(layer).hashCode());
-            for (int side = -1; side < 6; side++) {
-                rand.setSeed(42L);
-                Direction dir = side < 0 ? null : Direction.values()[side];
-                List<BakedQuad> quads = model.getQuads(state, dir, rand, md, layer);
-                totalQuads += quads.size();
-                h = mixFp(h, quads.size() * 31L + (side + 2));
-                for (int i = 0, n = quads.size(); i < n; i++) {
-                    h = mixQuadFp(h, quads.get(i));
+    private final class ModelPrewarm {
+        private final CompiledMesh.VertexPool vertices = new CompiledMesh.VertexPool();
+        private final boolean indexed = dev.hexie.renderer.neoforge.HexieClient.usesIndexedMeshes();
+        int diskHits;
+
+        CompiledMesh load(String key, ModelFaces faces, long fingerprint) {
+            long[] diskKey = MeshDiskCache.compiledKeyHash(key, fingerprint);
+            CompiledMesh cached = MeshDiskCache.loadCompiled(diskKey[0], diskKey[1], vertices);
+            if (cached != null) {
+                diskHits++;
+                return internCompiledMesh(cached);
+            }
+            // Reload-only variants (for example Create track wrappers) must not grow the append-only
+            // pack. Keep their current geometry and indices with this bake. A pack selected at the
+            // next launch will get the usual persistent cache then.
+            CompiledMesh mesh = compile(faces, vertices, !initialBakeComplete);
+            if (mesh.isEmpty() || initialBakeComplete) return mesh;
+            return MeshDiskCache.saveCompiledAsync(diskKey[0], diskKey[1], mesh);
+        }
+
+        void ready(CompiledMesh mesh) {
+            // Both the vanilla frustum check and the shadow pass need this
+            // extent. Compute it once while the baked vertices are still hot.
+            mesh.bounds();
+            if (indexed) IndexedLodMesh.prewarmAsync(mesh);
+            if (mesh.diskCacheable()) MeshDiskCache.notifyCompiledReady(mesh);
+        }
+
+        boolean standalone(String id, BakedModel model) {
+            ModelFaces base = ModelFaces.standalone(model, null);
+            CompiledMesh mesh = load("standalone:" + id, base, base.fingerprint());
+            if (mesh.isEmpty()) return false;
+            resolvedModelCache.put(id, mesh);
+            resolvedModelCache.put("model:" + id, mesh);
+            for (String hint : List.of("cutout", "solid", "translucent")) {
+                ModelFaces faces = ModelFaces.standalone(model, hint);
+                String key = id + "|layer=" + hint;
+                CompiledMesh layer = load("standalone:" + key, faces, faces.fingerprint());
+                if (layer.isEmpty()) layer = mesh;
+                resolvedModelCache.put(key, layer);
+                resolvedModelCache.put("model:" + key, layer);
+                if (layer != mesh) ready(layer);
+            }
+            ready(mesh);
+            return true;
+        }
+
+        void bogey(String key, String alias, String suffix, ModelFaces faces) {
+            CompiledMesh mesh = load("modblock:" + key + suffix, faces, faces.fingerprint());
+            if (mesh.isEmpty()) return;
+            ready(mesh);
+            resolvedModelCache.put(key + suffix, mesh);
+            if (alias != null) resolvedModelCache.put(alias + suffix, mesh);
+        }
+    }
+
+    private record FaceBatch(Direction side, String material, List<BakedQuad> quads) {
+        boolean translucent() {
+            return material.endsWith(":translucent");
+        }
+    }
+
+    /** Read each face once, so the cache key, tint list and actual geometry see the same quads. */
+    private static final class ModelFaces {
+        private static final String CUTOUT = "atlas:blocks:cutout";
+        private final BakedModel model;
+        private final BlockState state;
+        private final ModelData data;
+        private final RandomSource random = RandomSource.create(42L);
+        private final List<FaceBatch> batches = new ArrayList<>(7);
+        private String fallbackMaterial;
+        private int untintedFaces;
+        private int[] tints = EMPTY_INT_ARRAY;
+        private int[] palette;
+
+        private ModelFaces(BakedModel model, BlockState state, ModelData data) {
+            this.model = model;
+            this.state = state;
+            this.data = data;
+        }
+
+        static ModelFaces block(BakedModel model, BlockState state, ModelData data) {
+            if (model instanceof StaticShellModel shell) model = shell.originalModel();
+            ModelFaces faces = new ModelFaces(model, state, data == null ? ModelData.EMPTY : data);
+            for (RenderType layer : model.getRenderTypes(state, faces.random, faces.data)) {
+                faces.readLayer(layer, materialForRenderType(layer), null);
+            }
+            faces.fallbackMaterial = CUTOUT;
+            if (faces.batches.isEmpty()) faces.useFallback();
+            return faces;
+        }
+
+        static ModelFaces standalone(BakedModel model, String hint) {
+            ModelFaces faces = new ModelFaces(model, null, ModelData.EMPTY);
+            RenderType forced = switch (hint == null ? "" : hint) {
+                case "solid" -> RenderType.solid();
+                case "translucent" -> RenderType.translucent();
+                case "cutout" -> RenderType.cutoutMipped();
+                default -> null;
+            };
+            if (forced != null) {
+                faces.fallbackMaterial = materialForRenderType(forced);
+                faces.readLayer(forced, faces.fallbackMaterial, null);
+                if (faces.batches.isEmpty()) faces.useFallback();
+                return faces;
+            }
+
+            // Layer-agnostic wrappers return the same faces for every layer. Draw them only once.
+            if (!(model instanceof SimpleBakedModel)) {
+                Set<BakedQuad> seen = Collections.newSetFromMap(new IdentityHashMap<>());
+                for (RenderType layer : List.of(RenderType.solid(), RenderType.cutoutMipped(),
+                        RenderType.cutout(), RenderType.translucent())) {
+                    if (!faces.readLayer(layer, materialForRenderType(layer), seen)) {
+                        faces.batches.clear();
+                        break;
+                    }
                 }
             }
+            if (faces.batches.isEmpty()) faces.readLayer(null, CUTOUT, null);
+            return faces;
         }
-        if (totalQuads == 0) {
-            for (int side = -1; side < 6; side++) {
-                rand.setSeed(42L);
-                Direction dir = side < 0 ? null : Direction.values()[side];
-                List<BakedQuad> quads = model.getQuads(state, dir, rand, md, null);
-                h = mixFp(h, quads.size() * 31L + (side + 2));
-                for (int i = 0, n = quads.size(); i < n; i++) {
-                    h = mixQuadFp(h, quads.get(i));
+
+        private boolean readLayer(RenderType layer, String material, Set<BakedQuad> seen) {
+            for (int i = -1; i < SIDES.length; i++) {
+                random.setSeed(42L);
+                Direction side = i < 0 ? null : SIDES[i];
+                var quads = model.getQuads(state, side, random, data, layer);
+                if (quads.isEmpty()) continue;
+                for (BakedQuad quad : quads) {
+                    if (seen != null && !seen.add(quad)) return false;
+                    if (state == null) continue;
+                    if (quad.isTinted()) {
+                        recordTint(quad.getTintIndex());
+                    } else if (layer != null && side != null) {
+                        untintedFaces |= 1 << i;
+                    }
+                }
+                batches.add(new FaceBatch(side, material, List.copyOf(quads)));
+            }
+            return true;
+        }
+
+        private boolean useFallback() {
+            if (fallbackMaterial == null) return false;
+            batches.clear();
+            untintedFaces = 0;
+            readLayer(null, fallbackMaterial, null);
+            fallbackMaterial = null;
+            return !batches.isEmpty();
+        }
+
+        private void recordTint(int index) {
+            int found = Arrays.binarySearch(tints, index);
+            if (found >= 0) return;
+            int pos = -1 - found;
+            int[] next = Arrays.copyOf(tints, tints.length + 1);
+            System.arraycopy(tints, pos, next, pos + 1, tints.length - pos);
+            next[pos] = index;
+            tints = next;
+            palette = null;
+        }
+
+        private int color(BakedQuad quad) {
+            if (state == null || !quad.isTinted()) return 0xFFFFFFFF;
+            if (palette == null) {
+                Minecraft mc = Minecraft.getInstance();
+                BlockColors colors = mc == null ? null : mc.getBlockColors();
+                palette = new int[tints.length];
+                for (int i = 0; i < tints.length; i++) {
+                    int rgb = colors == null ? -1 : colors.getColor(state, null, null, tints[i]);
+                    palette[i] = 0xFF000000 | rgb;
                 }
             }
+            return palette[Arrays.binarySearch(tints, quad.getTintIndex())];
         }
-        return h;
+
+        long fingerprint() {
+            long hash = mixFp(0x9E3779B97F4A7C15L, untintedFaces);
+            for (FaceBatch batch : batches) {
+                hash = mixFp(hash, batch.material().hashCode());
+                hash = mixFp(hash, batch.side() == null ? -1 : batch.side().ordinal());
+                hash = mixFp(hash, batch.quads().size());
+                boolean translucent = batch.translucent();
+                for (BakedQuad quad : batch.quads()) {
+                    hash = mixQuadFp(hash, quad);
+                    if (quad.isTinted()) hash = mixFp(hash, color(quad));
+                    if (translucent) hash = mixFp(hash, BakedQuadCompiler.alphaFingerprint(quad.getSprite()));
+                }
+            }
+            return hash;
+        }
+
+        int emit(List<CompiledMesh.Tri> triangles, int faceId) {
+            for (FaceBatch batch : batches) {
+                boolean translucent = batch.translucent();
+                for (BakedQuad quad : batch.quads()) {
+                    Direction dir = batch.side() == null ? quad.getDirection() : batch.side();
+                    boolean overlay = quad.isTinted() && dir != null && (untintedFaces & (1 << dir.ordinal())) != 0;
+                    faceId = unpackQuad(quad,
+                            overlay ? dir.getStepX() * 5e-4 : 0,
+                            overlay ? dir.getStepY() * 5e-4 : 0,
+                            overlay ? dir.getStepZ() * 5e-4 : 0,
+                            batch.material(), translucent, 0, false, color(quad), faceId, triangles);
+                }
+            }
+            return faceId;
+        }
+    }
+
+    private CompiledMesh compile(ModelFaces faces) {
+        return compile(faces, null, true);
+    }
+
+    private CompiledMesh compile(ModelFaces faces, CompiledMesh.VertexPool vertices, boolean persistent) {
+        List<CompiledMesh.Tri> triangles = new ArrayList<>(64);
+        int faceId = faces.emit(triangles, 0);
+        if (triangles.isEmpty() && faces.useFallback()) faces.emit(triangles, faceId);
+        if (faces.state != null && faces.data == ModelData.EMPTY) {
+            blockStateTintIndicesCache.putIfAbsent(faces.state, faces.tints);
+        }
+        if (triangles.isEmpty()) return CompiledMesh.EMPTY;
+        CompiledMesh mesh = CompiledMesh.bake(triangles, vertices);
+        return internCompiledMesh(persistent ? mesh : mesh.withoutDiskCache());
     }
 
     private static long mixQuadFp(long h, BakedQuad q) {
         int[] v = q.getVertices();
         h = mixFp(h, q.getTintIndex() * 131L + (q.getDirection() != null ? q.getDirection().ordinal() : 7));
-        if (v.length >= 32) {
-            h = mixFp(h, ((long) v[0] << 32) | (v[1] & 0xFFFFFFFFL));
-            h = mixFp(h, ((long) v[2] << 32) | (v[3] & 0xFFFFFFFFL));
-            h = mixFp(h, ((long) v[4] << 32) | (v[5] & 0xFFFFFFFFL));
-            h = mixFp(h, ((long) v[16] << 32) | (v[17] & 0xFFFFFFFFL));
-            h = mixFp(h, ((long) v[20] << 32) | (v[21] & 0xFFFFFFFFL));
+        // Quads can share a diagonal and still differ in their other corners, normals or colors.
+        for (int i = 0; i + 1 < v.length; i += 2) {
+            h = mixFp(h, ((long) v[i] << 32) | (v[i + 1] & 0xFFFFFFFFL));
         }
         var sp = q.getSprite();
         if (sp != null) {
@@ -802,33 +1000,7 @@ public final class NeoForgeModelMeshCompiler implements PartTriangleSource {
     }
 
     private static int[] collectBlockTintIndices(BakedModel model, BlockState state, ModelData data) {
-        if (model instanceof StaticShellModel ssm) model = ssm.originalModel();
-        ModelData md = data != null ? data : ModelData.EMPTY;
-        RandomSource rand = RandomSource.create(42L);
-        int[] found = null;
-        int count = 0;
-        for (RenderType layer : model.getRenderTypes(state, rand, md)) {
-            for (int side = -1; side < 6; side++) {
-                rand.setSeed(42L);
-                Direction dir = side < 0 ? null : Direction.values()[side];
-                for (BakedQuad q : model.getQuads(state, dir, rand, md, layer)) {
-                    if (!q.isTinted()) continue;
-                    int tidx = q.getTintIndex();
-                    boolean seen = false;
-                    for (int k = 0; k < count; k++) {
-                        if (found[k] == tidx) { seen = true; break; }
-                    }
-                    if (!seen) {
-                        found = found == null ? new int[4] : (count == found.length ? java.util.Arrays.copyOf(found, found.length * 2) : found);
-                        found[count++] = tidx;
-                    }
-                }
-            }
-        }
-        if (count == 0) return EMPTY_INT_ARRAY;
-        int[] res = java.util.Arrays.copyOf(found, count);
-        if (res.length > 1) java.util.Arrays.sort(res);
-        return res;
+        return ModelFaces.block(model, state, data).tints;
     }
 
     /**
@@ -922,33 +1094,6 @@ public final class NeoForgeModelMeshCompiler implements PartTriangleSource {
         return key;
     }
 
-    /** Matches {@code CarriageRenderEmitter.blockStateGeometryId(BlockStateData)} character-for-character for prewarm hits. */
-    private static String canonicalBlockStateGeometryId(ResourceLocation id, BlockState state) {
-        var props = state.getProperties();
-        if (props.isEmpty()) {
-            return "block:" + id;
-        }
-        java.util.TreeMap<String, String> sorted = new java.util.TreeMap<>();
-        for (net.minecraft.world.level.block.state.properties.Property<?> p : props) {
-            sorted.put(p.getName(), propertyValueName(state, p));
-        }
-        StringBuilder sb = new StringBuilder("blockstate:").append(id).append('[');
-        boolean first = true;
-        for (var e : sorted.entrySet()) {
-            if (!first) sb.append(',');
-            first = false;
-            sb.append(e.getKey()).append('=').append(e.getValue());
-        }
-        sb.append(']');
-        return sb.toString();
-    }
-
-    @SuppressWarnings("unchecked")
-    private static <T extends Comparable<T>> String propertyValueName(
-            BlockState state, net.minecraft.world.level.block.state.properties.Property<T> prop) {
-        return prop.getName(state.getValue(prop));
-    }
-
     // Session-local names cannot authenticate a compiled model on restart. The indexed cache
     // uses the actual vertex content, so stable geometry from any producer is safe to share.
     private static boolean canCacheIndexedGeometry(ProceduralMeshSpec spec) {
@@ -966,7 +1111,7 @@ public final class NeoForgeModelMeshCompiler implements PartTriangleSource {
             var vc = new CompiledMesh.Vertex(new Vec(t.cx(), t.cy(), t.cz()), new Vec(t.cnx(), t.cny(), t.cnz()), t.cu(), t.cv());
             tris.add(new CompiledMesh.Tri(t.faceId(), va, vb, vc, t.materialId(), t.argb(), t.translucent()));
         }
-        CompiledMesh mesh = CompiledMesh.of(tris).canonicalize();
+        CompiledMesh mesh = CompiledMesh.bake(tris);
         return canCacheIndexedGeometry(spec) ? mesh : mesh.withoutDiskCache();
     }
 
@@ -1083,95 +1228,7 @@ public final class NeoForgeModelMeshCompiler implements PartTriangleSource {
     }
 
     public CompiledMesh compileStandaloneModel(BakedModel model, String materialHint) {
-        if (model == null) return CompiledMesh.EMPTY;
-        RandomSource rand = RandomSource.create(42L);
-        List<CompiledMesh.Tri> tris = new ArrayList<>(64);
-        int faceId = 0;
-        RenderType forcedLayer = "translucent".equals(materialHint) ? RenderType.translucent()
-                : ("cutout".equals(materialHint) ? RenderType.cutoutMipped()
-                : ("solid".equals(materialHint) ? RenderType.solid() : null));
-        if (forcedLayer != null) {
-            String mat = materialForRenderType(forcedLayer);
-            boolean translucent = forcedLayer == RenderType.translucent();
-            for (int side = -1; side < 6; side++) {
-                rand.setSeed(42L);
-                Direction dir = side < 0 ? null : Direction.values()[side];
-                for (BakedQuad q : model.getQuads(null, dir, rand, ModelData.EMPTY, forcedLayer)) {
-                    faceId = unpackQuad(q, 0.0, 0.0, 0.0, mat, translucent, 0, false, 0xFFFFFFFF, faceId, tris);
-                }
-            }
-            if (tris.isEmpty()) {
-                for (int side = -1; side < 6; side++) {
-                    rand.setSeed(42L);
-                    Direction dir = side < 0 ? null : Direction.values()[side];
-                    for (BakedQuad q : model.getQuads(null, dir, rand, ModelData.EMPTY, null)) {
-                        faceId = unpackQuad(q, 0.0, 0.0, 0.0, mat, translucent, 0, false, 0xFFFFFFFF, faceId, tris);
-                    }
-                }
-            }
-            return tris.isEmpty() ? CompiledMesh.EMPTY : internCompiledMesh(CompiledMesh.of(tris).canonicalize());
-        }
-        // Layer-agnostic standalone models (SimpleBakedModel or wrapped layer-agnostic models such as
-        // SmoothShellNormals.SmoothedModel) return identical quads for every RenderType; deduplicate so
-        // they never emit 4x geometry or an unwanted translucent pass.
-        if (model instanceof net.minecraft.client.resources.model.SimpleBakedModel) {
-            for (int side = -1; side < 6; side++) {
-                rand.setSeed(42L);
-                Direction dir = side < 0 ? null : Direction.values()[side];
-                for (BakedQuad q : model.getQuads(null, dir, rand, ModelData.EMPTY, null)) {
-                    faceId = unpackQuad(q, 0.0, 0.0, 0.0, "atlas:blocks:cutout", false, 0, false, 0xFFFFFFFF, faceId, tris);
-                }
-            }
-            return tris.isEmpty() ? CompiledMesh.EMPTY : internCompiledMesh(CompiledMesh.of(tris).canonicalize());
-        }
-        RenderType[] layers = { RenderType.solid(), RenderType.cutoutMipped(), RenderType.cutout(), RenderType.translucent() };
-        Set<BakedQuad> seenQuads = Collections.newSetFromMap(new IdentityHashMap<>());
-        List<List<BakedQuad>> perLayerQuads = new ArrayList<>(layers.length);
-        boolean sharedAcrossLayers = false;
-        boolean anyLayeredQuad = false;
-        for (int li = 0; li < layers.length; li++) {
-            RenderType layer = layers[li];
-            List<BakedQuad> bucket = null;
-            for (int side = -1; side < 6; side++) {
-                rand.setSeed(42L);
-                Direction dir = side < 0 ? null : Direction.values()[side];
-                List<BakedQuad> qs = model.getQuads(null, dir, rand, ModelData.EMPTY, layer);
-                if (qs.isEmpty()) continue;
-                for (int qi = 0, qn = qs.size(); qi < qn; qi++) {
-                    BakedQuad q = qs.get(qi);
-                    if (!seenQuads.add(q)) {
-                        sharedAcrossLayers = true;
-                        break;
-                    }
-                    if (bucket == null) bucket = new ArrayList<>(qs.size());
-                    bucket.add(q);
-                    anyLayeredQuad = true;
-                }
-                if (sharedAcrossLayers) break;
-            }
-            if (sharedAcrossLayers) break;
-            perLayerQuads.add(bucket);
-        }
-        if (sharedAcrossLayers || !anyLayeredQuad) {
-            for (int side = -1; side < 6; side++) {
-                rand.setSeed(42L);
-                Direction dir = side < 0 ? null : Direction.values()[side];
-                for (BakedQuad q : model.getQuads(null, dir, rand, ModelData.EMPTY, null)) {
-                    faceId = unpackQuad(q, 0.0, 0.0, 0.0, "atlas:blocks:cutout", false, 0, false, 0xFFFFFFFF, faceId, tris);
-                }
-            }
-        } else {
-            for (int li = 0; li < perLayerQuads.size(); li++) {
-                List<BakedQuad> bucket = perLayerQuads.get(li);
-                if (bucket == null || bucket.isEmpty()) continue;
-                String mat = materialForRenderType(layers[li]);
-                boolean translucent = mat.endsWith(":translucent");
-                for (int qi = 0, qn = bucket.size(); qi < qn; qi++) {
-                    faceId = unpackQuad(bucket.get(qi), 0.0, 0.0, 0.0, mat, translucent, 0, false, 0xFFFFFFFF, faceId, tris);
-                }
-            }
-        }
-        return tris.isEmpty() ? CompiledMesh.EMPTY : internCompiledMesh(CompiledMesh.of(tris).canonicalize());
+        return model == null ? CompiledMesh.EMPTY : compile(ModelFaces.standalone(model, materialHint));
     }
 
     /**
@@ -1200,6 +1257,75 @@ public final class NeoForgeModelMeshCompiler implements PartTriangleSource {
             ClientLevel level,
             BlockPos assembledAnchorPos,
             Map<Cell, BlockStateData> cells) {
+        return compileCarriageBodyParts(bodyGroupId, structureRevision, level, assembledAnchorPos, cells, null);
+    }
+
+    @FunctionalInterface
+    public interface BodyInstanceSink {
+        void add(StructureRevision.ModelRef model, CompiledMesh mesh);
+    }
+
+    public CompiledCarriageBody compileCarriageBodyParts(
+            long bodyGroupId,
+            long structureRevision,
+            ClientLevel level,
+            BlockPos assembledAnchorPos,
+            Map<Cell, BlockStateData> cells,
+            BodyInstanceSink instances) {
+        return assembleBody(bodyGroupId, level, assembledAnchorPos, cells, instances, null, null);
+    }
+
+    /** Only published, immutable layouts are eligible. Cutouts and mutable callers use the full scan. */
+    public CompiledCarriageBody compileCarriageLayout(long group, long revision, ClientLevel level,
+            BlockPos anchor, CarriageBody.Layout layout, BodyInstanceSink instances) {
+        Map<Cell, BlockStateData> cells = layout.cells();
+        if (instances == null || level == null || !canPlan(cells)) {
+            return compileCarriageBodyParts(group, revision, level, anchor, cells, instances);
+        }
+        LayoutPlan plan = findPlan(cells);
+        if (plan != null) return assembleBody(group, level, anchor, cells, instances, plan, null);
+        LayoutPlan next = new LayoutPlan(cells);
+        var result = assembleBody(group, level, anchor, cells, instances, null, next);
+        rememberPlan(next);
+        return result;
+    }
+
+    // Client thread only. Do not evaluate foreign models, bake tint or acquire any group
+    // ownership until the real level and anchor are known.
+    public void prepareCarriageLayout(CarriageBody.Layout layout) {
+        var cells = layout.cells();
+        if (!canPlan(cells) || findPlan(cells) != null) return;
+        LayoutPlan next = new LayoutPlan(cells);
+        assembleBody(0, null, null, cells, null, null, next);
+        rememberPlan(next);
+    }
+
+    private static boolean canPlan(Map<Cell, BlockStateData> cells) {
+        return cells.size() >= 32 && cells.size() <= 1024;
+    }
+
+    private LayoutPlan findPlan(Map<Cell, BlockStateData> cells) {
+        for (int i = layouts.size() - 1; i >= 0; i--) {
+            LayoutPlan plan = layouts.get(i);
+            if (plan.source.refersTo(null)) {
+                layouts.remove(i);
+            } else if (plan.matches(cells)) {
+                if (i != layouts.size() - 1) layouts.add(layouts.remove(i));
+                return plan;
+            }
+        }
+        return null;
+    }
+
+    private void rememberPlan(LayoutPlan next) {
+        if (next.shared > 0) {
+            if (layouts.size() == 16) layouts.removeFirst();
+            layouts.add(next);
+        }
+    }
+
+    private CompiledCarriageBody assembleBody(long bodyGroupId, ClientLevel level, BlockPos assembledAnchorPos,
+            Map<Cell, BlockStateData> cells, BodyInstanceSink instances, LayoutPlan plan, LayoutPlan building) {
         if (cells == null || cells.isEmpty()) {
             return new CompiledCarriageBody(CompiledMesh.EMPTY, null);
         }
@@ -1211,20 +1337,45 @@ public final class NeoForgeModelMeshCompiler implements PartTriangleSource {
         var extFilter = externalDynamicBlockFilter;
         var extTransform = externalBlockStateTransform;
 
-        List<SpecialCarriageCell> batchedCells = new ArrayList<>(cells.size());
+        boolean preparing = building != null && instances == null;
+        List<SpecialCarriageCell> batchedCells = preparing ? List.of()
+                : new ArrayList<>(instances == null ? cells.size() : 8);
         BiomeAnchorTintGetter biomeTintGetter = null;
         long batchH1 = 0xCBF29CE484222325L;
         long batchH2 = 0x9E3779B97F4A7C15L;
         int batchedCount = 0;
 
-        for (Map.Entry<Cell, BlockStateData> entry : cells.entrySet()) {
-            BlockStateData raw = entry.getValue();
+        if (plan != null) {
+            batchH1 += plan.sum;
+            batchH2 ^= plan.xor;
+            batchedCount = plan.shared;
+        }
+        var scan = plan == null ? cells.entrySet().iterator() : null;
+        for (int i = 0; scan != null ? scan.hasNext() : i < plan.order.size(); i++) {
+            Cell c;
+            BlockStateData raw;
+            if (plan == null) {
+                var entry = scan.next();
+                c = entry.getKey();
+                raw = entry.getValue();
+            } else {
+                Placement part = plan.order.get(i);
+                if (part.deferred() == null) {
+                    instances.add(part.model(), part.mesh());
+                    continue;
+                }
+                c = part.deferred();
+                raw = cells.get(c);
+            }
             if (raw == null || raw.isAir()) continue;
-            if (CarriageDynamicVisualEmitter.isDynamicallyReplacedInBody(raw)) continue;
-
             boolean isHexie = raw.blockId().isHexie();
-            BlockStateData effective = normalizeCarriageBodyState(raw);
-            BlockState state = blockStateFromData(effective);
+            if (building != null && !isHexie) {
+                building.order.add(new Placement(c));
+                if (preparing) continue;
+            }
+            CarriageState cell = carriageState(raw);
+            if (cell.dynamic()) continue;
+            BlockState state = cell.state();
             if (state == null || state.isAir()) continue;
 
             if (!isHexie) {
@@ -1238,9 +1389,7 @@ public final class NeoForgeModelMeshCompiler implements PartTriangleSource {
             }
             if (state.getRenderShape() == RenderShape.INVISIBLE) continue;
 
-            Cell c = entry.getKey();
             BlockPos pos = new BlockPos(c.x(), c.y(), c.z());
-            batchedCells.add(new SpecialCarriageCell(pos, raw, state));
             batchedCount++;
 
             // Order-independent 128-bit structural + payload + biome-tint fingerprint so identical
@@ -1249,7 +1398,41 @@ public final class NeoForgeModelMeshCompiler implements PartTriangleSource {
             if (raw.payload().isPresent()) {
                 ch = mixHash64(ch ^ (raw.payload().get().hashCode() * 0xBF58476D1CE4E5B9L));
             }
-            if (level != null && colors != null) {
+            // Keep all neighbours in the key even if their geometry is already resident.
+            CompiledMesh resident = instances != null || preparing ? cell.resident() : null;
+            if (instances != null && state != cell.state()) {
+                resident = instancedStates.contains(state) ? blockStateMeshCache.get(state) : null;
+            }
+            if (resident != null) {
+                String key = state == cell.state() ? cell.key() : canonicalBlockStateKey(state);
+                JoinedPanel panel = cell.panel();
+                if (panel != null) {
+                    int dx = panel.alongX() ? 1 : 0, dz = 1 - dx;
+                    int mask = 0;
+                    if (joins(panel, cells.get(new Cell(c.x() - dx, c.y(), c.z() - dz)))) mask |= 1;
+                    if (joins(panel, cells.get(new Cell(c.x() + dx, c.y(), c.z() + dz)))) mask |= 2;
+                    if (mask != 0) {
+                        activePanels.add(panel);
+                        JoinedPanel.Part part = panel.part(mask);
+                        key = part.key();
+                        resident = part.mesh();
+                    }
+                }
+                var placement = new Pose(new Vec(c.x(), c.y(), c.z()), 0, 0, 0, 1);
+                var ref = new StructureRevision.ModelRef(key, "solid", placement);
+                if (!preparing) instances.add(ref, resident);
+                if (building != null && isHexie) {
+                    building.order.add(new Placement(null, ref, resident));
+                    building.sum += ch;
+                    building.xor ^= Long.rotateLeft(ch, 27);
+                    building.shared++;
+                }
+            } else {
+                if (building != null && isHexie) building.order.add(new Placement(c));
+                if (preparing) continue;
+                batchedCells.add(new SpecialCarriageCell(pos, raw, state));
+            }
+            if (resident == null && level != null && colors != null) {
                 int[] tintIndices = blockStateTintIndicesCache.get(state);
                 if (tintIndices == null && !isHexie) {
                     BakedModel m = mc.getBlockRenderer().getBlockModel(state);
@@ -1279,24 +1462,28 @@ public final class NeoForgeModelMeshCompiler implements PartTriangleSource {
         }
 
         batchH1 = mixHash64(batchH1 ^ ((long) batchedCount << 32) ^ modelGeneration.get());
-        batchH2 = mixHash64(batchH2 ^ (batchedCount * 0x94D049BB133111EBL));
+        batchH2 = mixHash64(batchH2 ^ (batchedCount * 0x94D049BB133111EBL) ^ batchedCells.size());
         String batchKey = "carriage_body:" + Long.toUnsignedString(batchH1, 16)
                 + "_" + Long.toUnsignedString(batchH2, 16);
 
-        CompiledMesh cachedBatch = sharedCarriageBatchCache.get(batchKey);
-        if (cachedBatch != null) {
-            return new CompiledCarriageBody(cachedBatch, cachedBatch.isEmpty() ? null : batchKey);
+        CompiledMesh mesh = sharedCarriageBatchCache.get(batchKey);
+        // The last live owner releases this mesh and all GPU slots. If its CPU triangles still
+        // exist, reuse them only after checking the current hooks, neighborhood and biome tint.
+        if (mesh == null && level != null) mesh = recentCarriageBatch(batchKey);
+        if (mesh == null) {
+            mesh = compileCarriageSpecialCells(
+                    mc, colors, level, assembledAnchorPos, cells, batchedCells, extFilter, extTransform);
         }
-
-        CompiledMesh builtBatch = compileCarriageSpecialCells(
-                mc, colors, level, assembledAnchorPos, cells, batchedCells, extFilter, extTransform);
-        if (level != null) {
-            CompiledMesh prev = sharedCarriageBatchCache.putIfAbsent(batchKey, builtBatch);
-            if (prev != null) {
-                builtBatch = prev;
-            }
+        if (level != null && !mesh.isEmpty()) {
+            mesh = retainCarriageBatch(bodyGroupId, batchKey, mesh);
         }
-        return new CompiledCarriageBody(builtBatch, builtBatch.isEmpty() ? null : batchKey);
+        // A null sink requests a complete shell for cutting. Only the finished
+        // cut is drawn, and the engine schedules its indices. A later uncut user
+        // can still request the original shell from either cache.
+        if (instances != null && dev.hexie.renderer.neoforge.HexieClient.usesIndexedMeshes()) {
+            IndexedLodMesh.prewarmAsync(mesh);
+        }
+        return new CompiledCarriageBody(mesh, mesh.isEmpty() ? null : batchKey);
     }
 
     private static long mixHash64(long z) {
@@ -1314,9 +1501,9 @@ public final class NeoForgeModelMeshCompiler implements PartTriangleSource {
             List<SpecialCarriageCell> specialCells,
             java.util.function.Predicate<BlockState> extFilter,
             java.util.function.UnaryOperator<BlockState> extTransform) {
-        Map<BlockPos, BlockState> allStates = new java.util.HashMap<>(allCells.size() * 2);
-        Map<BlockPos, BlockState> staticEmitted = new java.util.HashMap<>(allCells.size() * 2);
-        Map<BlockPos, BlockEntity> virtualBEs = new java.util.HashMap<>(specialCells.size() * 2);
+        Map<BlockPos, BlockState> allStates = new HashMap<>(allCells.size() * 2);
+        Map<BlockPos, BlockState> staticEmitted = new HashMap<>(allCells.size() * 2);
+        Map<BlockPos, BlockEntity> virtualBEs = new HashMap<>(specialCells.size() * 2);
         int minY = 0;
         int maxY = 16;
 
@@ -1326,9 +1513,9 @@ public final class NeoForgeModelMeshCompiler implements PartTriangleSource {
             Cell c = entry.getKey();
             if (c.y() < minY) minY = c.y();
             if (c.y() > maxY) maxY = c.y();
-            boolean dynamicReplaced = CarriageDynamicVisualEmitter.isDynamicallyReplacedInBody(raw);
-            BlockStateData effective = normalizeCarriageBodyState(raw);
-            BlockState state = blockStateFromData(effective);
+            CarriageState cell = carriageState(raw);
+            boolean dynamicReplaced = cell.dynamic();
+            BlockState state = cell.state();
             if (state == null || state.isAir()) continue;
             if (!raw.blockId().isHexie() && extTransform != null) {
                 BlockState transformed = extTransform.apply(state);
@@ -1345,6 +1532,7 @@ public final class NeoForgeModelMeshCompiler implements PartTriangleSource {
         }
 
         if (level != null) {
+            var templates = new HashMap<OpaqueNbtFallback, CompoundTag>();
             for (int i = 0, n = specialCells.size(); i < n; i++) {
                 SpecialCarriageCell sc = specialCells.get(i);
                 if (sc.raw().blockId().isHexie() || !(sc.state().getBlock() instanceof EntityBlock eb)) continue;
@@ -1355,8 +1543,8 @@ public final class NeoForgeModelMeshCompiler implements PartTriangleSource {
                     BlockEntity be = eb.newBlockEntity(sc.pos(), sc.state());
                     if (be == null) continue;
                     if (sc.raw().payload().isPresent()) {
-                        CompoundTag tag = BlockEntityPayloadCodec.toCompoundTag(
-                                sc.raw().blockId(), sc.raw().payload().get(), sc.state(), sc.pos());
+                        CompoundTag tag = BlockEntityPayloadCodec.carriageTag(
+                                sc.raw().blockId(), sc.raw().payload().get(), sc.state(), sc.pos(), templates);
                         if (copycat) {
                             // Create's disk-load path validates the consumed item and can clear a valid
                             // material from a visual snapshot. Read as client data while still detached.
@@ -1385,6 +1573,7 @@ public final class NeoForgeModelMeshCompiler implements PartTriangleSource {
                 level, assembledAnchorPos, allStates, virtualBEs, minY, maxY);
 
         List<CompiledMesh.Tri> tris = new ArrayList<>(specialCells.size() * 24);
+        var batches = new ArrayList<FaceBatch>(12);
         int faceId = 0;
         BlockPos.MutableBlockPos neighborPos = new BlockPos.MutableBlockPos();
 
@@ -1416,74 +1605,54 @@ public final class NeoForgeModelMeshCompiler implements PartTriangleSource {
             }
             if (modelData == null) modelData = ModelData.EMPTY;
 
-            List<RenderType> layers = new ArrayList<>(4);
-            for (RenderType rt : model.getRenderTypes(state, rand, modelData)) {
-                layers.add(rt);
-            }
-            if (layers.isEmpty()) {
-                layers.add(ItemBlockRenderTypes.getChunkRenderType(state));
-            }
-
-            int untintedFaceMask = 0;
-            for (int li = 0, ln = layers.size(); li < ln; li++) {
-                RenderType layer = layers.get(li);
-                for (Direction dir : Direction.values()) {
+            // Copycats and other neighbour-sensitive models can rebuild an entire layer in
+            // getQuads. Determine tint bias and emit geometry from the very same quads.
+            batches.clear();
+            int untintedFaces = 0;
+            for (RenderType layer : BlockModelLayers.resolve(model, state, rand, modelData)) {
+                String material = materialForRenderType(layer);
+                for (int iSide = 0; iSide <= SIDES.length; iSide++) {
+                    Direction side = iSide == SIDES.length ? null : SIDES[iSide];
                     rand.setSeed(seed);
-                    for (BakedQuad q : model.getQuads(state, dir, rand, modelData, layer)) {
-                        if (!q.isTinted()) {
-                            untintedFaceMask |= (1 << dir.ordinal());
-                            break;
+                    var quads = model.getQuads(state, side, rand, modelData, layer);
+                    if (quads.isEmpty()) continue;
+                    if (side != null) {
+                        for (BakedQuad quad : quads) {
+                            if (!quad.isTinted()) {
+                                untintedFaces |= 1 << side.ordinal();
+                                break;
+                            }
                         }
                     }
+                    batches.add(new FaceBatch(side, material, List.copyOf(quads)));
                 }
             }
 
             int cellTriStart = tris.size();
-            for (int li = 0, ln = layers.size(); li < ln; li++) {
-                RenderType layer = layers.get(li);
-                String mat = materialForRenderType(layer);
-                boolean translucent = mat.endsWith(":translucent");
-
-                for (Direction dir : Direction.values()) {
-                    neighborPos.setWithOffset(pos, dir);
+            for (FaceBatch batch : batches) {
+                Direction side = batch.side();
+                if (side != null) {
+                    neighborPos.setWithOffset(pos, side);
                     if (staticEmitted.containsKey(neighborPos)
-                            && !Block.shouldRenderFace(state, virtualWorld, pos, dir, neighborPos)) {
-                        continue;
-                    }
-                    boolean hasUntintedBase = (untintedFaceMask & (1 << dir.ordinal())) != 0;
-                    rand.setSeed(seed);
-                    for (BakedQuad q : model.getQuads(state, dir, rand, modelData, layer)) {
-                        boolean tinted = q.isTinted();
-                        int argb = quadArgb(colors, state, virtualWorld, pos, q);
-                        double bias = (tinted && hasUntintedBase) ? 5e-4 : 0.0;
-                        faceId = unpackQuad(
-                                q,
-                                ox + dir.getStepX() * bias,
-                                oy + dir.getStepY() * bias,
-                                oz + dir.getStepZ() * bias,
-                                mat, translucent, 0, false, argb, faceId, tris);
-                    }
+                            && !Block.shouldRenderFace(state, virtualWorld, pos, side, neighborPos)) continue;
                 }
-                rand.setSeed(seed);
-                for (BakedQuad q : model.getQuads(state, null, rand, modelData, layer)) {
-                    boolean tinted = q.isTinted();
-                    int argb = quadArgb(colors, state, virtualWorld, pos, q);
-                    Direction qDir = q.getDirection();
-                    double bias = (tinted && qDir != null && (untintedFaceMask & (1 << qDir.ordinal())) != 0)
-                            ? 5e-4 : 0.0;
-                    faceId = unpackQuad(
-                            q,
-                            ox + (qDir != null ? qDir.getStepX() * bias : 0.0),
-                            oy + (qDir != null ? qDir.getStepY() * bias : 0.0),
-                            oz + (qDir != null ? qDir.getStepZ() * bias : 0.0),
-                            mat, translucent, 0, false, argb, faceId, tris);
+                boolean translucent = batch.translucent();
+                for (BakedQuad quad : batch.quads()) {
+                    Direction dir = side != null ? side : quad.getDirection();
+                    boolean overlay = quad.isTinted() && dir != null && (untintedFaces & (1 << dir.ordinal())) != 0;
+                    int argb = quadArgb(colors, state, virtualWorld, pos, quad);
+                    faceId = unpackQuad(quad,
+                            ox + (overlay ? dir.getStepX() * 5e-4 : 0),
+                            oy + (overlay ? dir.getStepY() * 5e-4 : 0),
+                            oz + (overlay ? dir.getStepZ() * 5e-4 : 0),
+                            batch.material(), translucent, 0, false, argb, faceId, tris);
                 }
             }
             if (tris.size() == cellTriStart) {
-                String fallbackMat = materialForRenderType(ItemBlockRenderTypes.getChunkRenderType(state));
+                String fallbackMat = materialForRenderType(BlockModelLayers.legacyLayer(state));
                 boolean fallbackTrans = fallbackMat.endsWith(":translucent");
-                for (int side = -1; side < 6; side++) {
-                    Direction dir = side < 0 ? null : Direction.values()[side];
+                for (int side = -1; side < SIDES.length; side++) {
+                    Direction dir = side < 0 ? null : SIDES[side];
                     if (dir != null) {
                         neighborPos.setWithOffset(pos, dir);
                         if (staticEmitted.containsKey(neighborPos)
@@ -1500,11 +1669,9 @@ public final class NeoForgeModelMeshCompiler implements PartTriangleSource {
             }
         }
 
-        CompiledMesh mesh = tris.isEmpty() ? CompiledMesh.EMPTY : CompiledMesh.of(tris).canonicalize();
-        if (!mesh.isEmpty()) {
-            IndexedLodMesh.prewarmAsync(mesh);
-        }
-        return mesh;
+        // Layout, tint and enumeration order can change on every join. Only source models belong on disk.
+        if (tris.isEmpty()) return CompiledMesh.EMPTY;
+        return CompiledMesh.bake(tris).withoutDiskCache();
     }
 
     private boolean modelOverridesGetModelData(BakedModel model) {
@@ -1581,9 +1748,49 @@ public final class NeoForgeModelMeshCompiler implements PartTriangleSource {
         }
     }
 
+    // Both body passes see the same immutable block states. Do not retain per-carriage
+    // payloads or cache results of external hooks, which may change independently.
+    public void prepareCarriageStates(Map<Cell, BlockStateData> cells) {
+        var table = carriageStates;
+        if (table == null || table.size() >= BlockStates.MAX_ENTRIES) return;
+        for (var raw : cells.values()) {
+            if (raw != null && raw.blockId().isHexie() && raw.payload().isEmpty()) {
+                carriageState(raw, table);
+            }
+        }
+    }
+
+    private boolean joins(JoinedPanel panel, BlockStateData neighbor) {
+        if (neighbor == null || neighbor.isAir() || !neighbor.blockId().isHexie()) return false;
+        CarriageState next = carriageState(neighbor);
+        return panel.joins(next.panel()) && !next.state().isAir() && next.state().getRenderShape() != RenderShape.INVISIBLE;
+    }
+
+    private CarriageState carriageState(BlockStateData raw) {
+        return carriageState(raw, carriageStates);
+    }
+
+    private CarriageState carriageState(BlockStateData raw, ConcurrentHashMap<BlockStateData, CarriageState> table) {
+        boolean reusable = table != null && raw.blockId().isHexie() && raw.payload().isEmpty();
+        if (reusable) {
+            CarriageState known = table.get(raw);
+            if (known != null) return known;
+        }
+        BlockState state = blockStates.resolve(normalizeCarriageBodyState(raw));
+        boolean dynamic = CarriageDynamicVisualEmitter.isDynamicallyReplacedInBody(raw);
+        CompiledMesh mesh = !dynamic && instancedStates.contains(state) ? blockStateMeshCache.get(state) : null;
+        String key = mesh == null ? null : canonicalBlockStateKey(state);
+        CarriageState resolved = new CarriageState(state, dynamic, key, mesh,
+                mesh == null || !raw.blockId().isHexie() ? null : panelModels.get(mesh));
+        if (reusable && table.size() < BlockStates.MAX_ENTRIES) table.putIfAbsent(raw, resolved);
+        return resolved;
+    }
+
     private static BlockStateData normalizeCarriageBodyState(BlockStateData b) {
-        var hook = willow.train.hexie.running.coupler.CouplerCatalog.instance().resolveExternal(b).orElse(null);
-        if (hook != null) return hook.fixedState(); // Keep the original BE payload for copycat material lookup.
+        if (!b.blockId().isHexie()) {
+            var hook = willow.train.hexie.running.coupler.CouplerCatalog.instance().resolveExternal(b).orElse(null);
+            if (hook != null) return hook.fixedState(); // Preserve BE payloads for copycat materials.
+        }
         if (b.properties().containsKey("assembled")
                 || (b.blockId().isHexie() && EndFaceDeformEmitter.isSupportedEndFace(b.blockId().path()))) {
             return "true".equals(b.properties().get("assembled")) ? b : b.withProperty("assembled", "true");
@@ -1591,8 +1798,24 @@ public final class NeoForgeModelMeshCompiler implements PartTriangleSource {
         return b;
     }
 
+    /** Lighting and mesh assembly see the same properties. Never retain entity payloads or a level here. */
+    static final class BlockStates {
+        private static final int MAX_ENTRIES = 8192;
+        private final ConcurrentHashMap<BlockStateData, BlockState> states = new ConcurrentHashMap<>(256);
+
+        BlockState resolve(BlockStateData data) {
+            if (data == null || data.isAir()) return Blocks.AIR.defaultBlockState();
+            var key = data.withoutPayload();
+            BlockState known = states.get(key);
+            if (known != null) return known;
+            BlockState resolved = blockStateFromData(key);
+            if (resolved == null) return Blocks.AIR.defaultBlockState();
+            if (states.size() < MAX_ENTRIES) states.putIfAbsent(key, resolved);
+            return resolved;
+        }
+    }
+
     private static BlockState blockStateFromData(BlockStateData b) {
-        if (b == null || b.isAir()) return Blocks.AIR.defaultBlockState();
         ResourceLocation rl = ResourceLocation.tryBuild(b.blockId().namespace(), b.blockId().path());
         if (rl == null || !BuiltInRegistries.BLOCK.containsKey(rl)) return null;
         Block block = BuiltInRegistries.BLOCK.get(rl);
@@ -1696,141 +1919,14 @@ public final class NeoForgeModelMeshCompiler implements PartTriangleSource {
             faceId = unpackQuad(q, 0.0, 0.0, 0.0, materialId, translucent, 0, false, 0xFFFFFFFF, faceId, tris);
         }
         if (tris.isEmpty()) return CompiledMesh.EMPTY;
-        CompiledMesh mesh = CompiledMesh.of(tris).canonicalize();
+        CompiledMesh mesh = CompiledMesh.bake(tris);
         IndexedLodMesh.prewarmAsync(mesh);
         return mesh;
     }
 
     public CompiledMesh compileBlockStateModel(BakedModel model, BlockState state, ModelData modelData) {
-        return compileBlockStateModelInternal(model, state, modelData, null, null, modelData == null || modelData == ModelData.EMPTY);
-    }
-
-    private CompiledMesh compileBlockStateModelInternal(
-            BakedModel model,
-            BlockState state,
-            ModelData modelData,
-            int[] overrideTintIndices,
-            int[] overrideTintArgbs,
-            boolean recordTintIndices) {
         if (model == null || state == null) return CompiledMesh.EMPTY;
-        if (model instanceof StaticShellModel ssm) {
-            model = ssm.originalModel();
-        }
-        ModelData data = modelData != null ? modelData : ModelData.EMPTY;
-        Minecraft mc = Minecraft.getInstance();
-        BlockColors colors = mc != null ? mc.getBlockColors() : null;
-        RandomSource rand = RandomSource.create(42L);
-        List<CompiledMesh.Tri> tris = new ArrayList<>(64);
-        int faceId = 0;
-        var renderTypes = model.getRenderTypes(state, rand, data);
-        int untintedFaceMask = 0;
-        for (RenderType layer : renderTypes) {
-            for (Direction dir : Direction.values()) {
-                rand.setSeed(42L);
-                for (BakedQuad q : model.getQuads(state, dir, rand, data, layer)) {
-                    if (!q.isTinted()) {
-                        untintedFaceMask |= (1 << dir.ordinal());
-                        break;
-                    }
-                }
-            }
-        }
-        int[] foundTints = null;
-        int foundTintCount = 0;
-        for (RenderType layer : renderTypes) {
-            String mat = materialForRenderType(layer);
-            boolean translucent = mat.endsWith(":translucent");
-            for (int side = -1; side < 6; side++) {
-                rand.setSeed(42L);
-                Direction dir = side < 0 ? null : Direction.values()[side];
-                for (BakedQuad q : model.getQuads(state, dir, rand, data, layer)) {
-                    if (recordTintIndices && q.isTinted()) {
-                        int tidx = q.getTintIndex();
-                        boolean seen = false;
-                        for (int k = 0; k < foundTintCount; k++) {
-                            if (foundTints[k] == tidx) {
-                                seen = true;
-                                break;
-                            }
-                        }
-                        if (!seen) {
-                            if (foundTints == null) {
-                                foundTints = new int[4];
-                            } else if (foundTintCount == foundTints.length) {
-                                foundTints = java.util.Arrays.copyOf(foundTints, foundTints.length * 2);
-                            }
-                            foundTints[foundTintCount++] = tidx;
-                        }
-                    }
-                    int argb = resolveBlockQuadArgb(colors, state, q, overrideTintIndices, overrideTintArgbs);
-                    Direction qDir = dir != null ? dir : q.getDirection();
-                    double bias = (q.isTinted() && qDir != null && (untintedFaceMask & (1 << qDir.ordinal())) != 0)
-                            ? 5e-4 : 0.0;
-                    faceId = unpackQuad(
-                            q,
-                            qDir != null ? qDir.getStepX() * bias : 0.0,
-                            qDir != null ? qDir.getStepY() * bias : 0.0,
-                            qDir != null ? qDir.getStepZ() * bias : 0.0,
-                            mat, translucent, 0, false, argb, faceId, tris);
-                }
-            }
-        }
-        if (tris.isEmpty()) {
-            for (int side = -1; side < 6; side++) {
-                rand.setSeed(42L);
-                Direction dir = side < 0 ? null : Direction.values()[side];
-                for (BakedQuad q : model.getQuads(state, dir, rand, data, null)) {
-                    if (recordTintIndices && q.isTinted()) {
-                        int tidx = q.getTintIndex();
-                        boolean seen = false;
-                        for (int k = 0; k < foundTintCount; k++) {
-                            if (foundTints[k] == tidx) {
-                                seen = true;
-                                break;
-                            }
-                        }
-                        if (!seen) {
-                            if (foundTints == null) {
-                                foundTints = new int[4];
-                            } else if (foundTintCount == foundTints.length) {
-                                foundTints = java.util.Arrays.copyOf(foundTints, foundTints.length * 2);
-                            }
-                            foundTints[foundTintCount++] = tidx;
-                        }
-                    }
-                    int argb = resolveBlockQuadArgb(colors, state, q, overrideTintIndices, overrideTintArgbs);
-                    faceId = unpackQuad(q, 0.0, 0.0, 0.0, "atlas:blocks:cutout", false, 0, false, argb, faceId, tris);
-                }
-            }
-        }
-        if (recordTintIndices) {
-            int[] recorded = foundTintCount == 0
-                    ? EMPTY_INT_ARRAY
-                    : java.util.Arrays.copyOf(foundTints, foundTintCount);
-            if (recorded.length > 1) {
-                java.util.Arrays.sort(recorded);
-            }
-            blockStateTintIndicesCache.putIfAbsent(state, recorded);
-        }
-        return tris.isEmpty() ? CompiledMesh.EMPTY : internCompiledMesh(CompiledMesh.of(tris).canonicalize());
-    }
-
-    private static int resolveBlockQuadArgb(
-            BlockColors colors,
-            BlockState state,
-            BakedQuad q,
-            int[] overrideTintIndices,
-            int[] overrideTintArgbs) {
-        if (!q.isTinted()) return 0xFFFFFFFF;
-        if (overrideTintIndices != null && overrideTintArgbs != null) {
-            int tidx = q.getTintIndex();
-            for (int i = 0; i < overrideTintIndices.length; i++) {
-                if (overrideTintIndices[i] == tidx) {
-                    return overrideTintArgbs[i];
-                }
-            }
-        }
-        return quadArgb(colors, state, null, null, q);
+        return compile(ModelFaces.block(model, state, modelData));
     }
 
     public CompiledMesh compileSingleWorldBlock(BlockAndTintGetter region, BlockPos pos, BlockState state,
@@ -1852,8 +1948,8 @@ public final class NeoForgeModelMeshCompiler implements PartTriangleSource {
         List<CompiledMesh.Tri> tris = new ArrayList<>(24);
         int faceId = 0;
         BlockPos.MutableBlockPos neighborPos = new BlockPos.MutableBlockPos();
-        for (int side = -1; side < 6; side++) {
-            Direction dir = side < 0 ? null : Direction.values()[side];
+        for (int side = -1; side < SIDES.length; side++) {
+            Direction dir = side < 0 ? null : SIDES[side];
             // D3-04: cull hidden internal faces adjacent to opaque neighbors verbatim to Minecraft chunk meshing.
             if (dir != null && region != null
                     && !Block.shouldRenderFace(state, region, pos, dir, neighborPos.setWithOffset(pos, dir))) {
@@ -1865,7 +1961,7 @@ public final class NeoForgeModelMeshCompiler implements PartTriangleSource {
                 faceId = unpackQuad(q, 0, 0, 0, mat, translucent, 0, false, argb, faceId, tris);
             }
         }
-        return tris.isEmpty() ? CompiledMesh.EMPTY : internCompiledMesh(CompiledMesh.of(tris).canonicalize());
+        return tris.isEmpty() ? CompiledMesh.EMPTY : internCompiledMesh(CompiledMesh.bake(tris));
     }
 
     /**
@@ -1932,22 +2028,15 @@ public final class NeoForgeModelMeshCompiler implements PartTriangleSource {
             ModelData modelData = model.getModelData(level, bp, state, level.getModelData(bp));
             if (modelData == null) modelData = ModelData.EMPTY;
 
-            List<RenderType> layers = new ArrayList<>(4);
-            for (RenderType rt : model.getRenderTypes(state, rand, modelData)) {
-                layers.add(rt);
-            }
-            if (layers.isEmpty()) {
-                layers.add(ItemBlockRenderTypes.getChunkRenderType(state));
-            }
+            var layers = BlockModelLayers.resolve(model, state, rand, modelData);
 
             int probedBackMask = 0;
-            for (int li = 0, ln = layers.size(); li < ln; li++) {
-                RenderType layer = layers.get(li);
+            for (RenderType layer : layers) {
                 String mat = materialForRenderType(layer);
                 boolean translucent = mat.endsWith(":translucent");
                 int culledMask = 0;
 
-                for (Direction dir : Direction.values()) {
+                for (Direction dir : SIDES) {
                     neighborPos.setWithOffset(bp, dir);
                     if (!Block.shouldRenderFace(state, level, bp, dir, neighborPos)) {
                         culledMask |= (1 << dir.ordinal());
@@ -1985,7 +2074,7 @@ public final class NeoForgeModelMeshCompiler implements PartTriangleSource {
                 }
             }
         }
-        CompiledMesh result = CompiledMesh.of(tris).canonicalize();
+        CompiledMesh result = CompiledMesh.bake(tris);
         return cacheable ? internCompiledMesh(result) : result.withoutDiskCache();
     }
 
@@ -1996,6 +2085,32 @@ public final class NeoForgeModelMeshCompiler implements PartTriangleSource {
             ResourceLocation key = BuiltInRegistries.BLOCK.getKey(b);
             return key != null && HexieCore.MOD_ID.equals(key.getNamespace());
         });
+    }
+
+    /** Queue only states already encountered on the client thread. Visible sections
+     * still call compileOpaqueShadowTris directly, including on the very first frame. */
+    public void queueBlockShadow(BlockState state) {
+        if (prepareShadows && pendingShadows.size() < 512 && !state.isAir()
+                && !isShellBlock(state.getBlock()) && isHeXieBlock(state.getBlock())
+                && !opaqueShadowCache.containsKey(state)) {
+            pendingShadows.add(state);
+        }
+    }
+
+    void prepareBlockShadows(boolean enabled) {
+        prepareShadows = enabled;
+        if (!enabled) {
+            if (!pendingShadows.isEmpty()) pendingShadows.clear();
+            return;
+        }
+        if (pendingShadows.isEmpty()) return;
+        long start = System.nanoTime();
+        do {
+            BlockState state = pendingShadows.removeFirst();
+            if (!opaqueShadowCache.containsKey(state) && usesCachedModelShadow(state)) {
+                compileOpaqueShadowTris(state);
+            }
+        } while (!pendingShadows.isEmpty() && System.nanoTime() - start < 400_000L);
     }
 
     public boolean usesCachedModelShadow(BlockState state) {
@@ -2049,18 +2164,18 @@ public final class NeoForgeModelMeshCompiler implements PartTriangleSource {
             boolean anyLayer = false;
             for (RenderType layer : renderTypes) {
                 anyLayer = true;
-                for (int side = -1; side < 6; side++) {
+                for (int side = -1; side < SIDES.length; side++) {
                     rand.setSeed(42L);
-                    Direction dir = side < 0 ? null : Direction.values()[side];
+                    Direction dir = side < 0 ? null : SIDES[side];
                     for (BakedQuad q : model.getQuads(st, dir, rand, ModelData.EMPTY, layer)) {
                         faceId = unpackQuad(q, 0.0, 0.0, 0.0, "atlas:blocks", false, 224, true, 0xFFFFFFFF, faceId, raw);
                     }
                 }
             }
             if (!anyLayer) {
-                for (int side = -1; side < 6; side++) {
+                for (int side = -1; side < SIDES.length; side++) {
                     rand.setSeed(42L);
-                    Direction dir = side < 0 ? null : Direction.values()[side];
+                    Direction dir = side < 0 ? null : SIDES[side];
                     for (BakedQuad q : model.getQuads(st, dir, rand, ModelData.EMPTY, null)) {
                         faceId = unpackQuad(q, 0.0, 0.0, 0.0, "atlas:blocks", false, 224, true, 0xFFFFFFFF, faceId, raw);
                     }
@@ -2116,570 +2231,7 @@ public final class NeoForgeModelMeshCompiler implements PartTriangleSource {
                                  String materialId, boolean translucent, int alphaThreshold,
                                  boolean shadowOnly, int argb,
                                  int nextFaceId, List<CompiledMesh.Tri> out) {
-        int[] vd = q.getVertices();
-        if (vd.length < 32) return nextFaceId;
-        var vs = new CompiledMesh.Vertex[4];
-        Vec[] ps = new Vec[4];
-        float[] us = new float[4], vts = new float[4];
-        Vec[] ns = new Vec[4];
-        int vc0 = vd[3], vc1 = vd[11], vc2 = vd[19], vc3 = vd[27];
-        if ((vc0 & vc1 & vc2 & vc3) != -1 && (vc0 | vc1 | vc2 | vc3) != 0) {
-            // Preserve baked per-vertex ABGR color (e.g. OBJ .mtl Kd / custom baked quad tint).
-            int r = ((vc0 & 0xFF) + (vc1 & 0xFF) + (vc2 & 0xFF) + (vc3 & 0xFF) + 2) >> 2;
-            int g = (((vc0 >> 8) & 0xFF) + ((vc1 >> 8) & 0xFF) + ((vc2 >> 8) & 0xFF) + ((vc3 >> 8) & 0xFF) + 2) >> 2;
-            int b = (((vc0 >> 16) & 0xFF) + ((vc1 >> 16) & 0xFF) + ((vc2 >> 16) & 0xFF) + ((vc3 >> 16) & 0xFF) + 2) >> 2;
-            int a = (((vc0 >>> 24) & 0xFF) + ((vc1 >>> 24) & 0xFF) + ((vc2 >>> 24) & 0xFF) + ((vc3 >>> 24) & 0xFF) + 2) >> 2;
-            int ma = (((argb >>> 24) & 0xFF) * a + 127) / 255;
-            int mr = (((argb >>> 16) & 0xFF) * r + 127) / 255;
-            int mg = (((argb >>> 8) & 0xFF) * g + 127) / 255;
-            int mb = ((argb & 0xFF) * b + 127) / 255;
-            argb = (ma << 24) | (mr << 16) | (mg << 8) | mb;
-        }
-        for (int i = 0; i < 4; i++) {
-            int o = i * 8;
-            ps[i] = new Vec(
-                    ox + Float.intBitsToFloat(vd[o]),
-                    oy + Float.intBitsToFloat(vd[o + 1]),
-                    oz + Float.intBitsToFloat(vd[o + 2]));
-            us[i] = Float.intBitsToFloat(vd[o + 4]);
-            vts[i] = Float.intBitsToFloat(vd[o + 5]);
-            int np = vd[o + 7];
-            double nx = ((byte) (np & 0xFF)) / 127.0;
-            double ny = ((byte) ((np >> 8) & 0xFF)) / 127.0;
-            double nz = ((byte) ((np >> 16) & 0xFF)) / 127.0;
-            double nl = Math.sqrt(nx * nx + ny * ny + nz * nz);
-            ns[i] = nl > 1e-4 ? new Vec(nx / nl, ny / nl, nz / nl) : null;
-        }
-        Vec fn = ps[1].minus(ps[0]).cross(ps[2].minus(ps[0]));
-        double fl = Math.sqrt(fn.dot(fn));
-        if (fl <= 1e-10) return nextFaceId;
-        Vec fallbackN = fn.times(1.0 / fl);
-        for (int i = 0; i < 4; i++) {
-            vs[i] = new CompiledMesh.Vertex(ps[i], ns[i] != null ? ns[i] : fallbackN, us[i], vts[i]);
-        }
-
-        if (alphaThreshold > 0 && q.getSprite() != null) {
-            int pruned = tryEmitAlphaPrunedCutout(q.getSprite(), vs, materialId, translucent, shadowOnly, argb, alphaThreshold, nextFaceId, out);
-            if (pruned >= 0) return pruned;
-        }
-
-        if (translucent && !shadowOnly && alphaThreshold == 0 && q.getSprite() != null) {
-            int splitId = tryEmitSeparatedTranslucentQuad(q.getSprite(), vs, materialId, argb, nextFaceId, out);
-            if (splitId >= 0) return splitId;
-        }
-
-        CompiledMesh.Tri t0 = new CompiledMesh.Tri(nextFaceId, vs[0], vs[1], vs[2], materialId, argb, translucent);
-        if (t0.area2() > 1e-10) out.add(t0);
-        CompiledMesh.Tri t1 = new CompiledMesh.Tri(nextFaceId, vs[0], vs[2], vs[3], materialId, argb, translucent);
-        if (t1.area2() > 1e-10) out.add(t1);
-        return nextFaceId + 1;
-    }
-
-    private static final int ALPHA_TRANSPARENT_MAX = 4;
-    private static final int ALPHA_OPAQUE_MIN = 250;
-    private static final int MAX_SPLIT_GRID = 64;
-
-    private static final class SpriteAlphaMap {
-        static final SpriteAlphaMap UNKNOWN = new SpriteAlphaMap(0, 0, false, null);
-        final int width;
-        final int height;
-        final boolean allOpaque;
-        final byte[] alpha;
-
-        SpriteAlphaMap(int width, int height, boolean allOpaque, byte[] alpha) {
-            this.width = width;
-            this.height = height;
-            this.allOpaque = allOpaque;
-            this.alpha = alpha;
-        }
-
-        int alphaAt(int px, int py) {
-            if (allOpaque) return 255;
-            if (alpha == null || width <= 0 || height <= 0) return 255;
-            int cx = px < 0 ? 0 : (px >= width ? width - 1 : px);
-            int cy = py < 0 ? 0 : (py >= height ? height - 1 : py);
-            return alpha[cy * width + cx] & 0xFF;
-        }
-    }
-
-    private static final Map<ResourceLocation, SpriteAlphaMap> SPRITE_ALPHA_CACHE = new ConcurrentHashMap<>(512);
-
-    private static SpriteAlphaMap resolveSpriteAlpha(TextureAtlasSprite sprite) {
-        if (sprite == null) return SpriteAlphaMap.UNKNOWN;
-        SpriteContents contents = sprite.contents();
-        if (contents == null) return SpriteAlphaMap.UNKNOWN;
-        ResourceLocation name = contents.name();
-        if (name == null) return SpriteAlphaMap.UNKNOWN;
-        SpriteAlphaMap cached = SPRITE_ALPHA_CACHE.get(name);
-        if (cached != null) return cached;
-
-        SpriteAlphaMap computed = loadSpriteAlpha(contents, name);
-        SpriteAlphaMap prev = SPRITE_ALPHA_CACHE.putIfAbsent(name, computed);
-        return prev != null ? prev : computed;
-    }
-
-    private static SpriteAlphaMap loadSpriteAlpha(SpriteContents contents, ResourceLocation name) {
-        int sw = contents.width();
-        int sh = contents.height();
-        if (sw <= 0 || sh <= 0) return SpriteAlphaMap.UNKNOWN;
-
-        NativeImage live = readableImage(contents);
-        if (live != null) {
-            return extractAlphaMap(live, sw, sh);
-        }
-        try {
-            Minecraft mc = Minecraft.getInstance();
-            if (mc != null && mc.getResourceManager() != null) {
-                ResourceLocation texLoc = ResourceLocation.fromNamespaceAndPath(
-                        name.getNamespace(), "textures/" + name.getPath() + ".png");
-                var resOpt = mc.getResourceManager().getResource(texLoc);
-                if (resOpt.isPresent()) {
-                    try (var in = resOpt.get().open(); NativeImage loaded = NativeImage.read(in)) {
-                        return extractAlphaMap(loaded, sw, sh);
-                    }
-                }
-            }
-        } catch (Throwable ex) {
-            HexieNeoForgeMod.LOGGER.debug("Sprite PNG alpha read failed for {}", name, ex);
-        }
-        return SpriteAlphaMap.UNKNOWN;
-    }
-
-    private static SpriteAlphaMap extractAlphaMap(NativeImage img, int spriteW, int spriteH) {
-        int w = Math.min(spriteW, img.getWidth());
-        int h = Math.min(spriteH, img.getHeight());
-        if (w <= 0 || h <= 0) return SpriteAlphaMap.UNKNOWN;
-        boolean allOpaque = true;
-        byte[] alpha = new byte[w * h];
-        for (int y = 0; y < h; y++) {
-            int row = y * w;
-            for (int x = 0; x < w; x++) {
-                int a = (img.getPixelRGBA(x, y) >>> 24) & 0xFF;
-                alpha[row + x] = (byte) a;
-                if (a < ALPHA_OPAQUE_MIN) {
-                    allOpaque = false;
-                }
-            }
-        }
-        return allOpaque ? new SpriteAlphaMap(w, h, true, null) : new SpriteAlphaMap(w, h, false, alpha);
-    }
-
-    /**
-     * Enforces the strict renderer ingest invariant: only pure opaque ({@code atlas:blocks} /
-     * {@code atlas:blocks:cutout}) or pure semi-transparent ({@code atlas:blocks:translucent}) geometry
-     * ever enters {@code HexieRenderEngine} — never mixed opaque+translucent quads.
-     */
-    private static int tryEmitSeparatedTranslucentQuad(TextureAtlasSprite sprite, CompiledMesh.Vertex[] vs,
-                                                       String translucentMat, int argb,
-                                                       int nextFaceId, List<CompiledMesh.Tri> out) {
-        if (((argb >>> 24) & 0xFF) < ALPHA_OPAQUE_MIN) {
-            return -1; // vertex/tint alpha makes the entire quad translucent
-        }
-        SpriteAlphaMap map = resolveSpriteAlpha(sprite);
-        if (map == SpriteAlphaMap.UNKNOWN) {
-            return -1;
-        }
-        String opaqueMat = stripTranslucentSuffix(translucentMat);
-        String cutoutMat = opaqueMat + ":cutout";
-        if (map.allOpaque) {
-            return emitQuadTris(vs, opaqueMat, false, argb, nextFaceId, out);
-        }
-
-        float u0 = sprite.getU0(), u1 = sprite.getU1();
-        float v0 = sprite.getV0(), v1 = sprite.getV1();
-        float du = u1 - u0, dv = v1 - v0;
-        if (Math.abs(du) < 1e-9f || Math.abs(dv) < 1e-9f) {
-            return -1;
-        }
-        double[] su = new double[4], sv = new double[4];
-        double minSu = Double.POSITIVE_INFINITY, maxSu = Double.NEGATIVE_INFINITY;
-        double minSv = Double.POSITIVE_INFINITY, maxSv = Double.NEGATIVE_INFINITY;
-        for (int i = 0; i < 4; i++) {
-            su[i] = (vs[i].u() - u0) / du;
-            sv[i] = (vs[i].v() - v0) / dv;
-            if (su[i] < minSu) minSu = su[i];
-            if (su[i] > maxSu) maxSu = su[i];
-            if (sv[i] < minSv) minSv = sv[i];
-            if (sv[i] > maxSv) maxSv = sv[i];
-        }
-
-        int sw = map.width, sh = map.height;
-        boolean canSplitGrid = !isDegenerateQuad(vs) && isAxisAlignedUvRect(su, sv);
-        if (!canSplitGrid) {
-            boolean hasOpaque = false, hasSemi = false, hasEmpty = false;
-            for (int i = 0; i < 4; i++) {
-                int px = Math.max(0, Math.min(sw - 1, (int) Math.floor(su[i] * sw)));
-                int py = Math.max(0, Math.min(sh - 1, (int) Math.floor(sv[i] * sh)));
-                int a = map.alphaAt(px, py);
-                if (a <= ALPHA_TRANSPARENT_MAX) hasEmpty = true;
-                else if (a >= ALPHA_OPAQUE_MIN) hasOpaque = true;
-                else hasSemi = true;
-            }
-            int stepsU = Math.max(2, Math.min(32, (int) Math.ceil((maxSu - minSu) * sw)));
-            int stepsV = Math.max(2, Math.min(32, (int) Math.ceil((maxSv - minSv) * sh)));
-            for (int gy = 0; gy < stepsV; gy++) {
-                double t = (gy + 0.5) / stepsV;
-                for (int gx = 0; gx < stepsU; gx++) {
-                    double s = (gx + 0.5) / stepsU;
-                    double lu = bilerp(su[0], su[1], su[2], su[3], s, t);
-                    double lv = bilerp(sv[0], sv[1], sv[2], sv[3], s, t);
-                    int px = Math.max(0, Math.min(sw - 1, (int) Math.floor(lu * sw)));
-                    int py = Math.max(0, Math.min(sh - 1, (int) Math.floor(lv * sh)));
-                    int a = map.alphaAt(px, py);
-                    if (a <= ALPHA_TRANSPARENT_MAX) hasEmpty = true;
-                    else if (a >= ALPHA_OPAQUE_MIN) hasOpaque = true;
-                    else hasSemi = true;
-                }
-            }
-            if (!hasOpaque && !hasSemi) return nextFaceId;
-            if (!hasSemi) {
-                return emitQuadTris(vs, hasEmpty ? cutoutMat : opaqueMat, false, argb, nextFaceId, out);
-            }
-            return -1;
-        }
-
-        // Exact texel grid along s (edge 0->3) and t (edge 0->1), preserving arbitrary UV rotation/mirror.
-        double spanS = Math.abs(su[3] - su[0]) * sw + Math.abs(sv[3] - sv[0]) * sh;
-        double spanT = Math.abs(su[1] - su[0]) * sw + Math.abs(sv[1] - sv[0]) * sh;
-        int gsCount = Math.max(1, Math.min(MAX_SPLIT_GRID, (int) Math.ceil(spanS - 1e-4)));
-        int gtCount = Math.max(1, Math.min(MAX_SPLIT_GRID, (int) Math.ceil(spanT - 1e-4)));
-
-        byte[] cellKind = new byte[gsCount * gtCount]; // 0 = empty, 1 = opaque, 2 = translucent
-        int opaqueCount = 0, transCount = 0, emptyCount = 0;
-        for (int gt = 0; gt < gtCount; gt++) {
-            double t0 = (double) gt / gtCount;
-            double t1 = (double) (gt + 1) / gtCount;
-            for (int gs = 0; gs < gsCount; gs++) {
-                double s0 = (double) gs / gsCount;
-                double s1 = (double) (gs + 1) / gsCount;
-                double uA = bilerp(su[0], su[1], su[2], su[3], s0, t0);
-                double uB = bilerp(su[0], su[1], su[2], su[3], s1, t1);
-                double vA = bilerp(sv[0], sv[1], sv[2], sv[3], s0, t0);
-                double vB = bilerp(sv[0], sv[1], sv[2], sv[3], s1, t1);
-                int px0 = Math.max(0, Math.min(sw - 1, (int) Math.floor(Math.min(uA, uB) * sw + 1e-6)));
-                int px1 = Math.max(0, Math.min(sw - 1, (int) Math.floor(Math.max(uA, uB) * sw - 1e-6)));
-                int py0 = Math.max(0, Math.min(sh - 1, (int) Math.floor(Math.min(vA, vB) * sh + 1e-6)));
-                int py1 = Math.max(0, Math.min(sh - 1, (int) Math.floor(Math.max(vA, vB) * sh - 1e-6)));
-                if (px1 < px0) px1 = px0;
-                if (py1 < py0) py1 = py0;
-                boolean cOpaque = false, cSemi = false;
-                for (int py = py0; py <= py1; py++) {
-                    for (int px = px0; px <= px1; px++) {
-                        int a = map.alphaAt(px, py);
-                        if (a >= ALPHA_OPAQUE_MIN) cOpaque = true;
-                        else if (a > ALPHA_TRANSPARENT_MAX) cSemi = true;
-                    }
-                }
-                byte kind;
-                if (cSemi) {
-                    kind = 2;
-                    transCount++;
-                } else if (cOpaque) {
-                    kind = 1;
-                    opaqueCount++;
-                } else {
-                    kind = 0;
-                    emptyCount++;
-                }
-                cellKind[gt * gsCount + gs] = kind;
-            }
-        }
-
-        if (opaqueCount == 0 && transCount == 0) {
-            return nextFaceId; // 100% transparent quad: drop
-        }
-        if (transCount == 0) {
-            return emitQuadTris(vs, emptyCount > 0 ? cutoutMat : opaqueMat, false, argb, nextFaceId, out);
-        }
-        if (opaqueCount == 0) {
-            return emitQuadTris(vs, translucentMat, true, argb, nextFaceId, out);
-        }
-
-        // Mixed single quad: greedy-merge opaque sub-rects into SOLID and semi-transparent sub-rects into TRANSLUCENT.
-        int fid = emitGreedyRects(vs, cellKind, gsCount, gtCount, (byte) 1, opaqueMat, false, argb, nextFaceId, out);
-        fid = emitGreedyRects(vs, cellKind, gsCount, gtCount, (byte) 2, translucentMat, true, argb, fid, out);
-        return fid;
-    }
-
-    private static int emitGreedyRects(CompiledMesh.Vertex[] vs, byte[] cellKind,
-                                       int gsCount, int gtCount, byte targetKind,
-                                       String materialId, boolean translucent, int argb,
-                                       int nextFaceId, List<CompiledMesh.Tri> out) {
-        int fid = nextFaceId;
-        for (int gt = 0; gt < gtCount; gt++) {
-            for (int gs = 0; gs < gsCount; gs++) {
-                if (cellKind[gt * gsCount + gs] != targetKind) continue;
-                int rw = 1;
-                while (gs + rw < gsCount && cellKind[gt * gsCount + gs + rw] == targetKind) rw++;
-                int rh = 1;
-                outerH:
-                while (gt + rh < gtCount) {
-                    int row = (gt + rh) * gsCount + gs;
-                    for (int ds = 0; ds < rw; ds++) {
-                        if (cellKind[row + ds] != targetKind) break outerH;
-                    }
-                    rh++;
-                }
-                for (int dt = 0; dt < rh; dt++) {
-                    int row = (gt + dt) * gsCount + gs;
-                    for (int ds = 0; ds < rw; ds++) cellKind[row + ds] = 0;
-                }
-                double s0 = (double) gs / gsCount, s1 = (double) (gs + rw) / gsCount;
-                double t0 = (double) gt / gtCount, t1 = (double) (gt + rh) / gtCount;
-                var c0 = bilerpVertex(vs, s0, t0);
-                var c1 = bilerpVertex(vs, s0, t1);
-                var c2 = bilerpVertex(vs, s1, t1);
-                var c3 = bilerpVertex(vs, s1, t0);
-                var tri0 = new CompiledMesh.Tri(fid, c0, c1, c2, materialId, argb, translucent);
-                if (tri0.area2() > 1e-10) out.add(tri0);
-                var tri1 = new CompiledMesh.Tri(fid, c0, c2, c3, materialId, argb, translucent);
-                if (tri1.area2() > 1e-10) out.add(tri1);
-                fid++;
-            }
-        }
-        return fid;
-    }
-
-    private static int emitQuadTris(CompiledMesh.Vertex[] vs, String materialId, boolean translucent,
-                                    int argb, int nextFaceId, List<CompiledMesh.Tri> out) {
-        CompiledMesh.Tri t0 = new CompiledMesh.Tri(nextFaceId, vs[0], vs[1], vs[2], materialId, argb, translucent);
-        if (t0.area2() > 1e-10) out.add(t0);
-        CompiledMesh.Tri t1 = new CompiledMesh.Tri(nextFaceId, vs[0], vs[2], vs[3], materialId, argb, translucent);
-        if (t1.area2() > 1e-10) out.add(t1);
-        return nextFaceId + 1;
-    }
-
-    private static String stripTranslucentSuffix(String mat) {
-        if (mat == null || mat.isBlank()) return "atlas:blocks";
-        if (mat.endsWith(":translucent")) {
-            return mat.substring(0, mat.length() - ":translucent".length());
-        }
-        return "translucent".equals(mat) ? "atlas:blocks" : mat;
-    }
-
-    private static int tryEmitAlphaPrunedCutout(TextureAtlasSprite sprite, CompiledMesh.Vertex[] vs,
-                                                String materialId, boolean translucent, boolean shadowOnly,
-                                                int argb, int alphaThreshold,
-                                                int nextFaceId, List<CompiledMesh.Tri> out) {
-        SpriteContents contents = sprite.contents();
-        if (contents == null) return -1;
-        int sw = contents.width(), sh = contents.height();
-        if (sw <= 0 || sh <= 0) return -1;
-        float u0 = sprite.getU0(), u1 = sprite.getU1();
-        float v0 = sprite.getV0(), v1 = sprite.getV1();
-        float du = u1 - u0, dv = v1 - v0;
-        if (Math.abs(du) < 1e-9f || Math.abs(dv) < 1e-9f) return -1;
-
-        double[] su = new double[4], sv = new double[4];
-        double minSu = Double.POSITIVE_INFINITY, maxSu = Double.NEGATIVE_INFINITY;
-        double minSv = Double.POSITIVE_INFINITY, maxSv = Double.NEGATIVE_INFINITY;
-        for (int i = 0; i < 4; i++) {
-            su[i] = (vs[i].u() - u0) / du;
-            sv[i] = (vs[i].v() - v0) / dv;
-            if (su[i] < minSu) minSu = su[i];
-            if (su[i] > maxSu) maxSu = su[i];
-            if (sv[i] < minSv) minSv = sv[i];
-            if (sv[i] > maxSv) maxSv = sv[i];
-        }
-        NativeImage img = readableImage(contents);
-
-        boolean canSubdivide = !translucent && !isDegenerateQuad(vs) && isAxisAlignedUvRect(su, sv);
-        if (!canSubdivide) {
-            return hasAnyOpaqueTexel(contents, img, sw, sh, su, sv, minSu, maxSu, minSv, maxSv, alphaThreshold)
-                    ? -1 : nextFaceId;
-        }
-
-        int gxCount = Math.max(1, Math.min(32, (int) Math.ceil((maxSu - minSu) * sw)));
-        int gyCount = Math.max(1, Math.min(32, (int) Math.ceil((maxSv - minSv) * sh)));
-
-        boolean[] opaque = new boolean[gxCount * gyCount];
-        int opaqueCount = 0;
-        for (int gy = 0; gy < gyCount; gy++) {
-            double t0 = (double) gy / gyCount;
-            double t1 = (double) (gy + 1) / gyCount;
-            double tm = (gy + 0.5) / gyCount;
-            for (int gx = 0; gx < gxCount; gx++) {
-                double s0 = (double) gx / gxCount;
-                double s1 = (double) (gx + 1) / gxCount;
-                double sm = (gx + 0.5) / gxCount;
-                boolean isOpaque;
-                if (shadowOnly) {
-                    double lu = bilerp(su[0], su[1], su[2], su[3], sm, tm);
-                    double lv = bilerp(sv[0], sv[1], sv[2], sv[3], sm, tm);
-                    int px = Math.max(0, Math.min(sw - 1, (int) Math.floor(lu * sw)));
-                    int py = Math.max(0, Math.min(sh - 1, (int) Math.floor(lv * sh)));
-                    isOpaque = sampleOpaque(contents, img, px, py, alphaThreshold);
-                } else {
-                    double uA = bilerp(su[0], su[1], su[2], su[3], s0, t0);
-                    double uB = bilerp(su[0], su[1], su[2], su[3], s1, t1);
-                    double vA = bilerp(sv[0], sv[1], sv[2], sv[3], s0, t0);
-                    double vB = bilerp(sv[0], sv[1], sv[2], sv[3], s1, t1);
-                    int px0 = Math.max(0, Math.min(sw - 1, (int) Math.floor(Math.min(uA, uB) * sw)));
-                    int px1 = Math.max(0, Math.min(sw - 1, (int) Math.floor(Math.max(uA, uB) * sw - 1e-6)));
-                    int py0 = Math.max(0, Math.min(sh - 1, (int) Math.floor(Math.min(vA, vB) * sh)));
-                    int py1 = Math.max(0, Math.min(sh - 1, (int) Math.floor(Math.max(vA, vB) * sh - 1e-6)));
-                    if (px1 < px0) px1 = px0;
-                    if (py1 < py0) py1 = py0;
-                    isOpaque = false;
-                    cellScan:
-                    for (int py = py0; py <= py1; py++) {
-                        for (int px = px0; px <= px1; px++) {
-                            if (sampleOpaque(contents, img, px, py, alphaThreshold)) {
-                                isOpaque = true;
-                                break cellScan;
-                            }
-                        }
-                    }
-                }
-                if (isOpaque) {
-                    opaque[gy * gxCount + gx] = true;
-                    opaqueCount++;
-                }
-            }
-        }
-        if (opaqueCount == 0) return nextFaceId;
-        if (opaqueCount == opaque.length) return -1;
-
-        int fid = nextFaceId;
-        for (int y = 0; y < gyCount; y++) {
-            for (int x = 0; x < gxCount; x++) {
-                if (!opaque[y * gxCount + x]) continue;
-                int rw = 1;
-                while (x + rw < gxCount && opaque[y * gxCount + x + rw]) rw++;
-                int rh = 1;
-                outerH:
-                while (y + rh < gyCount) {
-                    int row = (y + rh) * gxCount + x;
-                    for (int dx = 0; dx < rw; dx++) {
-                        if (!opaque[row + dx]) break outerH;
-                    }
-                    rh++;
-                }
-                for (int dy = 0; dy < rh; dy++) {
-                    int row = (y + dy) * gxCount + x;
-                    for (int dx = 0; dx < rw; dx++) opaque[row + dx] = false;
-                }
-                double s0 = (double) x / gxCount, s1 = (double) (x + rw) / gxCount;
-                double t0 = (double) y / gyCount, t1 = (double) (y + rh) / gyCount;
-                var c0 = bilerpVertex(vs, s0, t0);
-                var c1 = bilerpVertex(vs, s0, t1);
-                var c2 = bilerpVertex(vs, s1, t1);
-                var c3 = bilerpVertex(vs, s1, t0);
-                var tri0 = new CompiledMesh.Tri(fid, c0, c1, c2, materialId, argb, translucent);
-                if (tri0.area2() > 1e-10) out.add(tri0);
-                var tri1 = new CompiledMesh.Tri(fid, c0, c2, c3, materialId, argb, translucent);
-                if (tri1.area2() > 1e-10) out.add(tri1);
-                fid++;
-            }
-        }
-        return fid;
-    }
-
-    private static boolean isDegenerateQuad(CompiledMesh.Vertex[] vs) {
-        for (int i = 0; i < 4; i++) {
-            Vec a = vs[i].pos();
-            for (int j = i + 1; j < 4; j++) {
-                Vec d = a.minus(vs[j].pos());
-                if (d.dot(d) < 1e-8) return true;
-            }
-        }
-        return false;
-    }
-
-    private static boolean isAxisAlignedUvRect(double[] su, double[] sv) {
-        double du01 = su[1] - su[0], dv01 = sv[1] - sv[0];
-        double du03 = su[3] - su[0], dv03 = sv[3] - sv[0];
-        double eps = 1e-4;
-        boolean aligned = (Math.abs(du01) <= eps && Math.abs(dv03) <= eps)
-                || (Math.abs(dv01) <= eps && Math.abs(du03) <= eps);
-        if (!aligned) return false;
-        return Math.abs((su[0] + du01 + du03) - su[2]) <= eps
-                && Math.abs((sv[0] + dv01 + dv03) - sv[2]) <= eps;
-    }
-
-    private static boolean hasAnyOpaqueTexel(SpriteContents contents, NativeImage img, int sw, int sh,
-                                             double[] su, double[] sv,
-                                             double minSu, double maxSu, double minSv, double maxSv,
-                                             int alphaThreshold) {
-        for (int i = 0; i < 4; i++) {
-            int px = Math.max(0, Math.min(sw - 1, (int) Math.floor(su[i] * sw)));
-            int py = Math.max(0, Math.min(sh - 1, (int) Math.floor(sv[i] * sh)));
-            if (sampleOpaque(contents, img, px, py, alphaThreshold)) return true;
-        }
-        int stepsU = Math.max(2, Math.min(32, (int) Math.ceil((maxSu - minSu) * sw)));
-        int stepsV = Math.max(2, Math.min(32, (int) Math.ceil((maxSv - minSv) * sh)));
-        for (int gy = 0; gy < stepsV; gy++) {
-            double t = (gy + 0.5) / stepsV;
-            for (int gx = 0; gx < stepsU; gx++) {
-                double s = (gx + 0.5) / stepsU;
-                double lu = bilerp(su[0], su[1], su[2], su[3], s, t);
-                double lv = bilerp(sv[0], sv[1], sv[2], sv[3], s, t);
-                int px = Math.max(0, Math.min(sw - 1, (int) Math.floor(lu * sw)));
-                int py = Math.max(0, Math.min(sh - 1, (int) Math.floor(lv * sh)));
-                if (sampleOpaque(contents, img, px, py, alphaThreshold)) return true;
-            }
-        }
-        return false;
-    }
-
-    private static NativeImage readableImage(SpriteContents contents) {
-        try {
-            NativeImage orig = contents.getOriginalImage();
-            if (orig != null && orig.getWidth() > 0 && orig.getHeight() > 0) {
-                orig.getPixelRGBA(0, 0);
-                return orig;
-            }
-        } catch (Throwable ex) {
-            HexieNeoForgeMod.LOGGER.debug("Sprite original image unreadable for {}", contents.name(), ex);
-        }
-        return null;
-    }
-
-    private static boolean sampleOpaque(SpriteContents contents, NativeImage img, int px, int py, int alphaThreshold) {
-        if (img != null) {
-            try {
-                int alpha = (img.getPixelRGBA(px, py) >>> 24) & 0xFF;
-                return alpha >= alphaThreshold;
-            } catch (Throwable ex) {
-                HexieNeoForgeMod.LOGGER.debug("Sprite pixel alpha read failed at ({}, {}) for {}", px, py, contents.name(), ex);
-            }
-        }
-        ResourceLocation name = contents.name();
-        if (name != null) {
-            SpriteAlphaMap cached = SPRITE_ALPHA_CACHE.get(name);
-            if (cached == null) {
-                cached = loadSpriteAlpha(contents, name);
-                SpriteAlphaMap prev = SPRITE_ALPHA_CACHE.putIfAbsent(name, cached);
-                if (prev != null) cached = prev;
-            }
-            if (cached != SpriteAlphaMap.UNKNOWN) {
-                return cached.alphaAt(px, py) >= alphaThreshold;
-            }
-        }
-        try {
-            return !contents.isTransparent(0, px, py);
-        } catch (Throwable ignored) {
-            return true;
-        }
-    }
-
-    private static double bilerp(double v0, double v1, double v2, double v3, double s, double t) {
-        double a = v0 + (v1 - v0) * t;
-        double b = v3 + (v2 - v3) * t;
-        return a + (b - a) * s;
-    }
-
-    private static CompiledMesh.Vertex bilerpVertex(CompiledMesh.Vertex[] vs, double s, double t) {
-        double px = bilerp(vs[0].pos().x(), vs[1].pos().x(), vs[2].pos().x(), vs[3].pos().x(), s, t);
-        double py = bilerp(vs[0].pos().y(), vs[1].pos().y(), vs[2].pos().y(), vs[3].pos().y(), s, t);
-        double pz = bilerp(vs[0].pos().z(), vs[1].pos().z(), vs[2].pos().z(), vs[3].pos().z(), s, t);
-        double nx = bilerp(vs[0].normal().x(), vs[1].normal().x(), vs[2].normal().x(), vs[3].normal().x(), s, t);
-        double ny = bilerp(vs[0].normal().y(), vs[1].normal().y(), vs[2].normal().y(), vs[3].normal().y(), s, t);
-        double nz = bilerp(vs[0].normal().z(), vs[1].normal().z(), vs[2].normal().z(), vs[3].normal().z(), s, t);
-        double nl = Math.sqrt(nx * nx + ny * ny + nz * nz);
-        Vec n = nl > 1e-6 ? new Vec(nx / nl, ny / nl, nz / nl) : vs[0].normal();
-        double u = bilerp(vs[0].u(), vs[1].u(), vs[2].u(), vs[3].u(), s, t);
-        double v = bilerp(vs[0].v(), vs[1].v(), vs[2].v(), vs[3].v(), s, t);
-        return new CompiledMesh.Vertex(new Vec(px, py, pz), n, u, v);
+        return BakedQuadCompiler.unpackQuad(q, ox, oy, oz, materialId, translucent, alphaThreshold,
+                shadowOnly, argb, nextFaceId, out);
     }
 }

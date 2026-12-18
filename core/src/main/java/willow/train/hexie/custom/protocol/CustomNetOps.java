@@ -12,11 +12,14 @@ import willow.train.hexie.base.asset.AssetHash;
 import willow.train.hexie.base.asset.AssetKind;
 import willow.train.hexie.base.network.PacketDirection;
 import willow.train.hexie.base.network.PacketId;
+import willow.train.hexie.base.space.payload.ModelWorkbenchCellData;
+import willow.train.hexie.base.space.payload.WorkbenchColliderCellData;
 import willow.train.hexie.base.spatial.model.Cell;
 import willow.train.hexie.base.spatial.model.Face;
 import willow.train.hexie.custom.freeplace.FreePlaceConfig;
 import willow.train.hexie.custom.paint.FreePaintConfigs.OmniConfig;
 import willow.train.hexie.custom.paint.FreePaintConfigs.PaintPresetEntry;
+import willow.train.hexie.custom.paint.FreePaintConfigs.PaintConfig;
 import willow.train.hexie.custom.paint.FreePaintConfigs.PanelConfig;
 import willow.train.hexie.custom.paint.FreePaintConfigs.RoofConfig;
 import willow.train.hexie.custom.sticker.StickerData.StickerEntry;
@@ -215,13 +218,13 @@ public final class CustomNetOps {
     public static final int MAX_MODEL_ID_LENGTH = 64;
 
     /** Exact workbench tree &amp; collider caps matching original {@code WorkbenchNode} / {@code ModelWorkbenchConfig}. */
-    public static final int MAX_WORKBENCH_ROOTS = 128;
-    public static final int MAX_WORKBENCH_DEPTH = 12;
-    public static final int MAX_WORKBENCH_CHILDREN = 256;
-    public static final int MAX_WORKBENCH_KEYFRAMES = 64;
-    public static final int MAX_WORKBENCH_COLLISION_BOXES = 64;
-    public static final int MAX_WORKBENCH_SPAWNED_COLLIDERS = 4_096;
-    public static final int MAX_WORKBENCH_COLLIDER_BOXES = 256;
+    public static final int MAX_WORKBENCH_ROOTS = ModelWorkbenchCellData.MAX_ROOTS;
+    public static final int MAX_WORKBENCH_DEPTH = ModelWorkbenchCellData.WorkbenchNode.MAX_DEPTH;
+    public static final int MAX_WORKBENCH_CHILDREN = ModelWorkbenchCellData.WorkbenchNode.MAX_CHILDREN;
+    public static final int MAX_WORKBENCH_KEYFRAMES = ModelWorkbenchCellData.WorkbenchNode.MAX_KEYFRAMES;
+    public static final int MAX_WORKBENCH_COLLISION_BOXES = ModelWorkbenchCellData.WorkbenchNode.MAX_COLLISION_BOXES;
+    public static final int MAX_WORKBENCH_SPAWNED_COLLIDERS = ModelWorkbenchCellData.MAX_SPAWNED_COLLIDERS;
+    public static final int MAX_WORKBENCH_COLLIDER_BOXES = WorkbenchColliderCellData.MAX_BOXES;
 
     /** Exact original fallback preset names when client submits a blank preset name. */
     public static final String DEFAULT_PANEL_PRESET_NAME = "Custom Livery";
@@ -478,8 +481,29 @@ public final class CustomNetOps {
     // Strong-typed pure-Java message records (all 24+ original & Dir #6 ops)
     // -------------------------------------------------------------------------
 
+    /** The wire records keep their individual opcodes and config types. */
+    public interface PaintEdit<C extends PaintConfig> {
+        C config();
+        Map<String, byte[]> newBlobs();
+    }
+
+    public interface WorldPaintEdit<C extends PaintConfig> extends PaintEdit<C> {
+        Cell pos();
+    }
+
+    public interface CarriagePaintEdit extends PaintEdit<PaintConfig> {
+        UUID carriageId();
+        Cell localCell();
+    }
+
+    public interface PaintPresetSave extends PaintEdit<PaintConfig> {
+        String presetId();
+        String presetName();
+    }
+
     /** {@link #OP_PAINT_APPLY_PANEL} (C2S): apply 6-face panel config + up to {@link #MAX_INLINE_BLOBS} inline PNGs. */
-    public record PaintApplyPanelMsg(Cell pos, PanelConfig config, Map<String, byte[]> newBlobs) {
+    public record PaintApplyPanelMsg(Cell pos, PanelConfig config, Map<String, byte[]> newBlobs)
+            implements WorldPaintEdit<PanelConfig> {
         public PaintApplyPanelMsg {
             Objects.requireNonNull(pos, "pos");
             config = config != null ? config : PanelConfig.DEFAULT;
@@ -501,7 +525,8 @@ public final class CustomNetOps {
     }
 
     /** {@link #OP_PAINT_APPLY_ROOF} (C2S): apply 9-slot roof config + up to {@link #MAX_INLINE_BLOBS} inline PNGs. */
-    public record PaintApplyRoofMsg(Cell pos, RoofConfig config, Map<String, byte[]> newBlobs) {
+    public record PaintApplyRoofMsg(Cell pos, RoofConfig config, Map<String, byte[]> newBlobs)
+            implements WorldPaintEdit<RoofConfig> {
         public PaintApplyRoofMsg {
             Objects.requireNonNull(pos, "pos");
             config = config != null ? config : RoofConfig.DEFAULT;
@@ -523,7 +548,8 @@ public final class CustomNetOps {
     }
 
     /** {@link #OP_PAINT_PRESET_SAVE_PANEL} (C2S): save a 6-face panel livery preset + inline PNGs. */
-    public record PaintPresetSavePanelMsg(String presetId, String presetName, PanelConfig config, Map<String, byte[]> newBlobs) {
+    public record PaintPresetSavePanelMsg(String presetId, String presetName, PanelConfig config, Map<String, byte[]> newBlobs)
+            implements PaintPresetSave {
         public PaintPresetSavePanelMsg {
             presetId = sanitizeMax(presetId, MAX_PRESET_ID_LENGTH);
             presetName = sanitizeMax(presetName, MAX_PRESET_NAME_LENGTH);
@@ -547,7 +573,8 @@ public final class CustomNetOps {
     }
 
     /** {@link #OP_PAINT_PRESET_SAVE_ROOF} (C2S): save a 9-slot roof livery preset + inline PNGs. */
-    public record PaintPresetSaveRoofMsg(String presetId, String presetName, RoofConfig config, Map<String, byte[]> newBlobs) {
+    public record PaintPresetSaveRoofMsg(String presetId, String presetName, RoofConfig config, Map<String, byte[]> newBlobs)
+            implements PaintPresetSave {
         public PaintPresetSaveRoofMsg {
             presetId = sanitizeMax(presetId, MAX_PRESET_ID_LENGTH);
             presetName = sanitizeMax(presetName, MAX_PRESET_NAME_LENGTH);
@@ -895,7 +922,12 @@ public final class CustomNetOps {
             PanelConfig panelConfig,
             RoofConfig roofConfig,
             Map<String, byte[]> newBlobs
-    ) {
+    ) implements CarriagePaintEdit {
+        @Override
+        public PaintConfig config() {
+            return roof ? roofConfig : panelConfig;
+        }
+
         public CarriagePaintApplyMsg {
             Objects.requireNonNull(carriageId, "carriageId");
             Objects.requireNonNull(localCell, "localCell");
@@ -930,7 +962,8 @@ public final class CustomNetOps {
     }
 
     /** {@link #OP_CARRIAGE_PAINT_APPLY_PANEL} (C2S, Dir #6): moving-carriage 6-face panel apply + inline PNGs. */
-    public record CarriagePaintApplyPanelMsg(UUID carriageId, Cell localCell, PanelConfig config, Map<String, byte[]> newBlobs) {
+    public record CarriagePaintApplyPanelMsg(UUID carriageId, Cell localCell, PanelConfig config, Map<String, byte[]> newBlobs)
+            implements CarriagePaintEdit {
         public CarriagePaintApplyPanelMsg {
             Objects.requireNonNull(carriageId, "carriageId");
             Objects.requireNonNull(localCell, "localCell");
@@ -954,7 +987,8 @@ public final class CustomNetOps {
     }
 
     /** {@link #OP_CARRIAGE_PAINT_APPLY_ROOF} (C2S, Dir #6): moving-carriage 9-slot roof apply + inline PNGs. */
-    public record CarriagePaintApplyRoofMsg(UUID carriageId, Cell localCell, RoofConfig config, Map<String, byte[]> newBlobs) {
+    public record CarriagePaintApplyRoofMsg(UUID carriageId, Cell localCell, RoofConfig config, Map<String, byte[]> newBlobs)
+            implements CarriagePaintEdit {
         public CarriagePaintApplyRoofMsg {
             Objects.requireNonNull(carriageId, "carriageId");
             Objects.requireNonNull(localCell, "localCell");
@@ -1045,7 +1079,8 @@ public final class CustomNetOps {
     }
 
     /** {@link #OP_PAINT_APPLY_OMNI} (C2S): apply 6-face omni block config + inline PNGs. */
-    public record PaintApplyOmniMsg(Cell pos, OmniConfig config, Map<String, byte[]> newBlobs) {
+    public record PaintApplyOmniMsg(Cell pos, OmniConfig config, Map<String, byte[]> newBlobs)
+            implements WorldPaintEdit<OmniConfig> {
         public PaintApplyOmniMsg {
             Objects.requireNonNull(pos, "pos");
             config = config != null ? config : OmniConfig.DEFAULT;
@@ -1065,7 +1100,8 @@ public final class CustomNetOps {
     }
 
     /** {@link #OP_PAINT_PRESET_SAVE_OMNI} (C2S): save a 6-face omni preset + inline PNGs. */
-    public record PaintPresetSaveOmniMsg(String presetId, String presetName, OmniConfig config, Map<String, byte[]> newBlobs) {
+    public record PaintPresetSaveOmniMsg(String presetId, String presetName, OmniConfig config, Map<String, byte[]> newBlobs)
+            implements PaintPresetSave {
         public PaintPresetSaveOmniMsg {
             presetId = sanitizeMax(presetId, MAX_PRESET_ID_LENGTH);
             presetName = sanitizeMax(presetName, MAX_PRESET_NAME_LENGTH);
@@ -1087,7 +1123,8 @@ public final class CustomNetOps {
     }
 
     /** {@link #OP_CARRIAGE_PAINT_APPLY_OMNI} (C2S): moving-carriage 6-face omni block apply + inline PNGs. */
-    public record CarriagePaintApplyOmniMsg(UUID carriageId, Cell localCell, OmniConfig config, Map<String, byte[]> newBlobs) {
+    public record CarriagePaintApplyOmniMsg(UUID carriageId, Cell localCell, OmniConfig config, Map<String, byte[]> newBlobs)
+            implements CarriagePaintEdit {
         public CarriagePaintApplyOmniMsg {
             Objects.requireNonNull(carriageId, "carriageId");
             Objects.requireNonNull(localCell, "localCell");

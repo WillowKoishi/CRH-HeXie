@@ -322,37 +322,7 @@ public final class ITrainsCarriageFacets {
 
     /** Measures occupied carriage bounds independently of the surrounding capture box. */
     public static ITrainsSnapshot.CarriageStructure measureStructure(List<TypedCellSnapshot> cells, boolean running) {
-        if (cells == null || cells.isEmpty()) {
-            return ITrainsSnapshot.CarriageStructure.EMPTY.withRunning(running);
-        }
-        int minX = Integer.MAX_VALUE, maxX = Integer.MIN_VALUE;
-        int minY = Integer.MAX_VALUE, maxY = Integer.MIN_VALUE;
-        int minZ = Integer.MAX_VALUE, maxZ = Integer.MIN_VALUE;
-        Set<Cell> unique = new LinkedHashSet<>(cells.size());
-        for (TypedCellSnapshot snap : cells) {
-            if (snap == null || snap.isAir() || !unique.add(snap.cell())) continue;
-            Cell c = snap.cell();
-            if (c.x() < minX) minX = c.x();
-            if (c.x() > maxX) maxX = c.x();
-            if (c.y() < minY) minY = c.y();
-            if (c.y() > maxY) maxY = c.y();
-            if (c.z() < minZ) minZ = c.z();
-            if (c.z() > maxZ) maxZ = c.z();
-        }
-        if (unique.isEmpty()) {
-            return ITrainsSnapshot.CarriageStructure.EMPTY.withRunning(running);
-        }
-        int dx = maxX - minX + 1;
-        int dy = maxY - minY + 1;
-        int dz = maxZ - minZ + 1;
-        return new ITrainsSnapshot.CarriageStructure(
-                running,
-                unique.size(),
-                Math.max(dx, dz),
-                Math.min(dx, dz),
-                dy,
-                dx >= dz
-        );
+        return new CellIndex(cells).structure(running);
     }
 
     /**
@@ -365,23 +335,17 @@ public final class ITrainsCarriageFacets {
         if (cell == null || cell.isAir()) {
             return List.of();
         }
-        Map<Cell, TypedCellSnapshot> byCell = indexNonAirCells(allCells);
-        byCell.putIfAbsent(cell.cell(), cell);
+        CellIndex index = new CellIndex(allCells);
+        index.add(cell);
+        Map<Cell, TypedCellSnapshot> byCell = index.byCell;
         List<ITrainsCategory> out = new ArrayList<>();
 
         if (isAppearanceBlock(cell.blockId())) {
             out.add(ITrainsCategory.APPEARANCE);
         }
 
-        boolean hasAnyCrh2HeadFloor = false;
-        for (TypedCellSnapshot s : byCell.values()) {
-            if (CRH2A_HEAD_FLOOR_BLOCK.equals(s.blockId())) {
-                hasAnyCrh2HeadFloor = true;
-                break;
-            }
-        }
         if (resolveBogeySupportAt(cell, byCell, bogeyRegistry) != null
-                || (!hasAnyCrh2HeadFloor && isCrh2HeadCell(cell)
+                || (!index.hasCrh2HeadFloor && isCrh2HeadCell(cell)
                         && resolveBogeyFromCrh2HeadRoot(cell, byCell, false) != null)) {
             out.add(ITrainsCategory.BOGEY);
         }
@@ -436,8 +400,7 @@ public final class ITrainsCarriageFacets {
             Cell clickedCell,
             BogeyRegistry bogeyRegistry,
             PanelFramework framework) {
-        ITrainsSnapshot.CarriageStructure st = measureStructure(cells, false);
-        return scan(cells, clickedCell, false, List.of(), null, st.alongX(), bogeyRegistry, framework);
+        return scanCells(cells, clickedCell, false, List.of(), null, bogeyRegistry, framework, RenderPose.IDENTITY);
     }
 
     /** Convenience running-carriage scan entrypoint aligned with {@link CarriageDefinition} bogeys and floor height. */
@@ -458,10 +421,9 @@ public final class ITrainsCarriageFacets {
             BogeyRegistry bogeyRegistry,
             PanelFramework framework,
             RenderPose worldPose) {
-        ITrainsSnapshot.CarriageStructure st = measureStructure(cells, true);
         List<BogeyDefinition> bogeys = carriageDefinition == null ? List.of() : carriageDefinition.baseBogeys();
         Integer floorHeight = carriageDefinition == null ? null : carriageDefinition.floorHeight();
-        return scan(cells, clickedCell, true, bogeys, floorHeight, st.alongX(), bogeyRegistry, framework, worldPose);
+        return scanCells(cells, clickedCell, true, bogeys, floorHeight, bogeyRegistry, framework, worldPose);
     }
 
     /**
@@ -495,11 +457,16 @@ public final class ITrainsCarriageFacets {
             BogeyRegistry bogeyRegistry,
             PanelFramework framework,
             RenderPose worldPose) {
-        List<TypedCellSnapshot> cleanCells = normalizeCells(cells);
-        ITrainsSnapshot.CarriageStructure structure = measureStructure(cleanCells, running);
-        boolean effectiveAlongX = structure.scannedBlocks() > 0 ? structure.alongX() : alongX;
+        // Retain the legacy direction parameter in the public API. Bogey order follows mount positions.
+        return scanCells(cells, clickedCell, running, runningBogeys, runningFloorHeight, bogeyRegistry, framework, worldPose);
+    }
 
-        CollectedTargets targets = collectTargets(cleanCells, clickedCell, running, runningBogeys, bogeyRegistry);
+    private static ScanOutput scanCells(
+            List<TypedCellSnapshot> cells, Cell clickedCell, boolean running, List<BogeyDefinition> runningBogeys,
+            Integer runningFloorHeight, BogeyRegistry bogeyRegistry, PanelFramework framework, RenderPose worldPose) {
+        CellIndex index = new CellIndex(cells);
+        ITrainsSnapshot.CarriageStructure structure = index.structure(running);
+        CollectedTargets targets = collectTargets(index, clickedCell, running, runningBogeys, bogeyRegistry);
 
         CarriageTypeData carriageType = readCarriageType(targets);
         LacqueredBoardData lacqueredBoard = readLacqueredBoard(targets);
@@ -511,7 +478,7 @@ public final class ITrainsCarriageFacets {
         HeadNumberData headNumber = readHeadNumber(targets);
         EndFace25gData endFace25g = readEndFace25g(targets);
         AppearanceData appearance = readAppearance(targets);
-        BogeyData bogey = readBogeys(targets, clickedCell, running, runningFloorHeight, effectiveAlongX, worldPose);
+        BogeyData bogey = readBogeys(targets, clickedCell, running, runningFloorHeight, worldPose);
 
         ITrainsTemplateModel model = new ITrainsTemplateModel(
                 carriageType, lacqueredBoard, carriageNo, trainSpeed,
@@ -523,8 +490,8 @@ public final class ITrainsCarriageFacets {
         List<ITrainsSnapshot.ExtraFacetSnapshot> extraSnapshots = List.of();
         Map<String, Map<String, String>> extraMap = Map.of();
         int extraHits = 0;
-        if (framework != null && framework.hasRegisteredFacets() && !cleanCells.isEmpty()) {
-            List<PanelFacet.FacetScan> scannedFacets = framework.scanFacets(toCellViews(cleanCells));
+        if (framework != null && framework.hasRegisteredFacets() && !index.byCell.isEmpty()) {
+            List<PanelFacet.FacetScan> scannedFacets = framework.scanFacets(toCellViews(index.sorted()));
             if (!scannedFacets.isEmpty()) {
                 List<ITrainsSnapshot.ExtraFacetSnapshot> snapList = new ArrayList<>(scannedFacets.size());
                 Map<String, Map<String, String>> valuesMap = new LinkedHashMap<>(scannedFacets.size());
@@ -605,9 +572,7 @@ public final class ITrainsCarriageFacets {
             Map<String, Map<String, String>> extraDraft,
             BogeyRegistry bogeyRegistry,
             PanelFramework framework) {
-        ITrainsSnapshot.CarriageStructure st = measureStructure(cells, false);
-        return planApply(cells, clickedCell, false, draft, mask, extraDraft, List.of(), null,
-                st.alongX(), bogeyRegistry, framework);
+        return planCells(cells, clickedCell, false, draft, mask, extraDraft, List.of(), null, bogeyRegistry, framework);
     }
 
     /** Convenience running-carriage apply planner aligned with {@link CarriageDefinition}. */
@@ -620,11 +585,9 @@ public final class ITrainsCarriageFacets {
             Map<String, Map<String, String>> extraDraft,
             BogeyRegistry bogeyRegistry,
             PanelFramework framework) {
-        ITrainsSnapshot.CarriageStructure st = measureStructure(cells, true);
         List<BogeyDefinition> bogeys = carriageDefinition == null ? List.of() : carriageDefinition.baseBogeys();
         Integer floorHeight = carriageDefinition == null ? null : carriageDefinition.floorHeight();
-        return planApply(cells, clickedCell, true, draft, mask, extraDraft, bogeys, floorHeight,
-                st.alongX(), bogeyRegistry, framework);
+        return planCells(cells, clickedCell, true, draft, mask, extraDraft, bogeys, floorHeight, bogeyRegistry, framework);
     }
 
     /**
@@ -643,14 +606,21 @@ public final class ITrainsCarriageFacets {
             boolean alongX,
             BogeyRegistry bogeyRegistry,
             PanelFramework framework) {
+        return planCells(cells, clickedCell, running, rawDraft, mask, extraDraft, runningBogeys,
+                runningFloorHeight, bogeyRegistry, framework);
+    }
+
+    private static ApplyPlan planCells(
+            List<TypedCellSnapshot> cells, Cell clickedCell, boolean running, ITrainsTemplateModel rawDraft,
+            int mask, Map<String, Map<String, String>> extraDraft, List<BogeyDefinition> runningBogeys,
+            Integer runningFloorHeight, BogeyRegistry bogeyRegistry, PanelFramework framework) {
         int cleanMask = mask & ITrainsCategory.ALL_MASK;
-        List<TypedCellSnapshot> cleanCells = normalizeCells(cells);
-        if (cleanMask == 0 || cleanCells.isEmpty()) {
-            return ApplyPlan.EMPTY;
-        }
+        if (cleanMask == 0) return ApplyPlan.EMPTY;
+        CellIndex index = new CellIndex(cells);
+        if (index.byCell.isEmpty()) return ApplyPlan.EMPTY;
 
         ITrainsTemplateModel draft = (rawDraft == null ? ITrainsTemplateModel.DEFAULT : rawDraft).sanitized();
-        CollectedTargets targets = collectTargets(cleanCells, clickedCell, running, runningBogeys, bogeyRegistry);
+        CollectedTargets targets = collectTargets(index, clickedCell, running, runningBogeys, bogeyRegistry);
 
         // Per-cell working accumulator so multiple categories targeting the same cell
         // (e.g. ModernMarking + PanelText + ElectronicNumber, or HeadNumber + Bogey on crh2a_head)
@@ -1050,7 +1020,7 @@ public final class ITrainsCarriageFacets {
                 && framework.hasRegisteredFacets()
                 && extraDraft != null
                 && !extraDraft.isEmpty()) {
-            PanelFramework.ApplyPlan extraPlan = framework.planApply(toCellViews(cleanCells), extraDraft);
+            PanelFramework.ApplyPlan extraPlan = framework.planApply(toCellViews(index.sorted()), extraDraft);
             if (!extraPlan.isEmpty()) {
                 boolean extraMutated = false;
                 for (PanelFacet.CellMutation mut : extraPlan.mutations()) {
@@ -1178,31 +1148,20 @@ public final class ITrainsCarriageFacets {
     }
 
     private static CollectedTargets collectTargets(
-            List<TypedCellSnapshot> sortedCells,
+            CellIndex index,
             Cell clickedCell,
             boolean running,
             List<BogeyDefinition> runningBogeys,
             BogeyRegistry bogeyRegistry) {
         CollectedTargets out = new CollectedTargets();
-        if (sortedCells.isEmpty()) {
-            return out;
-        }
+        if (index.byCell.isEmpty()) return out;
 
-        Map<Cell, TypedCellSnapshot> byCell = indexNonAirCells(sortedCells);
+        Map<Cell, TypedCellSnapshot> byCell = index.byCell;
         Set<Cell> seenRoots = new LinkedHashSet<>();
         Map<Cell, ResolvedBogeyTarget> bogeysByOwner = new LinkedHashMap<>();
-
-        boolean hasAnyCrh2HeadFloor = false;
-        for (TypedCellSnapshot snap : sortedCells) {
-            if (CRH2A_HEAD_FLOOR_BLOCK.equals(snap.blockId())) {
-                hasAnyCrh2HeadFloor = true;
-                break;
-            }
-        }
-
         Cell clickedModernRoot = resolveClickedModernRoot(clickedCell, byCell);
 
-        for (TypedCellSnapshot snap : sortedCells) {
+        for (TypedCellSnapshot snap : index.sorted()) {
             BlockId rawId = snap.blockId();
 
             // Appearance blocks are evaluated per raw block cell (never deduplicated by root)
@@ -1242,7 +1201,7 @@ public final class ITrainsCarriageFacets {
                 out.crh2Heads.add(root);
                 // Fallback for minimal snapshots containing a crh2a_head with bogeyEnabled==true
                 // without explicit crh2a_head_floor cells
-                if (!hasAnyCrh2HeadFloor && !bogeysByOwner.containsKey(root.cell())) {
+                if (!index.hasCrh2HeadFloor && !bogeysByOwner.containsKey(root.cell())) {
                     ResolvedBogeyTarget headBogey = resolveBogeyFromCrh2HeadRoot(root, byCell, false);
                     if (headBogey != null) {
                         bogeysByOwner.put(headBogey.ownerCell, headBogey);
@@ -1747,21 +1706,7 @@ public final class ITrainsCarriageFacets {
     }
 
     private static BogeyData readBogeys(
-            CollectedTargets targets,
-            Cell clickedCell,
-            boolean running,
-            Integer runningFloorHeight,
-            boolean alongX) {
-        return readBogeys(targets, clickedCell, running, runningFloorHeight, alongX, RenderPose.IDENTITY);
-    }
-
-    private static BogeyData readBogeys(
-            CollectedTargets targets,
-            Cell clickedCell,
-            boolean running,
-            Integer runningFloorHeight,
-            boolean alongX,
-            RenderPose worldPose) {
+            CollectedTargets targets, Cell clickedCell, boolean running, Integer runningFloorHeight, RenderPose worldPose) {
         if (targets.bogeys.isEmpty()) return BogeyData.DEFAULT;
         int count = targets.bogeys.size();
         boolean transformWorld = running && worldPose != null && !RenderPose.IDENTITY.equals(worldPose);
@@ -2046,34 +1991,49 @@ public final class ITrainsCarriageFacets {
         return map.computeIfAbsent(snap.cell(), ignored -> new WorkingCell(snap));
     }
 
-    private static List<TypedCellSnapshot> normalizeCells(List<TypedCellSnapshot> raw) {
-        if (raw == null || raw.isEmpty()) {
-            return List.of();
-        }
-        Map<Cell, TypedCellSnapshot> dedup = new LinkedHashMap<>(raw.size());
-        for (TypedCellSnapshot snap : raw) {
-            if (snap == null || snap.isAir()) continue;
-            dedup.putIfAbsent(snap.cell(), snap);
-        }
-        if (dedup.isEmpty()) {
-            return List.of();
-        }
-        List<TypedCellSnapshot> sorted = new ArrayList<>(dedup.values());
-        sorted.sort(Comparator.comparing(TypedCellSnapshot::cell, POS_ORDER));
-        return sorted;
-    }
+    /** First non-air snapshot at a position wins. Only scans and plans need the stable position order. */
+    private static final class CellIndex {
+        final Map<Cell, TypedCellSnapshot> byCell;
+        private List<TypedCellSnapshot> ordered;
+        private boolean hasCrh2HeadFloor;
+        private int minX = Integer.MAX_VALUE, maxX = Integer.MIN_VALUE;
+        private int minY = Integer.MAX_VALUE, maxY = Integer.MIN_VALUE;
+        private int minZ = Integer.MAX_VALUE, maxZ = Integer.MIN_VALUE;
 
-    private static Map<Cell, TypedCellSnapshot> indexNonAirCells(List<TypedCellSnapshot> cells) {
-        if (cells == null || cells.isEmpty()) {
-            return new LinkedHashMap<>();
+        CellIndex(List<TypedCellSnapshot> cells) {
+            byCell = new LinkedHashMap<>(cells == null ? 0 : cells.size());
+            if (cells != null) cells.forEach(this::add);
         }
-        Map<Cell, TypedCellSnapshot> map = new LinkedHashMap<>(cells.size());
-        for (TypedCellSnapshot snap : cells) {
-            if (snap != null && !snap.isAir()) {
-                map.putIfAbsent(snap.cell(), snap);
+
+        void add(TypedCellSnapshot snap) {
+            if (snap == null || snap.isAir()) return;
+            Cell cell = snap.cell();
+            if (byCell.putIfAbsent(cell, snap) != null) return;
+            ordered = null;
+            hasCrh2HeadFloor |= CRH2A_HEAD_FLOOR_BLOCK.equals(snap.blockId());
+            minX = Math.min(minX, cell.x());
+            maxX = Math.max(maxX, cell.x());
+            minY = Math.min(minY, cell.y());
+            maxY = Math.max(maxY, cell.y());
+            minZ = Math.min(minZ, cell.z());
+            maxZ = Math.max(maxZ, cell.z());
+        }
+
+        List<TypedCellSnapshot> sorted() {
+            if (ordered == null) {
+                ordered = new ArrayList<>(byCell.values());
+                ordered.sort(Comparator.comparing(TypedCellSnapshot::cell, POS_ORDER));
             }
+            return ordered;
         }
-        return map;
+
+        ITrainsSnapshot.CarriageStructure structure(boolean running) {
+            if (byCell.isEmpty()) return ITrainsSnapshot.CarriageStructure.EMPTY.withRunning(running);
+            int dx = maxX - minX + 1;
+            int dz = maxZ - minZ + 1;
+            return new ITrainsSnapshot.CarriageStructure(running, byCell.size(),
+                    Math.max(dx, dz), Math.min(dx, dz), maxY - minY + 1, dx >= dz);
+        }
     }
 
     private static Map<String, Map<String, String>> copyExtraFacetsMap(Map<String, Map<String, String>> raw) {

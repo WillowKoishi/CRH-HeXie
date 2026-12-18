@@ -222,15 +222,12 @@ def verifyCompliance = tasks.register('verifyCompliance') {
                 // Verify all git-tracked files under art_assets/ are covered by MANIFEST.json
                 def trackedArt = []
                 if (file('.git').exists()) {
-                    def proc = new ProcessBuilder('git', '-c', 'core.quotePath=false', 'ls-files', 'art_assets/')
-                            .directory(rootProject.projectDir)
-                            .redirectErrorStream(true)
-                            .start()
-                    proc.inputStream.eachLine('UTF-8') { line ->
-                        def trimmed = line.trim()
-                        if (trimmed) trackedArt << trimmed
-                    }
-                    proc.waitFor()
+                    // Keep Git diagnostics separate from paths and fail if listing the index fails.
+                    def listing = providers.exec {
+                        workingDir rootProject.projectDir
+                        commandLine 'git', 'ls-files', '-z', '--', 'art_assets/'
+                    }.standardOutput.asBytes.get()
+                    trackedArt.addAll(new String(listing, 'UTF-8').tokenize('\u0000'))
                 }
                 if (trackedArt.isEmpty()) {
                     fileTree('art_assets') { exclude '**/__pycache__/**' }.each { f ->

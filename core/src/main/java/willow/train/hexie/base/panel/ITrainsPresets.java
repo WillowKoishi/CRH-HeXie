@@ -66,10 +66,20 @@ public final class ITrainsPresets {
             "minecraft:default"
     );
 
-    /** Exact 8 Chinese railway carriage type codes for random serial generation (no {@code SR}). */
-    public static final String[] RANDOM_TYPE_CODES = {
-            "YZ", "RZ", "YW", "RW", "XL", "CA", "KD", "UZ"
-    };
+    private record NumberRange(String code, int min, int max) {}
+
+    private static final List<NumberRange> NUMBER_RANGES = List.of(
+            new NumberRange("YZ", 300000, 309999),
+            new NumberRange("RZ", 110000, 119999),
+            new NumberRange("YW", 600000, 699999),
+            new NumberRange("RW", 500000, 599999),
+            new NumberRange("XL", 200000, 299999),
+            new NumberRange("CA", 800000, 899999),
+            new NumberRange("KD", 900000, 999999),
+            new NumberRange("UZ", 8000, 8999)
+    );
+    public static final String[] RANDOM_TYPE_CODES = NUMBER_RANGES.stream()
+            .map(NumberRange::code).toArray(String[]::new);
 
     public static final int MAX_SIGN_TEXT = 384;
     public static final int MAX_MARKING_TEXT = 128;
@@ -186,32 +196,42 @@ public final class ITrainsPresets {
         return String.format(Locale.ROOT, "0x%06X", color & 0xFFFFFF);
     }
 
-    /** Generates a carriage serial matching exact Chinese railway type-code ranges or {@code [minValue, maxValue]}. */
+    private static NumberRange numberRange(String typeCode) {
+        if (typeCode == null) return null;
+        String code = typeCode.trim();
+        for (NumberRange range : NUMBER_RANGES) {
+            if (range.code().equalsIgnoreCase(code)) return range;
+        }
+        return null;
+    }
+
+    /** iTrains includes both endpoints and accepts reversed custom ranges. */
     public static String generateRandomNumber(String typeCode, int minValue, int maxValue, Random random) {
         Objects.requireNonNull(random, "random");
-        String code = typeCode == null ? "" : typeCode.trim().toLowerCase(Locale.ROOT);
-        int min;
-        int bound;
-        switch (code) {
-            case "yz" -> { min = 300000; bound = 309999; }
-            case "rz" -> { min = 110000; bound = 119999; }
-            case "yw" -> { min = 600000; bound = 699999; }
-            case "rw" -> { min = 500000; bound = 599999; }
-            case "xl" -> { min = 200000; bound = 299999; }
-            case "ca" -> { min = 800000; bound = 899999; }
-            case "kd" -> { min = 900000; bound = 999999; }
-            case "uz" -> { min = 8000; bound = 8999; }
-            default -> {
-                min = Math.min(minValue, maxValue);
-                bound = Math.max(minValue, maxValue);
-            }
+        NumberRange range = numberRange(typeCode);
+        int min = range == null ? Math.min(minValue, maxValue) : range.min();
+        int max = range == null ? Math.max(minValue, maxValue) : range.max();
+        if (max == min) return Integer.toString(min);
+        long size = (long) max - min + 1;
+        if (size > Integer.MAX_VALUE) {
+            return Long.toString(random.nextLong(min, (long) max + 1));
         }
-        if (bound <= min) return Integer.toString(min);
-        long span = (long) bound - (long) min;
-        int generated = span >= Integer.MAX_VALUE
-                ? min + random.nextInt(Integer.MAX_VALUE)
-                : min + random.nextInt((int) span + 1);
-        return Integer.toString(generated);
+        return Integer.toString(min + random.nextInt((int) size));
+    }
+
+    /** The original type-sign editor excludes the upper endpoint and rejects invalid ranges. */
+    public static String generateSignNumber(String typeCode, String minText, String maxText, Random random) {
+        if (random == null) return null;
+        NumberRange range = numberRange(typeCode);
+        if (range != null) return Integer.toString(random.nextInt(range.min(), range.max()));
+        if (minText == null || maxText == null) return null;
+        try {
+            int min = Integer.parseInt(minText.trim());
+            int bound = Integer.parseInt(maxText.trim());
+            return bound > min ? Integer.toString(random.nextInt(min, bound)) : null;
+        } catch (NumberFormatException ignored) {
+            return null;
+        }
     }
 
     /** Generates a carriage serial for the given type code (defaults to {@code 300000..399999} if unrecognized). */

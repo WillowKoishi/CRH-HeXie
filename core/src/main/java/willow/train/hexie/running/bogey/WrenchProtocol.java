@@ -1,14 +1,12 @@
 package willow.train.hexie.running.bogey;
 
-import java.io.ByteArrayInputStream;
-import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
-import java.io.UncheckedIOException;
 import java.util.Objects;
 import willow.train.hexie.base.network.PacketCodec;
 import willow.train.hexie.base.network.PacketId;
+import willow.train.hexie.base.network.StreamPacketCodec;
 
 /**
  * Pure-Java API-1 network protocol for the Harmony Wrench (和谐扳手), strictly matching
@@ -93,75 +91,41 @@ public final class WrenchProtocol {
                 || modeOrdinal == MODE_DOOR_DIRECTION;
     }
 
-    public static final PacketCodec<ApplyMsg> APPLY_CODEC = new PacketCodec<>() {
+    public static final PacketCodec<ApplyMsg> APPLY_CODEC = new StreamPacketCodec<>("WrenchProtocol.ApplyMsg", APPLY_BYTES) {
         @Override
-        public byte[] encode(ApplyMsg msg) {
-            Objects.requireNonNull(msg, "msg");
-            try {
-                ByteArrayOutputStream baos = new ByteArrayOutputStream(APPLY_BYTES);
-                DataOutputStream out = new DataOutputStream(baos);
-                out.writeBoolean(msg.offhand());
-                out.writeInt(msg.hotbarSlot());
-                out.writeInt(msg.value());
-                out.writeByte(msg.action().ordinal());
-                return baos.toByteArray();
-            } catch (IOException e) {
-                throw new UncheckedIOException(e);
-            }
+        protected void write(DataOutputStream out, ApplyMsg msg) throws IOException {
+            out.writeBoolean(msg.offhand());
+            out.writeInt(msg.hotbarSlot());
+            out.writeInt(msg.value());
+            out.writeByte(msg.action().ordinal());
         }
 
         @Override
-        public ApplyMsg decode(byte[] bytes) {
-            if (bytes == null || bytes.length != APPLY_BYTES) {
-                throw new IllegalArgumentException("Invalid WrenchProtocol.ApplyMsg length: "
-                        + (bytes == null ? -1 : bytes.length));
-            }
-            try {
-                DataInputStream in = new DataInputStream(new ByteArrayInputStream(bytes));
-                boolean offhand = in.readBoolean();
-                int hotbarSlot = in.readInt();
-                int value = in.readInt();
-                Action action = Action.fromOrdinal(in.readUnsignedByte());
-                return new ApplyMsg(offhand, hotbarSlot, value, action);
-            } catch (IOException e) {
-                throw new UncheckedIOException(e);
-            }
+        protected ApplyMsg read(DataInputStream in) throws IOException {
+            boolean offhand = in.readBoolean();
+            int hotbarSlot = in.readInt();
+            int value = in.readInt();
+            Action action = Action.fromOrdinal(in.readUnsignedByte());
+            return new ApplyMsg(offhand, hotbarSlot, value, action);
         }
     };
 
-    public static final PacketCodec<OpenSliderMsg> OPEN_SLIDER_CODEC = new PacketCodec<>() {
+    public static final PacketCodec<OpenSliderMsg> OPEN_SLIDER_CODEC = new StreamPacketCodec<>("WrenchProtocol.OpenSliderMsg", OPEN_SLIDER_BYTES) {
         @Override
-        public byte[] encode(OpenSliderMsg msg) {
-            Objects.requireNonNull(msg, "msg");
-            try {
-                ByteArrayOutputStream baos = new ByteArrayOutputStream(OPEN_SLIDER_BYTES);
-                DataOutputStream out = new DataOutputStream(baos);
-                out.writeBoolean(msg.offhand());
-                out.writeInt(msg.hotbarSlot());
-                out.writeByte(msg.modeOrdinal());
-                out.writeInt(msg.initialValue());
-                return baos.toByteArray();
-            } catch (IOException e) {
-                throw new UncheckedIOException(e);
-            }
+        protected void write(DataOutputStream out, OpenSliderMsg msg) throws IOException {
+            out.writeBoolean(msg.offhand());
+            out.writeInt(msg.hotbarSlot());
+            out.writeByte(msg.modeOrdinal());
+            out.writeInt(msg.initialValue());
         }
 
         @Override
-        public OpenSliderMsg decode(byte[] bytes) {
-            if (bytes == null || bytes.length != OPEN_SLIDER_BYTES) {
-                throw new IllegalArgumentException("Invalid WrenchProtocol.OpenSliderMsg length: "
-                        + (bytes == null ? -1 : bytes.length));
-            }
-            try {
-                DataInputStream in = new DataInputStream(new ByteArrayInputStream(bytes));
-                boolean offhand = in.readBoolean();
-                int hotbarSlot = in.readInt();
-                int modeOrdinal = in.readUnsignedByte();
-                int initialValue = in.readInt();
-                return new OpenSliderMsg(offhand, hotbarSlot, modeOrdinal, initialValue);
-            } catch (IOException e) {
-                throw new UncheckedIOException(e);
-            }
+        protected OpenSliderMsg read(DataInputStream in) throws IOException {
+            boolean offhand = in.readBoolean();
+            int hotbarSlot = in.readInt();
+            int modeOrdinal = in.readUnsignedByte();
+            int initialValue = in.readInt();
+            return new OpenSliderMsg(offhand, hotbarSlot, modeOrdinal, initialValue);
         }
     };
 

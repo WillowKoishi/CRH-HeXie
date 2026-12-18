@@ -129,32 +129,26 @@ public final class MegaphoneWtkSoundInstance extends AbstractTickableSoundInstan
                 .sampleRate(sampleRate)
                 .build();
 
-        return CompletableFuture.supplyAsync(() -> {
-            if (isCancelledOrStopped()) {
-                return WillowTrackerAudioStream.EMPTY;
-            }
-            Optional<CompiledModule> compiledOpt = repository.loadBlocking(
-                    resourceManager, trackLocation, runtimeConfig);
-            if (compiledOpt.isEmpty() || isCancelledOrStopped()) {
-                stopPlayback();
-                return WillowTrackerAudioStream.EMPTY;
-            }
-            TrackerPlayer player = TrackerEngine.create(compiledOpt.get(), runtimeConfig);
-            WillowTrackerAudioStream stream = new WillowTrackerAudioStream(player, false, audioRenderExecutor);
-            this.activeStream = stream;
-            if (isCancelledOrStopped()) {
-                this.activeStream = null;
-                stream.close();
-                return WillowTrackerAudioStream.EMPTY;
-            }
-            stream.prefillInitialBuffers(this::isCancelledOrStopped);
-            if (isCancelledOrStopped()) {
-                this.activeStream = null;
-                stream.close();
-                return WillowTrackerAudioStream.EMPTY;
-            }
-            return stream;
-        }, audioRenderExecutor);
+        // Never occupy an audio worker waiting for another task on the same bounded executor.
+        return repository.loadAsync(resourceManager, trackLocation, runtimeConfig, audioRenderExecutor)
+                .thenApplyAsync(compiled -> openStream(compiled, runtimeConfig), audioRenderExecutor);
+    }
+
+    private AudioStream openStream(Optional<CompiledModule> compiled, RuntimeConfig config) {
+        if (compiled.isEmpty() || isCancelledOrStopped()) {
+            stopPlayback();
+            return WillowTrackerAudioStream.EMPTY;
+        }
+        TrackerPlayer player = TrackerEngine.create(compiled.get(), config);
+        WillowTrackerAudioStream stream = new WillowTrackerAudioStream(player, false, audioRenderExecutor);
+        activeStream = stream;
+        stream.prefillInitialBuffers(this::isCancelledOrStopped);
+        if (isCancelledOrStopped()) {
+            activeStream = null;
+            stream.close();
+            return WillowTrackerAudioStream.EMPTY;
+        }
+        return stream;
     }
 
     @Override

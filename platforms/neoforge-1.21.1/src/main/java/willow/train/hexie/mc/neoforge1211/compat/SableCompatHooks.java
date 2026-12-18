@@ -52,7 +52,13 @@ public final class SableCompatHooks {
             int minY, int maxY,
             int minZ, int maxZ,
             RenderPose worldPoseAtOrigin
-    ) {}
+    ) {
+        public boolean contains(BlockPos pos) {
+            return pos.getX() >= minX && pos.getX() <= maxX
+                    && pos.getY() >= minY && pos.getY() <= maxY
+                    && pos.getZ() >= minZ && pos.getZ() <= maxZ;
+        }
+    }
 
     /** Client plot enumeration bridge so {@code NeoForgeWorldRenderBridge} renders HeXie blocks on Sable ships. */
     @FunctionalInterface

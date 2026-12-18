@@ -33,23 +33,29 @@ public final class TerrainPrograms {
                         +attribute+".xyz))/127.0;\ngl_Position="));
                 if (source.contains("_vert_tex_light_coord")) {
                     source=source.replace("texture(u_LightTex, _vert_tex_light_coord)",
-                            "texture(u_LightTex, hexieEnabled!=0 ? vec2((clamp((_vert_tex_light_coord.x*16.0-0.5)/15.0,0.0,1.0)*mix(1.0,0.0,smoothstep(124.0,108.0,length(position)))*15.0+0.5)/16.0, _vert_tex_light_coord.y) : _vert_tex_light_coord)");
+                            "texture(u_LightTex, hexieEnabled!=0 ? vec2((clamp((_vert_tex_light_coord.x*16.0-0.5)/15.0,0.0,1.0)*mix(1.0,0.0,(1.0-smoothstep(108.0,124.0,length(position))))*15.0+0.5)/16.0, _vert_tex_light_coord.y) : _vert_tex_light_coord)");
                     source=source.replace("hexieTint=_vert_color.rgb;",
                             "hexieTint=_vert_color.rgb; hexieSky=clamp((_vert_tex_light_coord.y*16.0-0.5)/15.0,0.0,1.0);");
                 }
             }
             return source;
         }
-        Matcher fog=Pattern.compile("fragColor\\s*=\\s*_linearFog\\s*\\(").matcher(source);
-        if (!fog.find()) return source;
+        // Sodium 0.6 calls the shaded pixel diffuseColor, 0.8 calls it color. Capture the
+        // original sample so both paths keep their own mip bias, discard threshold and fog.
+        Matcher sample=Pattern.compile("\\bvec4\\s+(diffuseColor|color)\\s*=\\s*(texture\\s*\\(\\s*u_BlockTex\\s*,[^;]+);").matcher(source);
+        if (!sample.find()) return source;
+        String pixel = sample.group(1);
+        Matcher fog=Pattern.compile("fragColor\\s*=\\s*_linearFog\\s*\\(\\s*" + pixel + "\\s*,").matcher(source);
+        if (!fog.find() || fog.start() < sample.end()) return source;
         String before=fog.group();
+        source=sample.replaceFirst(Matcher.quoteReplacement("vec4 hexieTexture=" + sample.group(2) + "; vec4 " + pixel + "=hexieTexture;"));
         String normalExpr="dot(hexiePacked,hexiePacked)>0.1 ? hexiePacked : cross(dFdx(hexiePos),dFdy(hexiePos))";
-        String albedoExpr="texture(u_BlockTex,v_TexCoord,lodBias).rgb*hexieTint";
+        String albedoExpr="hexieTexture.rgb*hexieTint";
         int version=source.indexOf('\n');
         if (version < 0 || !source.contains("void main()")) return source;
         return source
                 .replace("void main()", "in vec3 hexiePos, hexieTint, hexiePacked; in float hexieSky; uniform int hexieTranslucentPass;\n" + ForwardLight.FRAGMENT + "\nvoid main()")
-                .replace(before, "\nvec3 hexieAlb=" + albedoExpr + "; vec3 hexieNrm=" + normalExpr + ";\n"
+                .replace(before, ("\nvec3 hexieAlb=" + albedoExpr + "; vec3 hexieNrm=" + normalExpr + ";\n"
                         + "if (hexieEnabled != 0) {\n"
                         + "    vec3 hexieVanillaLight = clamp(color.rgb / max(hexieAlb, vec3(0.008)), vec3(0.0), vec3(1.5));\n"
                         + "    if (hexieTranslucentPass != 0 && color.a < 0.96) {\n"
@@ -60,6 +66,6 @@ public final class TerrainPrograms {
                         + "    } else {\n"
                         + "        color.rgb = hexieShadeSurface(hexiePos, hexieAlb, hexieNrm, hexieVanillaLight, hexieSky, 0.12);\n"
                         + "    }\n"
-                        + "}\n" + before);
+                        + "}\n").replace("color", pixel) + before);
     }
 }

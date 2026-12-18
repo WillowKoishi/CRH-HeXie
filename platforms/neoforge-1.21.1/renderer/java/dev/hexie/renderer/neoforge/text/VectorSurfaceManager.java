@@ -39,6 +39,8 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 import javax.imageio.ImageIO;
+import javax.imageio.stream.MemoryCacheImageInputStream;
+import net.minecraft.server.packs.resources.ResourceManager;
 import net.minecraft.client.Minecraft;
 import net.minecraft.resources.ResourceLocation;
 import org.slf4j.Logger;
@@ -78,6 +80,7 @@ public final class VectorSurfaceManager {
     private static final int MAX_SINGLE_POOLED_PIXELS = 2_097_152; // 8 MiB max single pooled canvas (e.g. 800x600 = 480k)
     private static final int MAX_TOTAL_POOLED_PIXELS = 4_194_304;  // 16 MiB total per thread
     private static final AtomicLong POOL_GENERATION = new AtomicLong(1L);
+    private static final AtomicLong RESOURCE_GENERATION = new AtomicLong(1L);
 
     private static final ThreadLocal<RasterScratch> RASTER_SCRATCH = ThreadLocal.withInitial(RasterScratch::new);
 
@@ -133,10 +136,101 @@ public final class VectorSurfaceManager {
         }
     }
 
+    /**
+     * Keep one bounded layer of filled vector shapes for a dense moving instrument.
+     * Most ticks move the needle over a fixed dial. Redraw every shape touching its
+     * old or new bounds on the clean canvas, in order, with the original antialiasing.
+     * Only copy the affected pixels back. Later text, lines and icons stay independent.
+     */
+    static final class QuadLayer {
+        private int[] pixels;
+        private int width, height, background;
+        private List<VectorSurfaceSpec.QuadPrim> previous;
+        private int x0, y0, x1, y1;
+
+        void clear() {
+            previous = null;
+            pixels = null;
+        }
+
+        private static int left(VectorSurfaceSpec.QuadPrim q) {
+            return (int) Math.min(Math.min(q.x1(), q.x2()), Math.min(q.x3(), q.x4()));
+        }
+
+        private static int top(VectorSurfaceSpec.QuadPrim q) {
+            return (int) Math.min(Math.min(q.y1(), q.y2()), Math.min(q.y3(), q.y4()));
+        }
+
+        private static int right(VectorSurfaceSpec.QuadPrim q) {
+            return (int) Math.max(Math.max(q.x1(), q.x2()), Math.max(q.x3(), q.x4()));
+        }
+
+        private static int bottom(VectorSurfaceSpec.QuadPrim q) {
+            return (int) Math.max(Math.max(q.y1(), q.y2()), Math.max(q.y3(), q.y4()));
+        }
+
+        private void include(VectorSurfaceSpec.QuadPrim q) {
+            // Pad for subpixel coverage and truncate towards zero only inside the canvas.
+            x0 = Math.min(x0, Math.max(2, left(q)) - 2);
+            y0 = Math.min(y0, Math.max(2, top(q)) - 2);
+            x1 = Math.max(x1, Math.min(width - 3, right(q)) + 3);
+            y1 = Math.max(y1, Math.min(height - 3, bottom(q)) + 3);
+        }
+
+        boolean begin(VectorSurfaceSpec spec, int bg) {
+            var shapes = spec.quads();
+            int w = spec.pixelWidth(), h = spec.pixelHeight();
+            // 2 MiB maximum, no extra buffers per screen or per train.
+            if (!spec.dynamicSurface() || shapes.size() < 128 || shapes.size() > 2048
+                    || (long) w * h > 524288) return false;
+            if (previous == null || w != width || h != height || bg != background
+                    || previous.size() != shapes.size()) {
+                width = w;
+                height = h;
+                background = bg;
+                x0 = y0 = 0;
+                x1 = width;
+                y1 = height;
+            } else {
+                x0 = width;
+                y0 = height;
+                x1 = y1 = 0;
+                for (int i = 0; i < shapes.size(); i++) {
+                    var a = previous.get(i);
+                    var b = shapes.get(i);
+                    if (!a.equals(b)) {
+                        include(a);
+                        include(b);
+                    }
+                }
+            }
+            // If drawing fails, a later tick must start clean.
+            previous = null;
+            return true;
+        }
+
+        boolean intersects(VectorSurfaceSpec.QuadPrim q) {
+            return x0 < x1 && y0 < y1 && left(q) < x1 + 2 && right(q) >= x0 - 2
+                    && top(q) < y1 + 2 && bottom(q) >= y0 - 2;
+        }
+
+        void finish(List<VectorSurfaceSpec.QuadPrim> shapes, int[] canvas) {
+            if (pixels == null || pixels.length < canvas.length) pixels = new int[canvas.length];
+            if (x0 < x1 && y0 < y1) {
+                for (int y = y0, pos = y0 * width + x0; y < y1; y++, pos += width) {
+                    System.arraycopy(canvas, pos, pixels, pos, x1 - x0);
+                }
+            }
+            System.arraycopy(pixels, 0, canvas, 0, canvas.length);
+            previous = shapes;
+        }
+    }
+
     private static final class RasterScratch {
         long generation = POOL_GENERATION.get();
         int totalPixels;
         final LinkedHashMap<CanvasKey, BufferedImage> canvases = new LinkedHashMap<>(8, 0.75f, true);
+        final QuadLayer dial = new QuadLayer();
         final Path2D.Float path = new Path2D.Float(Path2D.WIND_NON_ZERO, 4);
         final Rectangle2D.Float rect = new Rectangle2D.Float();
         final Line2D.Float line = new Line2D.Float();
@@ -146,6 +240,7 @@ public final class VectorSurfaceManager {
             long curGen = POOL_GENERATION.get();
             if (generation != curGen) {
                 canvases.clear();
+                dial.clear();
                 totalPixels = 0;
                 generation = curGen;
             }
@@ -173,7 +268,75 @@ public final class VectorSurfaceManager {
         }
     }
 
-    private record RasterContentKey(int width, int height, long h1, long h2) {}
+    // Compare the immutable drawing instructions before allocating or touching the pixels.
+    // Placement, curvature and emission affect only the mesh, not the underlying image.
+    private record RasterContentKey(int width, int height, int background, boolean opaque,
+                                    List<VectorSurfaceSpec.TextRun> runs, List<VectorSurfaceSpec.ImagePrim> images,
+                                    List<VectorSurfaceSpec.QuadPrim> quads, List<VectorSurfaceSpec.RectPrim> rects,
+                                    List<VectorSurfaceSpec.LinePrim> lines, long resources) {
+        RasterContentKey(VectorSurfaceSpec s) {
+            this(s.pixelWidth(), s.pixelHeight(), s.backgroundArgb(), s.opaque(), s.textRuns(),
+                    s.images(), s.quads(), s.rects(), s.lines(), RESOURCE_GENERATION.get());
+        }
+
+        @Override public int hashCode() {
+            // Common train signs differ in text, image or colour. Bucket by these
+            // before comparing the full drawing instructions (including clipping).
+            int h = 31 * (31 * width + height) + background;
+            h = 31 * h + Long.hashCode(resources);
+            for (var t : runs) h = 31 * (31 * h + t.text().hashCode()) + t.argbColor();
+            for (var i : images) h = 31 * (31 * h + i.resourceId().hashCode()) + i.argbTint();
+            for (var q : quads) h = 31 * h + q.argbColor();
+            for (var r : rects) h = 31 * h + r.argbColor();
+            for (var l : lines) h = 31 * h + l.argbColor();
+            return h;
+        }
+
+        @Override public boolean equals(Object other) {
+            return this == other || other instanceof RasterContentKey k
+                    && width == k.width && height == k.height && background == k.background
+                    && opaque == k.opaque && resources == k.resources && runs.equals(k.runs)
+                    && images.equals(k.images) && quads.equals(k.quads) && rects.equals(k.rects)
+                    && lines.equals(k.lines);
+        }
+    }
+
+    private record PreparedPlate(RasterContentKey key, byte[] pixels,
+                                 java.util.concurrent.atomic.AtomicReference<PixelImageSource> first) {}
+    private static final java.util.concurrent.atomic.AtomicReference<PreparedPlate> DEFAULT_PLATE =
+            new java.util.concurrent.atomic.AtomicReference<>();
+
+    /** The first sign takes the prepared source. Later visits reuse the immutable 128px
+     * resource pixels, never the old world's source, geometry or GPU texture. */
+    public static void prepareDefaultPlate(VectorSurfaceSpec spec) {
+        if (spec.dynamicSurface() || spec.pixelWidth() != 128 || spec.pixelHeight() != 128) return;
+        try {
+            var key = new RasterContentKey(spec);
+            var source = new PixelImageSource(false);
+            byte[] pixels = rasterizeRgba(spec);
+            source.publishOwned(key.width, key.height, pixels);
+            DEFAULT_PLATE.set(new PreparedPlate(key, pixels, new java.util.concurrent.atomic.AtomicReference<>(source)));
+        } catch (RuntimeException | java.awt.AWTError ex) {
+            LOGGER.debug("Cannot prepare the default number plate", ex);
+        }
+    }
+
+    private static PixelImageSource createStaticSource(VectorSurfaceSpec spec, RasterContentKey key) {
+        var plate = DEFAULT_PLATE.get();
+        byte[] pixels;
+        if (plate != null && key.equals(plate.key)) {
+            var first = plate.first.getAndSet(null);
+            if (first != null) return first;
+            pixels = plate.pixels.clone();
+        } else {
+            pixels = rasterizeRgba(spec);
+        }
+        var source = new PixelImageSource(false);
+        source.publishOwned(key.width, key.height, pixels);
+        return source;
+    }
+
+    private static final AtomicLong NEXT_SHARED_IMAGE = new AtomicLong();
 
     private static final class SharedRasterEntry {
         final String imageId;
@@ -329,7 +492,9 @@ public final class VectorSurfaceManager {
             STROKE_CACHE.clear();
         }
         SignTextRasterizer.clearCache();
+        RESOURCE_GENERATION.incrementAndGet();
         POOL_GENERATION.incrementAndGet();
+        DEFAULT_PLATE.set(null);
     }
 
     /**
@@ -431,8 +596,8 @@ public final class VectorSurfaceManager {
         }
 
         if (fontChanged) {
+            // SignFontProfiles.apply cleared raster caches before installing this generation.
             lastFontReloadGen = fontGen;
-            clearStaticCaches();
             synchronized (sharedStaticRasters) {
                 for (SharedRasterEntry sh : sharedStaticRasters.values()) {
                     sh.registeredClearGen = Long.MIN_VALUE;
@@ -653,75 +818,42 @@ public final class VectorSurfaceManager {
         SignTextTextures.trim();
     }
 
-    private static RasterContentKey hashRgba(int w, int h, byte[] rgba) {
-        long h1 = 0xCBF29CE484222325L ^ ((long) w << 32) ^ (h & 0xFFFFFFFFL);
-        long h2 = 0x9E3779B97F4A7C15L ^ ((long) rgba.length);
-        int i = 0, len = rgba.length;
-        for (; i + 8 <= len; i += 8) {
-            long word = ((long) rgba[i] & 0xFFL)
-                    | (((long) rgba[i + 1] & 0xFFL) << 8)
-                    | (((long) rgba[i + 2] & 0xFFL) << 16)
-                    | (((long) rgba[i + 3] & 0xFFL) << 24)
-                    | (((long) rgba[i + 4] & 0xFFL) << 32)
-                    | (((long) rgba[i + 5] & 0xFFL) << 40)
-                    | (((long) rgba[i + 6] & 0xFFL) << 48)
-                    | (((long) rgba[i + 7] & 0xFFL) << 56);
-            h1 = (h1 ^ word) * 0x100000001B3L;
-            h2 = (h2 ^ Long.rotateLeft(word, 23)) * 0xBF58476D1CE4E5B9L;
-        }
-        for (; i < len; i++) {
-            long b = rgba[i] & 0xFFL;
-            h1 = (h1 ^ b) * 0x100000001B3L;
-            h2 = (h2 ^ (b << 7)) * 0xBF58476D1CE4E5B9L;
-        }
-        return new RasterContentKey(w, h, h1 ^ (h1 >>> 33), h2 ^ (h2 >>> 31));
-    }
-
     private void uploadRasterFull(HexieRenderEngine engine, SurfaceEntry entry,
                                   VectorSurfaceSpec spec, long clearGen) {
         releaseRetainedAtlas(entry);
-        byte[] rgba = rasterizeRgba(spec);
         int w = spec.pixelWidth();
         int h = spec.pixelHeight();
-
         if (!spec.dynamicSurface()) {
-            // Content-hash deduplicated shared static raster texture:
-            // N identical lacquered boards / speed signs / plates share 1 DynamicTexture, 1 TexBucket & 1 MDI draw!
-            RasterContentKey key = hashRgba(w, h, rgba);
-            String sharedImgId;
+            var key = new RasterContentKey(spec);
             synchronized (sharedStaticRasters) {
-                if (!key.equals(entry.sharedRasterKey)) {
-                    releaseRasterImage(entry, engine);
-                    SharedRasterEntry sh = sharedStaticRasters.get(key);
-                    if (sh != null && !sh.source.isRemoved()) {
-                        sh.refCount++;
-                        if (sh.registeredClearGen != clearGen) {
-                            engine.registerImageSource(sh.imageId, sh.source);
-                            sh.registeredClearGen = clearGen;
-                        }
-                    } else {
-                        String id = "vsurf_sh_" + Long.toUnsignedString(key.h1(), 16) + "_" + Long.toUnsignedString(key.h2(), 16);
-                        PixelImageSource src = new PixelImageSource(false);
-                        src.publishOwned(w, h, rgba);
-                        engine.registerImageSource(id, src);
-                        sh = new SharedRasterEntry(id, src, clearGen);
-                        sharedStaticRasters.put(key, sh);
-                    }
-                    entry.sharedRasterKey = key;
-                    entry.imageId = sh.imageId;
-                    entry.imageSource = sh.source;
+                boolean retained = key.equals(entry.sharedRasterKey);
+                if (!retained) releaseRasterImage(entry, engine);
+                SharedRasterEntry shared = sharedStaticRasters.get(key);
+                if (shared == null) {
+                    String id = "vsurf_sh_" + NEXT_SHARED_IMAGE.incrementAndGet();
+                    PixelImageSource source = createStaticSource(spec, key);
+                    engine.registerImageSource(id, source);
+                    shared = new SharedRasterEntry(id, source, clearGen);
+                    sharedStaticRasters.put(key, shared);
                 } else {
-                    SharedRasterEntry sh = sharedStaticRasters.get(key);
-                    if (sh != null && sh.registeredClearGen != clearGen) {
-                        engine.registerImageSource(sh.imageId, sh.source);
-                        sh.registeredClearGen = clearGen;
+                    if (!retained) shared.refCount++;
+                    // Engine clear retires the pixel lease even if the sign never changed.
+                    if (shared.source.isRemoved()) {
+                        shared.source.publishOwned(w, h, rasterizeRgba(spec));
+                        shared.registeredClearGen = Long.MIN_VALUE;
+                    }
+                    if (shared.registeredClearGen != clearGen) {
+                        engine.registerImageSource(shared.imageId, shared.source);
+                        shared.registeredClearGen = clearGen;
                     }
                 }
-                sharedImgId = entry.imageId;
+                entry.sharedRasterKey = key;
+                entry.imageId = shared.imageId;
+                entry.imageSource = shared.source;
             }
             entry.texWidth = w;
             entry.texHeight = h;
-            String matId = "decal:" + sharedImgId;
+            String matId = "decal:" + entry.imageId;
             CompiledMesh mesh = buildSurfaceQuad(spec, matId).canonicalize();
             publishStructure(engine, entry, spec, mesh, matId, clearGen, false);
             return;
@@ -738,7 +870,7 @@ public final class VectorSurfaceManager {
         if (!reuseSource) {
             entry.imageSource = new PixelImageSource(true);
         }
-        entry.imageSource.publishOwned(w, h, rgba);
+        entry.imageSource.publishOwned(w, h, rasterizeRgba(spec));
         entry.lastRaster = spec;
         engine.registerImageSource(entry.imageId, entry.imageSource);
         entry.texWidth = w;
@@ -755,7 +887,8 @@ public final class VectorSurfaceManager {
         if (entry.hasRegisteredGroup && entry.registeredGroupId != spec.groupId()) {
             engine.removeGroup(entry.registeredGroupId);
         }
-        engine.registerCompiledModel(entry.geometryId, mesh);
+        // Surface materials contain session-specific image and atlas IDs.
+        engine.registerCompiledModel(entry.geometryId, mesh.withoutDiskCache());
         InstanceStyle refStyle = spec.emissive()
                 ? new InstanceStyle(0xFFFFFFFF, 0f, 0f, 1f, 1f, 1.0f)
                 : InstanceStyle.DEFAULT;
@@ -1093,7 +1226,7 @@ public final class VectorSurfaceManager {
         }
 
         if (tris.isEmpty()) return CompiledMesh.EMPTY;
-        return CompiledMesh.of(tris).canonicalize();
+        return CompiledMesh.bake(tris);
     }
 
     // =========================================================================
@@ -1351,8 +1484,10 @@ public final class VectorSurfaceManager {
 
             // 1. Filled 4-vertex quads (DMI plot areas, speedometer rings/ticks/needle/hub, station arrows)
             List<VectorSurfaceSpec.QuadPrim> quads = spec.quads();
+            boolean layered = scratch.dial.begin(spec, bg);
             for (int i = 0, sz = quads.size(); i < sz; i++) {
                 VectorSurfaceSpec.QuadPrim q = quads.get(i);
+                if (layered && !scratch.dial.intersects(q)) continue;
                 if (((q.argbColor() >>> 24) & 0xFF) == 0) continue;
                 g.setColor(new Color(q.argbColor(), true));
                 Path2D.Float path = scratch.path;
@@ -1364,6 +1499,8 @@ public final class VectorSurfaceManager {
                 path.closePath();
                 g.fill(path);
             }
+
+            if (layered) scratch.dial.finish(quads, argbPixels);
 
             // 2. Rectangles (filled / stroked)
             List<VectorSurfaceSpec.RectPrim> rects = spec.rects();
@@ -1584,39 +1721,63 @@ public final class VectorSurfaceManager {
                 return cached == MISSING_IMAGE ? null : cached;
             }
         }
-        BufferedImage loaded = null;
-        try {
-            Minecraft mc = Minecraft.getInstance();
-            if (mc != null && mc.getResourceManager() != null) {
-                var resOpt = mc.getResourceManager().getResource(loc);
-                if (resOpt.isPresent()) {
-                    try (InputStream in = resOpt.get().open()) {
-                        BufferedImage raw = ImageIO.read(in);
-                        if (raw != null) {
-                            if (raw.getType() == BufferedImage.TYPE_INT_ARGB) {
-                                loaded = raw;
-                            } else {
-                                BufferedImage converted = new BufferedImage(
-                                        raw.getWidth(), raw.getHeight(), BufferedImage.TYPE_INT_ARGB);
-                                Graphics2D cg = converted.createGraphics();
-                                try {
-                                    cg.drawImage(raw, 0, 0, null);
-                                } finally {
-                                    cg.dispose();
-                                }
-                                loaded = converted;
-                            }
-                        }
-                    }
-                }
-            }
-        } catch (Exception ex) {
-            LOGGER.warn("Failed to load VectorSurface ImagePrim {}", loc, ex);
-        }
+        Minecraft mc = Minecraft.getInstance();
+        BufferedImage loaded = mc == null ? null : readResourceImage(mc.getResourceManager(), loc, false);
         synchronized (RESOURCE_IMAGE_CACHE) {
             RESOURCE_IMAGE_CACHE.put(loc, loaded != null ? loaded : MISSING_IMAGE);
         }
         return loaded;
+    }
+
+    /** Decode small shared backgrounds on a reload worker, without accessing Minecraft or GL. */
+    public static Map<ResourceLocation, BufferedImage> prepareImages(ResourceManager manager, String... locations) {
+        Map<ResourceLocation, BufferedImage> images = new LinkedHashMap<>();
+        for (String location : locations) {
+            ResourceLocation id = ResourceLocation.parse(location);
+            BufferedImage image = readResourceImage(manager, id, true);
+            if (image != null) images.put(id, image);
+        }
+        return images;
+    }
+
+    public static void installImages(Map<ResourceLocation, BufferedImage> images) {
+        synchronized (RESOURCE_IMAGE_CACHE) {
+            RESOURCE_IMAGE_CACHE.putAll(images);
+        }
+    }
+
+    private static BufferedImage readResourceImage(ResourceManager manager, ResourceLocation loc, boolean preload) {
+        if (manager == null) return null;
+        try {
+            var resource = manager.getResource(loc);
+            if (resource.isEmpty()) return null;
+            try (InputStream in = resource.get().open(); var stream = new MemoryCacheImageInputStream(in)) {
+                var readers = ImageIO.getImageReaders(stream);
+                if (!readers.hasNext()) return null;
+                var reader = readers.next();
+                BufferedImage raw;
+                try {
+                    reader.setInput(stream, true, true);
+                    // Large resource-pack replacements remain lazy.
+                    if (preload && (long) reader.getWidth(0) * reader.getHeight(0) > 65536) return null;
+                    raw = reader.read(0);
+                } finally {
+                    reader.dispose();
+                }
+                if (raw.getType() == BufferedImage.TYPE_INT_ARGB) return raw;
+                BufferedImage converted = new BufferedImage(raw.getWidth(), raw.getHeight(), BufferedImage.TYPE_INT_ARGB);
+                Graphics2D cg = converted.createGraphics();
+                try {
+                    cg.drawImage(raw, 0, 0, null);
+                } finally {
+                    cg.dispose();
+                }
+                return converted;
+            }
+        } catch (Exception ex) {
+            LOGGER.warn("Failed to load VectorSurface ImagePrim {}", loc, ex);
+            return null;
+        }
     }
 
     private static BufferedImage getOrCreateTintedCrop(ResourceLocation loc, BufferedImage src,

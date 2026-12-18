@@ -3,20 +3,15 @@ package willow.train.hexie.mc.neoforge1211.carbody;
 import com.mojang.serialization.Codec;
 import com.mojang.serialization.MapCodec;
 import com.mojang.serialization.codecs.RecordCodecBuilder;
-import java.util.List;
 import java.util.Map;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.world.InteractionHand;
-import net.minecraft.world.InteractionResult;
 import net.minecraft.world.ItemInteractionResult;
-import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.BlockGetter;
 import net.minecraft.world.level.Level;
-import net.minecraft.world.level.LevelReader;
-import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.DoorBlock;
 import net.minecraft.world.level.block.EntityBlock;
 import net.minecraft.world.level.block.RenderShape;
@@ -25,17 +20,13 @@ import net.minecraft.world.level.block.entity.BlockEntityTicker;
 import net.minecraft.world.level.block.entity.BlockEntityType;
 import net.minecraft.world.level.block.state.BlockBehaviour;
 import net.minecraft.world.level.block.state.BlockState;
-import net.minecraft.world.level.block.state.properties.BlockSetType;
 import net.minecraft.world.level.block.state.properties.DoorHingeSide;
-import net.minecraft.world.level.block.state.properties.DoubleBlockHalf;
-import net.minecraft.world.level.gameevent.GameEvent;
 import net.minecraft.world.level.pathfinder.PathComputationType;
-import org.jetbrains.annotations.Nullable;
-import net.minecraft.world.level.storage.loot.LootParams;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.shapes.CollisionContext;
 import net.minecraft.world.phys.shapes.VoxelShape;
 import willow.train.hexie.carbody.geometry.PackShapeCatalog.BuiltinShape;
+import willow.train.hexie.mc.neoforge1211.base.InteractionResults;
 import willow.train.hexie.mc.neoforge1211.packs.shared.PackCollisionShapes;
 
 /**
@@ -43,7 +34,7 @@ import willow.train.hexie.mc.neoforge1211.packs.shared.PackCollisionShapes;
  * {@code :core} {@code PackShapeCatalog} via {@link PackCollisionShapes}, with Codec serialization
  * and lazy game-time-driven {@link CustomRenderedDoorEntity} animation.
  */
-public class CustomRenderedDoorBlock extends DoorBlock implements EntityBlock {
+public class CustomRenderedDoorBlock extends VehicleDoorBlock implements EntityBlock {
     private static final Map<Direction, VoxelShape> OPEN_LEFT_SHAPES =
             PackCollisionShapes.builtinMap(BuiltinShape.CUSTOM_SLIDE_DOOR_OPEN_LEFT);
     private static final Map<Direction, VoxelShape> OPEN_RIGHT_SHAPES =
@@ -59,7 +50,7 @@ public class CustomRenderedDoorBlock extends DoorBlock implements EntityBlock {
                                    DoorModelLocations rightDoorModels,
                                    RenderShape renderShape,
                                    boolean isSlideDoor) {
-        super(BlockSetType.OAK, properties);
+        super(properties);
         this.leftDoorModelLocations = leftDoorModels;
         this.rightDoorModelLocations = rightDoorModels;
         this.renderShape = renderShape;
@@ -109,17 +100,6 @@ public class CustomRenderedDoorBlock extends DoorBlock implements EntityBlock {
     }
 
     @Override
-    public boolean canSurvive(BlockState state, LevelReader level, BlockPos pos) {
-        return true;
-    }
-
-    @Override
-    public List<ItemStack> getDrops(BlockState state, LootParams.Builder builder) {
-        if (state.getValue(DoorBlock.HALF) == DoubleBlockHalf.UPPER) return List.of();
-        return super.getDrops(state, builder);
-    }
-
-    @Override
     public CustomRenderedDoorEntity newBlockEntity(BlockPos pos, BlockState state) {
         return new CustomRenderedDoorEntity(pos, state);
     }
@@ -136,50 +116,9 @@ public class CustomRenderedDoorBlock extends DoorBlock implements EntityBlock {
     }
 
     @Override
-    protected InteractionResult useWithoutItem(BlockState state, Level level, BlockPos pos,
-                                               Player player, BlockHitResult hit) {
-        BlockState next = state.cycle(OPEN);
-        level.setBlock(pos, next, 10);
-        level.gameEvent(player, next.getValue(OPEN) ? GameEvent.BLOCK_OPEN : GameEvent.BLOCK_CLOSE, pos);
-        return InteractionResult.sidedSuccess(level.isClientSide);
-    }
-
-    @Override
-    public void setOpen(@Nullable Entity entity, Level level, BlockState state, BlockPos pos, boolean open) {
-        if (state.is(this) && state.getValue(OPEN) != open) {
-            level.setBlock(pos, state.setValue(OPEN, open), 10);
-            level.gameEvent(entity, open ? GameEvent.BLOCK_OPEN : GameEvent.BLOCK_CLOSE, pos);
-        }
-    }
-
-    @Override
-    protected void neighborChanged(BlockState state, Level level, BlockPos pos, Block neighborBlock,
-                                   BlockPos neighborPos, boolean movedByPiston) {
-        boolean powered = level.hasNeighborSignal(pos)
-                || level.hasNeighborSignal(pos.relative(state.getValue(HALF) == DoubleBlockHalf.LOWER
-                        ? Direction.UP : Direction.DOWN));
-        if (!this.defaultBlockState().is(neighborBlock) && powered != state.getValue(POWERED)) {
-            if (powered != state.getValue(OPEN)) {
-                level.gameEvent(null, powered ? GameEvent.BLOCK_OPEN : GameEvent.BLOCK_CLOSE, pos);
-            }
-            level.setBlock(pos, state.setValue(POWERED, powered).setValue(OPEN, powered), 2);
-        }
-    }
-
-    @Override
     protected ItemInteractionResult useItemOn(ItemStack stack, BlockState state, Level level, BlockPos pos,
                                               Player player, InteractionHand hand, BlockHitResult hit) {
         if (stack.isEmpty()) return ItemInteractionResult.PASS_TO_DEFAULT_BLOCK_INTERACTION;
-        return toItemResult(useWithoutItem(state, level, pos, player, hit));
-    }
-
-    private static ItemInteractionResult toItemResult(InteractionResult result) {
-        return switch (result) {
-            case SUCCESS, SUCCESS_NO_ITEM_USED -> ItemInteractionResult.SUCCESS;
-            case CONSUME -> ItemInteractionResult.CONSUME;
-            case CONSUME_PARTIAL -> ItemInteractionResult.CONSUME_PARTIAL;
-            case PASS -> ItemInteractionResult.SKIP_DEFAULT_BLOCK_INTERACTION;
-            case FAIL -> ItemInteractionResult.FAIL;
-        };
+        return InteractionResults.toItemResult(useWithoutItem(state, level, pos, player, hit));
     }
 }

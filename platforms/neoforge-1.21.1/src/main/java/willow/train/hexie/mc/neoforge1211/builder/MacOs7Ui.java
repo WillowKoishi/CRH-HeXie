@@ -11,7 +11,6 @@ import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.narration.NarrationElementOutput;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
-import net.minecraft.world.item.ItemStack;
 
 /**
  * Texture-backed Macintosh 128K / Mac OS System 7 UI toolkit for {@link McIntosh128KScreen}:
@@ -165,7 +164,7 @@ final class MacOs7Ui {
                                         String rightMenuStatus,
                                         Component appWindowTitle, boolean showCloseBox, boolean closeHovered,
                                         Component invWindowTitle,
-                                        boolean sadActive, DriveBayAnimator driveAnim,
+                                        boolean sadActive, DriveMediaAnimation driveAnim,
                                         boolean hasMedia, boolean driveHovered, boolean ejectHovered) {
         RenderSystem.enableBlend();
         RenderSystem.defaultBlendFunc();
@@ -230,17 +229,7 @@ final class MacOs7Ui {
                     144, 160, 24, 24, 3, 3, WIDGETS_TEX_W, WIDGETS_TEX_H);
         }
 
-        long now = System.currentTimeMillis();
-        int ledRow = 0;
-        if (sadActive || driveAnim.isRejecting()) {
-            ledRow = ((now / 120L) & 1L) == 0 ? 3 : 0;
-        } else if (driveAnim.isInserting()) {
-            ledRow = ((now / 80L) & 1L) == 0 ? 1 : 0;
-        } else if (driveAnim.isEjecting()) {
-            ledRow = ((now / 90L) & 1L) == 0 ? 2 : 0;
-        } else if (hasMedia) {
-            ledRow = 1;
-        }
+        int ledRow = driveAnim.ledRow(sadActive, hasMedia);
         gui.blit(WIDGETS_TEX, bx + 6, y + DRIVE_SLIT_Y,
                 48, 88 + ledRow * 6, 7, 4, WIDGETS_TEX_W, WIDGETS_TEX_H);
 
@@ -341,18 +330,12 @@ final class MacOs7Ui {
      */
     static void renderStatusCardContent(GuiGraphics gui, Font font, int x, int y,
                                         MacClassicUi.FaceMood mood, String caption, String sadHexCode,
-                                        long sadStartedMs, DriveBayAnimator drive) {
+                                        DriveMediaAnimation drive) {
         int boxX = x + STATUS_CARD_X;
         int boxY = y + STATUS_CARD_Y;
         int centerX = boxX + STATUS_CARD_W / 2;
 
-        int shakeX = 0;
-        if (mood == MacClassicUi.FaceMood.SAD && sadStartedMs > 0L) {
-            long elapsed = System.currentTimeMillis() - sadStartedMs;
-            if (elapsed >= 0L && elapsed < 360L) {
-                shakeX = ((elapsed / 45L) & 1L) == 0 ? -2 : 2;
-            }
-        }
+        int shakeX = mood == MacClassicUi.FaceMood.SAD ? drive.shakeOffset() : 0;
 
         int spriteU;
         int spriteV;
@@ -363,7 +346,7 @@ final class MacOs7Ui {
             spriteU = 152;
             spriteV = 0;
         } else {
-            boolean showQuestion = ((System.currentTimeMillis() / 650L) & 1L) == 0;
+            boolean showQuestion = drive.showQuestion();
             spriteU = showQuestion ? 190 : 152;
             spriteV = 0;
         }
@@ -371,7 +354,7 @@ final class MacOs7Ui {
         RenderSystem.enableBlend();
         RenderSystem.defaultBlendFunc();
         if (mood != MacClassicUi.FaceMood.SAD && drive.hasPreview()) {
-            drive.medium.draw(gui, centerX - 20, boxY + 4, 40);
+            drive.draw(gui, centerX - 20, boxY + 4, 40);
         } else {
             gui.blit(WIDGETS_TEX, centerX - 18 + shakeX, boxY + 6,
                     spriteU, spriteV, 36, 36, WIDGETS_TEX_W, WIDGETS_TEX_H);
@@ -394,69 +377,8 @@ final class MacOs7Ui {
     /**
      * Scissor-clipped insert/eject/reject animation directly at the lower-right 3.5"/MO drive bay slit.
      */
-    static void renderDriveAnimation(GuiGraphics gui, int x, int y, DriveBayAnimator anim) {
-        if (!anim.isAnimating()) return;
-        float progress = anim.progress();
-        if (progress >= 1.0f) {
-            anim.finishIfDone();
-            return;
-        }
-
-        int slitCenterY = y + DRIVE_SLIT_Y + 2;
-        boolean rejecting = anim.isRejecting();
-        int diskW = rejecting ? 46 : 32;
-        int diskH = rejecting ? 40 : 32;
-        int diskX = x + MEDIA_SLOT_X + 8 - diskW / 2;
-
-        float offsetY;
-        float alpha = 1.0f;
-        int rattleX = 0;
-
-        if (anim.isInserting()) {
-            float moveT = Math.min(1.0f, progress / 0.80f);
-            float eased = moveT * moveT * (3.0f - 2.0f * moveT);
-            offsetY = 26.0f - eased * (26.0f + diskH);
-            if (progress > 0.80f) {
-                offsetY = -diskH - 2.0f;
-            }
-        } else if (anim.isEjecting()) {
-            float kickT = Math.max(0.0f, (progress - 0.10f) / 0.90f);
-            float inv = 1.0f - kickT;
-            float eased = 1.0f - inv * inv * inv;
-            offsetY = -diskH + eased * (diskH + 24.0f);
-            if (progress > 0.82f) {
-                alpha = Math.max(0.0f, 1.0f - (progress - 0.82f) / 0.18f);
-            }
-        } else {
-            float wave = (float) Math.sin(progress * Math.PI);
-            offsetY = 18.0f - wave * 12.0f;
-            rattleX = ((int) (progress * 14.0f) & 1) == 0 ? -2 : 2;
-            if (progress > 0.75f) {
-                alpha = Math.max(0.0f, 1.0f - (progress - 0.75f) / 0.25f);
-            }
-        }
-
-        if (alpha <= 0.02f) return;
-
-        int drawX = diskX + rattleX;
-        int drawY = Math.round(slitCenterY + offsetY);
-
-        int screenW = Minecraft.getInstance().getWindow().getGuiScaledWidth();
-        int screenH = Minecraft.getInstance().getWindow().getGuiScaledHeight();
-        gui.enableScissor(0, slitCenterY, screenW, screenH);
-        RenderSystem.enableBlend();
-        RenderSystem.defaultBlendFunc();
-        RenderSystem.setShaderColor(1.0f, 1.0f, 1.0f, alpha);
-        try {
-            if (rejecting) {
-                gui.blit(WIDGETS_TEX, drawX, drawY, 82, 114, diskW, diskH, WIDGETS_TEX_W, WIDGETS_TEX_H);
-            } else {
-                anim.medium.draw(gui, drawX, drawY, diskW);
-            }
-        } finally {
-            RenderSystem.setShaderColor(1.0f, 1.0f, 1.0f, 1.0f);
-            gui.disableScissor();
-        }
+    static void renderDriveAnimation(GuiGraphics gui, int x, int y, DriveMediaAnimation anim) {
+        anim.drawTray(gui, x + MEDIA_SLOT_X + 8, y + DRIVE_SLIT_Y + 2, WIDGETS_TEX, WIDGETS_TEX_W, WIDGETS_TEX_H);
     }
 
     /** Non-blocking classic System 7 Sad Mac alert banner near the top of the CRT. */
@@ -650,112 +572,6 @@ final class MacOs7Ui {
             gui.pose().translate(4.0f, padY, 0.0f);
             super.renderWidget(gui, mouseX, mouseY, partialTick);
             gui.pose().popPose();
-        }
-    }
-
-    /**
-     * Tracks 3.5&quot;/MO drive insert, eject, and reject animations + Sad Mac state for
-     * {@link McIntosh128KScreen} without duplicating vanilla lever clicks over world drive audio.
-     */
-    static final class DriveBayAnimator {
-        private static final long INSERT_DURATION_MS = 460L;
-        private static final long EJECT_DURATION_MS = 460L;
-        private static final long REJECT_DURATION_MS = 380L;
-        private static final long SAD_DURATION_MS = 3800L;
-
-        private enum Mode { IDLE, INSERTING, EJECTING, REJECTING }
-
-        private boolean initialized;
-        final DriveMediaAnimation medium = new DriveMediaAnimation();
-
-        private Mode mode = Mode.IDLE;
-        private long animStartMs;
-        private long animDurationMs;
-
-        private long sadStartMs;
-        private long sadUntilMs;
-        private String sadHexCode = "0F0003";
-        private Component sadMessage = Component.empty();
-
-        boolean hasPreview() {
-            return medium.present() || isEjecting();
-        }
-
-        void observe(ItemStack currentMedia) {
-            boolean hadMedia = medium.present();
-            medium.observe(currentMedia);
-            if (!initialized) {
-                initialized = true;
-                return;
-            }
-            if (hadMedia == medium.present()) return;
-            animStartMs = System.currentTimeMillis();
-            if (medium.present()) {
-                mode = Mode.INSERTING;
-                animDurationMs = INSERT_DURATION_MS;
-                clearSadMac();
-            } else {
-                mode = Mode.EJECTING;
-                animDurationMs = EJECT_DURATION_MS;
-            }
-        }
-
-        void triggerUnsupportedReject(Component message, String hexCode) {
-            long now = System.currentTimeMillis();
-            this.mode = Mode.REJECTING;
-            this.animStartMs = now;
-            this.animDurationMs = REJECT_DURATION_MS;
-            this.sadStartMs = now;
-            this.sadUntilMs = now + SAD_DURATION_MS;
-            this.sadHexCode = hexCode == null ? "0F0003" : hexCode;
-            this.sadMessage = message == null ? Component.empty() : message;
-            MacClassicUi.playSadMacBeep();
-        }
-
-        void triggerErrorSadMac(Component message, String hexCode) {
-            long now = System.currentTimeMillis();
-            this.sadStartMs = now;
-            this.sadUntilMs = now + SAD_DURATION_MS;
-            this.sadHexCode = hexCode == null ? "0F0001" : hexCode;
-            this.sadMessage = message == null ? Component.empty() : message;
-        }
-
-        void clearSadMac() {
-            this.sadUntilMs = 0L;
-            this.sadMessage = Component.empty();
-        }
-
-        boolean isSadActive() {
-            return System.currentTimeMillis() < sadUntilMs;
-        }
-
-        long sadStartMs() { return sadStartMs; }
-        String sadHexCode() { return sadHexCode; }
-        Component sadMessage() { return sadMessage; }
-
-        boolean isAnimating() {
-            if (mode == Mode.IDLE) return false;
-            if (System.currentTimeMillis() - animStartMs >= animDurationMs) {
-                mode = Mode.IDLE;
-                return false;
-            }
-            return true;
-        }
-
-        boolean isInserting() { return isAnimating() && mode == Mode.INSERTING; }
-        boolean isEjecting() { return isAnimating() && mode == Mode.EJECTING; }
-        boolean isRejecting() { return isAnimating() && mode == Mode.REJECTING; }
-
-        float progress() {
-            if (mode == Mode.IDLE || animDurationMs <= 0L) return 1.0f;
-            float p = (float) (System.currentTimeMillis() - animStartMs) / (float) animDurationMs;
-            return Math.max(0.0f, Math.min(1.0f, p));
-        }
-
-        void finishIfDone() {
-            if (mode != Mode.IDLE && System.currentTimeMillis() - animStartMs >= animDurationMs) {
-                mode = Mode.IDLE;
-            }
         }
     }
 }

@@ -202,13 +202,25 @@ public final class SignFontProfiles extends SimplePreparableReloadListener<Map<R
                 LOGGER.warn("Cannot load font for sign profile {}", id, ex);
             }
         });
+        // Initialize Java2D's native text pipeline on the resource worker, before the
+        // render thread first needs a sign. Also cover installs without the font pack.
+        try {
+            String sample = "车A1";
+            Font font = SignTextRasterizer.resolveFallbackFont(sample, Font.PLAIN);
+            SignTextRasterizer.rasterize(font, sample, 0, 1);
+            if (!result.isEmpty()) {
+                SignTextRasterizer.rasterize(result.values().iterator().next().font(), sample, 0, 1);
+            }
+        } catch (RuntimeException | java.awt.AWTError ex) {
+            LOGGER.debug("Could not prewarm sign text", ex);
+        }
         return Map.copyOf(result);
     }
 
     @Override
     protected void apply(Map<ResourceLocation, Loaded> prepared, ResourceManager manager, ProfilerFiller profiler) {
         SignTextTextures.clear();
-        SignTextRasterizer.clearCache();
+        VectorSurfaceManager.clearStaticCaches();
         SignTextMetrics.clearCache();
         loaded = prepared;
         RELOAD_GENERATION.incrementAndGet();

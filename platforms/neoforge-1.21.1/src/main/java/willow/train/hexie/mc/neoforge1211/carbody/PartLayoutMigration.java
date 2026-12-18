@@ -66,7 +66,7 @@ public final class PartLayoutMigration {
         var batch = pending.stream().limit(64).toList();
         pending.removeAll(batch);
         for (BlockPos pos : batch) {
-            if (!level.hasChunkAt(pos)) continue;
+            if (!level.isLoaded(pos)) continue;
             BlockState state = level.getBlockState(pos);
             if (state.getBlock() instanceof PartMemberBlock) {
                 if (!PartMemberBlock.checkOwner(level, pos, state)) pending.add(pos);

@@ -21,11 +21,12 @@ import willow.train.hexie.render.Viewport3DRequest;
  * Channel B ({@link RenderSubmission}) and Channel D ({@link Viewport3DRequest}) with zero direct
  * GL, vertex buffer, or GPU texture allocation.</p>
  */
-public final class FreePaint3DViewportV3 {
-    public record PickHit(PaintFace face, int px, int py, double u, double v) {}
+public final class FreePaint3DViewportV3 extends PaintStudioViewport {
+    public record PickHit(PaintFace face, int px, int py, double u, double v) implements FacePick {}
 
     private final FreePaintViewportController controller = new FreePaintViewportController();
 
+    @Override
     public FreePaintViewportController controller() {
         return controller;
     }
@@ -56,27 +57,7 @@ public final class FreePaint3DViewportV3 {
         controller.markFaceDirty(face);
     }
 
-    public void markAllDirty() {
-        controller.markAllDirty();
-    }
-
-    public boolean isShadingEnabled() { return controller.isShadingEnabled(); }
-    public void toggleShading() { controller.toggleShading(); }
-    public float yaw() { return controller.yaw(); }
-    public float pitch() { return controller.pitch(); }
-    public float zoom() { return controller.zoom(); }
-    public boolean hasValidTarget() { return controller.hasValidTarget(); }
-    public float lastTargetScreenX() { return controller.lastTargetScreenX(); }
-    public float lastTargetScreenY() { return controller.lastTargetScreenY(); }
-    public float lastTargetScreenScale() { return controller.lastTargetScreenScale(); }
-    public float[] projectAxisScreenDir(float ax, float ay, float az) { return controller.projectAxisScreenDir(ax, ay, az); }
-
-    public void orbit(double dx, double dy) { controller.orbit(dx, dy); }
-    public void pan(double dx, double dy) { controller.pan(dx, dy); }
-    public void zoom(double delta) { controller.zoom(delta); }
     public void snapToFace(PaintFace face) { controller.snapToFace(face); }
-    public void snapIsoReset() { controller.snapIsoReset(); }
-    public void tickSnap() { controller.tickSnap(); }
 
     public void ensureTexturesUploaded(long rev, int resSize, Function<PaintFace, int[]> pixelProvider) {
         RenderSubmission texSub = controller.buildTextureSubmissionIfDirty(rev, resSize, pixelProvider);

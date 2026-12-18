@@ -41,7 +41,65 @@ public final class CarriageRayScene {
 
     private final RayIndex<UUID> cars = new RayIndex<>();
     private final Map<UUID, RayIndex<UUID>.Entry> entries = new HashMap<>();
-    private final Map<UUID, RayIndex<Cell>> owners = new HashMap<>();
+    private final Map<UUID, Owners> owners = new HashMap<>();
+
+    // Only a carriage within reach can receive an interaction. Keep its exact
+    // sweep for the world index and build the local tree on the first query.
+    static final class Owners {
+        final double radius;
+        private RayIndex<Cell> tree;
+
+        private Owners(double radius) {
+            this.radius = radius;
+        }
+
+        Owners(Map<Cell, BlockStateData> cells) {
+            double x = 0, y = 0, z = 0;
+            for (var e : cells.entrySet()) {
+                Cell c = e.getKey();
+                double p = padding(e.getValue());
+                x = Math.max(x, Math.max(p - c.x(), c.x() + 1.0 + p));
+                y = Math.max(y, Math.max(p - c.y(), c.y() + 1.0 + p));
+                z = Math.max(z, Math.max(p - c.z(), c.z() + 1.0 + p));
+            }
+            radius = Math.sqrt(x*x + y*y + z*z) + MovingPartRay.BOGEY_PICK_MARGIN;
+        }
+
+        RayIndex<Cell> index(Map<Cell, BlockStateData> cells) {
+            if (tree != null) return tree;
+            var index = new RayIndex<Cell>();
+            for (var e : cells.entrySet()) {
+                Cell c = e.getKey();
+                double p = padding(e.getValue());
+                index.add(new AABB(c.x()-p, c.y()-p, c.z()-p,
+                        c.x()+1.0+p, c.y()+1.0+p, c.z()+1.0+p), c);
+            }
+            tree = index;
+            return index;
+        }
+
+        private static double padding(BlockStateData state) {
+            String path = state.blockId().path();
+            // Broad-phase envelopes only. Exact surfaces are evaluated at render time.
+            return path.equals("model_workbench") ? 24 : path.endsWith("_head") ? 9
+                    : CarriageDynamicVisualEmitter.isStandaloneBogeyBlock(state)
+                    || BogeySupportResolver.isCrh2aHeadBogeyFloor(state) ? MovingPartRay.BOGEY_PICK_MARGIN
+                    : path.contains("coupler") || path.contains("endface") || path.startsWith("end_face_")
+                    || externalCoupler(state) ? 4
+                    : path.contains("panel") || state.properties().containsKey("displays") ? 3
+                    : path.contains("door") || path.contains("console") || path.startsWith("free_") ? 2 : 1;
+        }
+    }
+
+    void prepare(UUID id, Owners scan) {
+        owners.putIfAbsent(id, scan);
+    }
+
+    // Never keep the interaction tree or a world-space entry for an absent car.
+    Owners boundsOnly(UUID id) {
+        var parts = owners.get(id);
+        return parts == null ? null : new Owners(parts.radius);
+    }
 
     void remove(UUID id) {
         var entry = entries.remove(id);
@@ -50,32 +108,14 @@ public final class CarriageRayScene {
     }
 
     void update(UUID id, Vec previous, Vec current) {
-        RayIndex<Cell> index = owners.get(id);
-        if (index == null) {
+        Owners parts = owners.get(id);
+        if (parts == null) {
             var body = NeoForgeConsistClientBridge.clientBody(id).orElse(null);
             if (body == null || body.cells().isEmpty()) return;
-            index = new RayIndex<>();
-            for (var e : body.cells().entrySet()) {
-                Cell c = e.getKey();
-                String path = e.getValue().blockId().path();
-                // Broad-phase envelopes only. Exact surfaces are evaluated at render time.
-                double pad = path.equals("model_workbench") ? 24 : path.endsWith("_head") ? 9
-                        : CarriageDynamicVisualEmitter.isStandaloneBogeyBlock(e.getValue())
-                        || BogeySupportResolver.isCrh2aHeadBogeyFloor(e.getValue()) ? MovingPartRay.BOGEY_PICK_MARGIN
-                        : path.contains("coupler") || path.contains("endface") || path.startsWith("end_face_")
-                        || externalCoupler(e.getValue()) ? 4
-                        : path.contains("panel") || e.getValue().properties().containsKey("displays") ? 3
-                        : path.contains("door") || path.contains("console") || path.startsWith("free_") ? 2 : 1;
-                index.add(new AABB(c.x()-pad, c.y()-pad, c.z()-pad, c.x()+1+pad, c.y()+1+pad, c.z()+1+pad), c);
-            }
-            owners.put(id, index);
+            parts = new Owners(body.cells());
+            owners.put(id, parts);
         }
-        AABB b = index.bounds();
-        double x = Math.max(Math.abs(b.minX()), Math.abs(b.maxX()));
-        double y = Math.max(Math.abs(b.minY()), Math.abs(b.maxY()));
-        double z = Math.max(Math.abs(b.minZ()), Math.abs(b.maxZ()));
-        // Attached gear can extend beyond the indexed floor, particularly on steam bogeys.
-        double radius = Math.sqrt(x*x + y*y + z*z) + MovingPartRay.BOGEY_PICK_MARGIN;
+        double radius = parts.radius;
         AABB sweep = new AABB(Math.min(previous.x(), current.x())-radius, Math.min(previous.y(), current.y())-radius,
                 Math.min(previous.z(), current.z())-radius, Math.max(previous.x(), current.x())+radius,
                 Math.max(previous.y(), current.y())+radius, Math.max(previous.z(), current.z())+radius);
@@ -98,7 +138,7 @@ public final class CarriageRayScene {
             if (pose == null || body == null) return;
             var spatial = NeoForgeConsistClientBridge.interpolatedSpatialPose(id, partial)
                     .orElseGet(() -> NeoForgeConsistClientBridge.toSpatialPose(pose.bodyPose()));
-            owners.get(id).query(ray.local(spatial), reach, cell -> {
+            owners.get(id).index(body.cells()).query(ray.local(spatial), reach, cell -> {
                 var state = body.cells().get(cell);
                 if (state != null && state.blockId().path().endsWith("_driving_console")) {
                     found.add(new Console(pose, cell, state));
@@ -122,7 +162,7 @@ public final class CarriageRayScene {
             var pose = NeoForgeConsistClientBridge.interpolatedSpatialPose(id, partial)
                     .orElseGet(() -> NeoForgeConsistClientBridge.toSpatialPose(car.bodyPose()));
             var local = worldRay.local(pose);
-            Hit best = owners.get(id).nearest(local, limit, (cell, max) -> {
+            Hit best = owners.get(id).index(body.cells()).nearest(local, limit, (cell, max) -> {
                 if (id.equals(wrenchCarriage)
                         && NeoForgeConsistClientBridge.isWrenchDecoration(id, cell, body.cells().get(cell))) return null;
                 return intersect(car, body.cells(), cell, local, max, partial, tick, orch, wrench);

@@ -22,6 +22,7 @@ import willow.train.hexie.base.space.BlockId;
 import willow.train.hexie.base.space.BlockStateData;
 import willow.train.hexie.mc.neoforge1211.carbody.PartInstallation;
 import willow.train.hexie.mc.neoforge1211.carbody.PartStructure;
+import willow.train.hexie.mc.neoforge1211.codec.BlockStateCodec;
 import willow.train.hexie.signage.PanelConversionCatalog;
 import willow.train.hexie.signage.PanelConversionCatalog.ConversionPlan;
 import willow.train.hexie.signage.PanelConversionCatalog.ConversionResult;
@@ -162,11 +163,9 @@ public final class PanelConversion {
         if (state == null || state.isAir()) return BlockStateData.AIR;
         BlockId id = PanelConversionRegistry.blockId(state.getBlock());
         if (id == null) return BlockStateData.AIR;
-        Map<String, String> props = new LinkedHashMap<>();
-        for (Property<?> prop : state.getProperties()) {
-            props.put(prop.getName(), propertyValueName(state, prop));
-        }
+        Map<String, String> props = BlockStateCodec.properties(state);
         if (state.hasProperty(PanelDisplayMount.PROPERTY)) {
+            props = new LinkedHashMap<>(props);
             props.put(PanelConversionCatalog.PROP_DISPLAY_MOUNT,
                     PanelDisplayMount.get(state).getSerializedName());
         }
@@ -212,7 +211,4 @@ public final class PanelConversion {
         return SlabTypes.S25M;
     }
 
-    private static <T extends Comparable<T>> String propertyValueName(BlockState state, Property<T> prop) {
-        return prop.getName(state.getValue(prop));
-    }
 }

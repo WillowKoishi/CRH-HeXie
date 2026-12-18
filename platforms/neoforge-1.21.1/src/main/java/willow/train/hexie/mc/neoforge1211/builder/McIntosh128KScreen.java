@@ -97,7 +97,7 @@ public final class McIntosh128KScreen extends TextInputScreen<McIntosh128KMenu> 
     private Mode mode = Mode.CHOOSER;
 
     // Shared drive & media slot observation
-    private final MacOs7Ui.DriveBayAnimator driveAnim = new MacOs7Ui.DriveBayAnimator();
+    private final DriveMediaAnimation driveAnim = new DriveMediaAnimation(DriveMediaAnimation.Style.OS_7);
     private StorageMediaRef mediaSummary;
     private String prefabTitle;
 
@@ -540,7 +540,7 @@ public final class McIntosh128KScreen extends TextInputScreen<McIntosh128KMenu> 
 
     private void autoSelectInitialPackIfEmpty() {
         if (selectedRowIndex >= 0 && selectedRowIndex < totalListRows()) {
-            if (flowWidget.modelCount() == 0 && pendingServerPreviewFile == null) {
+            if (flowWidget.modelCount() == 0 && !flowWidget.isLoading() && pendingServerPreviewFile == null) {
                 loadPreviewForSelectedRow();
             }
             return;
@@ -869,7 +869,7 @@ public final class McIntosh128KScreen extends TextInputScreen<McIntosh128KMenu> 
 
     private void rejectUnsupportedItem() {
         Component msg = Component.translatable("gui.hexie.mac.unsupported_media");
-        driveAnim.triggerUnsupportedReject(msg, "0F0003");
+        driveAnim.triggerUnsupportedReject(msg);
         blueprintStatusOk = false;
         blueprintStatus = msg;
         blueprintStatusExpiresAtMs = System.currentTimeMillis() + 5000L;
@@ -1141,8 +1141,8 @@ public final class McIntosh128KScreen extends TextInputScreen<McIntosh128KMenu> 
     protected void renderSlot(GuiGraphics gui, Slot slot) {
         if (slot.index == 0) {
             if (driveAnim.isInserting() || driveAnim.isEjecting()) return;
-            if (slot.hasItem() && prefabTitle == null && driveAnim.medium.present()) {
-                driveAnim.medium.draw(gui, slot.x, slot.y, 16);
+            if (slot.hasItem() && prefabTitle == null && driveAnim.present()) {
+                driveAnim.draw(gui, slot.x, slot.y, 16);
                 return;
             }
         }
@@ -1201,7 +1201,7 @@ public final class McIntosh128KScreen extends TextInputScreen<McIntosh128KMenu> 
                 : (hasMedia ? Component.translatable("gui.hexie.mac.disk_ready").getString()
                 : Component.translatable("gui.hexie.mac.insert_disk").getString())));
         MacOs7Ui.renderStatusCardContent(gui, font, x, y, mood, faceCaption,
-                driveAnim.sadHexCode(), driveAnim.sadStartMs(), driveAnim);
+                driveAnim.sadHexCode(), driveAnim);
     }
 
     private void renderChooserBg(GuiGraphics gui, int x, int y, double relX, double relY) {
@@ -1450,9 +1450,7 @@ public final class McIntosh128KScreen extends TextInputScreen<McIntosh128KMenu> 
 
     @Override
     public void render(GuiGraphics gui, int mouseX, int mouseY, float partialTick) {
-        if (driveAnim.hasPreview()) {
-            driveAnim.medium.sample();
-        }
+        driveAnim.sample();
         super.render(gui, mouseX, mouseY, partialTick);
 
         // Scissor-clipped insert/eject/reject drive animation

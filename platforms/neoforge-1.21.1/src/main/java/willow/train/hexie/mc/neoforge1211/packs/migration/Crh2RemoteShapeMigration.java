@@ -58,7 +58,7 @@ public final class Crh2RemoteShapeMigration {
         }
         if (!stale.isEmpty()) {
             level.getServer().execute(() -> stale.forEach(pos -> {
-                if (!level.hasChunkAt(pos)) {
+                if (!level.isLoaded(pos)) {
                     return;
                 }
                 BlockState state = level.getBlockState(pos);

@@ -31,7 +31,7 @@ public final class PartStructures {
     }
 
     public static Root resolve(BlockGetter level, BlockPos pos) {
-        if (level instanceof Level world && !world.hasChunkAt(pos)) return null;
+        if (level instanceof Level world && !world.isLoaded(pos)) return null;
         return resolve(level, pos, level.getBlockState(pos));
     }
 
@@ -53,7 +53,7 @@ public final class PartStructures {
             }
         }
         if (root == null) return null;
-        if (level instanceof Level world && !world.hasChunkAt(root)) return null;
+        if (level instanceof Level world && !world.isLoaded(root)) return null;
         BlockState owner = level.getBlockState(root);
         if (!(owner.getBlock() instanceof PartStructure part) || !part.partRoot(level, root, owner).equals(root)) {
             return null;

@@ -1,12 +1,13 @@
 package dev.hexie.renderer.neoforge;
 
-import com.mojang.blaze3d.platform.NativeImage;
+import com.mojang.blaze3d.platform.TextureUtil;
 import dev.hexie.renderer.mc.RendererBackend;
 import java.nio.ByteBuffer;
 import java.util.HashMap;
 import java.util.Map;
 import net.minecraft.client.Minecraft;
-import net.minecraft.client.renderer.texture.DynamicTexture;
+import net.minecraft.client.renderer.texture.AbstractTexture;
+import net.minecraft.server.packs.resources.ResourceManager;
 import net.minecraft.resources.ResourceLocation;
 import org.lwjgl.opengl.GL;
 
@@ -22,12 +23,41 @@ import static org.lwjgl.opengl.GL30C.glGenerateMipmap;
 public final class BakedPaintTextureCache {
     public static final String MATERIAL_PREFIX = "paint:";
 
+    // A paint's RGBA bytes already belong to DynamicTextureSpec. Keep only the GPU
+    // texture here. Entity render types request unfiltered sampling on every draw,
+    // which would otherwise disable mipmaps and the imported model's smooth filter.
+    private static final class PaintTexture extends AbstractTexture {
+        @Override public void load(ResourceManager manager) {}
+        @Override public void setFilter(boolean blur, boolean mipmap) { bind(); }
+        @Override public void close() { releaseId(); }
+
+        void upload(int width, int height, ByteBuffer pixels, boolean smooth, boolean resize) {
+            int levels = Math.min(smooth ? 6 : 4, 31 - Integer.numberOfLeadingZeros(Math.min(width, height)));
+            try (var ignored = new TextureUploadState()) {
+                if (resize) TextureUtil.prepareImage(getId(), width, height);
+                bind();
+                StandardGeometry.uploadPaintRgba(width, height, pixels);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 0);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, levels);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LOD, levels);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, smooth ? GL_REPEAT : GL_CLAMP_TO_EDGE);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, smooth ? GL_REPEAT : GL_CLAMP_TO_EDGE);
+                super.setFilter(smooth, levels > 0);
+                if (levels > 0) glGenerateMipmap(GL_TEXTURE_2D);
+                if (GL.getCapabilities().GL_EXT_texture_filter_anisotropic) {
+                    float maxAniso = glGetFloat(0x84FF);
+                    glTexParameterf(GL_TEXTURE_2D, 0x84FE, Math.min(smooth ? 8f : 4f, Math.max(1f, maxAniso)));
+                }
+            }
+        }
+    }
+
     private static final class Entry {
         long revision = Long.MIN_VALUE;
         int width;
         int height;
         ResourceLocation location;
-        DynamicTexture texture;
+        PaintTexture texture;
         boolean smoothRepeat;
     }
 
@@ -50,7 +80,7 @@ public final class BakedPaintTextureCache {
     }
 
     /**
-     * Bakes and uploads an RGBA top-down pixel buffer into a crisp GL_NEAREST DynamicTexture.
+     * Bakes and uploads an RGBA top-down pixel buffer into a texture with GL_NEAREST magnification.
      * Safe to call on the render thread; skips re-upload if {@code contentRevision} already matches.
      */
     public static ResourceLocation putOrUpdate(String paintId, int width, int height, ByteBuffer rgbaTopDown, long contentRevision) {
@@ -81,50 +111,22 @@ public final class BakedPaintTextureCache {
         if (mc == null || mc.getTextureManager() == null) {
             return entry.location;
         }
-        NativeImage img = new NativeImage(NativeImage.Format.RGBA, width, height, false);
-        int basePos = rgbaTopDown.position();
-        int stride = width * 4;
-        for (int y = 0; y < height; y++) {
-            int rowOff = basePos + y * stride;
-            for (int x = 0; x < width; x++) {
-                int p = rowOff + x * 4;
-                int r = rgbaTopDown.get(p) & 0xFF;
-                int g = rgbaTopDown.get(p + 1) & 0xFF;
-                int b = rgbaTopDown.get(p + 2) & 0xFF;
-                int a = rgbaTopDown.get(p + 3) & 0xFF;
-                img.setPixelRGBA(x, y, (a << 24) | (b << 16) | (g << 8) | r);
-            }
-        }
+        int bytes = Math.multiplyExact(Math.multiplyExact(width, height), 4);
+        if (rgbaTopDown.remaining() < bytes) throw new IllegalArgumentException("incomplete RGBA image");
         var tm = mc.getTextureManager();
-        if (entry.location != null) {
-            tm.release(entry.location);
+        boolean fresh = entry.texture == null || tm.getTexture(address) != entry.texture;
+        PaintTexture texture = fresh ? new PaintTexture() : entry.texture;
+        try {
+            texture.upload(width, height, rgbaTopDown, smoothRepeat,
+                    fresh || entry.width != width || entry.height != height);
+            if (fresh) tm.register(address, texture);
+        } catch (RuntimeException | Error failure) {
+            if (fresh) texture.close();
+            throw failure;
         }
-        entry.texture = new DynamicTexture(img);
-        entry.texture.bind();
-        int mipLevels = Math.min(smoothRepeat ? 6 : 4, 31 - Integer.numberOfLeadingZeros(Math.max(1, Math.min(width, height))));
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 0);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, mipLevels);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, smoothRepeat ? GL_REPEAT : GL_CLAMP_TO_EDGE);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, smoothRepeat ? GL_REPEAT : GL_CLAMP_TO_EDGE);
-        if (smoothRepeat) {
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER,
-                    mipLevels > 0 ? GL_LINEAR_MIPMAP_LINEAR : GL_LINEAR);
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-        } else {
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER,
-                    mipLevels > 0 ? GL_NEAREST_MIPMAP_LINEAR : GL_NEAREST);
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-        }
-        if (mipLevels > 0) {
-            glGenerateMipmap(GL_TEXTURE_2D);
-        }
-        if (GL.getCapabilities().GL_EXT_texture_filter_anisotropic) {
-            float maxAniso = glGetFloat(0x84FF);
-            glTexParameterf(GL_TEXTURE_2D, 0x84FE, Math.min(smoothRepeat ? 8f : 4f, Math.max(1f, maxAniso)));
-        }
+        entry.texture = texture;
         entry.smoothRepeat = smoothRepeat;
         entry.location = address;
-        tm.register(entry.location, entry.texture);
         entry.width = width;
         entry.height = height;
         entry.revision = contentRevision;
@@ -139,9 +141,13 @@ public final class BakedPaintTextureCache {
         Minecraft mc = Minecraft.getInstance();
         if (mc == null || mc.getTextureManager() == null) return;
         var entry = new Entry();
-        var white = new NativeImage(NativeImage.Format.RGBA, 1, 1, false);
-        white.setPixelRGBA(0, 0, -1);
-        entry.texture = new DynamicTexture(white);
+        entry.texture = new PaintTexture();
+        try {
+            entry.texture.upload(1, 1, ByteBuffer.allocate(4).putInt(0, -1), false, true);
+        } catch (RuntimeException | Error failure) {
+            entry.texture.close();
+            throw failure;
+        }
         entry.location = location;
         mc.getTextureManager().register(location, entry.texture);
         FullInstancedGeometry.invalidateTexture(location);

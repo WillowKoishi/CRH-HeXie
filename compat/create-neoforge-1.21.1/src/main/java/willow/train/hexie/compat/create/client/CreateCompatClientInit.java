@@ -18,7 +18,7 @@ import willow.train.hexie.compat.create.blocks.CreateTrackRegistries;
 import willow.train.hexie.compat.create.blocks.SemaphoreEntityInit;
 import willow.train.hexie.compat.create.railx.RailxCompat;
 import willow.train.hexie.compat.create.shadow.NavigatorDisplay;
-import willow.train.hexie.compat.create.shadow.ShadowCarriageContraption;
+import willow.train.hexie.compat.create.shadow.ShadowCarriageContraption.RenderRules;
 import willow.train.hexie.compat.create.shadow.ShadowCarriageEntity;
 import willow.train.hexie.mc.neoforge1211.consist.NeoForgeConsistClientBridge;
 import willow.train.hexie.mc.neoforge1211.render.NeoForgeModelMeshCompiler;
@@ -49,6 +49,7 @@ public final class CreateCompatClientInit {
 
     public static void register(IEventBus modBus) {
         CreateCompatPartialModels.init();
+        CarriageParts.install(modBus);
         if (willow.train.hexie.compat.create.cee.CeeCompat.isLoaded()) {
             modBus.addListener(willow.train.hexie.compat.create.cee.PantographBaseModels::onBaking);
         }
@@ -62,11 +63,11 @@ public final class CreateCompatClientInit {
         NeoForge.EVENT_BUS.register(CurvedBallastInteraction.class);
         NeoForge.EVENT_BUS.register(SemaphoreScreenEvents.class);
 
-        // Mutually-exclusive rendering & interaction hooks for Create functional blocks inside V3 carriages:
-        // static Create blocks remain in V3's carbody mesh; dynamic actors/BERs render once on ShadowCarriageEntity.
-        NeoForgeModelMeshCompiler.setExternalDynamicBlockFilter(ShadowCarriageContraption::isCreateDynamicRenderedBlock);
-        NeoForgeModelMeshCompiler.setExternalBlockStateTransform(ShadowCarriageContraption::transformStaticCarbodyState);
-        NeoForgeConsistClientBridge.setExternalInteractiveBlockPredicate(ShadowCarriageContraption::isCreateInteractiveBlockData);
+        // V3 owns the base mesh and the moving attachments. The shadow keeps Create's live state.
+        NeoForgeModelMeshCompiler.setExternalDynamicBlockFilter(RenderRules::isCreateDynamicRenderedBlock);
+        NeoForgeModelMeshCompiler.setExternalBlockStateTransform(RenderRules::transformStaticCarbodyState);
+        NeoForgeConsistClientBridge.setExternalActorDoor(RenderRules::isActorDoor);
+        NeoForgeConsistClientBridge.setExternalInteractiveBlockPredicate(RenderRules::isCreateInteractiveBlockData);
         NeoForgeConsistClientBridge.setExternalClientInteraction(NavigatorDisplay::interact);
         // Yield console direct-click when holding a Create ScheduleItem or sneaking empty-hand so timetable
         // insertion/extraction always reaches the server even when aiming directly at a handle or button.

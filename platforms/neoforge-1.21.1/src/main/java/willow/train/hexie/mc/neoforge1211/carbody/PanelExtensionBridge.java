@@ -27,6 +27,7 @@ import willow.train.hexie.base.spatial.model.Face;
 import willow.train.hexie.base.spatial.model.Vec;
 import willow.train.hexie.carbody.PanelExtensionService;
 import willow.train.hexie.carbody.PartCatalog;
+import willow.train.hexie.mc.neoforge1211.base.InteractionResults;
 import willow.train.hexie.mc.neoforge1211.world.NeoForgeLevelBlockSpace;
 
 /**
@@ -130,6 +131,26 @@ public final class PanelExtensionBridge {
      */
     public static PreviewExtension resolvePreviewExtension(ItemStack stack, BlockState state, Level level, BlockPos pos,
                                                            Player player, InteractionHand hand, BlockHitResult hit) {
+        return resolveExtension(stack, state, level, pos, player, hand, hit, null,
+                (ctx, source, target, placed) -> new PreviewExtension(target, placed, source));
+    }
+
+    /** A null result leaves normal block interaction available. Eligible but blocked extensions fail. */
+    public static ItemInteractionResult tryExtend(ItemStack stack, BlockState state, Level level, BlockPos pos,
+                                                  Player player, InteractionHand hand, BlockHitResult hit) {
+        return resolveExtension(stack, state, level, pos, player, hand, hit, ItemInteractionResult.FAIL,
+                PanelExtensionBridge::placeExtension);
+    }
+
+    @FunctionalInterface
+    private interface ExtensionAction<T> {
+        /** Return null to continue with the next candidate. */
+        T apply(BlockPlaceContext context, BlockPos source, BlockPos target, BlockState placed);
+    }
+
+    private static <T> T resolveExtension(ItemStack stack, BlockState state, Level level, BlockPos pos,
+                                           Player player, InteractionHand hand, BlockHitResult hit,
+                                           T failed, ExtensionAction<T> action) {
         if (player == null || player.isShiftKeyDown() || !player.mayBuild()
                 || !(stack.getItem() instanceof BlockItem blockItem)) {
             return null;
@@ -148,7 +169,7 @@ public final class PanelExtensionBridge {
 
         BlockPlaceContext protoCtx = new BlockPlaceContext(level, player, hand, stack, hit);
         BlockState prototype = heldBlock.getStateForPlacement(protoCtx);
-        if (prototype == null) return null;
+        if (prototype == null) return failed;
         BlockState alignedProto = align(prototype, rootState);
 
         var srcBounds = boundsOf(rootState, level, rootPos);
@@ -166,80 +187,37 @@ public final class PanelExtensionBridge {
         for (var cand : candidates) {
             BlockPos target = NeoForgeLevelBlockSpace.toBlockPos(cand.targetRoot());
             if (!level.getBlockState(target).canBeReplaced()) continue;
-            BlockHitResult targetHit = new BlockHitResult(Vec3.atCenterOf(target), hit.getDirection(), target, false);
-            BlockPlaceContext ctx = new BlockPlaceContext(level, player, hand, stack, targetHit);
-            BlockState initial = heldBlock.getStateForPlacement(ctx);
-            if (initial == null) continue;
-            return new PreviewExtension(target, align(initial, rootState), rootPos);
-        }
-        return null;
-    }
-
-    /**
-     * Attempts coplanar panel extension via `:core` {@link PanelExtensionService}.
-     * Returns {@code null} when this click is not an eligible extension (so normal block interaction runs).
-     */
-    public static ItemInteractionResult tryExtend(ItemStack stack, BlockState state, Level level, BlockPos pos,
-                                                  Player player, InteractionHand hand, BlockHitResult hit) {
-        if (player.isShiftKeyDown() || !player.mayBuild() || !(stack.getItem() instanceof BlockItem blockItem)) {
-            return null;
-        }
-        PartCatalog.PartDefinition srcDef = definitionOf(state);
-        if (srcDef.extension() == PartCatalog.Extension.NONE) return null;
-
-        Block heldBlock = blockItem.getBlock();
-        PartCatalog.PartDefinition dstDef = definitionOf(heldBlock.defaultBlockState());
-        if (dstDef.extension() != srcDef.extension()) return null;
-        if (srcDef.extension() == PartCatalog.Extension.ROOF && !state.is(heldBlock)) return null;
-
-        BlockPos rootPos = (state.getBlock() instanceof PartStructure ps) ? ps.partRoot(level, pos, state) : pos;
-        BlockState rootState = level.getBlockState(rootPos);
-        if (rootState.isAir()) rootState = state;
-
-        BlockPlaceContext protoCtx = new BlockPlaceContext(level, player, hand, stack, hit);
-        BlockState prototype = heldBlock.getStateForPlacement(protoCtx);
-        if (prototype == null) return ItemInteractionResult.FAIL;
-        BlockState alignedProto = align(prototype, rootState);
-
-        var srcBounds = boundsOf(rootState, level, rootPos);
-        var dstBounds = boundsOf(alignedProto, level, rootPos);
-        boolean crh2Tol = (rootState.getBlock() instanceof PartStructure s && s.usesCrh2StepTolerance())
-                || (alignedProto.getBlock() instanceof PartStructure d && d.usesCrh2StepTolerance());
-
-        Vec hitLoc = new Vec(hit.getLocation().x, hit.getLocation().y, hit.getLocation().z);
-        List<PanelExtensionService.ExtensionCandidate> candidates = PanelExtensionService.computeCandidates(
-                srcDef.extension(), srcDef.runAxis(),
-                NeoForgeLevelBlockSpace.toFace(facingOf(rootState)),
-                NeoForgeLevelBlockSpace.toCell(rootPos),
-                srcBounds, dstBounds, hitLoc, crh2Tol);
-
-        for (var cand : candidates) {
-            BlockPos target = NeoForgeLevelBlockSpace.toBlockPos(cand.targetRoot());
-            if (!level.getBlockState(target).canBeReplaced()) continue;
-
             BlockHitResult targetHit = new BlockHitResult(Vec3.atCenterOf(target), hit.getDirection(), target, false);
             BlockPlaceContext ctx = new BlockPlaceContext(level, player, hand, stack, targetHit);
             BlockState initial = heldBlock.getStateForPlacement(ctx);
             if (initial == null) continue;
             BlockState placed = align(initial, rootState);
-
-            if (blockItem instanceof MultiBlockPartItem mbItem) {
-                if (!mbItem.canFit(ctx, target, placed)) continue;
-                InteractionResult res = mbItem.placeAtRoot(ctx, target, placed);
-                return toItemResult(res);
-            }
-            if (!level.mayInteract(player, target) || !player.mayUseItemAt(target, hit.getDirection(), stack)) {
+            if (blockItem instanceof MultiBlockPartItem multi) {
+                if (!multi.canFit(ctx, target, placed)) continue;
+            } else if (!level.mayInteract(player, target) || !player.mayUseItemAt(target, hit.getDirection(), stack)) {
                 continue;
             }
-            if (!level.isClientSide) {
-                if (!level.setBlock(target, placed, Block.UPDATE_ALL)) continue;
-                placed.getBlock().setPlacedBy(level, target, placed, player, stack);
-                postPlaceHook.onExtendedPlaced(level, rootPos, target, stack);
-                if (!player.isCreative()) stack.shrink(1);
-            }
-            return ItemInteractionResult.sidedSuccess(level.isClientSide);
+            T result = action.apply(ctx, rootPos, target, placed);
+            if (result != null) return result;
         }
-        return ItemInteractionResult.FAIL;
+        return failed;
+    }
+
+    private static ItemInteractionResult placeExtension(BlockPlaceContext context, BlockPos source,
+                                                         BlockPos target, BlockState placed) {
+        ItemStack stack = context.getItemInHand();
+        if (stack.getItem() instanceof MultiBlockPartItem multi) {
+            return toItemResult(multi.placeAtRoot(context, target, placed));
+        }
+        Level level = context.getLevel();
+        if (!level.isClientSide) {
+            if (!level.setBlock(target, placed, Block.UPDATE_ALL)) return null;
+            Player player = context.getPlayer();
+            placed.getBlock().setPlacedBy(level, target, placed, player, stack);
+            postPlaceHook.onExtendedPlaced(level, source, target, stack);
+            if (!player.isCreative()) stack.shrink(1);
+        }
+        return ItemInteractionResult.sidedSuccess(level.isClientSide);
     }
 
     private static willow.train.hexie.base.spatial.model.AABB boundsOf(BlockState state, Level level, BlockPos pos) {
@@ -257,12 +235,9 @@ public final class PanelExtensionBridge {
     }
 
     public static ItemInteractionResult toItemResult(InteractionResult result) {
-        return switch (result) {
-            case SUCCESS, SUCCESS_NO_ITEM_USED -> ItemInteractionResult.SUCCESS;
-            case CONSUME -> ItemInteractionResult.CONSUME;
-            case CONSUME_PARTIAL -> ItemInteractionResult.CONSUME_PARTIAL;
-            case FAIL -> ItemInteractionResult.FAIL;
-            case PASS -> ItemInteractionResult.PASS_TO_DEFAULT_BLOCK_INTERACTION;
-        };
+        // A declined extension still allows the target block's default interaction.
+        return result == InteractionResult.PASS
+                ? ItemInteractionResult.PASS_TO_DEFAULT_BLOCK_INTERACTION
+                : InteractionResults.toItemResult(result);
     }
 }

@@ -32,6 +32,11 @@ public interface TurnoutBackend {
 
     Optional<TurnoutState> queryTurnout(long nodeId);
 
+    /** Physical join of two edges sharing a node ID, independent of the current switch position. */
+    default boolean isConnected(long nodeId, DirectedEdge incoming, DirectedEdge outgoing) {
+        return true;
+    }
+
     boolean isTurnAllowed(long nodeId, DirectedEdge incoming, DirectedEdge outgoing);
 
     boolean requestSwitch(long nodeId, DirectedEdge incoming, DirectedEdge desiredOutgoing, UUID trainId);

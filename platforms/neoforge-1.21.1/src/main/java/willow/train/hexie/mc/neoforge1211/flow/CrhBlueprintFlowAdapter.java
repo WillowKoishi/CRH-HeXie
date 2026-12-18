@@ -1,15 +1,19 @@
 package willow.train.hexie.mc.neoforge1211.flow;
 
+import com.google.common.collect.MapMaker;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.BasicFileAttributes;
+import java.nio.file.attribute.FileTime;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.IdentityHashMap;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
@@ -20,6 +24,8 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
 import net.minecraft.client.Minecraft;
@@ -29,6 +35,7 @@ import net.minecraft.core.Direction;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.chat.Component;
+import net.minecraft.client.resources.model.ModelResourceLocation;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.flag.FeatureFlagSet;
 import net.minecraft.world.item.Item;
@@ -54,6 +61,7 @@ import willow.train.hexie.base.space.payload.FreePaintPanelCellData;
 import willow.train.hexie.base.space.payload.FreePaintRoofCellData;
 import willow.train.hexie.base.space.payload.HeadCellData;
 import willow.train.hexie.base.space.payload.ModelWorkbenchCellData;
+import willow.train.hexie.base.space.payload.OpaqueNbtFallback;
 import willow.train.hexie.base.spatial.model.Cell;
 import willow.train.hexie.base.spatial.model.Face;
 import willow.train.hexie.builder.archive.CrhArchive;
@@ -84,22 +92,45 @@ import willow.train.hexie.mc.neoforge1211.custom.client.CustomClientAssetCache;
 import willow.train.hexie.render.ProceduralMeshSpec;
 import willow.train.hexie.running.bogey.BogeyArchiveParticipant;
 import willow.train.hexie.running.bogey.BogeyTuning;
+import willow.train.hexie.running.bogey.BuiltinBogeyModel;
 
 /**
  * Converts {@code .crh} blueprint archives and files into {@link CarriageFlowAssets.Model}s and
- * caches baked {@link CarriageFlowPreview}s by {@code (Path, lastModifiedTime, carriageIndex)}
+ * shares baked {@link CarriageFlowPreview}s across files with identical visual inputs
  * with bounded LRU eviction and lease-based GPU VBO lifetime management.
  */
 public final class CrhBlueprintFlowAdapter {
     /** Maximum number of baked {@link CarriageFlowPreview} GPU meshes kept warm in the LRU cache. */
     public static final int MAX_CACHED_PREVIEWS = 16;
     private static final int MAX_CACHED_FILE_MODELS = 64;
-    private static final int MAX_TRACKED_MODEL_KEYS = 256;
     /** Default front/rear coupling gap in blocks between carriages in CarriageFlow layout. */
     public static final double DEFAULT_GAP = 0.5;
 
-    private record FileCacheKey(Path normalizedPath, long lastModifiedMillis) {}
-    private record PreviewCacheKey(Path normalizedPath, long lastModifiedMillis, int carriageIndex) {}
+    private record FileCacheKey(Path normalizedPath, FileTime modified, long size, @Nullable Object fileKey) {
+        static FileCacheKey read(Path path) throws IOException {
+            var attributes = Files.readAttributes(path, BasicFileAttributes.class);
+            return new FileCacheKey(path, attributes.lastModifiedTime(), attributes.size(), attributes.fileKey());
+        }
+    }
+
+    // A carriage's archive name, position in the consist and attachment UUIDs do not affect
+    // baking. Keep those on the caller's model. Only share when every input to the preview
+    // matches, including ordered cells, block-entity tags, shell flags and bogey offsets.
+    record PreviewBogey(Cell anchor, BogeyCellData tuning, boolean xAxis) {}
+
+    record PreviewCacheKey(int width, int height, int length,
+            List<CarriageFlowAssets.Cell> cells, List<PreviewBogey> bogeys, BlockState track,
+            @Nullable ModelResourceLocation trackModel) {
+        static PreviewCacheKey of(CarriageFlowAssets.Model model, List<BogeyAttachmentPayload> attached) {
+            List<PreviewBogey> gears = attached.stream()
+                    .map(b -> new PreviewBogey(b.anchorCell(), b.bogey(), b.xAxis())).toList();
+            return new PreviewCacheKey(model.width(), model.height(), model.length(), model.cells(),
+                    gears, model.track(), model.trackModel());
+        }
+    }
+
+    private record ModelInfo(CarriagePlacementMetrics metrics, List<BogeyAttachmentPayload> attachments,
+            @Nullable PreviewCacheKey key) {}
 
     private static final Object CACHE_LOCK = new Object();
     private static final Map<FileCacheKey, List<CarriageFlowAssets.Model>> FILE_MODEL_CACHE =
@@ -109,41 +140,14 @@ public final class CrhBlueprintFlowAdapter {
                     return size() > MAX_CACHED_FILE_MODELS;
                 }
             };
-    private static final Map<ResourceLocation, PreviewCacheKey> MODEL_TO_PREVIEW_KEY =
-            new LinkedHashMap<>(64, 0.75f, true) {
-                @Override
-                protected boolean removeEldestEntry(Map.Entry<ResourceLocation, PreviewCacheKey> eldest) {
-                    return size() > MAX_TRACKED_MODEL_KEYS;
-                }
-            };
-    private static final Map<ResourceLocation, CarriagePlacementMetrics> MODEL_TO_METRICS =
-            new LinkedHashMap<>(64, 0.75f, true) {
-                @Override
-                protected boolean removeEldestEntry(Map.Entry<ResourceLocation, CarriagePlacementMetrics> eldest) {
-                    return size() > MAX_TRACKED_MODEL_KEYS;
-                }
-            };
-    private static final Map<ResourceLocation, List<BogeyAttachmentPayload>> MODEL_TO_ATTACHED_BOGEYS =
-            new LinkedHashMap<>(64, 0.75f, true) {
-                @Override
-                protected boolean removeEldestEntry(Map.Entry<ResourceLocation, List<BogeyAttachmentPayload>> eldest) {
-                    return size() > MAX_TRACKED_MODEL_KEYS;
-                }
-            };
+    // Weak identity keys keep equal IDs decoded before and after a reload independent.
+    // No ModelInfo refers back to its ID, so dropping the file and its leases releases the cells.
+    private static final Map<ResourceLocation, ModelInfo> MODEL_INFO = new MapMaker().weakKeys().makeMap();
+    private static final CarriageFlowPreview.PickGeometryPool GEOMETRY = new CarriageFlowPreview.PickGeometryPool();
     private static final LruPreviewCache<PreviewCacheKey, CarriageFlowPreview> PREVIEW_CACHE =
             new LruPreviewCache<>(MAX_CACHED_PREVIEWS);
     private static int cachedResourceGeneration = -1;
     private static @Nullable ClientLevel cachedLevel;
-
-    private static final Set<String> KNOWN_BOGEY_BLOCK_PATHS = Set.of(
-            "cw2_bogey", "hx_standard_bogey", "bogey",
-            "pk209p_bogey", "pk209p_no_motor_bogey", "pk209p_backward_bogey",
-            "sw160_bogey", "sw220k_bogey", "sw220k_backward_bogey",
-            "dt206_bogey", "sktb200_bogey",
-            "crh1a_motor_bogey", "crh1a_trailer_bogey",
-            "df11g_bogey", "df11g_backward_bogey",
-            "ss7d_front_bogey", "qj_bogey", "qj_backward_bogey"
-    );
 
     /**
      * True visual bounding box and track/bogey alignment offsets for a normalized CarriageFlow model.
@@ -203,10 +207,8 @@ public final class CrhBlueprintFlowAdapter {
     public static CarriagePlacementMetrics metricsFor(CarriageFlowAssets.Model model) {
         Objects.requireNonNull(model, "model");
         synchronized (CACHE_LOCK) {
-            CarriagePlacementMetrics metrics = MODEL_TO_METRICS.get(model.id());
-            if (metrics != null) {
-                return metrics;
-            }
+            ModelInfo info = MODEL_INFO.get(model.id());
+            if (info != null) return info.metrics();
         }
         return CarriagePlacementMetrics.forDefaultModel(model);
     }
@@ -217,8 +219,8 @@ public final class CrhBlueprintFlowAdapter {
             return List.of();
         }
         synchronized (CACHE_LOCK) {
-            List<BogeyAttachmentPayload> list = MODEL_TO_ATTACHED_BOGEYS.get(modelId);
-            return list != null ? list : List.of();
+            ModelInfo info = MODEL_INFO.get(modelId);
+            return info != null ? info.attachments() : List.of();
         }
     }
 
@@ -277,30 +279,87 @@ public final class CrhBlueprintFlowAdapter {
     }
 
     /**
-     * Decodes a single {@code .crh} file from disk into CarriageFlow models, caching decoded
-     * models and associating them with {@code (normalizedPath, lastModifiedTime)} for GPU preview caching.
+     * Caches decoded file models by file identity and metadata. GPU reuse is checked separately
+     * against the content of each carriage.
      */
     public static List<CarriageFlowAssets.Model> loadFile(Path crhFile) throws IOException {
         Objects.requireNonNull(crhFile, "crhFile");
         Path normalized = crhFile.toAbsolutePath().normalize();
-        long lastModified = Files.getLastModifiedTime(normalized).toMillis();
-        FileCacheKey fileKey = new FileCacheKey(normalized, lastModified);
+        FileCacheKey fileKey = FileCacheKey.read(normalized);
 
+        var cached = cachedModels(fileKey);
+        return cached != null ? cached : storeModels(fileKey, CrhArchiveCodec.decode(normalized));
+    }
+
+    private static @Nullable List<CarriageFlowAssets.Model> cachedModels(FileCacheKey key) {
         synchronized (CACHE_LOCK) {
-            List<CarriageFlowAssets.Model> cached = FILE_MODEL_CACHE.get(fileKey);
-            if (cached != null) {
-                return cached;
-            }
+            return FILE_MODEL_CACHE.get(key);
         }
+    }
 
-        CrhArchive archive = CrhArchiveCodec.decode(normalized);
-        List<CarriageFlowAssets.Model> models =
-                fromArchiveInternal(archive, stripCrhExtension(normalized), normalized, lastModified);
-
+    private static List<CarriageFlowAssets.Model> storeModels(FileCacheKey key, CrhArchive archive) {
+        Path file = key.normalizedPath();
+        var models = fromArchiveInternal(archive, stripCrhExtension(file), file, key.modified().toMillis());
         synchronized (CACHE_LOCK) {
-            FILE_MODEL_CACHE.put(fileKey, models);
+            FILE_MODEL_CACHE.keySet().removeIf(old -> old.normalizedPath().equals(file));
+            FILE_MODEL_CACHE.put(key, models);
         }
         return models;
+    }
+
+    /** At most one unconsumed archive. Only stream parsing runs off the render thread.
+     * Navigating away cancels queued work without publishing stale models. */
+    static final class FileLoad implements AutoCloseable {
+        private final Iterator<Path> files;
+        private final List<CarriageFlowAssets.Model> models = new ArrayList<>();
+        private FileCacheKey current;
+        private CompletableFuture<CrhArchive> reading;
+
+        FileLoad(Collection<Path> paths) {
+            files = paths.stream().filter(Objects::nonNull).toList().iterator();
+        }
+
+        @Nullable List<CarriageFlowAssets.Model> poll(long deadline) {
+            do {
+                if (reading != null) {
+                    if (!reading.isDone()) return null;
+                    try {
+                        CrhArchive archive = reading.join();
+                        var cached = cachedModels(current);
+                        models.addAll(cached != null ? cached : storeModels(current, archive));
+                    } catch (RuntimeException ex) {
+                        HexieNeoForgeMod.LOGGER.warn("Skipping unreadable blueprint {}", current.normalizedPath(), ex);
+                    } finally {
+                        reading = null;
+                    }
+                }
+                if (!files.hasNext()) return List.copyOf(models);
+                Path path = files.next().toAbsolutePath().normalize();
+                try {
+                    current = FileCacheKey.read(path);
+                    var cached = cachedModels(current);
+                    if (cached != null) {
+                        models.addAll(cached);
+                    } else {
+                        reading = CompletableFuture.supplyAsync(() -> {
+                            try {
+                                return CrhArchiveCodec.decode(path);
+                            } catch (IOException ex) {
+                                throw new CompletionException(ex);
+                            }
+                        });
+                    }
+                } catch (IOException | RuntimeException ex) {
+                    HexieNeoForgeMod.LOGGER.warn("Skipping unreadable blueprint {}", path, ex);
+                }
+            } while (System.nanoTime() < deadline);
+            return null;
+        }
+
+        @Override public void close() {
+            if (reading != null) reading.cancel(false);
+            models.clear();
+        }
     }
 
     /**
@@ -330,6 +389,10 @@ public final class CrhBlueprintFlowAdapter {
      * every valid carriage into a combined list of CarriageFlow models.
      */
     public static List<CarriageFlowAssets.Model> loadDirectory(@Nullable Path directory) {
+        return loadFiles(blueprintFiles(directory));
+    }
+
+    static List<Path> blueprintFiles(@Nullable Path directory) {
         if (directory == null || !Files.isDirectory(directory)) {
             return List.of();
         }
@@ -346,23 +409,19 @@ public final class CrhBlueprintFlowAdapter {
             HexieNeoForgeMod.LOGGER.warn("Failed to list blueprint directory {}", directory, ex);
             return List.of();
         }
-        return loadFiles(crhFiles);
+        return crhFiles;
     }
 
     /**
      * Acquires a baked {@link CarriageFlowPreview} lease for {@code model}.
      *
      * <p>Models loaded via {@link #loadFile}/{@link #loadFiles}/{@link #loadDirectory} share the
-     * bounded {@value #MAX_CACHED_PREVIEWS}-entry LRU cache keyed by {@code (Path, lastModifiedTime, carriageIndex)}.
+     * bounded {@value #MAX_CACHED_PREVIEWS}-entry LRU cache keyed by the actual inputs to the preview renderer.
      * Ad-hoc in-memory models return an owned lease whose GPU VBOs are closed when the lease is closed.
      *
      * @return a live {@link PreviewLease}, or {@code null} if no client level is loaded or baking fails.
      */
     public static @Nullable PreviewLease acquirePreview(CarriageFlowAssets.Model model) {
-        return acquirePreview(model, new CarriageFlowPreview.PickGeometryPool());
-    }
-
-    static @Nullable PreviewLease acquirePreview(CarriageFlowAssets.Model model, CarriageFlowPreview.PickGeometryPool geometry) {
         Objects.requireNonNull(model, "model");
         Minecraft mc = Minecraft.getInstance();
         if (mc == null || mc.level == null) {
@@ -370,24 +429,96 @@ public final class CrhBlueprintFlowAdapter {
         }
         ensureCacheContext(mc.level);
 
-        PreviewCacheKey cacheKey;
-        synchronized (CACHE_LOCK) {
-            cacheKey = MODEL_TO_PREVIEW_KEY.get(model.id());
+        return acquire(model, () -> bakeSafely(model, GEOMETRY));
+    }
+
+    private static @Nullable PreviewLease acquire(CarriageFlowAssets.Model model,
+            Supplier<@Nullable CarriageFlowPreview> factory) {
+        ModelInfo info = MODEL_INFO.get(model.id());
+        PreviewCacheKey key = info == null ? null : info.key();
+        if (key != null && key.cells() == model.cells()) {
+            var lease = PREVIEW_CACHE.acquire(key, factory);
+            return lease == null ? null : new PreviewLease(model, lease.value(), lease::close);
+        }
+        CarriageFlowPreview preview = factory.get();
+        return preview == null ? null : new PreviewLease(model, preview, preview::close);
+    }
+
+    /** Pins a whole selection as a single operation. Only misses allocate staging buffers. */
+    static final class PreviewLoad implements AutoCloseable {
+        private final List<CarriageFlowAssets.Model> models;
+        private final List<PreviewLease> ready;
+        private final CarriageFlowRenderLayer.Staging staging = new CarriageFlowRenderLayer.Staging();
+        private int probe;
+        private int index;
+        private CarriageFlowPreview.Bake building;
+
+        PreviewLoad(List<CarriageFlowAssets.Model> models) {
+            this.models = models;
+            ready = new ArrayList<>(models.size());
+            if (models.size() <= 1 || PREVIEW_CACHE.size() == 0) probe = models.size();
         }
 
-        if (cacheKey != null) {
-            LruPreviewCache.Lease<CarriageFlowPreview> rawLease = PREVIEW_CACHE.acquire(cacheKey, () -> bakeSafely(model, geometry));
-            if (rawLease == null) {
-                return null;
+        int completed() {
+            return index;
+        }
+
+        @Nullable List<PreviewLease> poll(long deadline) {
+            // Pin hits before inserting any misses. Otherwise reopening a long selection
+            // can evict the whole cached tail before the loader even reaches it.
+            while (probe < models.size()) {
+                var model = models.get(probe);
+                try {
+                    ready.add(acquire(model, () -> null));
+                } catch (RuntimeException ex) {
+                    // Retry on the normal per-model path, which reports failed bakes.
+                    ready.add(null);
+                }
+                probe++;
+                if (System.nanoTime() >= deadline) return null;
             }
-            return new PreviewLease(model, rawLease.value(), rawLease::close);
+            while (index < models.size()) {
+                if (ready.size() == index) ready.add(null);
+                if (ready.get(index) != null) {
+                    index++;
+                    continue;
+                }
+                var model = models.get(index);
+                try {
+                    if (building == null) {
+                        var cached = acquire(model, () -> null);
+                        if (cached != null) {
+                            ready.set(index, cached);
+                            index++;
+                            continue;
+                        }
+                        building = new CarriageFlowPreview.Bake(model, GEOMETRY, staging);
+                    }
+                    if (!building.advance(deadline)) return null;
+                    // A second widget might have completed this exact model in the meantime.
+                    var lease = acquire(model, building::take);
+                    ready.set(index, lease);
+                } catch (RuntimeException ex) {
+                    HexieNeoForgeMod.LOGGER.warn("Could not bake .crh CarriageFlow preview {}", model.id(), ex);
+                }
+                if (building != null) building.close();
+                building = null;
+                index++;
+                if (index < models.size() && System.nanoTime() >= deadline) return null;
+            }
+            ready.removeIf(Objects::isNull);
+            var result = List.copyOf(ready);
+            ready.clear();
+            return result;
         }
 
-        CarriageFlowPreview preview = bakeSafely(model, geometry);
-        if (preview == null) {
-            return null;
+        @Override public void close() {
+            if (building != null) building.close();
+            building = null;
+            staging.close();
+            for (var lease : ready) if (lease != null) lease.close();
+            ready.clear();
         }
-        return new PreviewLease(model, preview, preview::close);
     }
 
     /**
@@ -402,6 +533,7 @@ public final class CrhBlueprintFlowAdapter {
             cachedLevel = mc != null ? mc.level : null;
         }
         PREVIEW_CACHE.clear();
+        GEOMETRY.clear();
         CarriageFlowPreview.clearDynamicTextures();
     }
 
@@ -925,7 +1057,8 @@ public final class CrhBlueprintFlowAdapter {
     }
 
     private static boolean isBogeyBlockId(BlockId blockId) {
-        return blockId.isHexie() && KNOWN_BOGEY_BLOCK_PATHS.contains(blockId.path());
+        return BuiltinBogeyModel.forBlock(blockId) != null || (blockId.isHexie()
+                && ("cw2_bogey".equals(blockId.path()) || "bogey".equals(blockId.path())));
     }
 
     private static boolean isHeadlessTrackBlock(BlockId blockId) {
@@ -972,15 +1105,9 @@ public final class CrhBlueprintFlowAdapter {
         for (int carIndex = 0; carIndex < carriages.size(); carIndex++) {
             CrhArchive.CarriageEntry car = carriages.get(carIndex);
             CarriageFlowAssets.Model model = convertCarriage(
-                    car, carIndex, carriages.size(), baseTitle, seedHash, lastModifiedMillis);
+                    car, carIndex, carriages.size(), baseTitle, seedHash, lastModifiedMillis, normalizedPath != null);
             if (model == null) {
                 continue;
-            }
-            if (normalizedPath != null) {
-                PreviewCacheKey previewKey = new PreviewCacheKey(normalizedPath, lastModifiedMillis, carIndex);
-                synchronized (CACHE_LOCK) {
-                    MODEL_TO_PREVIEW_KEY.put(model.id(), previewKey);
-                }
             }
             models.add(model);
         }
@@ -1021,7 +1148,8 @@ public final class CrhBlueprintFlowAdapter {
             int totalCarriages,
             String baseTitle,
             String seedHash,
-            long lastModifiedMillis) {
+            long lastModifiedMillis,
+            boolean fromFile) {
         Map<Cell, BlockStateData> rawBlocks = car.blocks();
         if (rawBlocks.isEmpty()) {
             return null;
@@ -1053,6 +1181,9 @@ public final class CrhBlueprintFlowAdapter {
 
         NormalizedBounds bounds = normalizeAndClassify(resolvedCoords);
         Set<Cell> includedCells = resolved.size() == rawBlocks.size() ? null : new LinkedHashSet<>(resolvedCoords);
+        // Only opaque tags have a position-independent decoder that strips coordinate
+        // keys. The lookup lasts for this carriage. Every model cell still owns its tag.
+        Map<OpaqueNbtFallback, CompoundTag> decoded = new HashMap<>();
         List<CarriageFlowAssets.Cell> flowCells = new ArrayList<>(resolved.size());
         for (int i = 0; i < resolved.size(); i++) {
             ResolvedBlock item = resolved.get(i);
@@ -1060,7 +1191,7 @@ public final class CrhBlueprintFlowAdapter {
                     item.origCell().x() - bounds.minX(),
                     item.origCell().y() - bounds.minY(),
                     item.origCell().z() - bounds.minZ());
-            CompoundTag dataTag = toPayloadTag(item.data(), item.state(), normPos);
+            CompoundTag dataTag = toPayloadTag(item.data(), item.state(), normPos, decoded);
             boolean isBogeyBlock = isBogeyBlockId(item.data().blockId())
                     || item.data().payload().orElse(null) instanceof BogeyCellData;
             boolean shell = !isBogeyBlock && bounds.shellFlags()[i];
@@ -1077,16 +1208,7 @@ public final class CrhBlueprintFlowAdapter {
         CarriagePlacementMetrics metrics = computePlacementMetrics(car, bounds, includedCells);
         List<BogeyAttachmentPayload> attachedBogeys =
                 extractNormalizedAttachedBogeys(car, bounds.minX(), bounds.minY(), bounds.minZ());
-        synchronized (CACHE_LOCK) {
-            MODEL_TO_METRICS.put(modelId, metrics);
-            if (!attachedBogeys.isEmpty()) {
-                MODEL_TO_ATTACHED_BOGEYS.put(modelId, attachedBogeys);
-            } else {
-                MODEL_TO_ATTACHED_BOGEYS.remove(modelId);
-            }
-        }
-
-        return new CarriageFlowAssets.Model(
+        var model = new CarriageFlowAssets.Model(
                 modelId,
                 Component.literal(displayTitle),
                 DEFAULT_GAP,
@@ -1101,6 +1223,11 @@ public final class CrhBlueprintFlowAdapter {
                 ItemStack.EMPTY,
                 CarriageFlowModels.STANDARD_TRACK
         );
+        PreviewCacheKey key = fromFile ? PreviewCacheKey.of(model, attachedBogeys) : null;
+        synchronized (CACHE_LOCK) {
+            MODEL_INFO.put(modelId, new ModelInfo(metrics, attachedBogeys, key));
+        }
+        return model;
     }
 
     private static @Nullable BlockState resolveBlockState(BlockStateData stateData) {
@@ -1140,14 +1267,16 @@ public final class CrhBlueprintFlowAdapter {
     }
 
     private static @Nullable CompoundTag toPayloadTag(
-            BlockStateData stateData, BlockState state, BlockPos normPos) {
+            BlockStateData stateData, BlockState state, BlockPos normPos,
+            Map<OpaqueNbtFallback, CompoundTag> decoded) {
         if (stateData.payload().isEmpty()) {
             return null;
         }
         try {
-            CompoundTag tag = BlockEntityPayloadCodec.toCompoundTag(
-                    stateData.blockId(), stateData.payload().get(), state, normPos);
-            return (tag == null || tag.isEmpty()) ? null : tag;
+            var payload = stateData.payload().get();
+            CompoundTag tag = BlockEntityPayloadCodec.carriageTag(
+                    stateData.blockId(), payload, state, normPos, decoded);
+            return tag.isEmpty() ? null : tag;
         } catch (RuntimeException ex) {
             HexieNeoForgeMod.LOGGER.debug("Ignoring preview BE payload for {} at {}: {}",
                     stateData.blockId(), normPos, ex.getMessage());
@@ -1165,7 +1294,7 @@ public final class CrhBlueprintFlowAdapter {
         }
     }
 
-    private static void ensureCacheContext(ClientLevel currentLevel) {
+    static void ensureCacheContext(ClientLevel currentLevel) {
         int currentGen = CarriageFlowClient.resourceGeneration;
         boolean invalid;
         synchronized (CACHE_LOCK) {
