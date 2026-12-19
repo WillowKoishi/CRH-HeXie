@@ -68,6 +68,7 @@ import willow.train.hexie.base.spatial.model.Cell;
 import willow.train.hexie.consist.sync.CarriageBody;
 import willow.train.hexie.mc.neoforge1211.running.BogeyTopModel;
 import willow.train.hexie.mc.neoforge1211.running.StandaloneBogeyBlock;
+import willow.train.hexie.render.OpeningCutoutSubmission;
 import willow.train.hexie.render.PartTriangleSource;
 import willow.train.hexie.render.ProceduralMeshSpec;
 import willow.train.hexie.traincontrol.cab.DrivingConsoleVisualEmitter;
@@ -605,6 +606,8 @@ public final class NeoForgeModelMeshCompiler implements PartTriangleSource {
             long th = mixHash64((long) t.materialId().hashCode() * 31L
                     + (t.translucent() ? 1L : 0L)
                     + ((long) t.argb() << 1));
+            var source = t.sourceCell();
+            if (source != null) th = mixFp(th, BlockPos.asLong(source.x(), source.y(), source.z()));
             th = mixVertexHash(th, t.a());
             th = mixVertexHash(th, t.b());
             th = mixVertexHash(th, t.c());
@@ -1272,20 +1275,31 @@ public final class NeoForgeModelMeshCompiler implements PartTriangleSource {
             BlockPos assembledAnchorPos,
             Map<Cell, BlockStateData> cells,
             BodyInstanceSink instances) {
-        return assembleBody(bodyGroupId, level, assembledAnchorPos, cells, instances, null, null);
+        return assembleBody(bodyGroupId, level, assembledAnchorPos, cells, instances, null, null, Map.of());
     }
 
     /** Only published, immutable layouts are eligible. Cutouts and mutable callers use the full scan. */
     public CompiledCarriageBody compileCarriageLayout(long group, long revision, ClientLevel level,
-            BlockPos anchor, CarriageBody.Layout layout, BodyInstanceSink instances) {
+            BlockPos anchor, CarriageBody.Layout layout, BodyInstanceSink instances,
+            List<OpeningCutoutSubmission> openings) {
         Map<Cell, BlockStateData> cells = layout.cells();
+        if (!openings.isEmpty()) {
+            Map<BlockPos, Integer> windowAxes = new HashMap<>();
+            for (var op : openings) {
+                if (op.kind() != OpeningCutoutSubmission.CutoutKind.PARAMETRIC_WINDOW) continue;
+                indexWindowAxis(windowAxes, cells, new OpeningCutoutController.WindowOpening(op.openingId(),
+                        HexieV3NeoForgeRenderConsumer.toPose(op.placement()),
+                        HexieV3NeoForgeRenderConsumer.toVec(op.inwardNormal()), op.parameters()));
+            }
+            return assembleBody(group, level, anchor, cells, instances, null, null, windowAxes);
+        }
         if (instances == null || level == null || !canPlan(cells)) {
             return compileCarriageBodyParts(group, revision, level, anchor, cells, instances);
         }
         LayoutPlan plan = findPlan(cells);
-        if (plan != null) return assembleBody(group, level, anchor, cells, instances, plan, null);
+        if (plan != null) return assembleBody(group, level, anchor, cells, instances, plan, null, Map.of());
         LayoutPlan next = new LayoutPlan(cells);
-        var result = assembleBody(group, level, anchor, cells, instances, null, next);
+        var result = assembleBody(group, level, anchor, cells, instances, null, next, Map.of());
         rememberPlan(next);
         return result;
     }
@@ -1296,7 +1310,7 @@ public final class NeoForgeModelMeshCompiler implements PartTriangleSource {
         var cells = layout.cells();
         if (!canPlan(cells) || findPlan(cells) != null) return;
         LayoutPlan next = new LayoutPlan(cells);
-        assembleBody(0, null, null, cells, null, null, next);
+        assembleBody(0, null, null, cells, null, null, next, Map.of());
         rememberPlan(next);
     }
 
@@ -1325,7 +1339,8 @@ public final class NeoForgeModelMeshCompiler implements PartTriangleSource {
     }
 
     private CompiledCarriageBody assembleBody(long bodyGroupId, ClientLevel level, BlockPos assembledAnchorPos,
-            Map<Cell, BlockStateData> cells, BodyInstanceSink instances, LayoutPlan plan, LayoutPlan building) {
+            Map<Cell, BlockStateData> cells, BodyInstanceSink instances, LayoutPlan plan, LayoutPlan building,
+            Map<BlockPos, Integer> windowAxes) {
         if (cells == null || cells.isEmpty()) {
             return new CompiledCarriageBody(CompiledMesh.EMPTY, null);
         }
@@ -1397,6 +1412,11 @@ public final class NeoForgeModelMeshCompiler implements PartTriangleSource {
             long ch = mixHash64(pos.asLong() ^ (Block.getId(state) * 0x9E3779B97F4A7C15L));
             if (raw.payload().isPresent()) {
                 ch = mixHash64(ch ^ (raw.payload().get().hashCode() * 0xBF58476D1CE4E5B9L));
+            }
+            // The uncut host depends only on which cells need their hidden faces retained.
+            if (!windowAxes.isEmpty()) {
+                int axes = windowAxes.getOrDefault(pos, 0);
+                if (axes != 0) ch = mixFp(ch, axes);
             }
             // Keep all neighbours in the key even if their geometry is already resident.
             CompiledMesh resident = instances != null || preparing ? cell.resident() : null;
@@ -1472,7 +1492,7 @@ public final class NeoForgeModelMeshCompiler implements PartTriangleSource {
         if (mesh == null && level != null) mesh = recentCarriageBatch(batchKey);
         if (mesh == null) {
             mesh = compileCarriageSpecialCells(
-                    mc, colors, level, assembledAnchorPos, cells, batchedCells, extFilter, extTransform);
+                    mc, colors, level, assembledAnchorPos, cells, batchedCells, extFilter, extTransform, windowAxes);
         }
         if (level != null && !mesh.isEmpty()) {
             mesh = retainCarriageBatch(bodyGroupId, batchKey, mesh);
@@ -1492,6 +1512,34 @@ public final class NeoForgeModelMeshCompiler implements PartTriangleSource {
         return z ^ (z >>> 31);
     }
 
+    private static Direction indexWindowAxis(Map<BlockPos, Integer> windowAxes,
+                                             Map<Cell, BlockStateData> carriage,
+                                             OpeningCutoutController.WindowOpening opening) {
+        Vec in = opening.inwardNormal();
+        Direction dir = Direction.getNearest((float) in.x(), (float) in.y(), (float) in.z());
+        int bit = 1 << dir.getAxis().ordinal();
+        for (BlockPos cell : OpeningCutoutController.affectedPositionsFor(opening)) {
+            // Single-layer shells have no internal face to restore. Keep their body cache key independent
+            // of window positions so editing a window can reuse the already compiled shell.
+            if (carriage != null) {
+                int x = cell.getX(), y = cell.getY(), z = cell.getZ();
+                int dx = dir.getStepX(), dy = dir.getStepY(), dz = dir.getStepZ();
+                if (!carriage.containsKey(new Cell(x + dx, y + dy, z + dz))
+                        && !carriage.containsKey(new Cell(x - dx, y - dy, z - dz))) continue;
+            }
+            windowAxes.merge(cell, bit, (a, b) -> a | b);
+        }
+        return dir;
+    }
+
+    // A window needs its own back face for thickness and the adjacent solid's face to close the hole.
+    private static boolean exposeWindowFace(Map<BlockPos, Integer> windowAxes, BlockPos pos,
+                                            Direction side, BlockPos neighbor) {
+        if (windowAxes.isEmpty()) return false;
+        int axes = windowAxes.getOrDefault(pos, 0) | windowAxes.getOrDefault(neighbor, 0);
+        return (axes & (1 << side.getAxis().ordinal())) != 0;
+    }
+
     private CompiledMesh compileCarriageSpecialCells(
             Minecraft mc,
             BlockColors colors,
@@ -1500,7 +1548,8 @@ public final class NeoForgeModelMeshCompiler implements PartTriangleSource {
             Map<Cell, BlockStateData> allCells,
             List<SpecialCarriageCell> specialCells,
             java.util.function.Predicate<BlockState> extFilter,
-            java.util.function.UnaryOperator<BlockState> extTransform) {
+            java.util.function.UnaryOperator<BlockState> extTransform,
+            Map<BlockPos, Integer> windowAxes) {
         Map<BlockPos, BlockState> allStates = new HashMap<>(allCells.size() * 2);
         Map<BlockPos, BlockState> staticEmitted = new HashMap<>(allCells.size() * 2);
         Map<BlockPos, BlockEntity> virtualBEs = new HashMap<>(specialCells.size() * 2);
@@ -1629,11 +1678,13 @@ public final class NeoForgeModelMeshCompiler implements PartTriangleSource {
             }
 
             int cellTriStart = tris.size();
+            var sourceCell = new StructureRevision.Cell(pos.getX(), pos.getY(), pos.getZ());
             for (FaceBatch batch : batches) {
                 Direction side = batch.side();
                 if (side != null) {
                     neighborPos.setWithOffset(pos, side);
                     if (staticEmitted.containsKey(neighborPos)
+                            && !exposeWindowFace(windowAxes, pos, side, neighborPos)
                             && !Block.shouldRenderFace(state, virtualWorld, pos, side, neighborPos)) continue;
                 }
                 boolean translucent = batch.translucent();
@@ -1641,11 +1692,11 @@ public final class NeoForgeModelMeshCompiler implements PartTriangleSource {
                     Direction dir = side != null ? side : quad.getDirection();
                     boolean overlay = quad.isTinted() && dir != null && (untintedFaces & (1 << dir.ordinal())) != 0;
                     int argb = quadArgb(colors, state, virtualWorld, pos, quad);
-                    faceId = unpackQuad(quad,
+                    faceId = BakedQuadCompiler.unpackQuad(quad,
                             ox + (overlay ? dir.getStepX() * 5e-4 : 0),
                             oy + (overlay ? dir.getStepY() * 5e-4 : 0),
                             oz + (overlay ? dir.getStepZ() * 5e-4 : 0),
-                            batch.material(), translucent, 0, false, argb, faceId, tris);
+                            batch.material(), translucent, 0, false, argb, faceId, tris, sourceCell);
                 }
             }
             if (tris.size() == cellTriStart) {
@@ -1656,6 +1707,7 @@ public final class NeoForgeModelMeshCompiler implements PartTriangleSource {
                     if (dir != null) {
                         neighborPos.setWithOffset(pos, dir);
                         if (staticEmitted.containsKey(neighborPos)
+                                && !exposeWindowFace(windowAxes, pos, dir, neighborPos)
                                 && !Block.shouldRenderFace(state, virtualWorld, pos, dir, neighborPos)) {
                             continue;
                         }
@@ -1663,7 +1715,8 @@ public final class NeoForgeModelMeshCompiler implements PartTriangleSource {
                     rand.setSeed(seed);
                     for (BakedQuad q : model.getQuads(state, dir, rand, modelData, null)) {
                         int argb = quadArgb(colors, state, virtualWorld, pos, q);
-                        faceId = unpackQuad(q, ox, oy, oz, fallbackMat, fallbackTrans, 0, false, argb, faceId, tris);
+                        faceId = BakedQuadCompiler.unpackQuad(q, ox, oy, oz, fallbackMat, fallbackTrans,
+                                0, false, argb, faceId, tris, sourceCell);
                     }
                 }
             }
@@ -1982,10 +2035,10 @@ public final class NeoForgeModelMeshCompiler implements PartTriangleSource {
         BlockColors colors = mc.getBlockColors();
 
         EnumSet<Direction> backProbeDirs = EnumSet.noneOf(Direction.class);
+        Map<BlockPos, Integer> windowAxes = new HashMap<>();
         if (openings != null) {
             for (int i = 0, n = openings.size(); i < n; i++) {
-                Vec in = openings.get(i).inwardNormal();
-                backProbeDirs.add(Direction.getNearest((float) in.x(), (float) in.y(), (float) in.z()));
+                backProbeDirs.add(indexWindowAxis(windowAxes, null, openings.get(i)));
             }
         }
 
@@ -1997,9 +2050,10 @@ public final class NeoForgeModelMeshCompiler implements PartTriangleSource {
         for (BlockPos bp : cells) {
             BlockState state = level.getBlockState(bp);
             if (state.isAir()) continue;
-            double ox = bp.getX() - origin.getX();
-            double oy = bp.getY() - origin.getY();
-            double oz = bp.getZ() - origin.getZ();
+            int ox = bp.getX() - origin.getX();
+            int oy = bp.getY() - origin.getY();
+            int oz = bp.getZ() - origin.getZ();
+            var sourceCell = new StructureRevision.Cell(ox, oy, oz);
 
             // Custom procedural blocks (e.g. FreePaintPanelBlock with RenderShape.INVISIBLE)
             boolean emittedCustom = false;
@@ -2010,7 +2064,7 @@ public final class NeoForgeModelMeshCompiler implements PartTriangleSource {
                 }
                 if (cm != null && !cm.isEmpty()) {
                     cacheable &= cm.diskCacheable();
-                    CompiledMesh local = cm.transform(new Pose(new Vec(ox, oy, oz), 0, 0, 0, 1));
+                    CompiledMesh local = cm.transform(new Pose(new Vec(ox, oy, oz), 0, 0, 0, 1), sourceCell);
                     tris.addAll(local.triangles());
                     emittedCustom = true;
                     break;
@@ -2038,20 +2092,23 @@ public final class NeoForgeModelMeshCompiler implements PartTriangleSource {
 
                 for (Direction dir : SIDES) {
                     neighborPos.setWithOffset(bp, dir);
-                    if (!Block.shouldRenderFace(state, level, bp, dir, neighborPos)) {
+                    if (!Block.shouldRenderFace(state, level, bp, dir, neighborPos)
+                            && !(cells.contains(neighborPos) && exposeWindowFace(windowAxes, bp, dir, neighborPos))) {
                         culledMask |= (1 << dir.ordinal());
                         continue;
                     }
                     rand.setSeed(seed);
                     for (BakedQuad q : model.getQuads(state, dir, rand, modelData, layer)) {
                         int argb = quadArgb(colors, state, level, bp, q);
-                        faceId = unpackQuad(q, ox, oy, oz, mat, translucent, 0, false, argb, faceId, tris);
+                        faceId = BakedQuadCompiler.unpackQuad(q, ox, oy, oz, mat, translucent,
+                                0, false, argb, faceId, tris, sourceCell);
                     }
                 }
                 rand.setSeed(seed);
                 for (BakedQuad q : model.getQuads(state, null, rand, modelData, layer)) {
                     int argb = quadArgb(colors, state, level, bp, q);
-                    faceId = unpackQuad(q, ox, oy, oz, mat, translucent, 0, false, argb, faceId, tris);
+                    faceId = BakedQuadCompiler.unpackQuad(q, ox, oy, oz, mat, translucent,
+                            0, false, argb, faceId, tris, sourceCell);
                 }
 
                 // Inject unculled back-depth slab probes ONLY on exterior cluster back faces backed by non-cluster solids
@@ -2068,8 +2125,8 @@ public final class NeoForgeModelMeshCompiler implements PartTriangleSource {
                         backQuads = model.getQuads(state, backDir, rand, modelData, RenderType.solid());
                     }
                     for (BakedQuad q : backQuads) {
-                        faceId = unpackQuad(q, ox, oy, oz, StickerModifiedModelCache.BACK_PROBE_MATERIAL,
-                                false, 0, false, 0xFFFFFFFF, faceId, tris);
+                        faceId = BakedQuadCompiler.unpackQuad(q, ox, oy, oz, StickerModifiedModelCache.BACK_PROBE_MATERIAL,
+                                false, 0, false, 0xFFFFFFFF, faceId, tris, sourceCell);
                     }
                 }
             }
@@ -2232,6 +2289,6 @@ public final class NeoForgeModelMeshCompiler implements PartTriangleSource {
                                  boolean shadowOnly, int argb,
                                  int nextFaceId, List<CompiledMesh.Tri> out) {
         return BakedQuadCompiler.unpackQuad(q, ox, oy, oz, materialId, translucent, alphaThreshold,
-                shadowOnly, argb, nextFaceId, out);
+                shadowOnly, argb, nextFaceId, out, null);
     }
 }

@@ -1,5 +1,6 @@
 package dev.hexie.renderer.parse;
 
+import dev.hexie.renderer.StructureRevision.Cell;
 import dev.hexie.renderer.Vec;
 import dev.hexie.renderer.parse.CompiledMesh.Tri;
 import dev.hexie.renderer.parse.CompiledMesh.Vertex;
@@ -273,7 +274,15 @@ public final class CoplanarLayerCutter {
         }
     }
 
-    private record CutSegment(PolyVert p0, PolyVert p1, String materialId, int argb) {}
+    private record CutSegment(PolyVert p0, PolyVert p1, String materialId, int argb, Cell sourceCell) {}
+
+    // Test ownership before collecting depth samples AND before clipping (including perpendicular faces).
+    // Single-block chunk meshes have already been filtered at their block position.
+    private static boolean outsideWindow(Tri t, PlaneFrame.Footprint bounds) {
+        if (bounds == null) return false;
+        Cell cell = t.sourceCell();
+        return (cell != null && !bounds.frame().inAnchorLayer(cell.x(), cell.y(), cell.z())) || bounds.disjoint(t);
+    }
 
     private static CutResult cut(CompiledMesh hostMesh, PlaneFrame frame, List<UV> outerLoop,
                                  ParametricWindowSpec windowSpec, int cornerSegments) {
@@ -308,7 +317,7 @@ public final class CoplanarLayerCutter {
         BitSet nearby = bounds != null && tris.size() >= 128 ? new BitSet(tris.size()) : null;
         for (int i = 0; i < tris.size(); i++) {
             Tri t = tris.get(i);
-            if (bounds != null && bounds.disjoint(t)) continue;
+            if (outsideWindow(t, bounds)) continue;
             if (nearby != null) nearby.set(i);
             Vec n = t.geometricNormal();
             double nw = n.dot(frame.w());
@@ -443,7 +452,7 @@ public final class CoplanarLayerCutter {
         for (int i = 0; i < tris.size(); i++) {
             if (batch != null) batch.boundary(i, outHostTris.size());
             Tri t = tris.get(i);
-            if (nearby != null ? !nearby.get(i) : bounds != null && bounds.disjoint(t)) {
+            if (nearby != null ? !nearby.get(i) : outsideWindow(t, bounds)) {
                 outHostTris.add(t);
                 continue;
             }
@@ -531,8 +540,8 @@ public final class CoplanarLayerCutter {
                 Vertex v1f = new Vertex(p1Front, wallNormal, u1, v1);
                 Vertex v1b = new Vertex(p1Back, wallNormal, u1, v1);
                 Vertex v0b = new Vertex(p0Back, wallNormal, u0, v0);
-                outHostTris.add(new Tri(nextFaceId++, v0f, v1f, v1b, seg.materialId, seg.argb, false));
-                outHostTris.add(new Tri(nextFaceId++, v0f, v1b, v0b, seg.materialId, seg.argb, false));
+                outHostTris.add(new Tri(nextFaceId++, v0f, v1f, v1b, seg.materialId, seg.argb, false, seg.sourceCell));
+                outHostTris.add(new Tri(nextFaceId++, v0f, v1b, v0b, seg.materialId, seg.argb, false, seg.sourceCell));
             }
         }
 
@@ -661,7 +670,7 @@ public final class CoplanarLayerCutter {
         Vertex v0 = poly.get(0);
         for (int i = 1; i + 1 < poly.size(); i++) {
             Tri t = new Tri(src.originalFaceId(), v0, poly.get(i), poly.get(i + 1),
-                    src.materialId(), src.argb(), src.translucent());
+                    src.materialId(), src.argb(), src.translucent(), src.sourceCell());
             if (t.area2() > 1e-11) out.add(t);
         }
     }
@@ -853,7 +862,7 @@ public final class CoplanarLayerCutter {
                 if (distSq(a.uv(), b.uv()) <= 1e-12) continue;
                 PolyVert[] aligned = matchLoopEdge(a, b, convexCcw);
                 if (aligned != null) {
-                    wallSegments.add(new CutSegment(aligned[0], aligned[1], tri.materialId(), tri.argb()));
+                    wallSegments.add(new CutSegment(aligned[0], aligned[1], tri.materialId(), tri.argb(), tri.sourceCell()));
                 }
             }
         }
@@ -948,7 +957,7 @@ public final class CoplanarLayerCutter {
         Vertex v0 = poly.get(0).v();
         for (int i = 1; i + 1 < poly.size(); i++) {
             Tri t = new Tri(src.originalFaceId(), v0, poly.get(i).v(), poly.get(i + 1).v(),
-                    src.materialId(), src.argb(), src.translucent());
+                    src.materialId(), src.argb(), src.translucent(), src.sourceCell());
             if (t.area2() > 1e-11) out.add(t);
         }
     }

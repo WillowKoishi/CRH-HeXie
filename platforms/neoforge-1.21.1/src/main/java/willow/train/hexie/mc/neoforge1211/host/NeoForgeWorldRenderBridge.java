@@ -676,7 +676,7 @@ public final class NeoForgeWorldRenderBridge {
             StickerEntry win = windows.get(i);
             if (win == null || win.mode() != StickerMode.WINDOW) continue;
             for (Cell c : win.affectedCells()) {
-                if (isCellCoveredByAnyShell(compiler, c.x(), c.y(), c.z())) {
+                if (isCellCoveredByAnyShell(compiler, win, c.x(), c.y(), c.z())) {
                     if (out == null) out = new HashSet<>();
                     out.add(c);
                 }
@@ -686,7 +686,7 @@ public final class NeoForgeWorldRenderBridge {
     }
 
     private boolean isCellCoveredByAnyShell(
-            NeoForgeModelMeshCompiler compiler, int x, int y, int z) {
+            NeoForgeModelMeshCompiler compiler, StickerEntry win, int x, int y, int z) {
         int sx0 = (x - 8) >> 4, sx1 = (x + 8) >> 4;
         int sy0 = (y - 4) >> 4, sy1 = (y + 4) >> 4;
         int sz0 = (z - 8) >> 4, sz1 = (z + 8) >> 4;
@@ -696,7 +696,9 @@ public final class NeoForgeWorldRenderBridge {
                     Map<BlockPos, BlockState> owners = activeShellSections.get(new BlockPos(sx, sy, sz));
                     if (owners == null || owners.isEmpty()) continue;
                     for (var e : owners.entrySet()) {
-                        if (compiler.isCellCoveredByShell(e.getKey(), e.getValue(), x, y, z)) {
+                        BlockPos root = e.getKey();
+                        if (win.inAnchorLayer(root.getX(), root.getY(), root.getZ())
+                                && compiler.isCellCoveredByShell(root, e.getValue(), x, y, z)) {
                             return true;
                         }
                     }
@@ -1348,7 +1350,9 @@ public final class NeoForgeWorldRenderBridge {
                     boolean touches = false;
                     for (Cell c : win.affectedCells()) {
                         for (var oe : owners.entrySet()) {
-                            if (compiler.isCellCoveredByShell(oe.getKey(), oe.getValue(), c.x(), c.y(), c.z())) {
+                            BlockPos root = oe.getKey();
+                            if (win.inAnchorLayer(root.getX(), root.getY(), root.getZ())
+                                    && compiler.isCellCoveredByShell(root, oe.getValue(), c.x(), c.y(), c.z())) {
                                 touches = true;
                                 break;
                             }
@@ -2182,8 +2186,7 @@ public final class NeoForgeWorldRenderBridge {
 
             List<GizmoOverlaySubmission.GizmoPrimitive> prims = new ArrayList<>(40);
             if (ctrlDown) {
-                double surfOff = StickerClientController.sampleSurfaceOutwardOffset(
-                        level, preview.anchorCell(), preview.facing(), preview.affectedCells());
+                double surfOff = StickerClientController.sampleSurfaceOutwardOffset(level, preview);
                 double lineBias = surfOff + 0.009;
                 appendGrid16Lines(prims, preview.anchorCell(), preview.facing(), lineBias);
             }
@@ -2193,8 +2196,7 @@ public final class NeoForgeWorldRenderBridge {
             return;
         }
 
-        List<SurfaceQuad> surfaceQuads = StickerClientController.collectFrontmostOutwardQuads(
-                level, preview.anchorCell(), preview.facing(), preview.affectedCells());
+        List<SurfaceQuad> surfaceQuads = StickerClientController.collectFrontmostOutwardQuads(level, preview);
         double surfOff = 0.0;
         long surfaceSig = 17L;
         if (!surfaceQuads.isEmpty()) {

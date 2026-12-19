@@ -16,7 +16,6 @@ import net.minecraft.client.renderer.block.model.BakedQuad;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.network.chat.Component;
-import net.minecraft.util.RandomSource;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.ChunkPos;
@@ -268,31 +267,27 @@ public final class StickerClientController {
      * Collects frontmost outward-facing {@link SurfaceQuad}s of affected blocks (including multi-block OBJ
      * roots and FreePaint surfaces) for {@code :core} {@link willow.train.hexie.custom.sticker.StickerWindowPreviewClipper}.
      */
-    public static List<SurfaceQuad> collectFrontmostOutwardQuads(Level level, Cell anchorCell, Face face,
-                                                                 Set<Cell> affected) {
-        if (level == null || anchorCell == null || face == null) return List.of();
-        Minecraft mc = Minecraft.getInstance();
-        if (mc == null) return List.of();
-        var dispatcher = mc.getBlockRenderer();
-        RandomSource rand = RandomSource.create();
-        Direction facing = NeoForgeLevelBlockSpace.toDirection(face);
-        Direction behind = facing.getOpposite();
+    public static List<SurfaceQuad> collectFrontmostOutwardQuads(Level level, StickerEntry entry) {
+        if (level == null || entry == null) return List.of();
+        Face face = entry.facing();
+        boolean window = entry.mode() == StickerMode.WINDOW;
         Vec outN = StickerPlaneMath.outward(face);
         Vec uAxis = StickerPlaneMath.axisU(face);
-        Vec planeOrigin = StickerPlaneMath.faceCenter(anchorCell, face);
+        Vec planeOrigin = StickerPlaneMath.faceCenter(entry.anchorCell(), face);
         BlockPos uStep = new BlockPos(
                 (int) Math.round(uAxis.x()), (int) Math.round(uAxis.y()), (int) Math.round(uAxis.z()));
 
         Set<BlockPos> sampleBlocks = new LinkedHashSet<>();
-        Set<Cell> cells = (affected == null || affected.isEmpty()) ? Set.of(anchorCell) : affected;
-        for (Cell c : cells) {
+        for (Cell c : entry.affectedCells()) {
             BlockPos bp = NeoForgeLevelBlockSpace.toBlockPos(c);
             sampleBlocks.add(bp);
-            sampleBlocks.add(bp.relative(behind));
-            sampleBlocks.add(bp.above());
-            sampleBlocks.add(bp.above(2));
-            sampleBlocks.add(bp.below());
-            sampleBlocks.add(bp.below(2));
+            if (!window) sampleBlocks.add(bp.relative(NeoForgeLevelBlockSpace.toDirection(face).getOpposite()));
+            if (!window || face.dy() == 0) {
+                sampleBlocks.add(bp.above());
+                sampleBlocks.add(bp.above(2));
+                sampleBlocks.add(bp.below());
+                sampleBlocks.add(bp.below(2));
+            }
             if (!uStep.equals(BlockPos.ZERO)) {
                 sampleBlocks.add(bp.offset(uStep));
                 sampleBlocks.add(bp.subtract(uStep));
@@ -314,6 +309,7 @@ public final class StickerClientController {
         if (consumer == null) return List.of();
         List<SurfaceQuad> result = new ArrayList<>();
         for (BlockPos bp : sampleBlocks) {
+            if (window && !entry.inAnchorLayer(bp.getX(), bp.getY(), bp.getZ())) continue;
             if (!level.hasChunk(bp.getX() >> 4, bp.getZ() >> 4)) continue;
             BlockState state = level.getBlockState(bp);
             if (!isWorldStickerSurface(state)) continue;
@@ -326,8 +322,8 @@ public final class StickerClientController {
     }
 
     /** Samples actual frontmost outward surface offset of affected blocks (supports curved/inset OBJ &amp; FreePaint). */
-    public static double sampleSurfaceOutwardOffset(Level level, Cell anchorCell, Face face, Set<Cell> affected) {
-        List<SurfaceQuad> quads = collectFrontmostOutwardQuads(level, anchorCell, face, affected);
+    public static double sampleSurfaceOutwardOffset(Level level, StickerEntry entry) {
+        List<SurfaceQuad> quads = collectFrontmostOutwardQuads(level, entry);
         if (quads.isEmpty()) return 0.0;
         double best = Double.NEGATIVE_INFINITY;
         for (SurfaceQuad q : quads) {

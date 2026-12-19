@@ -161,7 +161,7 @@ final class SablePlotRenderBridge {
 
         boolean assetChanged = changes != null && changes.affects(missingPaints);
         Set<Long> seenIds = new HashSet<>(tickPlotsScratch.size() * 2);
-        boolean anyPlotStructureChanged = false;
+        boolean anyPlotStructureChanged = lastStaticSubmissionSig == Long.MIN_VALUE;
         NeoForgeModelMeshCompiler compiler = renderConsumer != null ? renderConsumer.compiler() : null;
 
         for (int i = 0, n = tickPlotsScratch.size(); i < n; i++) {
@@ -208,7 +208,7 @@ final class SablePlotRenderBridge {
                 plot.cachedStaticSub = null;
                 assetChanged = true;
             }
-            boolean periodicScan = tickCounter - plot.lastScanTick >= 20L;
+            boolean periodicScan = plot.lastScanTick == Long.MIN_VALUE || tickCounter - plot.lastScanTick >= 20L;
             boolean needScan = isNew || originShifted || dirtyChunkTouchesPlot || periodicScan;
 
             if (needScan) {
@@ -221,13 +221,10 @@ final class SablePlotRenderBridge {
                 plot.lastContentSig = Long.MIN_VALUE;
                 anyPlotStructureChanged = true;
             }
-            if (plot.cachedStaticSub == null || anyPlotStructureChanged) {
-                // Ensure per-plot WorldVisualEmitter snapshot is fresh when content changed
-                if (plot.cachedStaticSub == null) {
-                    plot.cachedStaticSub = plot.emitter.emitStaticWorldTick(
-                            worldGameTime, plot.cells, List.of(), List.of(), List.of(), null);
-                    plot.hasAnimatedBlocks = hasAnyAnimatedCells(plot.cells);
-                }
+            if (plot.cachedStaticSub == null) {
+                plot.cachedStaticSub = plot.emitter.emitStaticWorldTick(
+                        worldGameTime, plot.cells, List.of(), List.of(), List.of(), null);
+                plot.hasAnimatedBlocks = hasAnyAnimatedCells(plot.cells);
             } else {
                 plot.emitter.tickAnimatedWorldBlocks(worldGameTime);
             }
@@ -251,11 +248,21 @@ final class SablePlotRenderBridge {
         }
 
         // Emit 20Hz animated world blocks (doors, couplers, consoles, end-faces) inside plots (renderer interpolates at 240 FPS!)
-        boolean anyAnimChanged = false;
+        // The combined animation submission owns children of every plot. Rebuild it
+        // when a parent leaves or moves its origin, even if all survivors are idle.
+        boolean anyAnimChanged = anyPlotStructureChanged && animSubmitted;
         boolean anyAnimPresent = false;
         animFrameSeq++;
         for (ActivePlot plot : activePlots.values()) {
-            if (!plot.hasAnimatedBlocks) continue;
+            if (!plot.hasAnimatedBlocks) {
+                if (plot.cachedAnimSub != null) {
+                    // Let the emitter retire its last signature before a later re-add.
+                    plot.emitter.emitAnimatedWorldTick(animFrameSeq, null);
+                    plot.cachedAnimSub = null;
+                    anyAnimChanged = true;
+                }
+                continue;
+            }
             Optional<RenderSubmission> opt = plot.emitter.emitAnimatedWorldTick(animFrameSeq, null);
             if (opt.isPresent()) {
                 plot.cachedAnimSub = opt.get();
@@ -318,7 +325,8 @@ final class SablePlotRenderBridge {
             plot.fpCells = nextFp.isEmpty() ? List.of() : nextFp;
             plot.shellOwners = nextShells.isEmpty() ? Map.of() : nextShells;
             plot.cachedStaticSub = null;
-            plot.cachedAnimSub = null;
+            // An unchanged animation yields Optional.empty() even after a static edit.
+            // Keep its local transforms until the animation pass replaces or retires them.
             plot.lastContentSig = Long.MIN_VALUE;
         }
         return changed;

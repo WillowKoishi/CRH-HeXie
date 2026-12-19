@@ -255,7 +255,7 @@ public final class HexieRenderEngine implements RenderBridge {
         for (int i = 0; i < src.size(); i++) {
             CompiledMesh.Tri t = src.get(i);
             stamped.add(new CompiledMesh.Tri(
-                    faceId, t.a(), t.b(), t.c(), t.materialId(), t.argb(), t.translucent()));
+                    faceId, t.a(), t.b(), t.c(), t.materialId(), t.argb(), t.translucent(), t.sourceCell()));
         }
         return mesh.withTriangles(stamped);
     }
@@ -382,8 +382,20 @@ public final class HexieRenderEngine implements RenderBridge {
         int modelCount = revision.models().size();
         var baseParts = new ArrayList<CompiledMesh>(modelCount);
         var partResiduals = new ArrayList<InstanceStyle>(modelCount);
+        boolean hasWindow = false;
+        for (var opening : revision.openings()) {
+            String mask = opening.cutMask().orElse("");
+            if (!mask.startsWith("decal:") && !mask.startsWith("decal_overlay:")) {
+                hasWindow = true;
+                break;
+            }
+        }
         for (var model : revision.models()) {
-            CompiledMesh part = resolveCompiled(model).transform(model.localTransform());
+            // Static shell and paint instances are placed at block origins. Body/cluster meshes
+            // already carry the original cell of every face, even after material sorting.
+            var pose = model.localTransform();
+            var owner = hasWindow ? StructureRevision.Cell.containing(pose.translation()) : null;
+            CompiledMesh part = resolveCompiled(model).transform(pose, owner);
             InstanceStyle st = model.style();
             if (st.hasTint() || st.hasUvTransform()) {
                 part = part.applyTintAndUv(st.argbTint(), st.uvOffU(), st.uvOffV(), st.uvScaleU(), st.uvScaleV());
@@ -650,13 +662,6 @@ public final class HexieRenderEngine implements RenderBridge {
     private WorldPoseTable worldPoseBufA = new WorldPoseTable();
     private WorldPoseTable worldPoseBufB = new WorldPoseTable();
 
-    private WorldPoseTable resolveWorldPosesIncremental(PresentationFrame frame) {
-        WorldPoseTable previous = snapshot == null ? null : (WorldPoseTable) snapshot.world();
-        WorldPoseTable next = previous == worldPoseBufA ? worldPoseBufB : worldPoseBufA;
-        next.resolve(frame, previous);
-        return next;
-    }
-
     private static boolean samePoseInputs(PresentationFrame before, PresentationFrame next) {
         var poses = next.poses();
         if (before.poses() != poses) return false;
@@ -670,6 +675,14 @@ public final class HexieRenderEngine implements RenderBridge {
     @Override
     public synchronized void present(PresentationFrame frame) {
         if (snapshot != null && snapshot.frame().frameId() == frame.frameId()) return;
+        // Resolve the merged frame before checking deformations. All backends
+        // must see the very same attachments, including those reading frame.poses().
+        WorldPoseTable previous = snapshot == null ? null : (WorldPoseTable) snapshot.world();
+        WorldPoseTable worldPoses = previous;
+        if (previous == null || !samePoseInputs(snapshot.frame(), frame)) {
+            worldPoses = previous == worldPoseBufA ? worldPoseBufB : worldPoseBufA;
+            frame = worldPoses.resolve(frame, previous);
+        }
         Map<Long, List<Triangle>> deformedMap;
         Map<Long, List<Vec>> deformedNormalsMap;
         if (frame.deforms().isEmpty()) {
@@ -722,9 +735,7 @@ public final class HexieRenderEngine implements RenderBridge {
             secSnap = sections.isEmpty() ? Map.of() : Collections.unmodifiableMap(new LinkedHashMap<>(sections));
             sectionsSnapshot = secSnap;
         }
-        boolean unchanged = snapshot != null && samePoseInputs(snapshot.frame(), frame);
-        WorldPoseTable worldPoses = unchanged ? (WorldPoseTable) snapshot.world() : resolveWorldPosesIncremental(frame);
-        if (!unchanged) poseVersion++;
+        if (worldPoses != previous) poseVersion++;
         var next = new RendererBackend.Snapshot(
                 frame, secSnap, worldPoses, deformedMap, worldPoses.overrides(), deformedNormalsMap);
         lighting.close();

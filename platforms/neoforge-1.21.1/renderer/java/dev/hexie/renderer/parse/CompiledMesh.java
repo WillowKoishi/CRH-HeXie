@@ -4,6 +4,7 @@ import dev.hexie.renderer.Bounds;
 import dev.hexie.renderer.InstanceStyle;
 import dev.hexie.renderer.Pose;
 import dev.hexie.renderer.QuantizedSection;
+import dev.hexie.renderer.StructureRevision.Cell;
 import dev.hexie.renderer.Triangle;
 import dev.hexie.renderer.Vec;
 import it.unimi.dsi.fastutil.objects.ObjectOpenHashSet;
@@ -31,7 +32,17 @@ public final class CompiledMesh {
         }
     }
 
-    public record Tri(int originalFaceId, Vertex a, Vertex b, Vertex c, String materialId, int argb, boolean translucent) {
+    /** sourceCell is shared by a block's faces in mesh space. Curved skins may extend beyond that cell. */
+    public record Tri(int originalFaceId, Vertex a, Vertex b, Vertex c, String materialId, int argb, boolean translucent,
+                      Cell sourceCell) {
+        public Tri(int originalFaceId, Vertex a, Vertex b, Vertex c, String materialId, int argb, boolean translucent) {
+            this(originalFaceId, a, b, c, materialId, argb, translucent, null);
+        }
+
+        public Tri withSourceCell(Cell cell) {
+            return Objects.equals(sourceCell, cell) ? this : new Tri(originalFaceId, a, b, c, materialId, argb, translucent, cell);
+        }
+
         private Vec areaVector() {
             double bx = b.pos.x() - a.pos.x(), by = b.pos.y() - a.pos.y(), bz = b.pos.z() - a.pos.z();
             double cx = c.pos.x() - a.pos.x(), cy = c.pos.y() - a.pos.y(), cz = c.pos.z() - a.pos.z();
@@ -58,10 +69,14 @@ public final class CompiledMesh {
         }
 
         public Tri transform(Pose pose) {
-            return transform(pose, pose.flipsWinding(), null, null);
+            return transform(pose, pose.flipsWinding(), null, null, null);
         }
 
-        private Tri transform(Pose pose, boolean flip, Tri previous, Tri mapped) {
+        private Tri transform(Pose pose, boolean flip, Tri previous, Tri mapped, Cell block) {
+            // Cluster meshes already carry cell-local ownership. Move it into the same space as the window.
+            if (sourceCell != null) {
+                block = previous != null && previous.sourceCell == sourceCell ? mapped.sourceCell : sourceCell.transform(pose);
+            }
             // A baked quad emits (A,B,C) then (A,C,D). Reuse only the exact immutable
             // source corners. Coincident positions can have distinct UVs and normals.
             Vertex ta = previous != null && a == previous.a ? mapped.a : a.transform(pose);
@@ -70,9 +85,9 @@ public final class CompiledMesh {
             Vertex tc = previous != null && c == previous.b
                     ? (flip ? mapped.c : mapped.b) : c.transform(pose, a, ta);
             if (flip) {
-                return new Tri(originalFaceId, ta, tc, tb, materialId, argb, translucent);
+                return new Tri(originalFaceId, ta, tc, tb, materialId, argb, translucent, block);
             }
-            return new Tri(originalFaceId, ta, tb, tc, materialId, argb, translucent);
+            return new Tri(originalFaceId, ta, tb, tc, materialId, argb, translucent, block);
         }
     }
 
@@ -309,7 +324,7 @@ public final class CompiledMesh {
             Tri normTri = (va == t.a && vb == t.b && vc == t.c
                     && mat.equals(t.materialId) && tr == t.translucent)
                     ? t
-                    : new Tri(t.originalFaceId, va, vb, vc, mat, t.argb, tr);
+                    : new Tri(t.originalFaceId, va, vb, vc, mat, t.argb, tr, t.sourceCell);
             if (pool != null) normTri = pool.share(normTri);
             if (last == null) {
                 last = new CanonKey(tr, mat, t.argb);
@@ -437,12 +452,23 @@ public final class CompiledMesh {
     }
 
     public CompiledMesh transform(Pose pose) {
-        if (triangles.isEmpty() || pose == null || pose.equals(Pose.IDENTITY)) return this;
+        return transform(pose, null);
+    }
+
+    /** Assign an untagged block model's owner while baking its pose. Precompiled bodies keep their own cells. */
+    public CompiledMesh transform(Pose pose, Cell block) {
+        if (triangles.isEmpty() || pose == null) return this;
+        if (pose.equals(Pose.IDENTITY)) {
+            if (block == null || triangles.getFirst().sourceCell != null) return this;
+            var tagged = new ArrayList<Tri>(triangles.size());
+            for (Tri t : triangles) tagged.add(t.sourceCell == null ? t.withSourceCell(block) : t);
+            return new CompiledMesh(tagged, submeshes, seamVertices, canonical, diskCacheable);
+        }
         var out = new ArrayList<Tri>(triangles.size());
         boolean flip = pose.flipsWinding();
         Tri previous = null, mapped = null;
         for (var t : triangles) {
-            mapped = t.transform(pose, flip, previous, mapped);
+            mapped = t.transform(pose, flip, previous, mapped, block);
             previous = t;
             out.add(mapped);
         }
@@ -471,7 +497,7 @@ public final class CompiledMesh {
             Vertex va = hasUv ? new Vertex(t.a.pos, t.a.normal, t.a.u * uvScaleU + uvOffU, t.a.v * uvScaleV + uvOffV) : t.a;
             Vertex vb = hasUv ? new Vertex(t.b.pos, t.b.normal, t.b.u * uvScaleU + uvOffU, t.b.v * uvScaleV + uvOffV) : t.b;
             Vertex vc = hasUv ? new Vertex(t.c.pos, t.c.normal, t.c.u * uvScaleU + uvOffU, t.c.v * uvScaleV + uvOffV) : t.c;
-            out.add(new Tri(t.originalFaceId, va, vb, vc, t.materialId, newArgb, newTranslucent));
+            out.add(new Tri(t.originalFaceId, va, vb, vc, t.materialId, newArgb, newTranslucent, t.sourceCell));
         }
         List<Submesh> subs = buildContiguousSubmeshes(out);
         boolean stillCanonical = this.canonical;

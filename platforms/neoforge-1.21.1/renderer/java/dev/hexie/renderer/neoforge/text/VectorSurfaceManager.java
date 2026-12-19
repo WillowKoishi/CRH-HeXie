@@ -412,7 +412,6 @@ public final class VectorSurfaceManager {
     private volatile boolean fullSyncNeeded = true;
     private volatile long lastFontReloadGen = SignFontProfiles.reloadGeneration();
     private long lastSyncClearGen = Long.MIN_VALUE;
-    private long lastSyncSectionsVer = Long.MIN_VALUE;
 
     public VectorSurfaceManager() {}
 
@@ -581,17 +580,12 @@ public final class VectorSurfaceManager {
 
         long fontGen = SignFontProfiles.reloadGeneration();
         long clearGen = engine.clearGeneration();
-        long secVer = engine.sectionsVersion();
         boolean fontChanged = fontGen != lastFontReloadGen;
         boolean engineCleared = clearGen != lastSyncClearGen;
-        boolean parentLivenessChanged = secVer != lastSyncSectionsVer;
 
-        // Zero-lock O(1) steady-state fast path: when no surfaces mutated and engine structure didn't change,
-        // append cached GroupPoses directly with ZERO per-sign synchronized(entry) locks!
-        if (!fullSyncNeeded && !fontChanged && !engineCleared && !parentLivenessChanged && dirtySurfaceIds.isEmpty()) {
-            if (outPoses != null && !steadyPoseCache.isEmpty()) {
-                outPoses.addAll(steadyPoseCache);
-            }
+        // A pose-only parent can enter or leave without touching the geometry cache.
+        if (!fullSyncNeeded && !fontChanged && !engineCleared && dirtySurfaceIds.isEmpty()) {
+            appendLivePoses(engine, outPoses, liveParentGroupIds);
             return;
         }
 
@@ -614,19 +608,15 @@ public final class VectorSurfaceManager {
             fullSyncNeeded = true;
         }
 
-        boolean doFullScan = fullSyncNeeded || engineCleared || parentLivenessChanged;
+        boolean doFullScan = fullSyncNeeded || engineCleared;
         fullSyncNeeded = false;
         lastSyncClearGen = clearGen;
-
-        it.unimi.dsi.fastutil.longs.LongSet primitiveLiveParents =
-                (liveParentGroupIds instanceof it.unimi.dsi.fastutil.longs.LongSet ls) ? ls : null;
 
         if (doFullScan) {
             dirtySurfaceIds.clear();
             steadyPoseById.clear();
             for (var mapEntry : surfaces.entrySet()) {
-                syncSingleSurface(mapEntry.getKey(), mapEntry.getValue(), engine, fontGen, clearGen,
-                        liveParentGroupIds, primitiveLiveParents);
+                syncSingleSurface(mapEntry.getKey(), mapEntry.getValue(), engine, fontGen, clearGen);
             }
             steadyPoseCacheDirty = true;
         } else {
@@ -642,25 +632,34 @@ public final class VectorSurfaceManager {
                     }
                     continue;
                 }
-                syncSingleSurface(sid, entry, engine, fontGen, clearGen, liveParentGroupIds, primitiveLiveParents);
+                syncSingleSurface(sid, entry, engine, fontGen, clearGen);
             }
         }
-        lastSyncSectionsVer = engine.sectionsVersion();
-
         if (steadyPoseCacheDirty) {
             steadyPoseCache.clear();
             steadyPoseCache.addAll(steadyPoseById.values());
             steadyPoseCacheDirty = false;
         }
-        if (outPoses != null && !steadyPoseCache.isEmpty()) {
-            outPoses.addAll(steadyPoseCache);
+        appendLivePoses(engine, outPoses, liveParentGroupIds);
+    }
+
+    // Cache the local transform, never the previous frame's visibility. A returning
+    // parent reuses its surface immediately without rebuilding the mesh or texture.
+    private void appendLivePoses(HexieRenderEngine engine, List<GroupPose> out, Set<Long> parents) {
+        if (out == null) return;
+        var ids = parents instanceof it.unimi.dsi.fastutil.longs.LongSet set ? set : null;
+        for (int i = 0, n = steadyPoseCache.size(); i < n; i++) {
+            GroupPose pose = steadyPoseCache.get(i);
+            long id = pose.attachParentId();
+            if (id == GroupPose.ROOT || (ids != null ? ids.contains(id)
+                    : parents != null ? parents.contains(id) : engine.hasGroup(id))) {
+                out.add(pose);
+            }
         }
     }
 
     private void syncSingleSurface(String sid, SurfaceEntry entry, HexieRenderEngine engine,
-                                   long fontGen, long clearGen,
-                                   Set<Long> liveParentGroupIds,
-                                   it.unimi.dsi.fastutil.longs.LongSet primitiveLiveParents) {
+                                   long fontGen, long clearGen) {
         synchronized (entry) {
             if (entry.removed) {
                 if (steadyPoseById.remove(sid) != null) steadyPoseCacheDirty = true;
@@ -784,27 +783,18 @@ public final class VectorSurfaceManager {
                     && entry.uploadedContentRevision != Long.MIN_VALUE
                     && entry.registeredClearGen == clearGen) {
                 long parentId = spec.attachParentId();
-                boolean parentPresent = parentId == GroupPose.ROOT
-                        || (primitiveLiveParents != null
-                                ? primitiveLiveParents.contains(parentId)
-                                : (liveParentGroupIds != null ? liveParentGroupIds.contains(parentId) : engine.hasGroup(parentId)));
-                if (parentPresent) {
-                    Pose worldPose = spec.worldPose();
-                    GroupPose gp = entry.cachedGroupPose;
-                    if (gp == null || entry.cachedPoseGroupId != entry.registeredGroupId
-                            || entry.cachedPoseParentId != parentId
-                            || !Objects.equals(entry.cachedPoseWorld, worldPose)) {
-                        gp = new GroupPose(entry.registeredGroupId, parentId, worldPose, Optional.empty());
-                        entry.cachedGroupPose = gp;
-                        entry.cachedPoseGroupId = entry.registeredGroupId;
-                        entry.cachedPoseParentId = parentId;
-                        entry.cachedPoseWorld = worldPose;
-                    }
-                    GroupPose prevGp = steadyPoseById.put(sid, gp);
-                    if (prevGp != gp) {
-                        steadyPoseCacheDirty = true;
-                    }
-                } else if (steadyPoseById.remove(sid) != null) {
+                Pose worldPose = spec.worldPose();
+                GroupPose gp = entry.cachedGroupPose;
+                if (gp == null || entry.cachedPoseGroupId != entry.registeredGroupId
+                        || entry.cachedPoseParentId != parentId
+                        || !Objects.equals(entry.cachedPoseWorld, worldPose)) {
+                    gp = new GroupPose(entry.registeredGroupId, parentId, worldPose, Optional.empty());
+                    entry.cachedGroupPose = gp;
+                    entry.cachedPoseGroupId = entry.registeredGroupId;
+                    entry.cachedPoseParentId = parentId;
+                    entry.cachedPoseWorld = worldPose;
+                }
+                if (steadyPoseById.put(sid, gp) != gp) {
                     steadyPoseCacheDirty = true;
                 }
             } else if (steadyPoseById.remove(sid) != null) {

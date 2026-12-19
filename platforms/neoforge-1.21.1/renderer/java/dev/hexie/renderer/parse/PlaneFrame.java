@@ -109,6 +109,14 @@ public record PlaneFrame(Vec origin, Vec u, Vec v, Vec w) {
 
     public Vec outward() { return w.times(-1); }
 
+    /** The face lies on a cell boundary. Half a block inward selects its owner for either sign. */
+    public boolean inAnchorLayer(int x, int y, int z) {
+        if (Math.abs(w.x()) == 1) return x == Math.floor(origin.x() + w.x() * .5);
+        if (Math.abs(w.y()) == 1) return y == Math.floor(origin.y() + w.y() * .5);
+        if (Math.abs(w.z()) == 1) return z == Math.floor(origin.z() + w.z() * .5);
+        return true; // Non-cardinal mesh projections have no block layer.
+    }
+
     public UV project(Vec point) {
         Vec d = point.minus(origin);
         return new UV(d.dot(u), d.dot(v));

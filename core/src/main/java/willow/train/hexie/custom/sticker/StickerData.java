@@ -269,6 +269,15 @@ public final class StickerData {
             return affectedCells();
         }
 
+        /** An overhanging model is owned by its root block, even if its skin crosses a cell boundary. */
+        public boolean inAnchorLayer(int x, int y, int z) {
+            return switch (facing) {
+                case EAST, WEST -> x == anchorCell.x();
+                case UP, DOWN -> y == anchorCell.y();
+                case NORTH, SOUTH -> z == anchorCell.z();
+            };
+        }
+
         /** Computes all coplanar block cells overlapped by this sticker's 2D footprint verbatim to legacy StickerEntry. */
         public Set<Cell> affectedCells() {
             float offU, offV, hw, hh;

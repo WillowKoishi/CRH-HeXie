@@ -13,6 +13,7 @@ import java.util.*;
  * graph is stable. Consumers that know last frame's row must still validate its ID.
  */
 public final class WorldPoseTable extends AbstractMap<Long, Pose> {
+    private static final int MISSING = -2; // Row -1 is a real world-space root.
     private final Long2IntOpenHashMap rows = new Long2IntOpenHashMap();
     private List<GroupPose> inputs = List.of();
     private float partial;
@@ -71,7 +72,7 @@ public final class WorldPoseTable extends AbstractMap<Long, Pose> {
         return a == b || (a.groupId() == b.groupId() && a.attachParentId() == b.attachParentId());
     }
 
-    private void rebuild(List<GroupPose> poses) {
+    private boolean rebuild(List<GroupPose> poses) {
         int n = poses.size();
         // A bad graph must not leave an apparently valid layout in this buffer.
         inputs = List.of();
@@ -94,10 +95,11 @@ public final class WorldPoseTable extends AbstractMap<Long, Pose> {
             long id = poses.get(i).groupId();
             if (id == GroupPose.ROOT || rows.put(id, i) >= 0) throw new IllegalArgumentException("invalid group");
         }
+        boolean complete = true;
         for (int i = 0; i < n; i++) {
             long id = poses.get(i).attachParentId();
-            parent[i] = id == GroupPose.ROOT ? -1 : rows.get(id);
-            if (parent[i] < 0 && id != GroupPose.ROOT) throw new IllegalArgumentException("missing parent");
+            parent[i] = id == GroupPose.ROOT ? -1 : rows.getOrDefault(id, MISSING);
+            if (parent[i] == MISSING) complete = false;
         }
         // Walk each unsolved chain once. Emit its parents first even for reversed input.
         int used = 0;
@@ -116,9 +118,36 @@ public final class WorldPoseTable extends AbstractMap<Long, Pose> {
             }
             for (int a = first; a < used; a++) visited[order[a]] = 2;
         }
+        return complete;
     }
 
-    void resolve(PresentationFrame frame, WorldPoseTable previous) {
+    // Independent providers may start or stop tracking on different frames. Only
+    // publish chains that reach a real root. Never interpret a child as world space
+    // or borrow the last pose of a vehicle which may have left the world.
+    private PresentationFrame attachedFrame(PresentationFrame frame) {
+        var poses = frame.poses();
+        for (int j = 0; j < poses.size(); j++) {
+            int i = order[j], up = parent[i];
+            if (up >= 0 && parent[up] == MISSING) parent[i] = MISSING;
+        }
+        var live = new ArrayList<GroupPose>(poses.size());
+        for (int i = 0; i < poses.size(); i++) {
+            if (parent[i] != MISSING) live.add(poses.get(i));
+        }
+        var deforms = frame.deforms();
+        if (!deforms.isEmpty()) deforms = deforms.stream().filter(d -> !detached(d.groupId())).toList();
+        var lights = frame.lights();
+        if (!lights.isEmpty()) lights = lights.stream()
+                .filter(l -> !detached(l.ownerGroup()) && !detached(l.attachment())).toList();
+        return new PresentationFrame(frame.frameId(), frame.partialTick(), live, deforms, lights);
+    }
+
+    private boolean detached(long group) {
+        int row = rows.get(group);
+        return row >= 0 && parent[row] == MISSING;
+    }
+
+    PresentationFrame resolve(PresentationFrame frame, WorldPoseTable previous) {
         List<GroupPose> next = frame.poses();
         int n = next.size();
         boolean sameGraph = inputs.size() == n;
@@ -131,7 +160,14 @@ public final class WorldPoseTable extends AbstractMap<Long, Pose> {
                 sameStyle = sameLink(p, old) && (p.style() == old.style() || p.style().equals(old.style()));
             }
         }
-        if (!sameGraph || rows.size() != n) rebuild(next);
+        if ((!sameGraph || rows.size() != n) && !rebuild(next)) {
+            frame = attachedFrame(frame);
+            next = frame.poses();
+            n = next.size();
+            // Compact row hints and inherited styles in the original submission order.
+            rebuild(next);
+            sameStyle = false;
+        }
         partial = frame.partialTick();
         Long2ObjectOpenHashMap<InstanceStyle> changed = null;
         for (int j = 0; j < n; j++) {
@@ -158,5 +194,6 @@ public final class WorldPoseTable extends AbstractMap<Long, Pose> {
         }
         overrides = sameStyle ? previous.overrides : (changed == null ? Map.of() : changed);
         inputs = next;
+        return frame;
     }
 }

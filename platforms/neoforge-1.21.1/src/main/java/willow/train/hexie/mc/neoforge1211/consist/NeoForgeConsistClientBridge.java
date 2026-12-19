@@ -507,7 +507,7 @@ public final class NeoForgeConsistClientBridge {
         if (rc != null) {
             rc.registerFrameCollector(NeoForgeConsistClientBridge::onRenderFrame);
             rc.setCarriageUuidResolver(NeoForgeConsistClientBridge::findCarriageIdForBodyGroup);
-            rc.setInstancedCarriageBodyPartsProvider((bodyGroupId, structureRev, anchorWorldPos, instances) -> {
+            rc.setInstancedCarriageBodyPartsProvider((bodyGroupId, structureRev, anchorWorldPos, instances, openings) -> {
                 UUID carId = findCarriageIdForBodyGroup(bodyGroupId);
                 if (carId == null) return null;
                 var bodyOpt = BODY_CACHE.body(carId);
@@ -515,7 +515,7 @@ public final class NeoForgeConsistClientBridge {
                 Minecraft mc = Minecraft.getInstance();
                 ClientLevel level = mc != null ? mc.level : null;
                 return rc.compiler().compileCarriageLayout(
-                        bodyGroupId, structureRev, level, anchorWorldPos, bodyOpt.get().layout(), instances);
+                        bodyGroupId, structureRev, level, anchorWorldPos, bodyOpt.get().layout(), instances, openings);
             });
             orchestrator().setSkipBodyPartList(true);
         }

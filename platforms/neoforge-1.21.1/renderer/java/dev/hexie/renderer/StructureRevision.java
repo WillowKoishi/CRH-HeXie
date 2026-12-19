@@ -16,7 +16,15 @@ public record StructureRevision(long groupId, long revision, SurfaceHostId host,
         this(groupId, revision, host, models, openings, false);
     }
 
-    public record Cell(int x, int y, int z) {}
+    public record Cell(int x, int y, int z) {
+        public static Cell containing(Vec point) {
+            return new Cell((int) Math.floor(point.x()), (int) Math.floor(point.y()), (int) Math.floor(point.z()));
+        }
+
+        public Cell transform(Pose pose) {
+            return containing(pose.apply(new Vec(x + 0.5, y + 0.5, z + 0.5)));
+        }
+    }
 
     public sealed interface SurfaceHostId {
         record World(String dimensionId, Cell cell) implements SurfaceHostId {}

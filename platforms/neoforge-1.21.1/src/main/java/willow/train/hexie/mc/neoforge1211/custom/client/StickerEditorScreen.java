@@ -84,8 +84,7 @@ public final class StickerEditorScreen extends Screen {
         StickerEditorController ctrl = StickerClientController.controller();
         StickerEntry entry = ctrl.state().editingEntry();
         if (entry != null && minecraft != null && minecraft.level != null) {
-            double offset = StickerClientController.sampleSurfaceOutwardOffset(
-                    minecraft.level, entry.anchorCell(), entry.facing(), entry.affectedCells());
+            double offset = StickerClientController.sampleSurfaceOutwardOffset(minecraft.level, entry);
             ctrl.setCachedSurfaceOffset(offset);
         }
     }

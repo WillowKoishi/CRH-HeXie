@@ -478,7 +478,7 @@ public final class HexieV3NeoForgeRenderConsumer implements RenderConsumer, Part
     public interface InstancedCarriageBodyPartsProvider {
         NeoForgeModelMeshCompiler.CompiledCarriageBody resolve(
                 long bodyGroupId, long structureRevision, BlockPos assembledAnchorPos,
-                NeoForgeModelMeshCompiler.BodyInstanceSink instances);
+                NeoForgeModelMeshCompiler.BodyInstanceSink instances, List<OpeningCutoutSubmission> openings);
     }
 
     private volatile InstancedCarriageBodyPartsProvider carriageBodyPartsProvider;
@@ -497,7 +497,7 @@ public final class HexieV3NeoForgeRenderConsumer implements RenderConsumer, Part
     }
 
     public void setCarriageBodyPartsProvider(CarriageBodyPartsProvider provider) {
-        this.carriageBodyPartsProvider = provider == null ? null : (group, rev, pos, instances) ->
+        this.carriageBodyPartsProvider = provider == null ? null : (group, rev, pos, instances, openings) ->
                 provider.resolve(group, rev, pos);
     }
 
@@ -1689,7 +1689,7 @@ public final class HexieV3NeoForgeRenderConsumer implements RenderConsumer, Part
                 sharedTriangles[0] += mesh.triangles().size();
             } : null;
             NeoForgeModelMeshCompiler.CompiledCarriageBody body = carriageBodyPartsProvider.resolve(
-                    group.groupId(), group.structureRevision(), assembledAnchor, instances);
+                    group.groupId(), group.structureRevision(), assembledAnchor, instances, openings);
             totalTris += sharedTriangles[0];
             if (body != null) {
                 String nextBodyKey = (body.bodyModelKey() != null

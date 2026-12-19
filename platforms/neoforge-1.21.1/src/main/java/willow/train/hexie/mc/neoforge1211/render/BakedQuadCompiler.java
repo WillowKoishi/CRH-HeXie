@@ -1,6 +1,7 @@
 package willow.train.hexie.mc.neoforge1211.render;
 
 import com.mojang.blaze3d.platform.NativeImage;
+import dev.hexie.renderer.StructureRevision.Cell;
 import dev.hexie.renderer.Vec;
 import dev.hexie.renderer.parse.CompiledMesh;
 import java.util.Collections;
@@ -23,9 +24,9 @@ final class BakedQuadCompiler {
     }
 
     static int unpackQuad(BakedQuad q, double ox, double oy, double oz,
-                                 String materialId, boolean translucent, int alphaThreshold,
-                                 boolean shadowOnly, int argb,
-                                 int nextFaceId, List<CompiledMesh.Tri> out) {
+                          String materialId, boolean translucent, int alphaThreshold,
+                          boolean shadowOnly, int argb,
+                          int nextFaceId, List<CompiledMesh.Tri> out, Cell sourceCell) {
         int[] vd = q.getVertices();
         if (vd.length < 32) return nextFaceId;
         int vc0 = vd[3], vc1 = vd[11], vc2 = vd[19], vc3 = vd[27];
@@ -66,14 +67,15 @@ final class BakedQuadCompiler {
         if ((alphaThreshold > 0 || translucent && !shadowOnly && alphaThreshold == 0) && q.getSprite() != null) {
             var vs = new CompiledMesh.Vertex[]{v0, v1, v2, v3};
             int split = alphaThreshold > 0
-                    ? tryEmitAlphaPrunedCutout(q.getSprite(), vs, materialId, translucent, shadowOnly, argb, alphaThreshold, nextFaceId, out)
-                    : tryEmitSeparatedTranslucentQuad(q.getSprite(), vs, materialId, argb, nextFaceId, out);
+                    ? tryEmitAlphaPrunedCutout(q.getSprite(), vs, materialId, translucent, shadowOnly, argb,
+                            alphaThreshold, nextFaceId, out, sourceCell)
+                    : tryEmitSeparatedTranslucentQuad(q.getSprite(), vs, materialId, argb, nextFaceId, out, sourceCell);
             if (split >= 0) return split;
         }
 
         // The first triangle passed the same area test above.
-        out.add(new CompiledMesh.Tri(nextFaceId, v0, v1, v2, materialId, argb, translucent));
-        var other = new CompiledMesh.Tri(nextFaceId, v0, v2, v3, materialId, argb, translucent);
+        out.add(new CompiledMesh.Tri(nextFaceId, v0, v1, v2, materialId, argb, translucent, sourceCell));
+        var other = new CompiledMesh.Tri(nextFaceId, v0, v2, v3, materialId, argb, translucent, sourceCell);
         if (other.area2() > 1e-10) out.add(other);
         return nextFaceId + 1;
     }
@@ -238,7 +240,7 @@ final class BakedQuadCompiler {
 
     private static int tryEmitSeparatedTranslucentQuad(TextureAtlasSprite sprite, CompiledMesh.Vertex[] vs,
                                                        String translucentMat, int argb,
-                                                       int nextFaceId, List<CompiledMesh.Tri> out) {
+                                                       int nextFaceId, List<CompiledMesh.Tri> out, Cell sourceCell) {
         if (((argb >>> 24) & 0xFF) < ALPHA_OPAQUE_MIN) {
             return -1; // vertex/tint alpha makes the entire quad translucent
         }
@@ -249,7 +251,7 @@ final class BakedQuadCompiler {
         String opaqueMat = stripTranslucentSuffix(translucentMat);
         String cutoutMat = opaqueMat + ":cutout";
         if (map.allOpaque) {
-            return emitQuadTris(vs, opaqueMat, false, argb, nextFaceId, out);
+            return emitQuadTris(vs, opaqueMat, false, argb, nextFaceId, out, sourceCell);
         }
 
         SpriteUv uv = SpriteUv.of(sprite, vs);
@@ -285,7 +287,7 @@ final class BakedQuadCompiler {
             }
             if (!hasOpaque && !hasSemi) return nextFaceId;
             if (!hasSemi) {
-                return emitQuadTris(vs, hasEmpty ? cutoutMat : opaqueMat, false, argb, nextFaceId, out);
+                return emitQuadTris(vs, hasEmpty ? cutoutMat : opaqueMat, false, argb, nextFaceId, out, sourceCell);
             }
             return -1;
         }
@@ -335,22 +337,23 @@ final class BakedQuadCompiler {
             return nextFaceId; // 100% transparent quad: drop
         }
         if (transCount == 0) {
-            return emitQuadTris(vs, emptyCount > 0 ? cutoutMat : opaqueMat, false, argb, nextFaceId, out);
+            return emitQuadTris(vs, emptyCount > 0 ? cutoutMat : opaqueMat, false, argb, nextFaceId, out, sourceCell);
         }
         if (opaqueCount == 0) {
-            return emitQuadTris(vs, translucentMat, true, argb, nextFaceId, out);
+            return emitQuadTris(vs, translucentMat, true, argb, nextFaceId, out, sourceCell);
         }
 
         // Mixed single quad: greedy-merge opaque sub-rects into SOLID and semi-transparent sub-rects into TRANSLUCENT.
-        int fid = emitGreedyRects(vs, cellKind, gsCount, gtCount, (byte) 1, opaqueMat, false, argb, nextFaceId, out);
-        fid = emitGreedyRects(vs, cellKind, gsCount, gtCount, (byte) 2, translucentMat, true, argb, fid, out);
+        int fid = emitGreedyRects(vs, cellKind, gsCount, gtCount, (byte) 1, opaqueMat, false, argb,
+                nextFaceId, out, sourceCell);
+        fid = emitGreedyRects(vs, cellKind, gsCount, gtCount, (byte) 2, translucentMat, true, argb, fid, out, sourceCell);
         return fid;
     }
 
     private static int emitGreedyRects(CompiledMesh.Vertex[] vs, byte[] cellKind,
                                        int gsCount, int gtCount, byte targetKind,
                                        String materialId, boolean translucent, int argb,
-                                       int nextFaceId, List<CompiledMesh.Tri> out) {
+                                       int nextFaceId, List<CompiledMesh.Tri> out, Cell sourceCell) {
         int fid = nextFaceId;
         for (int gt = 0; gt < gtCount; gt++) {
             for (int gs = 0; gs < gsCount; gs++) {
@@ -376,9 +379,9 @@ final class BakedQuadCompiler {
                 var c1 = bilerpVertex(vs, s0, t1);
                 var c2 = bilerpVertex(vs, s1, t1);
                 var c3 = bilerpVertex(vs, s1, t0);
-                var tri0 = new CompiledMesh.Tri(fid, c0, c1, c2, materialId, argb, translucent);
+                var tri0 = new CompiledMesh.Tri(fid, c0, c1, c2, materialId, argb, translucent, sourceCell);
                 if (tri0.area2() > 1e-10) out.add(tri0);
-                var tri1 = new CompiledMesh.Tri(fid, c0, c2, c3, materialId, argb, translucent);
+                var tri1 = new CompiledMesh.Tri(fid, c0, c2, c3, materialId, argb, translucent, sourceCell);
                 if (tri1.area2() > 1e-10) out.add(tri1);
                 fid++;
             }
@@ -387,10 +390,10 @@ final class BakedQuadCompiler {
     }
 
     private static int emitQuadTris(CompiledMesh.Vertex[] vs, String materialId, boolean translucent,
-                                    int argb, int nextFaceId, List<CompiledMesh.Tri> out) {
-        CompiledMesh.Tri t0 = new CompiledMesh.Tri(nextFaceId, vs[0], vs[1], vs[2], materialId, argb, translucent);
+                                    int argb, int nextFaceId, List<CompiledMesh.Tri> out, Cell sourceCell) {
+        CompiledMesh.Tri t0 = new CompiledMesh.Tri(nextFaceId, vs[0], vs[1], vs[2], materialId, argb, translucent, sourceCell);
         if (t0.area2() > 1e-10) out.add(t0);
-        CompiledMesh.Tri t1 = new CompiledMesh.Tri(nextFaceId, vs[0], vs[2], vs[3], materialId, argb, translucent);
+        CompiledMesh.Tri t1 = new CompiledMesh.Tri(nextFaceId, vs[0], vs[2], vs[3], materialId, argb, translucent, sourceCell);
         if (t1.area2() > 1e-10) out.add(t1);
         return nextFaceId + 1;
     }
@@ -406,7 +409,7 @@ final class BakedQuadCompiler {
     private static int tryEmitAlphaPrunedCutout(TextureAtlasSprite sprite, CompiledMesh.Vertex[] vs,
                                                 String materialId, boolean translucent, boolean shadowOnly,
                                                 int argb, int alphaThreshold,
-                                                int nextFaceId, List<CompiledMesh.Tri> out) {
+                                                int nextFaceId, List<CompiledMesh.Tri> out, Cell sourceCell) {
         SpriteContents contents = sprite.contents();
         if (contents == null) return -1;
         int sw = contents.width(), sh = contents.height();
@@ -482,7 +485,7 @@ final class BakedQuadCompiler {
         if (opaqueCount == opaque.length) return -1;
 
         return emitGreedyRects(vs, opaque, gxCount, gyCount, (byte) 1, materialId, translucent,
-                argb, nextFaceId, out);
+                argb, nextFaceId, out, sourceCell);
     }
 
     private static boolean isDegenerateQuad(CompiledMesh.Vertex[] vs) {

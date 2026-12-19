@@ -428,7 +428,7 @@ public final class OpeningCutoutController {
             IndexedWindow iw = windows.get(i);
             for (BlockPos raw : iw.affectedPositions) {
                 BlockPos target = resolveClusterTarget(level, raw, excludeCell);
-                if (target == null) continue;
+                if (target == null || !iw.worldFrame.inAnchorLayer(target.getX(), target.getY(), target.getZ())) continue;
                 blockToWins.computeIfAbsent(target, k -> new ArrayList<>(2)).add(iw);
             }
         }
@@ -540,20 +540,19 @@ public final class OpeningCutoutController {
         return pos != null && (hasWindowCutAt(pos) || activeCutShadowTris.containsKey(pos));
     }
 
-    /**
-     * Exposes solid block faces adjacent to a window-cut cavity while keeping internal faces between
-     * two co-cut blocks culled (verbatim to original {@code BlockModelCutter.shouldExposeFaceIntoCut}).
-     */
+    /** Expose faces across window layers, including independently cut neighbours. Cull coplanar seams. */
     public boolean shouldExposeFaceIntoCut(BlockPos pos, Direction side, BlockPos neighborPos) {
         if (blockWindows.isEmpty() && externallyRenderedCuts.isEmpty()) return false;
-        if (externallyRenderedCuts.contains(pos) || blockWindows.containsKey(pos)) return false;
-        if (externallyRenderedCuts.contains(neighborPos)) return true;
         List<IndexedWindow> neighborWins = blockWindows.get(neighborPos);
-        if (neighborWins == null || neighborWins.isEmpty()) return false;
-        for (int i = 0; i < neighborWins.size(); i++) {
-            if (neighborWins.get(i).facing.getAxis() == side.getAxis()) return true;
+        if (neighborWins != null) {
+            // Two windows on adjacent layers can have different footprints. Keep the face
+            // visible through the other opening, even when this block also has a cut.
+            for (int i = 0; i < neighborWins.size(); i++) {
+                if (neighborWins.get(i).facing.getAxis() == side.getAxis()) return true;
+            }
         }
-        return false;
+        return externallyRenderedCuts.contains(neighborPos)
+                && !externallyRenderedCuts.contains(pos) && !blockWindows.containsKey(pos);
     }
 
     /**
@@ -633,7 +632,7 @@ public final class OpeningCutoutController {
         ModelData safeModelData = modelData != null ? modelData : ModelData.EMPTY;
 
         // Step 1 (P1 #4): Fast AABB pre-test BEFORE compiling any block mesh or calling canonicalize().
-        // Eliminates 35/36 ordinary halo block compilations in the 3x4x3 neighborhood!
+        // Ordinary neighbors in the plane need no mesh compilation.
         LocalAabb localAabb = getOrComputeModelAabb(model, state, safeModelData, renderType, pos);
         boolean hasExact = exactWins != null && !exactWins.isEmpty();
 
@@ -1187,17 +1186,21 @@ public final class OpeningCutoutController {
     private void rebuildSpatialIndex(List<IndexedWindow> nextIndexed, List<WindowOpening> nextOpenings,
                                      Set<BlockPos> nextExternal) {
         Map<BlockPos, List<IndexedWindow>> exact = new HashMap<>(nextIndexed.size() * 4);
-        Map<BlockPos, Set<IndexedWindow>> near = new HashMap<>(nextIndexed.size() * 36);
+        Map<BlockPos, Set<IndexedWindow>> near = new HashMap<>(nextIndexed.size() * 12);
 
         for (int i = 0; i < nextIndexed.size(); i++) {
             IndexedWindow iw = nextIndexed.get(i);
+            // Search for overhanging OBJ/JSON roots only along the two in-plane axes.
+            Direction.Axis axis = iw.facing.getAxis();
+            int rx = axis == Direction.Axis.X ? 0 : 1;
+            int ry = axis == Direction.Axis.Y ? 0 : 1;
+            int rz = axis == Direction.Axis.Z ? 0 : 1;
             for (BlockPos bp : iw.affectedPositions) {
                 BlockPos imm = bp.immutable();
                 exact.computeIfAbsent(imm, k -> new ArrayList<>(2)).add(iw);
-                // Multi-block OBJ/JSON models can have their root block up to +-1 XZ, -2..+1 Y from a member cell
-                for (int dx = -1; dx <= 1; dx++) {
-                    for (int dz = -1; dz <= 1; dz++) {
-                        for (int dy = -2; dy <= 1; dy++) {
+                for (int dx = -rx; dx <= rx; dx++) {
+                    for (int dz = -rz; dz <= rz; dz++) {
+                        for (int dy = -2 * ry; dy <= ry; dy++) {
                             near.computeIfAbsent(imm.offset(dx, dy, dz), k -> new LinkedHashSet<>()).add(iw);
                         }
                     }

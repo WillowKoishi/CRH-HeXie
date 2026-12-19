@@ -53,7 +53,7 @@ public final class StickerModifiedModelCache {
     public static final String PARAM_TRANSIENT = "transient";
 
     private static final int MAGIC = 0x4858534D; // "HXSM"
-    private static final int FORMAT_VERSION = 2;
+    private static final int FORMAT_VERSION = 3;
     private static final int KIND_WORLD_BLOCK = 1;
     private static final int KIND_STRUCTURE = 2;
 
@@ -497,6 +497,12 @@ public final class StickerModifiedModelCache {
             for (int i = 0; i < n; i++) {
                 CompiledMesh.Tri t = tris.get(i);
                 mixInt(t.originalFaceId());
+                // Identical surfaces can belong to different cells (offset panels, overlapping shells).
+                var cell = t.sourceCell();
+                if (cell != null) {
+                    mixLong(((long) cell.x() << 32) | (cell.y() & 0xffffffffL));
+                    mixInt(cell.z());
+                }
                 mixString(t.materialId());
                 long meta = ((long) t.argb() << 1) | (t.translucent() ? 1L : 0L);
                 mixLong(meta);
