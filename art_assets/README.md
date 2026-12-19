@@ -17,7 +17,7 @@ The item-by-item mapping between editable sources under `art_assets/` (as well a
 - [`MANIFEST.json`](MANIFEST.json): machine-readable manifest covering every tracked file in `art_assets/`, validated automatically by `./gradlew verifyCompliance`.
 - [`ASSET_MAP.md`](ASSET_MAP.md): human-readable mapping table and reverse-audit summary distinguishing GPL-3.0-only `art_assets/` exports from inherited KuaYue 0.3.9n (MIT) and third-party runtime assets.
 
-Export scripts (such as `CRH1/crh1a_bogey/export_bogeys.py`) and manifest/documentation files remain under the project [MIT license](../LICENSE.txt), as noted per entry in `MANIFEST.json`.
+Export scripts (such as `China_emu/CRH1/crh1a_bogey/export_bogeys.py`) and manifest/documentation files remain under the project [MIT license](../LICENSE.txt), as noted per entry in `MANIFEST.json`.
 
 ## Distributed copies
 
