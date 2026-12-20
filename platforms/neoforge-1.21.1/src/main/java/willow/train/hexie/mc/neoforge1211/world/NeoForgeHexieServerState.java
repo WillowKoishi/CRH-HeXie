@@ -18,6 +18,7 @@ import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.level.storage.LevelResource;
+import net.neoforged.bus.api.EventPriority;
 import net.neoforged.neoforge.common.NeoForge;
 import net.neoforged.neoforge.event.entity.player.PlayerEvent;
 import net.neoforged.neoforge.event.level.LevelEvent;
@@ -107,7 +108,10 @@ public final class NeoForgeHexieServerState {
         if (lifecycleHooksRegistered) return;
         lifecycleHooksRegistered = true;
         NeoForge.EVENT_BUS.addListener(NeoForgeHexieServerState::onServerStarting);
-        NeoForge.EVENT_BUS.addListener(NeoForgeHexieServerState::onServerStarted);
+        // Create resolves live track connections at NORMAL. Restore trains after that
+        // index is ready, but before the legacy train migrator runs at LOWEST.
+        NeoForge.EVENT_BUS.addListener(EventPriority.HIGH, NeoForgeHexieServerState::restoreTrackNetworks);
+        NeoForge.EVENT_BUS.addListener(EventPriority.LOW, NeoForgeHexieServerState::restoreConsists);
         NeoForge.EVENT_BUS.addListener(NeoForgeHexieServerState::onServerStopping);
         NeoForge.EVENT_BUS.addListener(NeoForgeHexieServerState::onServerStopped);
         NeoForge.EVENT_BUS.addListener(NeoForgeHexieServerState::onServerTick);
@@ -210,7 +214,7 @@ public final class NeoForgeHexieServerState {
         HexieCore.motionFeedback().register(feedbackSink);
     }
 
-    private static void onServerStarted(ServerStartedEvent event) {
+    private static void restoreTrackNetworks(ServerStartedEvent event) {
         MinecraftServer server = event.getServer();
 
         // Import world assets before restoring consists, even without Create or any pending trains.
@@ -222,7 +226,7 @@ public final class NeoForgeHexieServerState {
             }
         }
 
-        // 1. Restore all persisted Z1 track edges across every loaded dimension BEFORE restoring consists
+        // Load the saved edges before the track bridges reconcile them with their live graphs.
         for (ServerLevel level : server.getAllLevels()) {
             String dim = level.dimension().location().toString();
             TrackNetwork net = trackNetwork(dim);
@@ -234,8 +238,10 @@ public final class NeoForgeHexieServerState {
                 }
             }
         }
+    }
 
-        // 2. Restore persisted Z2 consists onto their exact saved dimension, track anchor, and pose
+    private static void restoreConsists(ServerStartedEvent event) {
+        MinecraftServer server = event.getServer();
         ServerLevel overworld = server.overworld();
         TrainSimulationWorld sim = simulationWorld;
         if (overworld != null && sim != null) {
