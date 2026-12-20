@@ -9,7 +9,7 @@ import math
 from pathlib import Path
 
 SOURCE = Path(__file__).resolve().parent
-ROOT = SOURCE.parents[2]
+ROOT = SOURCE.parents[3]
 RESOURCES = ROOT / "resources/packs/crh1a"
 MODELS = RESOURCES / "assets/hexie/models/block/bogey"
 TEXTURES = RESOURCES / "assets/hexie/textures/block/bogey"

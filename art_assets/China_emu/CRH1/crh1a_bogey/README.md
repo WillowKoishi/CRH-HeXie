@@ -5,8 +5,8 @@
 从工程根目录重新导出或校验（仅需 Python 3 标准库）：
 
 ```powershell
-python art_assets/CRH1/crh1a_bogey/export_bogeys.py
-python art_assets/CRH1/crh1a_bogey/export_bogeys.py --check
+python art_assets/China_emu/CRH1/crh1a_bogey/export_bogeys.py
+python art_assets/China_emu/CRH1/crh1a_bogey/export_bogeys.py --check
 ```
 
 动车来源为 `crh1_bogie_frame_motorl.bbmodel`、`crh1_bogie_wheel.bbmodel`；拖车来源为 `crh1_bogie_frame_trailer.bbmodel`、`crh1_bogie_wheel_trailer.bbmodel`。`motor/` 内的拖车导出副本用于核对 Blockbench 的分组与网格旋转，运行时不重复导入。动车、拖车各自保留其内嵌贴图，UV 按每张贴图的 UV 尺寸归一化。
