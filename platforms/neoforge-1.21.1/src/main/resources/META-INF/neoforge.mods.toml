@@ -1,19 +1,22 @@
 modLoader="javafml"
 loaderVersion="[4,)"
 license="${mod_main_license}"
+issueTrackerURL="https://github.com/WillowKoishi/CRH-HeXie/issues"
 
 [[mods]]
 modId="${mod_id}"
 version="${mod_version}"
 displayName="${mod_name}"
-displayURL="https://fairingstudio.com/"
+displayURL="https://crh.fairingstudio.com/"
 logoFile="crh.png"
-credits="苟利国家生死以，岂因祸福避趋之。"
-authors="柳树怪(WillowKoishi),蜂蜜柚子茶(HachimiYang),flycatfeimao,羊驼猫猫头(AlpacaCatou)可爱金发小耗子,radekemia,shazimingjiang"
+credits="由衷感谢2026年以来，土豆废弃物、misaka10843与所有社区车包及公测贡献者；由此上溯到2022年，早期开源阶段曾携手同行的每一位老朋友，祝各自前程似锦。"
+authors="柳树怪(WillowKoishi), 蜂蜜柚子茶(HachimiYang), 羊驼猫猫头(AlpacaCatou), flycatfeimao, Lacus-Mort1s"
 description='''
 和谐号掠过站台时，那一声低伏而锐利的破风嘶鸣
 在350公里的刻度上被悄然按回300的寂静里，久久悬在夜空。
-这是一个为机械动力mod而制作的装饰类方块mod（暂定） 因为本人是java初学者，不怎么会编程,还请谅解(^^;;;
+
+你的车厢，你说了算。依然还在路上，还请多多关照 (^^;;;
+官网、文档与蓝图广场：https://crh.fairingstudio.com/
 '''
 
 [modproperties.hexie]
