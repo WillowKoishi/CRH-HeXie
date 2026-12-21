@@ -23,7 +23,7 @@ import willow.train.hexie.custom.paint.PaintTypes.RoofPaintSlot;
 /**
  * Outer-boundary save-compatible MC 1.21.1 NBT &amp; buffer codecs for `:core` {@link PanelConfig} /
  * {@link FreePaintPanelCellData} ({@code FreePaint}), {@link RoofConfig} / {@link FreePaintRoofCellData}
- * ({@code FreePaintRoof}), and {@link PaintPresetEntry}, preserving all {@code H:\hexie} NBT keys verbatim.
+ * ({@code FreePaintRoof}), and {@link PaintPresetEntry}, preserving all legacy HeXie NBT keys verbatim.
  */
 public final class FreePaintNbtCodec {
     public static final String PANEL_NBT_KEY = PanelConfig.NBT_KEY;

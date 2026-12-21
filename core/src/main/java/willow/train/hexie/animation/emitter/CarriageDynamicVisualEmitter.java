@@ -20,6 +20,9 @@ import willow.train.hexie.animation.coupler.CouplerCoverKinematics;
 import willow.train.hexie.animation.coupler.CouplerRenderEmitter;
 import willow.train.hexie.animation.coupler.EndFaceDeformEmitter;
 import willow.train.hexie.animation.coupler.InterCarriageVisualEmitter;
+import willow.train.hexie.animation.emitter.CarriagePartners.CoupledPartner;
+import willow.train.hexie.animation.emitter.DynamicCellIndex.DynamicCellEntry;
+import willow.train.hexie.animation.emitter.DynamicCellIndex.TickTarget;
 import willow.train.hexie.animation.graph.ActionGroupId;
 import willow.train.hexie.animation.graph.CarriageRenderEmitter;
 import willow.train.hexie.animation.part.DoorKinematics;
@@ -88,7 +91,6 @@ import willow.train.hexie.render.RenderSubmission;
 import willow.train.hexie.render.VectorTextSurface;
 import willow.train.hexie.running.bogey.BogeySupportResolver;
 import willow.train.hexie.running.bogey.BogeyTuning;
-import willow.train.hexie.running.coupler.CouplerCatalog;
 import willow.train.hexie.running.coupler.CouplerRegistry;
 import willow.train.hexie.signage.HeadPlateSurfaceEmitter;
 import willow.train.hexie.signage.PanelAttachmentPicker;
@@ -110,27 +112,9 @@ import willow.train.hexie.traincontrol.cab.DrivingConsoleVisualEmitter;
 import willow.train.hexie.traincontrol.ctcs2.Ctcs2DmiSurface;
 
 /**
- * Pure-Java Z7 dynamic sub-group emitter for live running carriages (card {@code Z7-C04}).
- *
- * <p>Consumes Z0 strong-typed {@link BlockStateData} + {@code Optional<CellPayload>} and typed
- * {@link CarriageAttachmentsMsg.AttachmentEntry} ({@link StickerAttachmentPayload} /
- * {@link SignageAttachmentPayload}) exclusively — ZERO Minecraft, NeoForge, JOML, LWJGL, renderer,
- * or SNBT dependencies.
- *
- * <p>Enforces every verified audit fix verbatim:
- * <ul>
- *   <li><b>{@code D3-05}</b>: {@code model_workbench} door chasers advance ONLY inside
- *       {@link #tickCarriageAnimations} at 20 Hz using recursive {@link #maxDoorDurationTicks} and
- *       are sampled read-only with {@code partialTick} during {@link #emitCarriageDynamics}.</li>
- *   <li><b>{@code D3-02}</b>: {@code resolveCoupledPartner} reads BOTH own and partner poses strictly
- *       from {@code interpolatedAllPoses} via {@link BellowsDeformation.PartnerMount#between}.</li>
- *   <li><b>{@code D3-15}</b>: Electronic PIS scroll bucketing uses {@link SignTypography#requiresScroll}
- *       (covering {@code origin—destination}, standalone {@code destination}, and standalone {@code nextStop}).</li>
- *   <li><b>{@code D3-07}</b>: Curved CRH1A/CRH2A vehicle marking panels emit full
- *       {@link PanelMarkingProfile} vertical depth profiles (optionally refined via {@link PartTriangleSource}).</li>
- *   <li><b>Head plates</b>: Emits CRH2A, SS7D, and 25G DC600V plates via {@link HeadPlateSurfaceEmitter}
- *       and intentionally emits ZERO CR200J head plates.</li>
- * </ul>
+ * Emits live carriage components from a shared body layout and the latest motion state.
+ * Animation controllers advance on ticks. Rendering samples them at the frame's partial tick.
+ * The layout index and adjacent-car contacts have separate invalidation lifetimes.
  */
 public final class CarriageDynamicVisualEmitter {
     public static final float COUPLER_STEP = 0.10f;
@@ -140,8 +124,6 @@ public final class CarriageDynamicVisualEmitter {
     public static final double PIS_SCROLL_CULL_SQ = PIS_SCROLL_CULL_METERS * PIS_SCROLL_CULL_METERS;
     public static final int DEFAULT_WORKBENCH_DOOR_DURATION_TICKS = WorkbenchScene.DEFAULT_DOOR_TICKS;
 
-    private static final double PARTNER_MAX_CARRIAGE_DIST = 42.0;
-    private static final double PARTNER_MAX_COUPLER_DIST_SQ = 10.0 * 10.0;
     private static final double MOUNTED_DISPLAY_PROUD_BIAS = 0.0015;
 
     // Exact authored contact points matching CouplerRenderEmitter for multi-layer adapter stacks
@@ -543,74 +525,9 @@ public final class CarriageDynamicVisualEmitter {
 
     // ==================== Stateful Animation & Revision Tracking ====================
 
-    private record WorkbenchCouplerArm(
-            String rootId,
-            Face facing,
-            Vec pivotInCarBody,
-            Vec contactInCarBody,
-            double length) {}
-
-    private record DynamicCellEntry(
-            Cell cell,
-            String cellKey,
-            BlockStateData state,
-            Face facing,
-            CatalogArm arm,
-            WorkbenchCouplerArm wbCoupler) {
-        DynamicCellEntry(Cell cell, String cellKey, BlockStateData state, Face facing, CatalogArm arm) {
-            this(cell, cellKey, state, facing, arm, null);
-        }
-    }
-
     private record WorkbenchLampPartMeta(String geomId, WorkbenchModels.LampMode mode, float intensity) {}
 
     private record WorkbenchSplitMeta(boolean hasNormal, List<WorkbenchLampPartMeta> lamps) {}
-
-    // The fixed headstock stays in the body mesh. Its moving hook uses the native blockstate model.
-    private record CatalogArm(CouplerCatalog.ResolvedDefinition definition, Vec pivot, Vec contact,
-                              List<ModelPartRef> parts) {
-        static CatalogArm of(CouplerCatalog.ResolvedDefinition def, BlockStateData source) {
-            var p = def.axis();
-            var c = def.complete();
-            var offset = def.movingOffset();
-            Vec pivot = new Vec(.5 + p.x(), .5 + c.y(), .5 + p.z());
-            var localPose = RenderPose.translated(offset.x() - pivot.x(), offset.y() - pivot.y(), offset.z() - pivot.z());
-            var part = ModelPartRef.of(CarriageRenderEmitter.blockStateGeometryId(def.movingState()), "cutout", localPose);
-            Vec contact = new Vec(.5 + c.x(), .5 + c.y(), .5 + c.z());
-            var adapter = CouplerCatalog.instance().adapter(source);
-            if (adapter == null || adapter.otherModel(def.model()) == null) {
-                return new CatalogArm(def, pivot, contact, List.of(part));
-            }
-            List<ModelPartRef> parts = new ArrayList<>();
-            parts.add(part);
-            parts.addAll(CouplerRenderEmitter.emitAdapterStack(adapter, def.model(),
-                    Mat4.translation(contact.subtract(pivot)), 0));
-            var offsetFromHook = adapter.offsetFrom(def.model());
-            return new CatalogArm(def, pivot, contact.add(new Vec(offsetFromHook.x(), offsetFromHook.y(),
-                    offsetFromHook.z())), List.copyOf(parts));
-        }
-
-        double length() { return pivot.subtract(contact).length(); }
-    }
-
-    private enum TickAction {
-        DOOR, END_FACE, COUPLER, END_DOOR, NOSE_COVER, FAIRING, WIPER, HOOK, HANDLES, WORKBENCH_DOOR
-    }
-
-    private record TickTarget(DynamicCellEntry entry, TickAction action, long groupId, int doorTicks) {
-        TickTarget(DynamicCellEntry entry, TickAction action, long groupId) {
-            this(entry, action, groupId, 0);
-        }
-    }
-
-    record DynamicCellIndex(
-            Map<Cell, BlockStateData> sourceCells,
-            List<DynamicCellEntry> dynamicCells,
-            List<TickTarget> tickTargets,
-            List<DynamicCellEntry> couplerAndEndFaceCells,
-            double cellsFloorOffset,
-            boolean hasLiveDisplayCandidate,
-            Object catalogSnapshot) {}
 
     private final Map<UUID, DynamicCellIndex> cellIndexByCarriage = new HashMap<>();
     private static final class SurfaceState {
@@ -714,6 +631,10 @@ public final class CarriageDynamicVisualEmitter {
             this.stickeredCells = stickeredCells;
             this.attachedBogeyFloorOffset = attachedBogeyFloorOffset;
         }
+
+        double floorOffset(DynamicCellIndex index) {
+            return Double.isFinite(attachedBogeyFloorOffset) ? attachedBogeyFloorOffset : index.cellsFloorOffset();
+        }
     }
 
     /** Static carriage parts merged directly into the carriage's single {@code bodyGid} renderer group. */
@@ -768,38 +689,22 @@ public final class CarriageDynamicVisualEmitter {
             if (complete) confirmedTextures = retained;
         }
 
-        CachedCarriageRigidBundle(
-                Map<Cell, BlockStateData> cellsRef,
-                List<CarriageAttachmentsMsg.AttachmentEntry> attachmentsRef,
-                long bodyGid,
-                long assetGen,
-                double floorOffset,
-                List<ModelPartRef> rigidParts,
-                long rigidSig,
-                long stickeredPaintGid,
-                ActionGroupFrame stickeredPaintFrame,
-                List<OpeningCutoutSubmission> stickeredPaintOpenings,
-                boolean needBaseDefaults,
-                boolean needRoofDefaults,
-                boolean needOmniDefaults,
-                List<String> paintHashes,
-                List<String> wbHashes,
-                List<DynamicCellEntry> nonRigidCells) {
-            this.cellsRef = cellsRef;
-            this.attachmentsRef = attachmentsRef;
-            this.bodyGid = bodyGid;
-            this.assetGen = assetGen;
-            this.floorOffset = floorOffset;
-            this.merge = rigidParts.isEmpty() ? CarriageRigidMerge.EMPTY : new CarriageRigidMerge(rigidParts, rigidSig);
-            this.stickeredPaintGid = stickeredPaintGid;
-            this.stickeredPaintFrame = stickeredPaintFrame;
-            this.stickeredPaintOpenings = stickeredPaintOpenings;
-            this.needBaseDefaults = needBaseDefaults;
-            this.needRoofDefaults = needRoofDefaults;
-            this.needOmniDefaults = needOmniDefaults;
-            this.paintHashes = paintHashes;
-            this.wbHashes = wbHashes;
-            this.nonRigidCells = nonRigidCells;
+        CachedCarriageRigidBundle(RigidAssembly parts, long generation) {
+            cellsRef = parts.index.sourceCells();
+            attachmentsRef = parts.attachments.sourceAttachments;
+            bodyGid = parts.bodyGid;
+            assetGen = generation;
+            floorOffset = parts.floorOffset;
+            merge = parts.merge();
+            stickeredPaintGid = parts.stickeredPaintGid;
+            stickeredPaintFrame = parts.stickeredPaintFrame;
+            stickeredPaintOpenings = parts.stickeredPaintOpenings;
+            needBaseDefaults = parts.paintBatch != null;
+            needRoofDefaults = parts.needRoofDef;
+            needOmniDefaults = parts.needOmniDef;
+            paintHashes = parts.paintReady == null ? List.of() : List.copyOf(parts.paintReady.keySet());
+            wbHashes = parts.wbHashes == null ? List.of() : List.copyOf(parts.wbHashes);
+            nonRigidCells = List.copyOf(parts.nonRigid);
         }
     }
 
@@ -831,6 +736,23 @@ public final class CarriageDynamicVisualEmitter {
         boolean hasActiveInterp;
         long[] childGids = new long[0];
         ActionGroupFrame[] frames = new ActionGroupFrame[0];
+
+        boolean matchesSingle(long parent, long signature) {
+            return stateSig == signature && parentGid == parent && frames.length == 1;
+        }
+
+        void finishInterpolation() {
+            if (!hasActiveInterp) return;
+            for (int i = 0, n = frames.length; i < n; i++) {
+                ActionGroupFrame f = frames[i];
+                if (f.previousMotionPose().isPresent()) {
+                    frames[i] = new ActionGroupFrame(
+                            f.groupId(), f.parentGroupId(), f.kind(), f.structureRevision(),
+                            f.currentPose(), Optional.empty(), f.parts(), f.groupParams());
+                }
+            }
+            hasActiveInterp = false;
+        }
     }
 
     private boolean tickInterpEnabled;
@@ -858,25 +780,15 @@ public final class CarriageDynamicVisualEmitter {
         List<CarriageAttachmentsMsg.AttachmentEntry> safeAtt = attachments != null ? attachments : List.of();
         CachedCarriageAttachments parsedAtt = resolveCachedAttachments(carId, safeAtt);
         DynamicCellIndex cellIndex = indexForCarriage(carId, cells);
-        double carriageFloorOffset = Double.isFinite(parsedAtt.attachedBogeyFloorOffset)
-                ? parsedAtt.attachedBogeyFloorOffset
-                : cellIndex.cellsFloorOffset();
-        CachedCarriageRigidBundle rigid = resolveOrBuildRigidBundle(
-                carId, shortId(carId), bodyGid, cells, safeAtt, cellIndex,
-                parsedAtt, carriageFloorOffset, safeAssets, builder);
-        return rigid.merge;
+        return resolveOrBuildRigidBundle(carId, bodyGid, cellIndex, parsedAtt, safeAssets, builder).merge;
     }
-
-    private record CachedPartnerEntry(TrainComposition composition, String path, Face facing,
-                                      RenderPose ownPose, RenderPose partnerPose,
-                                      Map<Cell, BlockStateData> partnerCells, CoupledPartner result) {}
 
     private final Map<Long, CachedStaticAttachment> staticAttachmentCache = new HashMap<>();
     private final Map<UUID, CachedCarriageAttachments> attachmentsCacheByCarriage = new HashMap<>();
     private final Map<UUID, CachedCarriageRigidBundle> rigidBundleByCarriage = new HashMap<>();
     private final Map<UUID, CachedCarriageStaticSignage> staticSignageByCarriage = new HashMap<>();
     private final Map<Long, CachedAnimFrames> animFramesCache = new HashMap<>();
-    private final Map<Long, CachedPartnerEntry> partnerCache = new HashMap<>();
+    private final CarriagePartners partners = new CarriagePartners(this::indexForCarriage);
     private final Set<String> emittedSharedProceduralGeomIds = new HashSet<>();
     private final PaintModelCache paintModels = new PaintModelCache();
     private final Map<String, WorkbenchSplitMeta> workbenchSplitMetaCache = new HashMap<>();
@@ -898,7 +810,7 @@ public final class CarriageDynamicVisualEmitter {
         rigidBundleByCarriage.clear();
         staticSignageByCarriage.clear();
         animFramesCache.clear();
-        partnerCache.clear();
+        partners.clear();
         emittedSharedProceduralGeomIds.clear();
         paintModels.clear();
         workbenchSplitMetaCache.clear();
@@ -942,7 +854,7 @@ public final class CarriageDynamicVisualEmitter {
     private void evictChildState(long gid) {
         staticAttachmentCache.remove(gid);
         animFramesCache.remove(gid);
-        partnerCache.remove(gid);
+        partners.remove(gid);
         chasers.remove(gid);
         couplerCoupledState.remove(gid);
         couplerAimYaw.remove(gid);
@@ -974,9 +886,7 @@ public final class CarriageDynamicVisualEmitter {
             return false;
         }
         String p = b.blockId().path();
-        return "free_paint_panel".equals(p)
-                || "free_paint_roof".equals(p)
-                || "free_paint_omni".equals(p)
+        return isPaint(p)
                 || isFreePlaceBlock(b)
                 || "model_workbench".equals(p)
                 || isCustomRenderedDoorPath(p)
@@ -992,32 +902,6 @@ public final class CarriageDynamicVisualEmitter {
                 && !BogeySupportResolver.isCrh2aHeadRoot(b);
     }
 
-    static boolean sameDoorProperties(BlockStateData old, BlockStateData next) {
-        var a = old.properties();
-        var b = next.properties();
-        if (!a.keySet().equals(b.keySet())) return false;
-        for (var entry : a.entrySet()) {
-            String key = entry.getKey();
-            String value = b.get(key);
-            if (entry.getValue().equals(value)) continue;
-            if (!(key.equals("open") || key.equals("powered"))
-                    || !("true".equals(value) || "false".equals(value))) return false;
-        }
-        return true;
-    }
-
-    // CR200J door travel and fence offset belong to the existing moving part.
-    // Changing the door mechanism, accessories or other device data is a real edit.
-    static boolean sameDeviceDoor(BlockStateData old, BlockStateData next, boolean fence) {
-        if (old.payload().equals(next.payload())) return true;
-        var a = old.payloadAs(StationDeviceCellData.class).orElse(null);
-        var b = next.payloadAs(StationDeviceCellData.class).orElse(null);
-        if (a == null || b == null || a.kind() != b.kind() || a.timer() != b.timer()
-                || a.secondaryFlag() != b.secondaryFlag() || !a.extraTag().equals(b.extraTag())) return false;
-        return fence ? a.kind() == StationDeviceCellData.DeviceKind.ELECTRIC_FENCE_DOOR && a.flag() == b.flag()
-                : a.kind() == StationDeviceCellData.DeviceKind.OBJ_RENDERABLE_END_FACE;
-    }
-
     /** Only reuse the structural snapshot when every changed cell keeps its static geometry. */
     public static PatchImpact patchImpact(CarriageBody<?> before, CellPatch patch) {
         return patchImpact(before, patch, null);
@@ -1027,63 +911,7 @@ public final class CarriageDynamicVisualEmitter {
      * A change to the material, hinge, position, neighboring model or payload still needs a full bake. */
     public static PatchImpact patchImpact(CarriageBody<?> before, CellPatch patch,
                                           java.util.function.Predicate<BlockStateData> actorDoor) {
-        if (before == null || before.contentRevision() != patch.baseRevision()) return PatchImpact.STRUCTURE;
-        PatchImpact impact = PatchImpact.ANIMATION;
-        for (var change : patch.changes()) {
-            var old = before.cells().get(change.cell());
-            var next = change.block().orElse(null);
-            if (old == null || next == null || !old.blockId().equals(next.blockId())) return PatchImpact.STRUCTURE;
-            if (old.equals(next)) continue;
-            if (!old.blockId().isHexie()) {
-                String open = next.properties().get("open");
-                if (actorDoor == null || !old.properties().containsKey("open")
-                        || !("true".equals(open) || "false".equals(open))
-                        || !old.withProperty("open", open).equals(next)
-                        || !actorDoor.test(old)) return PatchImpact.STRUCTURE;
-                impact = PatchImpact.ANIMATION_AND_COLLISION;
-                continue;
-            }
-            String path = old.blockId().path();
-            boolean sameProps = old.properties().equals(next.properties());
-            if (path.endsWith("_driving_console") && sameProps
-                    && (next.payloadAs(ConsoleCellData.class).isPresent() || next.payload().isEmpty())) {
-                continue;
-            }
-            boolean leaf = isCustomRenderedDoorPath(path) || isBlockStateDoor(path);
-            if (!sameProps) {
-                if (leaf || isObjEndFacePath(path)) {
-                    if (!sameDoorProperties(old, next)) return PatchImpact.STRUCTURE;
-                } else if (!next.properties().containsKey("open")
-                        || !old.withProperty("open", next.properties().get("open")).properties().equals(next.properties())) {
-                    return PatchImpact.STRUCTURE;
-                }
-            }
-            if (isObjEndFacePath(path)) {
-                if (!sameDeviceDoor(old, next, false)) return PatchImpact.STRUCTURE;
-            } else if (leaf) {
-                var a = old.payloadAs(DoorCellData.class).orElse(DoorCellData.DEFAULT);
-                var b = next.payloadAs(DoorCellData.class).orElse(DoorCellData.DEFAULT);
-                if (a.passengerFrame() != b.passengerFrame() || a.reverseSlide() != b.reverseSlide()) {
-                    return PatchImpact.STRUCTURE;
-                }
-            } else if (isStandaloneCouplerPath(path) || EndFaceDeformEmitter.CARRIAGE25G_ENDFACE_PATH.equals(path)) {
-                var a = old.payloadAs(CouplerCellData.class).orElse(CouplerCellData.EMPTY);
-                var b = next.payloadAs(CouplerCellData.class).orElse(CouplerCellData.EMPTY);
-                if (!a.adapter().equals(b.adapter()) || !a.endFace25g().equals(b.endFace25g())) return PatchImpact.STRUCTURE;
-            } else if ("model_workbench".equals(path)) {
-                var a = old.payloadAs(ModelWorkbenchCellData.class).orElse(null);
-                var b = next.payloadAs(ModelWorkbenchCellData.class).orElse(null);
-                if (a == null || b == null || a.version() != b.version() || !a.roots().equals(b.roots())
-                        || !a.spawnedColliderOffsets().equals(b.spawnedColliderOffsets())) return PatchImpact.STRUCTURE;
-                if (a.doorOpen() != b.doorOpen()) impact = PatchImpact.ANIMATION_AND_COLLISION;
-            } else if ("model_workbench_collider".equals(path) || "ss7d_head".equals(path)) {
-                if (!old.payload().equals(next.payload())) return PatchImpact.STRUCTURE;
-            } else if (!"crh1a_head".equals(path)) {
-                return PatchImpact.STRUCTURE;
-            }
-            if (!sameProps) impact = PatchImpact.ANIMATION_AND_COLLISION;
-        }
-        return impact;
+        return AnimationChanges.impact(before, patch, actorDoor);
     }
 
     public static boolean isCustomRenderedDoorPath(String path) {
@@ -1302,6 +1130,11 @@ public final class CarriageDynamicVisualEmitter {
         final long readyMask;
         final boolean complete;
 
+        private String geometryId(String part, long signature, boolean includeCouplers) {
+            return "hexie:wb_" + part + ":" + Long.toHexString(signature) + "_" + Long.toHexString(readyMask)
+                    + (includeCouplers ? "_c" : "") + (complete ? "" : "~pending");
+        }
+
         public WorkbenchAssets(WorkbenchModels.SceneConfig cfg, AssetAvailability assets, boolean staticOnly) {
             for (var root : cfg.roots()) {
                 if (!staticOnly || root.nodeType() == WorkbenchModels.NodeType.STATIC) collect(root, 0, assets);
@@ -1481,166 +1314,39 @@ public final class CarriageDynamicVisualEmitter {
         tickCarriageAnimations(trainId, carId, bodyPose, body.cells(), nowTick, rainProbe, handleLookup, body.layout().cells());
     }
 
-    /** Resolve group IDs once per layout. Only the live state and targets change on a motion patch. */
-    private static void addTickTargets(List<TickTarget> targets, UUID carId, DynamicCellEntry entry,
-                                       ModelWorkbenchCellData workbench) {
-        String path = entry.state().blockId().path();
-        String key = entry.cellKey();
-        if (workbench != null) {
-            DoorTiming doors = workbench.doorTiming();
-            if (doors.hasDoors()) {
-                targets.add(new TickTarget(entry, TickAction.WORKBENCH_DOOR,
-                        ActionGroupId.forMovingPart(carId, "wb:" + key), doors.durationTicks()));
-            }
-        } else if (isCustomRenderedDoorPath(path)) {
-            targets.add(new TickTarget(entry, TickAction.DOOR, ActionGroupId.forMovingPart(carId, "door:" + key)));
-        } else if (isObjEndFacePath(path)) {
-            targets.add(new TickTarget(entry, TickAction.END_FACE, ActionGroupId.forMovingPart(carId, "endface:" + key)));
-        } else if (isStandaloneCouplerPath(path)) {
-            targets.add(new TickTarget(entry, TickAction.COUPLER, ActionGroupId.forCoupler(carId, key)));
-        } else if (EndFaceDeformEmitter.CARRIAGE25G_ENDFACE_PATH.equals(path)) {
-            targets.add(new TickTarget(entry, TickAction.END_DOOR, EndFaceDeformEmitter.endFaceGroupId(carId, "ef_door:" + key)));
-        } else if ("crh1a_head".equals(path)) {
-            targets.add(new TickTarget(entry, TickAction.NOSE_COVER, ActionGroupId.forMovingPart(carId, "crh1head:" + key)));
-        } else if ("cr200j_front".equals(path)) {
-            targets.add(new TickTarget(entry, TickAction.FAIRING, ActionGroupId.forMovingPart(carId, "cr200fair:" + key)));
-        } else if ("ss7d_head".equals(path)) {
-            targets.add(new TickTarget(entry, TickAction.WIPER, ActionGroupId.forMovingPart(carId, "wiper:" + key)));
-            targets.add(new TickTarget(entry, TickAction.HOOK, ActionGroupId.forCoupler(carId, "ss7d_hook:" + key)));
-        } else if (path.endsWith("_driving_console") && ConsoleKind.fromBlockPath(path) != ConsoleKind.CRH2A_STANDARD) {
-            targets.add(new TickTarget(entry, TickAction.HANDLES, ActionGroupId.forMovingPart(carId, "cab:" + key)));
-        }
-    }
-
     private DynamicCellIndex indexForCarriage(UUID carId, Map<Cell, BlockStateData> cells) {
-        if (cells == null || cells.isEmpty()) {
-            return new DynamicCellIndex(Map.of(), List.of(), List.of(), List.of(), 0.0, false, null);
-        }
-        DynamicCellIndex cached = cellIndexByCarriage.get(carId);
-        var catalog = CouplerCatalog.instance();
-        if (cached != null && cached.sourceCells() == cells && cached.catalogSnapshot() == catalog.definitions()) {
-            return cached;
-        }
-        if (cached != null && cached.catalogSnapshot() != catalog.definitions()) {
-            rigidBundleByCarriage.remove(carId);
-            partnerCache.clear();
-        }
-        DynamicCellIndex built = buildIndex(carId, cells);
-        cellIndexByCarriage.put(carId, built);
+        Map<Cell, BlockStateData> source = cells != null ? cells : Map.of();
+        DynamicCellIndex cached = existingIndex(carId);
+        if (cached != null && cached.sourceCells() == source) return cached;
+        var built = buildIndex(carId, source);
+        publishIndex(carId, built);
         return built;
     }
 
     DynamicCellIndex existingIndex(UUID id) {
-        return cellIndexByCarriage.get(id);
+        DynamicCellIndex cached = cellIndexByCarriage.get(id);
+        return cached != null && cached.current() ? cached : null;
     }
 
     boolean acceptPreparedIndex(UUID id, DynamicCellIndex prepared) {
-        if (prepared.catalogSnapshot() != CouplerCatalog.instance().definitions()) return false;
-        // Existing entries go through the regular catalog and layout invalidation path.
-        cellIndexByCarriage.putIfAbsent(id, prepared);
+        if (!prepared.current()) return false;
+        publishIndex(id, prepared);
         return true;
     }
 
-    // Called from the client prefetch worker as well as the synchronous first-frame fallback.
-    static DynamicCellIndex buildIndex(UUID carId, Map<Cell, BlockStateData> cells) {
-        var catalog = CouplerCatalog.instance();
-        var definitions = catalog.definitions();
-        List<DynamicCellEntry> dynamics = new ArrayList<>(Math.min(32, cells.size()));
-        List<TickTarget> tickables = new ArrayList<>(Math.min(16, cells.size()));
-        List<DynamicCellEntry> couplers = new ArrayList<>(4);
-        double floorOffset = 0.0;
-        boolean foundFloorOffset = false;
-        boolean hasLiveDisplayCandidate = false;
-        // Most walls and roofs repeat the same plain block. The cache lives only for
-        // this scan. Check display settings and payloads before skipping a repeated path.
-        Set<String> staticPaths = new HashSet<>();
-        for (Map.Entry<Cell, BlockStateData> entry : cells.entrySet()) {
-            Cell cell = entry.getKey();
-            BlockStateData b = entry.getValue();
-            if (b == null || b.isAir()) continue;
-            boolean plain = b.blockId().isHexie() && b.payload().isEmpty();
-            if (plain && staticPaths.contains(b.blockId().path())
-                    && !isLivePisCell(b.blockId().path(), b.properties())) continue;
-            if (!hasLiveDisplayCandidate && b.blockId().isHexie()) {
-                String dp = b.blockId().path();
-                if (dp.endsWith("_driving_console") || dp.contains("display") || dp.contains("pis")
-                        || dp.contains("sign") || isLivePisCell(dp, b.properties())) {
-                    hasLiveDisplayCandidate = true;
-                }
-            }
-            if (!foundFloorOffset && b.payload().isPresent()) {
-                Optional<BogeyCellData> bd = b.payloadAs(BogeyCellData.class);
-                if (bd.isPresent()) {
-                    floorOffset = bd.get().floorHeightOffset();
-                    foundFloorOffset = true;
-                }
-            }
-            boolean standaloneBogey = isStandaloneBogeyBlock(b);
-            if (!standaloneBogey && !"hexie".equals(b.blockId().namespace())) {
-                var def = catalog.resolveExternal(b).orElse(null);
-                if (def != null) {
-                    var entryHook = new DynamicCellEntry(cell, cellKey(cell), b, def.direction(), CatalogArm.of(def, b));
-                    couplers.add(entryHook);
-                    dynamics.add(entryHook);
-                }
-                continue;
-            }
-            Map<String, String> props = b.properties();
-            String path = b.blockId().path();
-            if (!standaloneBogey && isCustomRenderedDoorPath(path) && "upper".equalsIgnoreCase(props.get("half"))) {
-                continue;
-            }
-            boolean isCouplerCandidate = !standaloneBogey && isCouplerOrEndFacePath(path);
-            boolean isDynamic = standaloneBogey || isBlockStateDoor(path) || isCustomRenderedDoorPath(path)
-                    || isObjEndFacePath(path) || isStandaloneCouplerPath(path) || EndFaceDeformEmitter.isSupportedEndFace(path)
-                    || "crh1a_head".equals(path) || "cr200j_front".equals(path) || "ss7d_head".equals(path)
-                    || path.endsWith("_driving_console") || "crh2a_head".equals(path) || "crh2a_physical_head".equals(path)
-                    || "model_workbench".equals(path) || "free_paint_panel".equals(path)
-                    || "free_paint_roof".equals(path) || "free_paint_omni".equals(path)
-                    || isFreePlaceBlock(b) || isPotentialSignageCell(path, props, b);
-            if (plain && !isDynamic && !isCouplerCandidate) staticPaths.add(path);
-            if (isDynamic || isCouplerCandidate) {
-                ModelWorkbenchCellData workbench = "model_workbench".equals(path)
-                        ? b.payloadAs(ModelWorkbenchCellData.class).orElse(null) : null;
-                DynamicCellEntry dce = new DynamicCellEntry(cell, cellKey(cell), b, parseFace(props.get("facing")), null);
-                if (isDynamic) {
-                    dynamics.add(dce);
-                    if (!standaloneBogey) addTickTargets(tickables, carId, dce, workbench);
-                }
-                if (isCouplerCandidate) {
-                    couplers.add(dce);
-                }
-                if (workbench != null && workbench.hasCouplerRoots()) {
-                    for (ModelWorkbenchCellData.WorkbenchNode cr : workbench.couplerRoots()) {
-                        if (!cr.visible()) continue;
-                        ModelWorkbenchCellData.CouplerSpec cs = cr.couplerSpec() != null
-                                ? cr.couplerSpec() : ModelWorkbenchCellData.CouplerSpec.DEFAULT;
-                        Vec pivotInBody = new Vec(
-                                cell.x() + 0.5 + cs.pivotX(),
-                                cell.y() + cs.pivotY(),
-                                cell.z() + 0.5 + cs.pivotZ());
-                        Vec contactInBody = new Vec(
-                                cell.x() + 0.5 + cs.contactX(),
-                                cell.y() + cs.contactY(),
-                                cell.z() + 0.5 + cs.contactZ());
-                        double armLen = Math.max(0.05, Math.hypot(
-                                contactInBody.x() - pivotInBody.x(),
-                                contactInBody.z() - pivotInBody.z()));
-                        Face effFacing = cs.effectiveFacing();
-                        WorkbenchCouplerArm arm = new WorkbenchCouplerArm(
-                                cr.id(), effFacing, pivotInBody, contactInBody, armLen);
-                        couplers.add(new DynamicCellEntry(cell, cellKey(cell), b, effFacing, null, arm));
-                    }
-                }
-            }
+    private void publishIndex(UUID id, DynamicCellIndex next) {
+        var previous = cellIndexByCarriage.get(id);
+        if (previous != null) {
+            boolean catalogChanged = previous.catalogSnapshot() != next.catalogSnapshot();
+            if (!catalogChanged && previous.sourceCells() == next.sourceCells()) return;
+            if (catalogChanged) partners.clear();
+            rigidBundleByCarriage.remove(id);
         }
-        return new DynamicCellIndex(
-                cells,
-                dynamics.isEmpty() ? List.of() : List.copyOf(dynamics),
-                tickables.isEmpty() ? List.of() : List.copyOf(tickables),
-                couplers.isEmpty() ? List.of() : List.copyOf(couplers),
-                floorOffset,
-                hasLiveDisplayCandidate, definitions);
+        cellIndexByCarriage.put(id, next);
+    }
+
+    static DynamicCellIndex buildIndex(UUID carId, Map<Cell, BlockStateData> cells) {
+        return DynamicCellIndex.scan(carId, cells);
     }
 
     /** Read the existing dynamic cell index once per body revision, in canonical carriage coordinates. */
@@ -1671,21 +1377,6 @@ public final class CarriageDynamicVisualEmitter {
         if (state.cached != null) builder.addVectorTextSurface(state.cached);
     }
 
-    private static boolean isPotentialSignageCell(String path, Map<String, String> props, BlockStateData b) {
-        if (b.payload().isPresent()) return true;
-        return isLivePisCell(path, props)
-                || "laquered_board_block".equals(path)
-                || "laquered_board".equals(path)
-                || path.contains("lacquered_board")
-                || "train_bottom_panel_block".equals(path)
-                || path.contains("carriage_type_sign")
-                || "train_no_block".equals(path)
-                || path.contains("carriage_no_sign")
-                || "train_speed_block".equals(path)
-                || path.contains("speed_sign")
-                || "ground_station_sign".equals(path);
-    }
-
     /**
      * Emits multi-part animated sub-assemblies (doors, couplers, wipers, console handles, fairings) as
      * per-part child groups with constant {@code StructureRevision} ({@code RenderPose.IDENTITY}) so
@@ -1712,17 +1403,7 @@ public final class CarriageDynamicVisualEmitter {
                 && (cached.anchorPose == anchorPose || cached.anchorPose.equals(anchorPose))) {
             long[] gids = cached.childGids;
             ActionGroupFrame[] frames = cached.frames;
-            if (cached.hasActiveInterp) {
-                for (int i = 0, n = frames.length; i < n; i++) {
-                    ActionGroupFrame f = frames[i];
-                    if (f.previousMotionPose().isPresent()) {
-                        frames[i] = new ActionGroupFrame(
-                                f.groupId(), f.parentGroupId(), f.kind(), f.structureRevision(),
-                                f.currentPose(), Optional.empty(), f.parts(), f.groupParams());
-                    }
-                }
-                cached.hasActiveInterp = false;
-            }
+            cached.finishInterpolation();
             for (int i = 0, n = frames.length; i < n; i++) {
                 liveChildren.add(gids[i]);
                 builder.addGroup(frames[i]);
@@ -1839,25 +1520,12 @@ public final class CarriageDynamicVisualEmitter {
             CarriageFrame liveChildren) {
         liveChildren.add(gid);
         CachedAnimFrames cached = animFramesCache.get(gid);
-        if (cached != null
-                && cached.stateSig == stateSig
-                && cached.parentGid == parentGid
-                && cached.frames.length == 1
+        if (cached != null && cached.matchesSingle(parentGid, stateSig)
                 && (cached.anchorPose == pose || cached.anchorPose.equals(pose))) {
-            if (cached.hasActiveInterp) {
-                ActionGroupFrame old = cached.frames[0];
-                if (old.previousMotionPose().isPresent()) {
-                    cached.frames[0] = new ActionGroupFrame(
-                            old.groupId(), old.parentGroupId(), old.kind(), old.structureRevision(),
-                            old.currentPose(), Optional.empty(), old.parts(), old.groupParams());
-                }
-                cached.hasActiveInterp = false;
-            }
+            cached.finishInterpolation();
             builder.addGroup(cached.frames[0]);
             return;
         }
-        RenderPose prevPose = (tickInterpEnabled && cached != null && cached.parentGid == parentGid && cached.frames.length == 1)
-                ? cached.frames[0].currentPose() : null;
         long rev = nextRev(gid, structSig);
         List<ModelPartRef> parts = (cached != null && cached.frames.length == 1 && cached.frames[0].structureRevision() == rev)
                 ? cached.frames[0].parts()
@@ -1865,21 +1533,37 @@ public final class CarriageDynamicVisualEmitter {
         if (parts == null || parts.isEmpty()) {
             return;
         }
-        Optional<RenderPose> prevOpt = (prevPose != null && kind.allowsMotionInterpolation() && !prevPose.equals(pose))
-                ? Optional.of(prevPose) : Optional.empty();
+        Optional<RenderPose> prevOpt = kind.allowsMotionInterpolation()
+                ? previousPose(cached, parentGid, pose) : Optional.empty();
         ActionGroupFrame frame = new ActionGroupFrame(
                 gid, parentGid, kind, rev, pose, prevOpt, parts, groupParams);
+        cacheSingleFrame(cached, stateSig, frame);
+        builder.addGroup(frame);
+    }
+
+    private Optional<RenderPose> previousPose(CachedAnimFrames cached, long parentGid, RenderPose pose) {
+        if (!tickInterpEnabled || cached == null || cached.parentGid != parentGid || cached.frames.length != 1) {
+            return Optional.empty();
+        }
+        RenderPose previous = cached.frames[0].currentPose();
+        return previous.equals(pose) ? Optional.empty() : Optional.of(previous);
+    }
+
+    private void cacheSingleFrame(CachedAnimFrames cached, long stateSig, ActionGroupFrame frame) {
         if (cached == null) {
             cached = new CachedAnimFrames();
-            animFramesCache.put(gid, cached);
+            animFramesCache.put(frame.groupId(), cached);
         }
         cached.stateSig = stateSig;
-        cached.parentGid = parentGid;
-        cached.anchorPose = pose;
-        cached.hasActiveInterp = prevOpt.isPresent();
-        cached.childGids = new long[]{gid};
-        cached.frames = new ActionGroupFrame[]{frame};
-        builder.addGroup(frame);
+        cached.parentGid = frame.parentGroupId();
+        cached.anchorPose = frame.currentPose();
+        cached.hasActiveInterp = frame.previousMotionPose().isPresent();
+        if (cached.frames.length != 1) {
+            cached.childGids = new long[1];
+            cached.frames = new ActionGroupFrame[1];
+        }
+        cached.childGids[0] = frame.groupId();
+        cached.frames[0] = frame;
     }
 
     public void tickCarriageAnimations(
@@ -2012,11 +1696,7 @@ public final class CarriageDynamicVisualEmitter {
 
     /** Convenience overload that deduplicates and emits Channel B dynamic textures directly into {@code builder}. */
     public void emitCarriageDynamics(CarriageEmitContext ctx, RenderSubmission.Builder builder) {
-        Map<String, DynamicTextureSpec> localPending = new LinkedHashMap<>();
-        emitCarriageDynamics(ctx, builder, localPending);
-        for (DynamicTextureSpec spec : localPending.values()) {
-            builder.addDynamicTexture(spec);
-        }
+        emitCarriageDynamics(ctx, builder, null);
     }
 
     /**
@@ -2035,61 +1715,105 @@ public final class CarriageDynamicVisualEmitter {
         Objects.requireNonNull(ctx, "ctx");
         Objects.requireNonNull(builder, "builder");
 
-        Map<String, DynamicTextureSpec> localTexFallback = pendingTextures == null ? new LinkedHashMap<>() : null;
-        Map<String, DynamicTextureSpec> texSink = pendingTextures != null ? pendingTextures : localTexFallback;
+        var textures = pendingTextures != null ? pendingTextures : new LinkedHashMap<String, DynamicTextureSpec>();
+        new CarriageEmission(ctx, builder, textures, layoutCells).emit();
+        if (pendingTextures == null) textures.values().forEach(builder::addDynamicTexture);
+    }
 
-        UUID trainId = ctx.trainId();
-        UUID carId = ctx.carriageId();
-        long bodyGid = ctx.bodyGroupId();
-        RenderPose bodyPose = ctx.bodyPose();
-        Vec worldVelocity = ctx.worldVelocity();
-        double speedMps = ctx.speedMps();
-        float partialTick = ctx.partialTick();
-        long gameTimeTicks = ctx.gameTimeTicks();
-        AssetAvailability assets = ctx.assets();
-        HandleLookup handleLookup = ctx.handleLookup();
-        PartTriangleSource triangleSource = ctx.triangleSource();
+    /** Per-submission data shared by all cell handlers. No per-cell dispatch objects are created. */
+    private final class CarriageEmission {
+        private final CarriageEmitContext ctx;
+        private final RenderSubmission.Builder builder;
+        private final Map<String, DynamicTextureSpec> texSink;
+        private final Map<Cell, BlockStateData> layoutCells;
+        private final UUID carId;
+        private final String carKey;
+        private final long bodyGid;
+        private final RenderPose bodyPose;
+        private final float partialTick;
+        private final AssetAvailability assets;
+        private final CarriageFrame liveChildren;
+        private final CachedCarriageAttachments parsedAtt;
+        private final DynamicCellIndex cellIndex;
+        private final boolean mergeRigid;
+        private final double carriageFloorOffset;
+        private final int travelSign;
 
-        CarriageFrame liveChildren = spareFrame == null ? new CarriageFrame() : spareFrame;
-        spareFrame = null;
-        List<String> liveSurfaces = liveChildren.surfaces;
-        String carKey = shortId(carId);
-        HandleState trainHandles = handleLookup.forTrain(trainId);
-        if (trainHandles == null) trainHandles = HandleState.NEUTRAL;
-        int travelSign = Math.abs(speedMps) > 0.05
-                ? (speedMps >= 0.0 ? 1 : -1)
-                : (trainHandles.reverser() != 0 ? trainHandles.reverser() : 1);
-
-        // 1. Cached typed attachment parsing (StickerAttachmentPayload, SignageAttachmentPayload, BogeyAttachmentPayload)
-        CachedCarriageAttachments parsedAtt = resolveCachedAttachments(carId, ctx.attachments());
-        List<StickerEntry> carWindows = parsedAtt.carWindows;
-        List<StickerEntry> carDecals = parsedAtt.carDecals;
-        List<CarriageAttachmentsMsg.AttachmentEntry> signageAttachments = parsedAtt.signageAttachments;
-        List<BogeyAttachmentPayload> attachedBogeys = parsedAtt.attachedBogeys;
-        for (int di = 0, dn = carDecals.size(); di < dn; di++) {
-            String h = carDecals.get(di).decal().imageHash();
-            queueTexture("decal:" + h, h, assets, texSink);
+        CarriageEmission(CarriageEmitContext ctx, RenderSubmission.Builder builder,
+                Map<String, DynamicTextureSpec> texSink, Map<Cell, BlockStateData> layoutCells) {
+            this.ctx = ctx;
+            this.builder = builder;
+            this.texSink = texSink;
+            this.layoutCells = layoutCells;
+            carId = ctx.carriageId();
+            carKey = shortId(carId);
+            bodyGid = ctx.bodyGroupId();
+            bodyPose = ctx.bodyPose();
+            partialTick = ctx.partialTick();
+            assets = ctx.assets();
+            mergeRigid = bodyGid != ActionGroupFrame.ROOT_PARENT;
+            liveChildren = spareFrame == null ? new CarriageFrame() : spareFrame;
+            spareFrame = null;
+            HandleState handles = ctx.handleLookup().forTrain(ctx.trainId());
+            int reverser = handles == null ? 0 : handles.reverser();
+            travelSign = Math.abs(ctx.speedMps()) > 0.05
+                    ? (ctx.speedMps() >= 0.0 ? 1 : -1) : (reverser != 0 ? reverser : 1);
+            parsedAtt = resolveCachedAttachments(carId, ctx.attachments());
+            cellIndex = indexForCarriage(carId, layoutCells);
+            carriageFloorOffset = parsedAtt.floorOffset(cellIndex);
         }
 
-        DynamicCellIndex cellIndex = indexForCarriage(carId, layoutCells);
-        double carriageFloorOffset = Double.isFinite(parsedAtt.attachedBogeyFloorOffset)
-                ? parsedAtt.attachedBogeyFloorOffset
-                : cellIndex.cellsFloorOffset();
+        void emit() {
+            var decals = parsedAtt.carDecals;
+            for (int i = 0; i < decals.size(); i++) {
+                String hash = decals.get(i).decal().imageHash();
+                queueTexture("decal:" + hash, hash, assets, texSink);
+            }
 
-        // 2. Unified carriage rigid-attachments group (running carriages only):
-        //    merges all FreePlace seats/ACs, unstickered FreePaint panels/roofs/omnis, pantographs,
-        //    bogey bolsters/floors, coupler static bases, and static workbenches into ONE rigid
-        //    ActionGroupFrame (localPose = RenderPose.IDENTITY -> 0 quaternion compose, 1 shadow draw!).
-        final boolean mergeRigid = bodyGid != ActionGroupFrame.ROOT_PARENT;
-        List<DynamicCellEntry> cellsToEmit;
-        if (mergeRigid) {
+            List<DynamicCellEntry> cells = prepareAttachments();
+            for (int i = 0; i < cells.size(); i++) emitCell(cells.get(i));
+            if (!mergeRigid) {
+                for (var entry : parsedAtt.signageAttachments) {
+                    var sign = (SignageAttachmentPayload) entry.data().payload();
+                    emitSignageAttachment(carKey, bodyGid, entry.anchorCell(), entry.data().attachmentId(),
+                            sign, liveChildren.surfaces, builder);
+                }
+            }
+            emitCachedBodyOpenings(parsedAtt, bodyGid, assets, builder);
+            retirePreviousFrame();
+        }
+
+        private void retirePreviousFrame() {
+            CarriageFrame previous = previousFrames.put(carId, liveChildren);
+            if (previous == null) return;
+            if (!previous.sameGroups(liveChildren)) {
+                for (long oldGid : previous.removedGroups(liveChildren)) {
+                    builder.removeGroup(oldGid);
+                    evictChildState(oldGid);
+                }
+            }
+            if (!previous.surfaces.equals(liveChildren.surfaces)) {
+                var removed = new HashSet<>(previous.surfaces);
+                removed.removeAll(liveChildren.surfaces);
+                removed.forEach(surfaceStates::remove);
+            }
+            previous.clear();
+            spareFrame = previous;
+        }
+
+        private List<DynamicCellEntry> prepareAttachments() {
+            if (!mergeRigid) {
+                staticSignageByCarriage.remove(carId);
+                for (BogeyAttachmentPayload bp : parsedAtt.attachedBogeys) {
+                    emitBogeyTop(carId, bodyGid, bp.anchorCell(), cellKey(bp.anchorCell()),
+                            BogeyTop.attached(bp), liveChildren, builder);
+                }
+                return cellIndex.dynamicCells();
+            }
+            // Running carriages merge static parts into the body. Stickered paint keeps its own cut group.
             CachedCarriageRigidBundle rigid = resolveOrBuildRigidBundle(
-                    carId, carKey, bodyGid, layoutCells, ctx.attachments(), cellIndex,
-                    parsedAtt, carriageFloorOffset, assets, builder);
+                    carId, bodyGid, cellIndex, parsedAtt, assets, builder);
             rigid.queueTextures(assets, texSink, tickInterpEnabled);
-            // Static rigidParts are now merged directly into bodyGid (ONE static renderer group per carriage)!
-            // Emit ALL stickered FreePaint cells of this carriage as ONE single carriage-level cut group
-            // (hits StickerModifiedModelCache -> append-only RAM + .hxsm disk + shared GPU SharedInstance!).
             if (rigid.stickeredPaintFrame != null) {
                 liveChildren.add(rigid.stickeredPaintGid);
                 builder.addGroup(rigid.stickeredPaintFrame);
@@ -2098,1058 +1822,853 @@ public final class CarriageDynamicVisualEmitter {
                     builder.addOpening(spOps.get(oi));
                 }
             }
-            cellsToEmit = rigid.nonRigidCells;
-
-            // Emit all cached static carriage signage & head plates in one tight O(N) loop!
             CachedCarriageStaticSignage staticSign = resolveOrBuildStaticSignage(
                     carId, carKey, bodyGid, layoutCells, ctx.attachments(), cellIndex,
-                    signageAttachments, ctx.triangleSource());
+                    parsedAtt.signageAttachments, ctx.triangleSource());
             List<VectorTextSurface> staticSurfs = staticSign.surfaces;
             for (int si = 0, sn = staticSurfs.size(); si < sn; si++) {
                 builder.addVectorTextSurface(staticSurfs.get(si));
             }
             List<String> staticKeys = staticSign.surfaceKeys;
             for (int ki = 0, kn = staticKeys.size(); ki < kn; ki++) {
-                liveSurfaces.add(staticKeys.get(ki));
+                liveChildren.surfaces.add(staticKeys.get(ki));
             }
-        } else {
-            staticSignageByCarriage.remove(carId);
-            for (BogeyAttachmentPayload bp : attachedBogeys) {
-                emitBogeyTop(carId, bodyGid, bp.anchorCell(), cellKey(bp.anchorCell()),
-                        BogeyTop.attached(bp), liveChildren, builder);
-            }
-            cellsToEmit = cellIndex.dynamicCells();
+            return rigid.nonRigidCells;
         }
 
-        for (int di = 0, dn = cellsToEmit.size(); di < dn; di++) {
-            DynamicCellEntry dce = cellsToEmit.get(di);
-            if (dce.arm() != null) {
-                if (!mergeRigid) continue;
-                var arm = dce.arm();
-                long gid = ActionGroupId.forCoupler(carId, dce.cellKey());
-                var partner = resolveCoupledPartnerCached(gid, carId, bodyPose, dce.cell(), dce.state().blockId().path(),
-                        dce.facing(), ctx.composition(), ctx.interpolatedAllPoses(), ctx.partnerCellsLookup());
-                couplerCoupledState.put(gid, partner != null);
-                Vec pivot = rotatedBlockPoint(dce.cell(), dce.facing(), arm.pivot());
-                double yaw = facingYawRadians(dce.facing());
-                if (partner != null) {
-                    Vec direction = partner.partnerContactInMyBody().subtract(pivot);
-                    if (Math.hypot(direction.x(), direction.z()) > 1e-6) yaw = Math.atan2(-direction.x(), -direction.z());
-                }
-                var pose = RenderPose.rigid(pivot, Quat.rotationY(smoothCouplerYaw(gid, yaw, partner != null)));
-                emitPoseAnimatedPartsCached(builder, gid, bodyGid, ActionGroupFrame.GroupKind.COUPLER, pose,
-                        System.identityHashCode(arm), arm::parts, InstanceParams.DEFAULT, liveChildren);
-                continue;
+        private void emitCell(DynamicCellEntry entry) {
+            if (entry.arm() != null) {
+                if (mergeRigid) emitCatalogArm(entry);
+                return;
             }
-            Cell cell = dce.cell();
-            BlockStateData b = ctx.cells() == layoutCells ? dce.state() : ctx.cells().get(cell);
-            Map<String, String> props = b.properties();
-            String cKey = dce.cellKey();
-
-            // 0. Standalone Bogey Top Bolster & Separate EMU Floor (carriageView = true, follows BogeyCellData!)
-            if (isStandaloneBogeyBlock(b)) {
-                emitBogeyTop(carId, bodyGid, cell, cKey, BogeyTop.standalone(b), liveChildren, builder);
-                continue;
-            }
-
+            Cell cell = entry.cell();
+            BlockStateData b = ctx.cells() == layoutCells ? entry.state() : ctx.cells().get(cell);
             String path = b.blockId().path();
-            Face facing = dce.facing();
-
-            if (isBlockStateDoor(path)) {
-                long gid = ActionGroupId.forMovingPart(carId, "door:" + cKey);
-                long signature = 31L * b.blockId().hashCode() + props.hashCode();
-                emitRigidMovingGroupCached(builder, gid, bodyGid, ActionGroupFrame.GroupKind.DOOR_OR_MOVING_PART,
-                        RenderPose.translated(cell.x(), cell.y(), cell.z()), signature, signature,
-                        () -> List.of(ModelPartRef.of(CarriageRenderEmitter.blockStateGeometryId(b), "solid")),
-                        InstanceParams.DEFAULT, liveChildren);
-                continue;
+            if (isStandaloneBogeyBlock(b)) {
+                emitBogeyTop(carId, bodyGid, cell, entry.cellKey(), BogeyTop.standalone(b), liveChildren, builder);
+            } else if (isBlockStateDoor(path)) {
+                emitStateDoor(entry, b);
+            } else if (isCustomRenderedDoorPath(path)) {
+                emitPassengerDoor(entry, b);
+            } else if (isObjEndFacePath(path)) {
+                emitEndFaceDoor(entry, b);
+            } else if (isStandaloneCouplerPath(path)) {
+                emitCoupler(entry, b);
+            } else if (EndFaceDeformEmitter.isSupportedEndFace(path)) {
+                emitGangway(entry, b);
+            } else if ("crh1a_head".equals(path)) {
+                emitCrh1Head(entry, b);
+            } else if ("cr200j_front".equals(path)) {
+                emitCr200Front(entry, b);
+            } else if (isPaint(path)) {
+                emitPaint(entry, b);
+            } else if (isFreePlaceBlock(b)) {
+                emitFreePlace(entry, b);
+            } else if ("model_workbench".equals(path)) {
+                emitWorkbench(entry, b);
+            } else if ("ss7d_head".equals(path)) {
+                emitSs7dHead(entry, b);
+            } else if (path.endsWith("_driving_console")) {
+                emitConsole(entry, b);
+            } else {
+                emitLivePisSignageOnly(carKey, bodyGid, cell, b, path, entry.facing(), b.properties(),
+                        ctx, liveChildren.surfaces, builder);
+                if (!mergeRigid) emitFixedSignage(carKey, bodyGid, cell, b, entry.facing(),
+                        ctx.triangleSource(), liveChildren.surfaces, builder);
             }
+        }
 
-            // 1. Custom Rendered Doors & CRH1/CRH2 Doors
-            //    Static door frames live in rigid_attach on running carriages (or dedicated STATIC_WORLD group in world);
-            //    ONLY moving door leaves emit as DOOR_OR_MOVING_PART with constant StructureRevision!
-            if (isCustomRenderedDoorPath(path)) {
-                if ("upper".equalsIgnoreCase(props.get("half"))) continue;
-                long gid = ActionGroupId.forMovingPart(carId, "door:" + cKey);
-                Optional<DoorCellData> doorData = b.payloadAs(DoorCellData.class);
-                boolean open = isDoorOpen(props, doorData);
-                float prog = sampleChaser(gid, open ? 1.0f : 0.0f, partialTick);
-                boolean leftSide = !"right".equalsIgnoreCase(props.get("hinge"));
-                boolean supportsFrame = supportsPassengerDoorFrame(path);
-                boolean hasFrame = supportsFrame && doorData.map(DoorCellData::passengerFrame).orElse(true);
-                boolean revSlide = supportsFrame && doorData.map(DoorCellData::reverseSlide).orElse(false);
-                if (!mergeRigid) {
-                    List<ModelPartRef> frameParts = emitDoorFrameParts(path, facing, leftSide, hasFrame);
-                    if (!frameParts.isEmpty()) {
-                        long frameGid = ActionGroupId.forMovingPart(carId, "door_frame:" + cKey);
-                        liveChildren.add(frameGid);
-                        long fRev = nextRev(frameGid, Objects.hash(path, facing.ordinal(), leftSide, hasFrame));
-                        builder.addGroup(new ActionGroupFrame(
-                                frameGid, bodyGid,
-                                bodyGid == ActionGroupFrame.ROOT_PARENT
-                                        ? ActionGroupFrame.GroupKind.STATIC_WORLD
-                                        : ActionGroupFrame.GroupKind.ATTACHMENT,
-                                fRev, RenderPose.translated(cell.x(), cell.y(), cell.z()),
-                                Optional.empty(), frameParts, InstanceParams.DEFAULT));
-                    }
-                }
-                LegacyDoorSpec legacySpec = LEGACY_CUSTOM_DOORS.get(path);
-                if (legacySpec != null) {
-                    // Legacy 2-part door: lower + upper move rigidly together -> ONE moving subgroup (upper at +1Y)!
-                    RenderPose leafPose = RenderPose.translated(cell.x(), cell.y(), cell.z())
-                            .compose(DoorRenderEmitter.legacyTwoPartDoorPose(facing, leftSide, legacySpec.slideDoor(), prog));
-                    long doorSig = (((long) System.identityHashCode(b)) << 32)
-                            ^ (Float.floatToIntBits(prog) & 0xFFFFFFFFL)
-                            ^ ((leftSide ? 1L : 0L) << 1);
-                    long structSig = Objects.hash("legacy_door", path, leftSide);
-                    emitRigidMovingGroupCached(builder, gid, bodyGid, ActionGroupFrame.GroupKind.DOOR_OR_MOVING_PART,
-                            leafPose, doorSig, structSig, () -> {
-                                String lower = leftSide ? legacySpec.leftBottom() : legacySpec.rightBottom();
-                                String upper = leftSide ? legacySpec.leftTop() : legacySpec.rightTop();
-                                List<ModelPartRef> leafParts = new ArrayList<>(2);
-                                if (lower != null && !lower.isBlank()) {
-                                    leafParts.add(ModelPartRef.of(lower, "cutout", RenderPose.IDENTITY));
-                                }
-                                if (upper != null && !upper.isBlank()) {
-                                    leafParts.add(ModelPartRef.of(upper, "cutout", RenderPose.translated(0.0, 1.0, 0.0)));
-                                }
-                                return List.copyOf(leafParts);
-                            }, InstanceParams.DEFAULT, liveChildren);
-                } else {
-                    long doorSig = (((long) System.identityHashCode(b)) << 32)
-                            ^ (Float.floatToIntBits(prog) & 0xFFFFFFFFL)
-                            ^ ((leftSide ? 1L : 0L) << 1) ^ ((revSlide ? 1L : 0L) << 3);
-                    emitPoseAnimatedPartsCached(builder, gid, bodyGid, ActionGroupFrame.GroupKind.DOOR_OR_MOVING_PART,
-                            RenderPose.translated(cell.x(), cell.y(), cell.z()),
-                            doorSig, () -> emitDoorLeafParts(path, facing, leftSide, revSlide, prog),
-                            InstanceParams.DEFAULT, liveChildren);
-                }
-                continue;
+        private ActionGroupFrame.GroupKind attachmentKind() {
+            return mergeRigid ? ActionGroupFrame.GroupKind.ATTACHMENT : ActionGroupFrame.GroupKind.STATIC_WORLD;
+        }
+
+        private CoupledPartner partner(long gid, DynamicCellEntry entry) {
+            return mergeRigid ? partners.resolve(gid, entry, ctx) : null;
+        }
+
+        private double armYaw(long gid, Vec pivot, double restYaw, CoupledPartner partner) {
+            double yaw = restYaw;
+            if (partner != null) {
+                Vec direction = partner.partnerContactInMyBody().subtract(pivot);
+                if (Math.hypot(direction.x(), direction.z()) > 1e-6) yaw = Math.atan2(-direction.x(), -direction.z());
             }
+            return smoothCouplerYaw(gid, yaw, partner != null);
+        }
 
-            // 2. OBJ End-Face Doors (static end-face wall stays in carriage static body)
-            if (isObjEndFacePath(path)) {
-                long gid = ActionGroupId.forMovingPart(carId, "endface:" + cKey);
-                Optional<StationDeviceCellData> devData = b.payloadAs(StationDeviceCellData.class)
-                        .filter(d -> d.kind() == StationDeviceCellData.DeviceKind.OBJ_RENDERABLE_END_FACE);
-                boolean open = isObjEndFaceOpen(props, devData);
-                boolean rotateDoor = "end_face_marshalled_cr200j_2".equals(path)
-                        || devData.map(StationDeviceCellData::isRotateDoor).orElse(false);
-                float prog = sampleChaser(gid, open ? 1.0f : 0.0f, partialTick);
-                long efSig = (((long) System.identityHashCode(b)) << 32)
+        private void emitCatalogArm(DynamicCellEntry dce) {
+            var arm = dce.arm();
+            long gid = ActionGroupId.forCoupler(carId, dce.cellKey());
+            var partner = partners.resolve(gid, dce, ctx);
+            couplerCoupledState.put(gid, partner != null);
+            Vec pivot = rotatedBlockPoint(dce.cell(), dce.facing(), arm.pivot());
+            double yaw = armYaw(gid, pivot, facingYawRadians(dce.facing()), partner);
+            var pose = RenderPose.rigid(pivot, Quat.rotationY(yaw));
+            emitPoseAnimatedPartsCached(builder, gid, bodyGid, ActionGroupFrame.GroupKind.COUPLER, pose,
+                    System.identityHashCode(arm), arm::parts, InstanceParams.DEFAULT, liveChildren);
+        }
+
+        private void emitStateDoor(DynamicCellEntry entry, BlockStateData b) {
+            Cell cell = entry.cell();
+            String cKey = entry.cellKey();
+            Map<String, String> props = b.properties();
+            long gid = ActionGroupId.forMovingPart(carId, "door:" + cKey);
+            long signature = 31L * b.blockId().hashCode() + props.hashCode();
+            emitRigidMovingGroupCached(builder, gid, bodyGid, ActionGroupFrame.GroupKind.DOOR_OR_MOVING_PART,
+                    RenderPose.translated(cell.x(), cell.y(), cell.z()), signature, signature,
+                    () -> List.of(ModelPartRef.of(CarriageRenderEmitter.blockStateGeometryId(b), "solid")),
+                    InstanceParams.DEFAULT, liveChildren);
+        }
+
+        private void emitPassengerDoor(DynamicCellEntry entry, BlockStateData b) {
+            Cell cell = entry.cell();
+            String cKey = entry.cellKey();
+            Face facing = entry.facing();
+            String path = b.blockId().path();
+            Map<String, String> props = b.properties();
+            if ("upper".equalsIgnoreCase(props.get("half"))) return;
+            long gid = ActionGroupId.forMovingPart(carId, "door:" + cKey);
+            Optional<DoorCellData> doorData = b.payloadAs(DoorCellData.class);
+            boolean open = isDoorOpen(props, doorData);
+            float prog = sampleChaser(gid, open ? 1.0f : 0.0f, partialTick);
+            boolean leftSide = !"right".equalsIgnoreCase(props.get("hinge"));
+            boolean supportsFrame = supportsPassengerDoorFrame(path);
+            boolean hasFrame = supportsFrame && doorData.map(DoorCellData::passengerFrame).orElse(true);
+            boolean revSlide = supportsFrame && doorData.map(DoorCellData::reverseSlide).orElse(false);
+            if (!mergeRigid) {
+                List<ModelPartRef> frameParts = emitDoorFrameParts(path, facing, leftSide, hasFrame);
+                if (!frameParts.isEmpty()) {
+                    long frameGid = ActionGroupId.forMovingPart(carId, "door_frame:" + cKey);
+                    liveChildren.add(frameGid);
+                    long fRev = nextRev(frameGid, Objects.hash(path, facing.ordinal(), leftSide, hasFrame));
+                    builder.addGroup(new ActionGroupFrame(
+                            frameGid, bodyGid,
+                            attachmentKind(),
+                            fRev, RenderPose.translated(cell.x(), cell.y(), cell.z()),
+                            Optional.empty(), frameParts, InstanceParams.DEFAULT));
+                }
+            }
+            LegacyDoorSpec legacySpec = LEGACY_CUSTOM_DOORS.get(path);
+            if (legacySpec != null) {
+                // Legacy 2-part door: lower + upper move rigidly together -> ONE moving subgroup (upper at +1Y)!
+                RenderPose leafPose = RenderPose.translated(cell.x(), cell.y(), cell.z())
+                        .compose(DoorRenderEmitter.legacyTwoPartDoorPose(facing, leftSide, legacySpec.slideDoor(), prog));
+                long doorSig = (((long) System.identityHashCode(b)) << 32)
                         ^ (Float.floatToIntBits(prog) & 0xFFFFFFFFL)
-                        ^ (rotateDoor ? 1L : 0L);
+                        ^ ((leftSide ? 1L : 0L) << 1);
+                long structSig = Objects.hash("legacy_door", path, leftSide);
+                emitRigidMovingGroupCached(builder, gid, bodyGid, ActionGroupFrame.GroupKind.DOOR_OR_MOVING_PART,
+                        leafPose, doorSig, structSig, () -> {
+                            String lower = leftSide ? legacySpec.leftBottom() : legacySpec.rightBottom();
+                            String upper = leftSide ? legacySpec.leftTop() : legacySpec.rightTop();
+                            List<ModelPartRef> leafParts = new ArrayList<>(2);
+                            if (lower != null && !lower.isBlank()) {
+                                leafParts.add(ModelPartRef.of(lower, "cutout", RenderPose.IDENTITY));
+                            }
+                            if (upper != null && !upper.isBlank()) {
+                                leafParts.add(ModelPartRef.of(upper, "cutout", RenderPose.translated(0.0, 1.0, 0.0)));
+                            }
+                            return List.copyOf(leafParts);
+                        }, InstanceParams.DEFAULT, liveChildren);
+            } else {
+                long doorSig = (((long) System.identityHashCode(b)) << 32)
+                        ^ (Float.floatToIntBits(prog) & 0xFFFFFFFFL)
+                        ^ ((leftSide ? 1L : 0L) << 1) ^ ((revSlide ? 1L : 0L) << 3);
                 emitPoseAnimatedPartsCached(builder, gid, bodyGid, ActionGroupFrame.GroupKind.DOOR_OR_MOVING_PART,
                         RenderPose.translated(cell.x(), cell.y(), cell.z()),
-                        efSig, () -> emitObjEndFaceParts(path, facing, rotateDoor, prog),
+                        doorSig, () -> emitDoorLeafParts(path, facing, leftSide, revSlide, prog),
                         InstanceParams.DEFAULT, liveChildren);
-                continue;
+            }
+        }
+
+        private void emitEndFaceDoor(DynamicCellEntry entry, BlockStateData b) {
+            Cell cell = entry.cell();
+            String cKey = entry.cellKey();
+            Face facing = entry.facing();
+            String path = b.blockId().path();
+            Map<String, String> props = b.properties();
+            long gid = ActionGroupId.forMovingPart(carId, "endface:" + cKey);
+            Optional<StationDeviceCellData> devData = b.payloadAs(StationDeviceCellData.class)
+                    .filter(d -> d.kind() == StationDeviceCellData.DeviceKind.OBJ_RENDERABLE_END_FACE);
+            boolean open = isObjEndFaceOpen(props, devData);
+            boolean rotateDoor = "end_face_marshalled_cr200j_2".equals(path)
+                    || devData.map(StationDeviceCellData::isRotateDoor).orElse(false);
+            float prog = sampleChaser(gid, open ? 1.0f : 0.0f, partialTick);
+            long efSig = (((long) System.identityHashCode(b)) << 32)
+                    ^ (Float.floatToIntBits(prog) & 0xFFFFFFFFL)
+                    ^ (rotateDoor ? 1L : 0L);
+            emitPoseAnimatedPartsCached(builder, gid, bodyGid, ActionGroupFrame.GroupKind.DOOR_OR_MOVING_PART,
+                    RenderPose.translated(cell.x(), cell.y(), cell.z()),
+                    efSig, () -> emitObjEndFaceParts(path, facing, rotateDoor, prog),
+                    InstanceParams.DEFAULT, liveChildren);
+        }
+
+        private void emitCoupler(DynamicCellEntry entry, BlockStateData b) {
+            Cell cell = entry.cell();
+            String cKey = entry.cellKey();
+            Face facing = entry.facing();
+            String path = b.blockId().path();
+            Map<String, String> props = b.properties();
+            long gid = ActionGroupId.forCoupler(carId, cKey);
+            liveChildren.add(gid);
+            boolean open = "true".equalsIgnoreCase(props.get("open"));
+            String modelId = defaultCouplerModelId(path);
+            boolean isCovered = isCoveredCoupler(modelId);
+            Optional<CouplerCellData> couplerData = b.payloadAs(CouplerCellData.class);
+            CouplerCellData.AdapterRecord adapter = couplerData.flatMap(CouplerCellData::adapter).orElse(null);
+            CoupledPartner cp = partner(gid, entry);
+            couplerCoupledState.put(gid, cp != null);
+            float targetProg = isCovered ? (open ? 1.0f : 0.0f) : (cp != null ? 0.0f : (open ? 1.0f : 0.0f));
+            float prog = sampleChaser(gid, targetProg, partialTick);
+            float adapterKnuckle = cp != null
+                    ? 0.0f
+                    : couplerData.flatMap(CouplerCellData::rescueKnuckle)
+                            .map(rk -> rk.progress(ctx.gameTimeTicks(), partialTick))
+                            .orElse(adapter != null ? 1.0f : prog);
+
+            if (!mergeRigid) {
+                // Static world block already renders base/body/pins via vanilla chunk meshing;
+                // emit ONLY animated knuckle, hinged covers, and mounted rescue adapters (verbatim JanneyCouplerRenderer).
+                long wSig = (((long) System.identityHashCode(b)) << 32)
+                        ^ (Float.floatToIntBits(prog) * 31L)
+                        ^ (Float.floatToIntBits(adapterKnuckle) * 17L);
+                emitPoseAnimatedPartsCached(builder, gid, bodyGid, ActionGroupFrame.GroupKind.COUPLER,
+                        RenderPose.translated(cell.x(), cell.y(), cell.z()),
+                        wSig, () -> emitWorldCouplerDynamicParts(modelId, facing, prog, adapter, adapterKnuckle),
+                        InstanceParams.DEFAULT, liveChildren);
+            } else {
+                // Running carriage coupler (verbatim SnapshotCouplerRenderer / CoveredCouplerRenderer):
+                // - Static coupler base is already merged into rigid_attach when mergeRigid is active;
+                // - Body-attached covers (e.g. CRH2A hinged covers) remain mounted on the car body at cell.y (yShift = 0).
+                double yShift = -carriageFloorOffset;
+                if (!mergeRigid) {
+                    long baseGid = gid ^ 0x42415345L;
+                    List<ModelPartRef> baseParts = CouplerRenderEmitter.emitAttachedBase(modelId, facing);
+                    if (!baseParts.isEmpty()) {
+                        liveChildren.add(baseGid);
+                        long bRev = nextRev(baseGid, Objects.hash("base", modelId, facing.ordinal()));
+                        builder.addGroup(new ActionGroupFrame(
+                                baseGid, bodyGid, ActionGroupFrame.GroupKind.COUPLER, bRev,
+                                RenderPose.translated(cell.x(), cell.y() + yShift, cell.z()),
+                                Optional.empty(), baseParts, InstanceParams.DEFAULT));
+                    }
+                }
+                long coverGid = gid ^ 0x434F5652L;
+                long coverSig = (((long) modelId.hashCode()) << 32)
+                        ^ (Float.floatToIntBits(prog) * 31L) ^ facing.ordinal();
+                emitPoseAnimatedPartsCached(builder, coverGid, bodyGid, ActionGroupFrame.GroupKind.COUPLER,
+                        RenderPose.translated(cell.x(), cell.y(), cell.z()),
+                        coverSig, () -> CouplerRenderEmitter.emitAttachedCovers(modelId, facing, prog),
+                        InstanceParams.DEFAULT, liveChildren);
+                Vec pivot = rotatedBlockPoint(cell, facing, CouplerRenderEmitter.armPivotForBlock(path))
+                        .add(new Vec(0.0, yShift, 0.0));
+                double restYaw = facingYawRadians(facing);
+                double smoothYaw = armYaw(gid, pivot, restYaw, cp);
+                float armProgress = isCovered ? 0.0f : prog;
+                long armSig = (((long) System.identityHashCode(b)) << 32)
+                        ^ (Float.floatToIntBits(armProgress) * 31L)
+                        ^ (Float.floatToIntBits(adapterKnuckle) * 17L)
+                        ^ Double.doubleToLongBits(smoothYaw);
+                emitPoseAnimatedPartsCached(builder, gid, bodyGid, ActionGroupFrame.GroupKind.COUPLER,
+                        RenderPose.rigid(pivot, Quat.rotationY(smoothYaw)),
+                        armSig, () -> emitPivotLocalCouplerArm(modelId, armProgress, adapter, adapterKnuckle),
+                        InstanceParams.DEFAULT, liveChildren);
+            }
+        }
+
+        private void emitGangway(DynamicCellEntry entry, BlockStateData b) {
+            Cell cell = entry.cell();
+            String cKey = entry.cellKey();
+            Face facing = entry.facing();
+            String path = b.blockId().path();
+            Map<String, String> props = b.properties();
+            // Both mounts must follow the same presented bodies as the visible end faces.
+            long armGid = ActionGroupId.forCoupler(carId, "ef_arm:" + cKey);
+            CoupledPartner cp = partner(armGid, entry);
+            BellowsDeformation.PartnerMount partnerInBlockFrame = cp != null ? cp.partnerBlockLocalMount() : null;
+            boolean doorOpen = "true".equalsIgnoreCase(props.get("open"));
+            long doorChaserId = EndFaceDeformEmitter.endFaceGroupId(carId, "ef_door:" + cKey);
+            float doorProg = EndFaceDeformEmitter.CARRIAGE25G_ENDFACE_PATH.equals(path)
+                    ? sampleChaser(doorChaserId, doorOpen ? 1.0f : 0.0f, partialTick)
+                    : 0.0f;
+            String variant = props.getOrDefault("variant", "original");
+            int firstGroup = builder.groups().size();
+            EndFaceDeformEmitter.emitCarriageEndFace(
+                    builder, ctx.triangleSource(), carId, bodyGid, cell, path, facing, variant, doorProg,
+                    partnerInBlockFrame,
+                    cp != null ? cp.partnerCarId() : null,
+                    cp != null ? cp.partnerPath() : null,
+                    cp != null ? cp.partnerVariant() : null,
+                    null, CarriageDynamicVisualEmitter.this::nextRev, false);
+            for (int i = firstGroup; i < builder.groups().size(); i++) {
+                liveChildren.add(builder.groups().get(i).groupId());
+            }
+            if (EndFaceDeformEmitter.CARRIAGE25G_ENDFACE_PATH.equals(path)) {
+                RenderPose doorPose = EndFaceDeformEmitter.carriage25DoorPose(cell, facing, doorProg);
+                long dSig = (Float.floatToIntBits(doorProg) * 31L) ^ facing.ordinal();
+                emitRigidMovingGroupCached(builder, doorChaserId, bodyGid,
+                        ActionGroupFrame.GroupKind.DOOR_OR_MOVING_PART,
+                        doorPose, dSig, Objects.hash("ef25g_door", facing.ordinal()),
+                        () -> List.of(ModelPartRef.of(CouplerRenderEmitter.CARRIAGE25_END_DOOR, "cutout")),
+                        InstanceParams.DEFAULT, liveChildren);
             }
 
-            // 3. Standalone Couplers & Rescue / Reversible Adapter Stacks
-            if (isStandaloneCouplerPath(path)) {
-                long gid = ActionGroupId.forCoupler(carId, cKey);
-                liveChildren.add(gid);
-                boolean inStaticWorld = bodyGid == ActionGroupFrame.ROOT_PARENT;
-                boolean open = "true".equalsIgnoreCase(props.get("open"));
-                String modelId = defaultCouplerModelId(path);
-                boolean isCovered = isCoveredCoupler(modelId);
-                Optional<CouplerCellData> couplerData = b.payloadAs(CouplerCellData.class);
+            Optional<CouplerCellData> couplerData = b.payloadAs(CouplerCellData.class);
+            if (mergeRigid) {
+                liveChildren.add(armGid);
                 CouplerCellData.AdapterRecord adapter = couplerData.flatMap(CouplerCellData::adapter).orElse(null);
-                CoupledPartner cp = inStaticWorld ? null : resolveCoupledPartnerCached(
-                        gid, carId, bodyPose, cell, path, facing, ctx.composition(), ctx.interpolatedAllPoses(), ctx.partnerCellsLookup());
-                couplerCoupledState.put(gid, cp != null);
-                float targetProg = isCovered ? (open ? 1.0f : 0.0f) : (cp != null ? 0.0f : (open ? 1.0f : 0.0f));
-                float prog = sampleChaser(gid, targetProg, partialTick);
                 float adapterKnuckle = cp != null
                         ? 0.0f
                         : couplerData.flatMap(CouplerCellData::rescueKnuckle)
-                                .map(rk -> rk.progress(gameTimeTicks, partialTick))
-                                .orElse(adapter != null ? 1.0f : prog);
-
-                if (inStaticWorld) {
-                    // Static world block already renders base/body/pins via vanilla chunk meshing;
-                    // emit ONLY animated knuckle, hinged covers, and mounted rescue adapters (verbatim JanneyCouplerRenderer).
-                    long wSig = (((long) System.identityHashCode(b)) << 32)
-                            ^ (Float.floatToIntBits(prog) * 31L)
-                            ^ (Float.floatToIntBits(adapterKnuckle) * 17L);
-                    emitPoseAnimatedPartsCached(builder, gid, bodyGid, ActionGroupFrame.GroupKind.COUPLER,
-                            RenderPose.translated(cell.x(), cell.y(), cell.z()),
-                            wSig, () -> emitWorldCouplerDynamicParts(modelId, facing, prog, adapter, adapterKnuckle),
-                            InstanceParams.DEFAULT, liveChildren);
-                } else {
-                    // Running carriage coupler (verbatim SnapshotCouplerRenderer / CoveredCouplerRenderer):
-                    // - Static coupler base is already merged into rigid_attach when mergeRigid is active;
-                    // - Body-attached covers (e.g. CRH2A hinged covers) remain mounted on the car body at cell.y (yShift = 0).
-                    double yShift = -carriageFloorOffset;
-                    if (!mergeRigid) {
-                        long baseGid = gid ^ 0x42415345L;
-                        List<ModelPartRef> baseParts = CouplerRenderEmitter.emitAttachedBase(modelId, facing);
-                        if (!baseParts.isEmpty()) {
-                            liveChildren.add(baseGid);
-                            long bRev = nextRev(baseGid, Objects.hash("base", modelId, facing.ordinal()));
-                            builder.addGroup(new ActionGroupFrame(
-                                    baseGid, bodyGid, ActionGroupFrame.GroupKind.COUPLER, bRev,
-                                    RenderPose.translated(cell.x(), cell.y() + yShift, cell.z()),
-                                    Optional.empty(), baseParts, InstanceParams.DEFAULT));
-                        }
-                    }
-                    long coverGid = gid ^ 0x434F5652L;
-                    long coverSig = (((long) modelId.hashCode()) << 32)
-                            ^ (Float.floatToIntBits(prog) * 31L) ^ facing.ordinal();
-                    emitPoseAnimatedPartsCached(builder, coverGid, bodyGid, ActionGroupFrame.GroupKind.COUPLER,
-                            RenderPose.translated(cell.x(), cell.y(), cell.z()),
-                            coverSig, () -> CouplerRenderEmitter.emitAttachedCovers(modelId, facing, prog),
-                            InstanceParams.DEFAULT, liveChildren);
-                    Vec pivot = rotatedBlockPoint(cell, facing, CouplerRenderEmitter.armPivotForBlock(path))
-                            .add(new Vec(0.0, yShift, 0.0));
-                    double restYaw = facingYawRadians(facing);
-                    double desiredYaw = restYaw;
-                    if (cp != null) {
-                        Vec dir = cp.partnerContactInMyBody().subtract(pivot);
-                        if (Math.hypot(dir.x(), dir.z()) > 1e-6) {
-                            desiredYaw = Math.atan2(-dir.x(), -dir.z());
-                        }
-                    }
-                    double smoothYaw = smoothCouplerYaw(gid, desiredYaw, cp != null);
-                    float armProgress = isCovered ? 0.0f : prog;
-                    long armSig = (((long) System.identityHashCode(b)) << 32)
-                            ^ (Float.floatToIntBits(armProgress) * 31L)
-                            ^ (Float.floatToIntBits(adapterKnuckle) * 17L)
-                            ^ Double.doubleToLongBits(smoothYaw);
-                    emitPoseAnimatedPartsCached(builder, gid, bodyGid, ActionGroupFrame.GroupKind.COUPLER,
-                            RenderPose.rigid(pivot, Quat.rotationY(smoothYaw)),
-                            armSig, () -> emitPivotLocalCouplerArm(modelId, armProgress, adapter, adapterKnuckle),
-                            InstanceParams.DEFAULT, liveChildren);
-                }
-                continue;
-            }
-
-            // 3b. Gangway End-Faces: Textured Deformed Corridor Bellows, 25G Swinging Door, Cables, Arm & Markings
-            if (EndFaceDeformEmitter.isSupportedEndFace(path)) {
-                // Both mounts must follow the same presented bodies as the visible end faces.
-                long armGid = ActionGroupId.forCoupler(carId, "ef_arm:" + cKey);
-                CoupledPartner cp = bodyGid == ActionGroupFrame.ROOT_PARENT ? null : resolveCoupledPartnerCached(
-                        armGid, carId, bodyPose, cell, path, facing, ctx.composition(), ctx.interpolatedAllPoses(), ctx.partnerCellsLookup());
-                BellowsDeformation.PartnerMount partnerInBlockFrame = cp != null ? cp.partnerBlockLocalMount() : null;
-                boolean doorOpen = "true".equalsIgnoreCase(props.get("open"));
-                long doorChaserId = EndFaceDeformEmitter.endFaceGroupId(carId, "ef_door:" + cKey);
-                float doorProg = EndFaceDeformEmitter.CARRIAGE25G_ENDFACE_PATH.equals(path)
-                        ? sampleChaser(doorChaserId, doorOpen ? 1.0f : 0.0f, partialTick)
-                        : 0.0f;
-                String variant = props.getOrDefault("variant", "original");
-                int firstGroup = builder.groups().size();
-                EndFaceDeformEmitter.emitCarriageEndFace(
-                        builder, triangleSource, carId, bodyGid, cell, path, facing, variant, doorProg,
-                        partnerInBlockFrame,
-                        cp != null ? cp.partnerCarId() : null,
-                        cp != null ? cp.partnerPath() : null,
-                        cp != null ? cp.partnerVariant() : null,
-                        null, this::nextRev, false);
-                for (int i = firstGroup; i < builder.groups().size(); i++) {
-                    liveChildren.add(builder.groups().get(i).groupId());
-                }
-                if (EndFaceDeformEmitter.CARRIAGE25G_ENDFACE_PATH.equals(path)) {
-                    RenderPose doorPose = EndFaceDeformEmitter.carriage25DoorPose(cell, facing, doorProg);
-                    long dSig = (Float.floatToIntBits(doorProg) * 31L) ^ facing.ordinal();
-                    emitRigidMovingGroupCached(builder, doorChaserId, bodyGid,
-                            ActionGroupFrame.GroupKind.DOOR_OR_MOVING_PART,
-                            doorPose, dSig, Objects.hash("ef25g_door", facing.ordinal()),
-                            () -> List.of(ModelPartRef.of(CouplerRenderEmitter.CARRIAGE25_END_DOOR, "cutout")),
-                            InstanceParams.DEFAULT, liveChildren);
-                }
-
-                Optional<CouplerCellData> couplerData = b.payloadAs(CouplerCellData.class);
-                if (bodyGid != ActionGroupFrame.ROOT_PARENT) {
-                    liveChildren.add(armGid);
-                    CouplerCellData.AdapterRecord adapter = couplerData.flatMap(CouplerCellData::adapter).orElse(null);
-                    float adapterKnuckle = cp != null
-                            ? 0.0f
-                            : couplerData.flatMap(CouplerCellData::rescueKnuckle)
-                                    .map(rk -> rk.progress(gameTimeTicks, partialTick))
-                                    .orElse(1.0f);
-                    Vec pivot = rotatedBlockPoint(cell, facing, CouplerRenderEmitter.armPivotForBlock(path))
-                            .add(new Vec(0.0, -carriageFloorOffset, 0.0));
-                    double desiredYaw = facingYawRadians(facing);
-                    if (cp != null) {
-                        Vec dir = cp.partnerContactInMyBody().subtract(pivot);
-                        if (Math.hypot(dir.x(), dir.z()) > 1e-6) {
-                            desiredYaw = Math.atan2(-dir.x(), -dir.z());
-                        }
-                    }
-                    double smoothYaw = smoothCouplerYaw(armGid, desiredYaw, cp != null);
-                    float armProg = cp != null ? 0.0f : 1.0f;
-                    long armSig = (((long) System.identityHashCode(b)) << 32)
-                            ^ (Float.floatToIntBits(armProg) * 31L)
-                            ^ (Float.floatToIntBits(adapterKnuckle) * 17L)
-                            ^ Double.doubleToLongBits(smoothYaw);
-                    emitPoseAnimatedPartsCached(builder, armGid, bodyGid, ActionGroupFrame.GroupKind.COUPLER,
-                            RenderPose.rigid(pivot, Quat.rotationY(smoothYaw)),
-                            armSig, () -> emitPivotLocalCouplerArm(path, armProg, adapter, adapterKnuckle),
-                            InstanceParams.DEFAULT, liveChildren);
-                }
-
-                if (!mergeRigid && EndFaceDeformEmitter.CARRIAGE25G_ENDFACE_PATH.equals(path)) {
-                    emitFixedSignage(carKey, bodyGid, cell, b, facing, triangleSource, liveSurfaces, builder);
-                }
-                continue;
-            }
-
-            // 3c. CRH1A Head Phased Nose Covers + Articulating Coupler Arm + Headlights/Taillights
-            if ("crh1a_head".equals(path)) {
-                long gid = ActionGroupId.forMovingPart(carId, "crh1head:" + cKey);
-                liveChildren.add(gid);
-                CoupledPartner cp = bodyGid == ActionGroupFrame.ROOT_PARENT ? null : resolveCoupledPartnerCached(
-                        gid, carId, bodyPose, cell, path, facing, ctx.composition(), ctx.interpolatedAllPoses(), ctx.partnerCellsLookup());
-                couplerCoupledState.put(gid, cp != null);
-                boolean open = "true".equalsIgnoreCase(props.get("open")) || cp != null;
-                Optional<HeadCellData.Crh1Head> crh1Opt = b.payloadAs(HeadCellData.Crh1Head.class);
-                double nowTicks = gameTimeTicks + (double) partialTick;
-                float prog = (cp == null && crh1Opt.isPresent() && crh1Opt.get().hasAnimation())
-                        ? crh1Opt.get().progress(open, nowTicks)
-                        : sampleChaser(gid, open ? 1.0f : 0.0f, partialTick);
-                long coverSig = (Float.floatToIntBits(prog) * 31L) ^ facing.ordinal();
-                emitPoseAnimatedPartsCached(builder, gid, bodyGid, ActionGroupFrame.GroupKind.DOOR_OR_MOVING_PART,
-                        RenderPose.translated(cell.x(), cell.y(), cell.z()),
-                        coverSig, () -> InterCarriageVisualEmitter.emitCrh1aHeadCoupler(facing, prog, false),
+                                .map(rk -> rk.progress(ctx.gameTimeTicks(), partialTick))
+                                .orElse(1.0f);
+                Vec pivot = rotatedBlockPoint(cell, facing, CouplerRenderEmitter.armPivotForBlock(path))
+                        .add(new Vec(0.0, -carriageFloorOffset, 0.0));
+                double smoothYaw = armYaw(armGid, pivot, facingYawRadians(facing), cp);
+                float armProg = cp != null ? 0.0f : 1.0f;
+                long armSig = (((long) System.identityHashCode(b)) << 32)
+                        ^ (Float.floatToIntBits(armProg) * 31L)
+                        ^ (Float.floatToIntBits(adapterKnuckle) * 17L)
+                        ^ Double.doubleToLongBits(smoothYaw);
+                emitPoseAnimatedPartsCached(builder, armGid, bodyGid, ActionGroupFrame.GroupKind.COUPLER,
+                        RenderPose.rigid(pivot, Quat.rotationY(smoothYaw)),
+                        armSig, () -> emitPivotLocalCouplerArm(path, armProg, adapter, adapterKnuckle),
                         InstanceParams.DEFAULT, liveChildren);
-
-                long armGid = ActionGroupId.forCoupler(carId, "crh1arm:" + cKey);
-                Vec pivot = rotatedBlockPoint(cell, facing, InterCarriageVisualEmitter.CRH1A_ARM_ORIGIN)
-                        .add(new Vec(0.0, bodyGid != ActionGroupFrame.ROOT_PARENT ? -carriageFloorOffset : 0.0, 0.0));
-                if (bodyGid == ActionGroupFrame.ROOT_PARENT) {
-                    // Static world CRH1A head: coupler_rear never moves -> STATIC_WORLD; ONLY telescoping coupler_front moves!
-                    RenderPose worldArmAnchor = RenderPose.rigid(pivot, Quat.rotationY(facingYawRadians(facing)));
-                    long rearGid = ActionGroupId.forMovingPart(carId, "crh1rear:" + cKey);
-                    liveChildren.add(rearGid);
-                    long rRev = nextRev(rearGid, Objects.hash("crh1rear", facing.ordinal()));
-                    RenderPose rearPose = worldArmAnchor.compose(
-                            RenderPose.fromMat4(CouplerCoverKinematics.armAtAxis(InterCarriageVisualEmitter.CRH1A_ARM_ORIGIN)));
-                    builder.addGroup(new ActionGroupFrame(
-                            rearGid, ActionGroupFrame.ROOT_PARENT, ActionGroupFrame.GroupKind.STATIC_WORLD, rRev,
-                            rearPose, Optional.empty(),
-                            List.of(ModelPartRef.of(CouplerRenderEmitter.CRH1_HEAD_COUPLER_REAR, "cutout")),
-                            InstanceParams.DEFAULT));
-                    long frontSig = (Float.floatToIntBits(prog) * 31L) ^ facing.ordinal();
-                    emitPoseAnimatedPartsCached(builder, armGid, ActionGroupFrame.ROOT_PARENT,
-                            ActionGroupFrame.GroupKind.COUPLER, worldArmAnchor, frontSig,
-                            () -> List.of(new ModelPartRef(
-                                    CouplerRenderEmitter.CRH1_HEAD_COUPLER_FRONT, "cutout",
-                                    RenderPose.fromMat4(CouplerCoverKinematics.crh1CouplerFrontTransform(
-                                            InterCarriageVisualEmitter.CRH1A_ARM_ORIGIN, true, prog)),
-                                    InstanceParams.DEFAULT)),
-                            InstanceParams.DEFAULT, liveChildren);
-                } else {
-                    double desiredYaw = facingYawRadians(facing);
-                    if (cp != null) {
-                        Vec dir = cp.partnerContactInMyBody().subtract(pivot);
-                        if (Math.hypot(dir.x(), dir.z()) > 1e-6) {
-                            desiredYaw = Math.atan2(-dir.x(), -dir.z());
-                        }
-                    }
-                    double smoothYaw = smoothCouplerYaw(armGid, desiredYaw, cp != null);
-                    long armSig = (Float.floatToIntBits(prog) * 31L) ^ Double.doubleToLongBits(smoothYaw);
-                    emitPoseAnimatedPartsCached(builder, armGid, bodyGid, ActionGroupFrame.GroupKind.COUPLER,
-                            RenderPose.rigid(pivot, Quat.rotationY(smoothYaw)),
-                            armSig, () -> CouplerRenderEmitter.emitMovingArm("crh1a_head", prog, "", 0.0f),
-                            InstanceParams.DEFAULT, liveChildren);
-                }
-                continue;
             }
 
-            // 3d. CR200J Front Hinged Fairings + Two-Stage Windshield Wiper (ZERO head plates!)
-            if ("cr200j_front".equals(path)) {
-                long gid = ActionGroupId.forMovingPart(carId, "cr200fair:" + cKey);
-                liveChildren.add(gid);
-                Optional<HeadCellData.Cr200jFront> cr200jOpt = b.payloadAs(HeadCellData.Cr200jFront.class);
-                boolean open = cr200jOpt.map(HeadCellData.Cr200jFront::fairingOpen).orElse(false)
-                        || "true".equalsIgnoreCase(props.get("open"));
-                float prog = sampleChaser(gid, open ? 1.0f : 0.0f, partialTick);
-                WiperAndPartKinematics.Cr200jWiperChaser ws = cr200jWipers.get(gid);
-                float wiperProg = ws != null ? ws.value(partialTick) : 0.5f;
-                long fairSig = (Float.floatToIntBits(prog) * 31L)
-                        ^ (Float.floatToIntBits(wiperProg) * 17L) ^ facing.ordinal();
-                emitPoseAnimatedPartsCached(builder, gid, bodyGid, ActionGroupFrame.GroupKind.DOOR_OR_MOVING_PART,
-                        RenderPose.translated(cell.x(), cell.y(), cell.z()),
-                        fairSig, () -> InterCarriageVisualEmitter.emitCr200jHeadParts(facing, prog, wiperProg),
-                        InstanceParams.DEFAULT, liveChildren);
-                continue;
+            if (!mergeRigid && EndFaceDeformEmitter.CARRIAGE25G_ENDFACE_PATH.equals(path)) {
+                emitFixedSignage(carKey, bodyGid, cell, b, facing, ctx.triangleSource(), liveChildren.surfaces, builder);
             }
+        }
 
-            // 5. FreePaint Panel (shared content-addressed geomId + cell-local Channel F cutouts)
-            if ("free_paint_panel".equals(path)) {
-                long gid = ActionGroupId.forMovingPart(carId, "fpp:" + cKey);
-                liveChildren.add(gid);
-                long stickSig = emitCellLocalCarriageStickers(builder, gid, cell, carWindows, carDecals);
-                long curAssetGen = assets.assetGeneration();
-                queueBuiltinDefaultTextures(assets, texSink, false, false);
-                CachedStaticAttachment cached = staticAttachmentCache.get(gid);
-                if (cached != null && cached.srcState == b && cached.bodyGid == bodyGid
-                        && cached.assetGen == curAssetGen && cached.stickSig == stickSig && cached.frame != null) {
-                    List<String> hashes = cached.texHashes;
-                    for (int hi = 0, hn = hashes.size(); hi < hn; hi++) {
-                        String h = hashes.get(hi);
-                        queueTexture("paint:" + h, h, assets, texSink);
-                    }
-                    builder.addGroup(cached.frame);
-                    continue;
-                }
-                PanelConfig cfg = b.payloadAs(FreePaintPanelCellData.class)
-                        .map(PanelConfig::fromCellData)
-                        .orElse(PanelConfig.DEFAULT);
-                List<String> hashes = List.copyOf(cfg.allReferencedHashes());
-                long readyMask = 0L;
-                boolean paintComplete = true;
-                for (int hi = 0, hn = hashes.size(); hi < hn; hi++) {
-                    String h = hashes.get(hi);
-                    queueTexture("paint:" + h, h, assets, texSink);
-                    if (assets.hasTexture(h)) readyMask = readyMask * 31L + (hi + 1L);
-                    else paintComplete = false;
-                }
-                long cfgSig = cfg.renderSignature();
-                String geomId = "hexie:fpp_cfg:" + Long.toHexString(cfgSig) + "_" + facing.ordinal() + "_" + Long.toHexString(readyMask) + (paintComplete ? "" : "~pending");
-                if (emittedSharedProceduralGeomIds.add(geomId) && !assets.hasCompiledGeometry(geomId, 1L)) {
-                    builder.addProceduralMesh(CustomSceneEmitter.buildFreePaintPanelMesh(
-                            geomId, 1L, 0.0, 0.0, 0.0, facing, cfg, assets::hasTexture));
-                }
-                long rev = nextRev(gid, (cfgSig * 31L + facing.ordinal() * 17L + readyMask) ^ (stickSig * 131L));
-                ActionGroupFrame.GroupKind kind = bodyGid == ActionGroupFrame.ROOT_PARENT
-                        ? ActionGroupFrame.GroupKind.STATIC_WORLD : ActionGroupFrame.GroupKind.ATTACHMENT;
-                ActionGroupFrame frame = new ActionGroupFrame(
-                        gid, bodyGid, kind, rev,
-                        RenderPose.translated(cell.x(), cell.y(), cell.z()),
-                        Optional.empty(),
-                        List.of(ModelPartRef.of(geomId, CustomSceneEmitter.DEFAULT_FP_FRONT_TEX_ID)),
-                        InstanceParams.DEFAULT);
-                CachedStaticAttachment entry = cached != null ? cached : new CachedStaticAttachment();
-                entry.srcState = b;
-                entry.bodyGid = bodyGid;
-                entry.assetGen = curAssetGen;
-                entry.stickSig = stickSig;
-                entry.texHashes = hashes;
-                entry.frame = frame;
-                staticAttachmentCache.put(gid, entry);
-                builder.addGroup(frame);
-                continue;
-            }
+        private void emitCrh1Head(DynamicCellEntry entry, BlockStateData b) {
+            Cell cell = entry.cell();
+            String cKey = entry.cellKey();
+            Face facing = entry.facing();
+            String path = b.blockId().path();
+            Map<String, String> props = b.properties();
+            long gid = ActionGroupId.forMovingPart(carId, "crh1head:" + cKey);
+            liveChildren.add(gid);
+            CoupledPartner cp = partner(gid, entry);
+            couplerCoupledState.put(gid, cp != null);
+            boolean open = "true".equalsIgnoreCase(props.get("open")) || cp != null;
+            Optional<HeadCellData.Crh1Head> crh1Opt = b.payloadAs(HeadCellData.Crh1Head.class);
+            double nowTicks = ctx.gameTimeTicks() + (double) partialTick;
+            float prog = (cp == null && crh1Opt.isPresent() && crh1Opt.get().hasAnimation())
+                    ? crh1Opt.get().progress(open, nowTicks)
+                    : sampleChaser(gid, open ? 1.0f : 0.0f, partialTick);
+            long coverSig = (Float.floatToIntBits(prog) * 31L) ^ facing.ordinal();
+            emitPoseAnimatedPartsCached(builder, gid, bodyGid, ActionGroupFrame.GroupKind.DOOR_OR_MOVING_PART,
+                    RenderPose.translated(cell.x(), cell.y(), cell.z()),
+                    coverSig, () -> InterCarriageVisualEmitter.emitCrh1aHeadCoupler(facing, prog, false),
+                    InstanceParams.DEFAULT, liveChildren);
 
-            // 6. FreePaint Roof (shared content-addressed geomId + cell-local Channel F cutouts)
-            if ("free_paint_roof".equals(path)) {
-                long gid = ActionGroupId.forMovingPart(carId, "fpr:" + cKey);
-                liveChildren.add(gid);
-                long stickSig = emitCellLocalCarriageStickers(builder, gid, cell, carWindows, carDecals);
-                long curAssetGen = assets.assetGeneration();
-                queueBuiltinDefaultTextures(assets, texSink, true, false);
-                CachedStaticAttachment cached = staticAttachmentCache.get(gid);
-                if (cached != null && cached.srcState == b && cached.bodyGid == bodyGid
-                        && cached.assetGen == curAssetGen && cached.stickSig == stickSig && cached.frame != null) {
-                    List<String> hashes = cached.texHashes;
-                    for (int hi = 0, hn = hashes.size(); hi < hn; hi++) {
-                        String h = hashes.get(hi);
-                        queueTexture("paint:" + h, h, assets, texSink);
-                    }
-                    builder.addGroup(cached.frame);
-                    continue;
-                }
-                RoofConfig cfg = b.payloadAs(FreePaintRoofCellData.class)
-                        .map(RoofConfig::fromCellData)
-                        .orElse(RoofConfig.DEFAULT);
-                boolean acOpen = "true".equalsIgnoreCase(props.get("open"));
-                List<String> hashes = List.copyOf(cfg.allReferencedHashes());
-                long readyMask = 0L;
-                boolean paintComplete = true;
-                for (int hi = 0, hn = hashes.size(); hi < hn; hi++) {
-                    String h = hashes.get(hi);
-                    queueTexture("paint:" + h, h, assets, texSink);
-                    if (assets.hasTexture(h)) readyMask = readyMask * 31L + (hi + 1L);
-                    else paintComplete = false;
-                }
-                long cfgSig = CustomSceneEmitter.roofSignature(cfg);
-                String geomId = "hexie:fpr_cfg:" + Long.toHexString(cfgSig) + "_" + facing.ordinal()
-                        + "_" + (acOpen ? 1 : 0) + "_" + Long.toHexString(readyMask) + (paintComplete ? "" : "~pending");
-                if (emittedSharedProceduralGeomIds.add(geomId) && !assets.hasCompiledGeometry(geomId, 1L)) {
-                    builder.addProceduralMesh(CustomSceneEmitter.buildFreePaintRoofMesh(
-                            geomId, 1L, facing, cfg, acOpen, assets::hasTexture));
-                }
-                long rev = nextRev(gid, (cfgSig * 31L + facing.ordinal() * 13L + (acOpen ? 1L : 0L) + readyMask) ^ (stickSig * 131L));
-                ActionGroupFrame.GroupKind kind = bodyGid == ActionGroupFrame.ROOT_PARENT
-                        ? ActionGroupFrame.GroupKind.STATIC_WORLD : ActionGroupFrame.GroupKind.ATTACHMENT;
-                ActionGroupFrame frame = new ActionGroupFrame(
-                        gid, bodyGid, kind, rev,
-                        RenderPose.translated(cell.x(), cell.y(), cell.z()),
-                        Optional.empty(),
-                        List.of(ModelPartRef.of(geomId, "solid")),
-                        InstanceParams.DEFAULT);
-                CachedStaticAttachment entry = cached != null ? cached : new CachedStaticAttachment();
-                entry.srcState = b;
-                entry.bodyGid = bodyGid;
-                entry.assetGen = curAssetGen;
-                entry.stickSig = stickSig;
-                entry.texHashes = hashes;
-                entry.frame = frame;
-                staticAttachmentCache.put(gid, entry);
-                builder.addGroup(frame);
-                continue;
-            }
-
-            // 6b. FreePaint Omni (shared content-addressed geomId + cell-local Channel F cutouts)
-            if ("free_paint_omni".equals(path)) {
-                long gid = ActionGroupId.forMovingPart(carId, "fpo:" + cKey);
-                liveChildren.add(gid);
-                long stickSig = emitCellLocalCarriageStickers(builder, gid, cell, carWindows, carDecals);
-                long curAssetGen = assets.assetGeneration();
-                queueBuiltinDefaultTextures(assets, texSink, false, true);
-                CachedStaticAttachment cached = staticAttachmentCache.get(gid);
-                if (cached != null && cached.srcState == b && cached.bodyGid == bodyGid
-                        && cached.assetGen == curAssetGen && cached.stickSig == stickSig && cached.frame != null) {
-                    List<String> hashes = cached.texHashes;
-                    for (int hi = 0, hn = hashes.size(); hi < hn; hi++) {
-                        String h = hashes.get(hi);
-                        queueTexture("paint:" + h, h, assets, texSink);
-                    }
-                    builder.addGroup(cached.frame);
-                    continue;
-                }
-                OmniConfig cfg = b.payloadAs(FreePaintOmniCellData.class)
-                        .map(OmniConfig::fromCellData)
-                        .orElse(OmniConfig.DEFAULT);
-                List<String> hashes = List.copyOf(cfg.allReferencedHashes());
-                long readyMask = 0L;
-                boolean paintComplete = true;
-                for (int hi = 0, hn = hashes.size(); hi < hn; hi++) {
-                    String h = hashes.get(hi);
-                    queueTexture("paint:" + h, h, assets, texSink);
-                    if (assets.hasTexture(h)) readyMask = readyMask * 31L + (hi + 1L);
-                    else paintComplete = false;
-                }
-                long cfgSig = CustomSceneEmitter.omniSignature(cfg);
-                String geomId = "hexie:fpo_cfg:" + Long.toHexString(cfgSig) + "_" + facing.ordinal() + "_" + Long.toHexString(readyMask) + (paintComplete ? "" : "~pending");
-                if (emittedSharedProceduralGeomIds.add(geomId) && !assets.hasCompiledGeometry(geomId, 1L)) {
-                    builder.addProceduralMesh(CustomSceneEmitter.buildFreePaintOmniMesh(
-                            geomId, 1L, 0.0, 0.0, 0.0, facing, cfg, assets::hasTexture));
-                }
-                long rev = nextRev(gid, (cfgSig * 31L + facing.ordinal() * 19L + readyMask) ^ (stickSig * 131L));
-                ActionGroupFrame.GroupKind kind = bodyGid == ActionGroupFrame.ROOT_PARENT
-                        ? ActionGroupFrame.GroupKind.STATIC_WORLD : ActionGroupFrame.GroupKind.ATTACHMENT;
-                ActionGroupFrame frame = new ActionGroupFrame(
-                        gid, bodyGid, kind, rev,
-                        RenderPose.translated(cell.x(), cell.y(), cell.z()),
-                        Optional.empty(),
-                        List.of(ModelPartRef.of(geomId, CustomSceneEmitter.defaultOmniFaceTexId(PaintFace.FRONT))),
-                        InstanceParams.DEFAULT);
-                CachedStaticAttachment entry = cached != null ? cached : new CachedStaticAttachment();
-                entry.srcState = b;
-                entry.bodyGid = bodyGid;
-                entry.assetGen = curAssetGen;
-                entry.stickSig = stickSig;
-                entry.texHashes = hashes;
-                entry.frame = frame;
-                staticAttachmentCache.put(gid, entry);
-                builder.addGroup(frame);
-                continue;
-            }
-
-            // 7. FreePlace (seats & KLD29/KLD40 AC units — cached per immutable BlockStateData)
-            if (isFreePlaceBlock(b)) {
-                long gid = ActionGroupId.forMovingPart(carId, "fpl:" + cKey);
-                liveChildren.add(gid);
-                CachedStaticAttachment cached = staticAttachmentCache.get(gid);
-                if (cached != null && cached.srcState == b && cached.bodyGid == bodyGid && cached.frame != null) {
-                    builder.addGroup(cached.frame);
-                    continue;
-                }
-                FreePlaceConfig cfg = resolveFreePlaceConfig(b, path);
-                FreePlaceModel model = FreePlaceModel.fromId(cfg.modelId());
-                long rev = nextRev(gid, Objects.hash(cfg.modelId(), cfg.yaw(), cfg.pitch(), cfg.roll(),
-                        cfg.offsetX(), cfg.offsetY(), cfg.offsetZ()));
-                ActionGroupFrame.GroupKind fplKind = bodyGid == ActionGroupFrame.ROOT_PARENT
-                        ? ActionGroupFrame.GroupKind.STATIC_WORLD : ActionGroupFrame.GroupKind.ATTACHMENT;
-                ActionGroupFrame frame = CustomSceneEmitter.buildFreePlaceFrame(
-                        gid, bodyGid, fplKind, rev, cell, cfg,
-                        "block:" + model.blockId(), InstanceParams.DEFAULT);
-                CachedStaticAttachment entry = cached != null ? cached : new CachedStaticAttachment();
-                entry.srcState = b;
-                entry.bodyGid = bodyGid;
-                entry.frame = frame;
-                staticAttachmentCache.put(gid, entry);
-                builder.addGroup(frame);
-                continue;
-            }
-
-            // 8. ModelWorkbench (D3-05 + original CreateContraptionGroups/ModelWorkbenchGroups split:
-            //    STATIC roots live in rigid_attach on running carriages or a fixed STATIC_WORLD group in world;
-            //    each top-level DOOR root compiles its bind-pose mesh ONCE and animates purely by Pose!)
-            if ("model_workbench".equals(path)) {
-                long chaserGid = ActionGroupId.forMovingPart(carId, "wb:" + cKey);
-                long curAssetGen = assets.assetGeneration();
-                boolean isCarriage = mergeRigid;
-                boolean isLeading = !isCarriage || isWorkbenchCellLeading(
-                        cell, parseFace(props.get("facing")), travelSign, bodyPose.rotation(), ctx.worldVelocity());
-                CachedStaticAttachment cached = staticAttachmentCache.get(chaserGid);
-                WorkbenchModels.SceneConfig cfg;
-                DoorTiming doors;
-                boolean hasCoupler;
-                boolean hasDirLamp;
-                List<String> allTexHashes;
-                if (cached != null && cached.srcState == b && cached.wbCfg != null
-                        && (cached.assetGen == curAssetGen || cached.wbAssets.complete)) {
-                    cfg = cached.wbCfg;
-                    doors = cached.doors;
-                    hasCoupler = isCarriage && cached.hasCouplerNode;
-                    hasDirLamp = isCarriage && cached.hasDirLamp;
-                    allTexHashes = cached.texHashes;
-                    if (!doors.hasDoors() && !hasCoupler && cached.bodyGid == bodyGid && cached.frame != null
-                            && (!hasDirLamp || cached.lastLeading == isLeading)) {
-                        liveChildren.add(chaserGid);
-                        for (int hi = 0, hn = allTexHashes.size(); hi < hn; hi++) {
-                            String h = allTexHashes.get(hi);
-                            queueTexture(CustomSceneEmitter.workbenchSmoothTextureId(h, false), h, assets, texSink);
-                            queueTexture(CustomSceneEmitter.workbenchSmoothTextureId(h, true), h, assets, texSink);
-                        }
-                        builder.addGroup(cached.frame);
-                        continue;
-                    }
-                } else {
-                    Optional<ModelWorkbenchCellData> wbOpt = b.payloadAs(ModelWorkbenchCellData.class);
-                    cfg = wbOpt.map(WorkbenchModels::fromCellData).orElse(WorkbenchModels.SceneConfig.EMPTY);
-                    doors = cfg.doorTiming();
-                    boolean cfgHasCoupler = hasTopLevelCouplerRoot(cfg);
-                    boolean cfgHasDirLamp = CustomSceneEmitter.hasAnyDirectionalLampNode(cfg);
-                    hasCoupler = isCarriage && cfgHasCoupler;
-                    hasDirLamp = isCarriage && cfgHasDirLamp;
-                    WorkbenchAssets resolved = new WorkbenchAssets(cfg, assets, false);
-                    allTexHashes = resolved.textureHashes;
-                    CachedStaticAttachment entry = cached != null ? cached : new CachedStaticAttachment();
-                    entry.srcState = b;
-                    entry.bodyGid = bodyGid;
-                    entry.assetGen = curAssetGen;
-                    entry.wbCfg = cfg;
-                    entry.wbAssets = resolved;
-                    entry.doors = doors;
-                    entry.hasCouplerNode = cfgHasCoupler;
-                    entry.hasDirLamp = cfgHasDirLamp;
-                    entry.texHashes = allTexHashes;
-                    entry.frame = null;
-                    staticAttachmentCache.put(chaserGid, entry);
-                    cached = entry;
-                }
-                for (int hi = 0, hn = allTexHashes.size(); hi < hn; hi++) {
-                    String h = allTexHashes.get(hi);
-                    queueTexture(CustomSceneEmitter.workbenchSmoothTextureId(h, false), h, assets, texSink);
-                    queueTexture(CustomSceneEmitter.workbenchSmoothTextureId(h, true), h, assets, texSink);
-                }
-                WorkbenchAssets wb = cached.wbAssets;
-                long readyMask = wb.readyMask;
-                int leadBit = hasDirLamp ? (isLeading ? 1 : 2) : 0;
-                if (!doors.hasDoors() && !hasCoupler) {
-                    liveChildren.add(chaserGid);
-                    long cfgSig = cfg.renderSignature();
-                    String geomId = "hexie:wb_cfg:" + Long.toHexString(cfgSig) + "_" + Long.toHexString(readyMask) + (wb.complete ? "" : "~pending");
-                    WorkbenchSplitMeta meta = resolveWorkbenchSplitMeta(builder, geomId, assets,
-                            () -> CustomSceneEmitter.buildWorkbenchSplitMeshes(
-                                    geomId, 1L, cfg, 0.0f, wb::meshForHash, wb::hasTexture));
-                    List<ModelPartRef> parts = buildWorkbenchPartRefs(geomId, meta, RenderPose.IDENTITY, isCarriage, isLeading);
-                    long rev = nextRev(chaserGid, (cfgSig * 31L + readyMask) * 7L + leadBit);
-                    ActionGroupFrame.GroupKind wbKind = bodyGid == ActionGroupFrame.ROOT_PARENT
-                            ? ActionGroupFrame.GroupKind.STATIC_WORLD : ActionGroupFrame.GroupKind.ATTACHMENT;
-                    ActionGroupFrame frame = new ActionGroupFrame(
-                            chaserGid, bodyGid, wbKind, rev,
-                            RenderPose.translated(cell.x(), cell.y(), cell.z()),
-                            Optional.empty(),
-                            parts,
-                            InstanceParams.DEFAULT);
-                    cached.bodyGid = bodyGid;
-                    cached.lastLeading = isLeading;
-                    cached.frame = frame;
-                    builder.addGroup(frame);
-                    continue;
-                }
-
-                boolean open = props.containsKey("open")
-                        ? "true".equalsIgnoreCase(props.get("open"))
-                        : b.payloadAs(ModelWorkbenchCellData.class).map(ModelWorkbenchCellData::doorOpen).orElse(false);
-                float doorProg = doors.hasDoors() ? sampleChaser(chaserGid, open ? 1.0f : 0.0f, partialTick) : 0.0f;
-
-                if (!doors.hasNestedDoors() && (doors.hasDoors() || hasCoupler)) {
-                    boolean includeCouplersInStatic = !isCarriage;
-                    // 1) Static roots: on running carriages without directional lamps they are ALREADY merged into rigid_attach!
-                    if ((!mergeRigid || hasDirLamp) && hasVisibleStaticRoots(cfg, includeCouplersInStatic)) {
-                        long staticGid = ActionGroupId.forMovingPart(carId, "wb_static:" + cKey);
-                        liveChildren.add(staticGid);
-                        long sSig = workbenchStaticSignature(cfg, includeCouplersInStatic);
-                        long staticStateSig = (sSig * 31L + readyMask) * 7L + leadBit;
-                        CachedAnimFrames sc = animFramesCache.get(staticGid);
-                        if (sc != null && sc.stateSig == staticStateSig && sc.parentGid == bodyGid && sc.frames.length == 1) {
-                            builder.addGroup(sc.frames[0]);
-                        } else {
-                            String staticGeomId = "hexie:wb_st:" + Long.toHexString(sSig) + "_" + Long.toHexString(readyMask)
-                                    + (includeCouplersInStatic ? "_c" : "") + (wb.complete ? "" : "~pending");
-                            WorkbenchSplitMeta meta = resolveWorkbenchSplitMeta(builder, staticGeomId, assets,
-                                    () -> CustomSceneEmitter.buildWorkbenchStaticSplitMeshes(
-                                            staticGeomId, 1L, cfg, true, false, includeCouplersInStatic,
-                                            0.5, 0.0, 0.5, wb::meshForHash, wb::hasTexture));
-                            List<ModelPartRef> parts = buildWorkbenchPartRefs(
-                                    staticGeomId, meta, RenderPose.IDENTITY, isCarriage, isLeading);
-                            long sRev = nextRev(staticGid, staticStateSig);
-                            RenderPose anchor = RenderPose.translated(cell.x(), cell.y(), cell.z());
-                            ActionGroupFrame frame = new ActionGroupFrame(
-                                    staticGid, bodyGid,
-                                    bodyGid == ActionGroupFrame.ROOT_PARENT
-                                            ? ActionGroupFrame.GroupKind.STATIC_WORLD
-                                            : ActionGroupFrame.GroupKind.ATTACHMENT,
-                                    sRev, anchor,
-                                    Optional.empty(),
-                                    parts,
-                                    InstanceParams.DEFAULT);
-                            if (sc == null) {
-                                sc = new CachedAnimFrames();
-                                animFramesCache.put(staticGid, sc);
-                            }
-                            sc.stateSig = staticStateSig;
-                            sc.parentGid = bodyGid;
-                            sc.anchorPose = anchor;
-                            sc.childGids = new long[]{staticGid};
-                            sc.frames = new ActionGroupFrame[]{frame};
-                            builder.addGroup(frame);
-                        }
-                    }
-                    // 2) Top-level DOOR roots: bind-pose mesh compiled ONCE + animated purely via GroupPose!
-                    double baseX = cell.x() + 0.5;
-                    double baseY = cell.y();
-                    double baseZ = cell.z() + 0.5;
-                    int progBits = Float.floatToIntBits(doorProg);
-                    List<WorkbenchModels.Node> roots = cfg.roots();
-                    for (int ri = 0, rn = roots.size(); ri < rn; ri++) {
-                        WorkbenchModels.Node root = roots.get(ri);
-                        if (root == null || !root.visible()) continue;
-                        if (root.nodeType() == WorkbenchModels.NodeType.DOOR) {
-                            long doorGid = ActionGroupId.forMovingPart(carId, "wb_door:" + cKey + ":" + root.id());
-                            liveChildren.add(doorGid);
-                            long rSig = root.renderSignature();
-                            long doorStateSig = ((rSig * 31L + readyMask) * 31L + progBits) * 7L + leadBit;
-                            CachedAnimFrames dc = animFramesCache.get(doorGid);
-                            if (dc != null && dc.stateSig == doorStateSig && dc.parentGid == bodyGid && dc.frames.length == 1) {
-                                if (dc.hasActiveInterp) {
-                                    ActionGroupFrame old = dc.frames[0];
-                                    if (old.previousMotionPose().isPresent()) {
-                                        dc.frames[0] = new ActionGroupFrame(
-                                                old.groupId(), old.parentGroupId(), old.kind(), old.structureRevision(),
-                                                old.currentPose(), Optional.empty(), old.parts(), old.groupParams());
-                                    }
-                                    dc.hasActiveInterp = false;
-                                }
-                                builder.addGroup(dc.frames[0]);
-                                continue;
-                            }
-                            RenderPose prevDoorPose = (tickInterpEnabled && dc != null && dc.parentGid == bodyGid && dc.frames.length == 1)
-                                    ? dc.frames[0].currentPose() : null;
-                            String doorGeomId = "hexie:wb_dr:" + Long.toHexString(rSig) + "_" + Long.toHexString(readyMask) + (wb.complete ? "" : "~pending");
-                            WorkbenchSplitMeta meta = resolveWorkbenchSplitMeta(builder, doorGeomId, assets,
-                                    () -> CustomSceneEmitter.buildWorkbenchRootSplitMeshes(
-                                            doorGeomId, 1L, root, 0.0, 0.0, 0.0,
-                                            wb::meshForHash, wb::hasTexture));
-                            List<ModelPartRef> parts = buildWorkbenchPartRefs(
-                                    doorGeomId, meta, RenderPose.IDENTITY, isCarriage, isLeading);
-                            long doorRev = nextRev(doorGid, (rSig * 31L + readyMask) * 7L + leadBit);
-                            RenderPose doorPose = CustomSceneEmitter.emitWorkbenchDoorPose(baseX, baseY, baseZ, root, doorProg);
-                            Optional<RenderPose> prevDoorOpt = (prevDoorPose != null && !prevDoorPose.equals(doorPose))
-                                    ? Optional.of(prevDoorPose) : Optional.empty();
-                            ActionGroupFrame frame = new ActionGroupFrame(
-                                    doorGid, bodyGid, ActionGroupFrame.GroupKind.DOOR_OR_MOVING_PART,
-                                    doorRev, doorPose, prevDoorOpt,
-                                    parts,
-                                    InstanceParams.DEFAULT);
-                            if (dc == null) {
-                                dc = new CachedAnimFrames();
-                                animFramesCache.put(doorGid, dc);
-                            }
-                            dc.stateSig = doorStateSig;
-                            dc.parentGid = bodyGid;
-                            dc.anchorPose = doorPose;
-                            dc.hasActiveInterp = prevDoorOpt.isPresent();
-                            dc.childGids = new long[]{doorGid};
-                            dc.frames = new ActionGroupFrame[]{frame};
-                            builder.addGroup(frame);
-                        } else if (hasCoupler && root.nodeType() == WorkbenchModels.NodeType.COUPLER) {
-                            // 3) Top-level COUPLER roots on running carriages: pivoted at CouplerSpec.pivot & swung smoothly toward coupled partner!
-                            WorkbenchModels.CouplerSpec cs = root.couplerSpec() != null
-                                    ? root.couplerSpec() : WorkbenchModels.CouplerSpec.DEFAULT;
-                            long couplerGid = ActionGroupId.forMovingPart(carId, "wb_cpl:" + cKey + ":" + root.id());
-                            Vec pivot = new Vec(baseX + cs.pivotX(), baseY + cs.pivotY(), baseZ + cs.pivotZ());
-                            Vec contact = new Vec(baseX + cs.contactX(), baseY + cs.contactY(), baseZ + cs.contactZ());
-                            double armLen = Math.max(0.05, Math.hypot(contact.x() - pivot.x(), contact.z() - pivot.z()));
-                            Face effFacing = cs.effectiveFacing();
-                            WorkbenchCouplerArm myArm = new WorkbenchCouplerArm(root.id(), effFacing, pivot, contact, armLen);
-                            CoupledPartner cp = resolveWorkbenchCouplerPartnerCached(
-                                    couplerGid, carId, bodyPose, cell, myArm,
-                                    ctx.composition(), ctx.interpolatedAllPoses(), ctx.partnerCellsLookup());
-                            double restDx = cs.contactX() - cs.pivotX();
-                            double restDz = cs.contactZ() - cs.pivotZ();
-                            double restYaw = Math.hypot(restDx, restDz) > 1e-4
-                                    ? Math.atan2(-restDx, -restDz)
-                                    : facingYawRadians(effFacing);
-                            double desiredYaw = restYaw;
-                            if (cp != null) {
-                                Vec dir = cp.partnerContactInMyBody().subtract(pivot);
-                                if (Math.hypot(dir.x(), dir.z()) > 1e-6) {
-                                    desiredYaw = Math.atan2(-dir.x(), -dir.z());
-                                }
-                            }
-                            double smoothYaw = smoothCouplerYaw(couplerGid, desiredYaw, cp != null);
-                            double deltaYaw = Math.atan2(Math.sin(smoothYaw - restYaw), Math.cos(smoothYaw - restYaw));
-                            long rSig = root.renderSignature();
-                            String couplerGeomId = "hexie:wb_cp:" + Long.toHexString(rSig) + "_" + Long.toHexString(readyMask) + (wb.complete ? "" : "~pending");
-                            WorkbenchSplitMeta meta = resolveWorkbenchSplitMeta(builder, couplerGeomId, assets,
-                                    () -> CustomSceneEmitter.buildWorkbenchRootSplitMeshes(
-                                            couplerGeomId, 1L, root,
-                                            -cs.pivotX(), -cs.pivotY(), -cs.pivotZ(),
-                                            wb::meshForHash, wb::hasTexture));
-                            List<ModelPartRef> parts = buildWorkbenchPartRefs(
-                                    couplerGeomId, meta, RenderPose.IDENTITY, isCarriage, isLeading);
-                            long structSig = (rSig * 31L + readyMask) * 7L + leadBit;
-                            RenderPose couplerPose = RenderPose.rigid(pivot, Quat.rotationY(deltaYaw));
-                            emitRigidMovingGroupCached(builder, couplerGid, bodyGid, ActionGroupFrame.GroupKind.COUPLER,
-                                    couplerPose, structSig, structSig, () -> parts, InstanceParams.DEFAULT, liveChildren);
-                        }
-                    }
-                    continue;
-                }
-
-                // Fallback ONLY for legacy nested DOOR nodes inside a non-DOOR parent group
-                liveChildren.add(chaserGid);
-                long cfgSig = cfg.renderSignature();
-                long meshSig = (cfgSig * 31L + Float.floatToIntBits(doorProg) * 17L + readyMask) * 7L + leadBit;
-                long rev = nextRev(chaserGid, meshSig);
-                String geomId = "hexie:car_wb:" + carKey + ":" + cellUnderscoreKey(cell);
-                CustomSceneEmitter.WorkbenchSplitMeshes split = CustomSceneEmitter.buildWorkbenchSplitMeshes(
-                        geomId, rev, cfg, doorProg, wb::meshForHash, wb::hasTexture);
-                List<ModelPartRef> fallbackParts = new ArrayList<>(1 + split.lampBuckets().size());
-                if (!split.normalMesh().isEmpty()) {
-                    if (needsMesh(chaserGid, meshSig)) {
-                        builder.addProceduralMesh(split.normalMesh());
-                    }
-                    fallbackParts.add(ModelPartRef.of(geomId, "solid"));
-                }
-                for (CustomSceneEmitter.WorkbenchLampBucket lb : split.lampBuckets()) {
-                    if (lb.mesh().isEmpty()) continue;
-                    builder.addProceduralMesh(lb.mesh());
-                    boolean lit = !isCarriage
-                            || lb.mode() == WorkbenchModels.LampMode.ALWAYS
-                            || (lb.mode() == WorkbenchModels.LampMode.HEADLIGHT ? isLeading : !isLeading);
-                    fallbackParts.add(new ModelPartRef(
-                            lb.mesh().geometryId(), "solid", RenderPose.IDENTITY,
-                            lit ? lb.litParams() : InstanceParams.DEFAULT));
-                }
-                builder.addGroup(new ActionGroupFrame(
-                        chaserGid, bodyGid, ActionGroupFrame.GroupKind.DOOR_OR_MOVING_PART, rev,
-                        RenderPose.translated(cell.x(), cell.y(), cell.z()),
-                        Optional.empty(),
-                        fallbackParts,
-                        InstanceParams.DEFAULT));
-                continue;
-            }
-
-            // 9. SS7D Head: Dual Rain-Probed Wipers + Side Plates (<= 0002) + Articulating Hook + 3 Plates + Headlights
-            if ("ss7d_head".equals(path)) {
-                long wiperGid = ActionGroupId.forMovingPart(carId, "wiper:" + cKey);
-                liveChildren.add(wiperGid);
-                WiperAndPartKinematics.Ss7dWiperController ctrl = ss7dWipers.get(wiperGid);
-                float leftDeg = ctrl != null ? ctrl.leftAngleDegrees(partialTick) : 0.0f;
-                float rightDeg = ctrl != null ? ctrl.rightAngleDegrees(partialTick) : 0.0f;
-                HeadCellData.Ss7dHead ss7d = b.payloadAs(HeadCellData.Ss7dHead.class)
-                        .orElse(HeadCellData.Ss7dHead.DEFAULT);
-                boolean sidePlates = ss7d.hasSidePlates();
-                if (!mergeRigid && sidePlates) {
-                    long plateGid = ActionGroupId.forMovingPart(carId, "ss7d_plates:" + cKey);
-                    liveChildren.add(plateGid);
-                    long pRev = nextRev(plateGid, Objects.hash("ss7d_plates", facing.ordinal()));
-                    RenderPose sidePose = SignageSurfaceEmitter.blockFacingPose(new Cell(0, 0, 0), facing);
-                    builder.addGroup(new ActionGroupFrame(
-                            plateGid, bodyGid,
-                            bodyGid == ActionGroupFrame.ROOT_PARENT
-                                    ? ActionGroupFrame.GroupKind.STATIC_WORLD
-                                    : ActionGroupFrame.GroupKind.ATTACHMENT,
-                            pRev, RenderPose.translated(cell.x(), cell.y(), cell.z()),
-                            Optional.empty(),
-                            List.of(new ModelPartRef(
-                                    CouplerRenderEmitter.SS7D_HEAD_SIDE_PLATES, "cutout", sidePose, InstanceParams.DEFAULT)),
-                            InstanceParams.DEFAULT));
-                }
-                long wiperSig = (Float.floatToIntBits(leftDeg) * 31L)
-                        ^ (Float.floatToIntBits(rightDeg) * 17L) ^ facing.ordinal();
-                emitPoseAnimatedPartsCached(builder, wiperGid, bodyGid, ActionGroupFrame.GroupKind.DOOR_OR_MOVING_PART,
-                        RenderPose.translated(cell.x(), cell.y(), cell.z()),
-                        wiperSig, () -> WiperAndPartKinematics.emitSs7dWiperParts(facing, leftDeg, rightDeg),
-                        InstanceParams.DEFAULT, liveChildren);
-
-                long hookGid = ActionGroupId.forCoupler(carId, "ss7d_hook:" + cKey);
-                CoupledPartner cp = bodyGid == ActionGroupFrame.ROOT_PARENT ? null : resolveCoupledPartnerCached(
-                        hookGid, carId, bodyPose, cell, path, facing, ctx.composition(), ctx.interpolatedAllPoses(), ctx.partnerCellsLookup());
-                couplerCoupledState.put(hookGid, cp != null);
-                boolean openKnuckle = !"false".equalsIgnoreCase(props.get("open")) && cp == null;
-                float knuckleProg = sampleChaser(hookGid, openKnuckle ? 1.0f : 0.0f, partialTick);
-                Vec pivot = rotatedBlockPoint(cell, facing, CouplerRenderEmitter.SS7D_HEAD_ARM_ORIGIN)
-                        .add(new Vec(0.0, bodyGid != ActionGroupFrame.ROOT_PARENT ? -carriageFloorOffset : 0.0, 0.0));
-                if (bodyGid == ActionGroupFrame.ROOT_PARENT) {
-                    // Static world SS7D head: hook body never pivots -> STATIC_WORLD; ONLY knuckle rotates!
-                    RenderPose worldHookAnchor = RenderPose.rigid(pivot, Quat.rotationY(facingYawRadians(facing)));
-                    long staticHookGid = ActionGroupId.forMovingPart(carId, "ss7d_hook_static:" + cKey);
-                    liveChildren.add(staticHookGid);
-                    long hRev = nextRev(staticHookGid, Objects.hash("ss7d_hook_static", facing.ordinal()));
-                    ModelPartRef hookPart = CouplerRenderEmitter.emitSs7dHeadHookOnly(Face.NORTH, true);
-                    builder.addGroup(new ActionGroupFrame(
-                            staticHookGid, ActionGroupFrame.ROOT_PARENT, ActionGroupFrame.GroupKind.STATIC_WORLD, hRev,
-                            worldHookAnchor.compose(hookPart.localPose()), Optional.empty(),
-                            List.of(ModelPartRef.of(hookPart.geometryId(), hookPart.materialId())),
-                            InstanceParams.DEFAULT));
-                    long hookSig = (Float.floatToIntBits(knuckleProg) * 31L) ^ facing.ordinal();
-                    emitPoseAnimatedPartsCached(builder, hookGid, ActionGroupFrame.ROOT_PARENT,
-                            ActionGroupFrame.GroupKind.COUPLER, worldHookAnchor, hookSig,
-                            () -> CouplerRenderEmitter.emitSs7dHeadKnuckleOnly(Face.NORTH, knuckleProg, true),
-                            InstanceParams.DEFAULT, liveChildren);
-                } else {
-                    double desiredYaw = facingYawRadians(facing);
-                    if (cp != null) {
-                        Vec dir = cp.partnerContactInMyBody().subtract(pivot);
-                        if (Math.hypot(dir.x(), dir.z()) > 1e-6) {
-                            desiredYaw = Math.atan2(-dir.x(), -dir.z());
-                        }
-                    }
-                    double smoothYaw = smoothCouplerYaw(hookGid, desiredYaw, cp != null);
-                    long hookSig = (Float.floatToIntBits(knuckleProg) * 31L) ^ Double.doubleToLongBits(smoothYaw);
-                    emitPoseAnimatedPartsCached(builder, hookGid, bodyGid, ActionGroupFrame.GroupKind.COUPLER,
-                            RenderPose.rigid(pivot, Quat.rotationY(smoothYaw)),
-                            hookSig, () -> CouplerRenderEmitter.emitMovingArm("ss7d_head", knuckleProg, "", 0.0f),
-                            InstanceParams.DEFAULT, liveChildren);
-                }
-
-                if (!mergeRigid) {
-                    emitFixedSignage(carKey, bodyGid, cell, b, facing, triangleSource, liveSurfaces, builder);
-                }
-                continue;
-            }
-
-            // 9b. 3D Driving Console Handles + 28m-Culled CTCS2-200H LCD
-            //     Static sub-parts (buttons and DMI housings) are merged into bodyGid (carriage) or
-            //     STATIC_WORLD (world); ONLY genuinely moving handles/levers live in cab:<cell> (DOOR_OR_MOVING_PART)!
-            if (path.endsWith("_driving_console")) {
-                ConsoleKind kind = ConsoleKind.fromBlockPath(path);
-                if (kind == ConsoleKind.CRH2A_STANDARD) continue;
-                if (!mergeRigid) {
-                    List<ModelPartRef> staticParts = DrivingConsoleVisualEmitter.emitConsoleStaticParts(kind, facing);
-                    if (!staticParts.isEmpty()) {
-                        long staticGid = ActionGroupId.forMovingPart(carId, "cab_static:" + cKey);
-                        liveChildren.add(staticGid);
-                        long sRev = nextRev(staticGid, Objects.hash("cab_static", kind.ordinal(), facing.ordinal()));
-                        builder.addGroup(new ActionGroupFrame(
-                                staticGid, bodyGid,
-                                bodyGid == ActionGroupFrame.ROOT_PARENT
-                                        ? ActionGroupFrame.GroupKind.STATIC_WORLD
-                                        : ActionGroupFrame.GroupKind.ATTACHMENT,
-                                sRev, RenderPose.translated(cell.x(), cell.y(), cell.z()),
-                                Optional.empty(), staticParts, InstanceParams.DEFAULT));
-                    }
-                }
-                long gid = ActionGroupId.forMovingPart(carId, "cab:" + cKey);
-                liveChildren.add(gid);
-                HandleState rawHs = handleLookup.forConsole(trainId, carId, cell, b);
-                if (rawHs == null) rawHs = HandleState.NEUTRAL;
-                HandleState prevHs = prevCabHandles.getOrDefault(gid, rawHs);
-                HandleState currHs = currCabHandles.getOrDefault(gid, rawHs);
-                HandleState hs = prevHs.lerp(currHs, partialTick);
-                long consoleSig = Objects.hash(kind.ordinal(), facing.ordinal(),
-                        Float.floatToIntBits((float) hs.crh1Notch()),
-                        Float.floatToIntBits((float) hs.crh2PowerNotch()),
-                        Float.floatToIntBits((float) hs.crh2BrakeNotch()),
-                        Float.floatToIntBits((float) hs.crh2ReverserNotch()),
-                        hs.emergency(), hs.automatic());
-                emitPoseAnimatedPartsCached(builder, gid, bodyGid, ActionGroupFrame.GroupKind.DOOR_OR_MOVING_PART,
-                        RenderPose.translated(cell.x(), cell.y(), cell.z()),
-                        consoleSig, () -> DrivingConsoleVisualEmitter.emitConsoleMovingParts(kind, facing, hs),
-                        InstanceParams.DEFAULT, liveChildren);
-                // Quantize DMI surface revision to 20 Hz tick state (currHs) instead of sub-tick partialTick
-                // so Java2D 800x600 canvas doesn't re-rasterize at 120-240 FPS during acceleration/braking!
-                long tickHandleSig = Objects.hash(kind, facing.ordinal(),
-                        Math.round(currHs.crh1Notch() * 100.0), Math.round(currHs.crh2PowerNotch() * 100.0),
-                        Math.round(currHs.crh2BrakeNotch() * 100.0), Math.round(currHs.crh2ReverserNotch() * 100.0),
-                        currHs.emergency(), currHs.automatic());
-
-                Vec worldConsole = bodyPose.transformPoint(new Vec(cell.x() + 0.5, cell.y() + 1.0, cell.z() + 0.5));
-                Vec camPos = ctx.cameraPosition();
-                if (camPos == null || worldConsole.subtract(camPos).lengthSquared() <= DMI_CULL_RANGE_SQ) {
-                    Optional<CabDmiClientState.Entry> dmiOpt = ctx.dmiLookup().apply(trainId);
-                    double liveSpeedKmh = Math.round(Math.abs(speedMps) * 3.6 * 2.0) * 0.5;
-                    CabDisplayState display;
-                    boolean automatic = currHs.automatic() && !handleLookup.simple(carId, cell, b);
-                    if (bodyGid == ActionGroupFrame.ROOT_PARENT) {
-                        display = DrivingConsoleVisualEmitter.staticBenchDisplayState(
-                                automatic, currHs.power(), currHs.brake());
-                    } else {
-                        display = dmiOpt.map(CabDmiClientState.Entry::displayState)
-                                .orElseGet(() -> CabDisplayState.speedOnly(liveSpeedKmh))
-                                .forDesk(liveSpeedKmh, automatic);
-                    }
-                    int planRange = dmiOpt.map(CabDmiClientState.Entry::planningRangeM)
-                            .orElse(Ctcs2DmiSurface.RANGE_16KM);
-                    String surfaceId = "cdmi_" + carKey + "_" + cellUnderscoreKey(cell);
-                    DmiState dmi = display.dmi();
-                    long dmiRev = nextSurfaceRev(surfaceId, bodyGid, Objects.hash(
-                            tickHandleSig, Math.round(display.speedKmh() * 2.0), dmi.mode().ordinal(),
-                            dmi.target(), Math.round(dmi.lineLimitKmh() * 10.0),
-                            Math.round(dmi.brake() * 100.0), dmi.time(), dmi.kilometerMarker(),
-                            dmi.trainNumber(), dmi.stationName(), dmi.compatibilityStatus(),
-                            dmi.ctcs().code().ordinal(), dmi.ctcs().targets().hashCode(),
-                            dmi.speedReadings(), planRange), liveSurfaces);
-                    final CabDisplayState finalDisplay = display;
-                    emitCachedSurface(builder, surfaceId, () ->
-                            DrivingConsoleVisualEmitter.emitConsoleDmiSurface(
-                                    surfaceId, bodyGid, dmiRev, cell, facing, kind, finalDisplay, planRange));
-                }
-                continue;
-            }
-
-            // 10. All Typed Carriage Signage, Electronic PIS (D3-15), CRH2A Head Plates & Curved Markings (D3-07)
-            emitLivePisSignageOnly(carKey, bodyGid, cell, b, path, facing, props, ctx, liveSurfaces, builder);
+            long armGid = ActionGroupId.forCoupler(carId, "crh1arm:" + cKey);
+            Vec pivot = rotatedBlockPoint(cell, facing, InterCarriageVisualEmitter.CRH1A_ARM_ORIGIN)
+                    .add(new Vec(0.0, mergeRigid ? -carriageFloorOffset : 0.0, 0.0));
             if (!mergeRigid) {
-                emitFixedSignage(carKey, bodyGid, cell, b, facing, triangleSource, liveSurfaces, builder);
+                // Static world CRH1A head: coupler_rear never moves -> STATIC_WORLD; ONLY telescoping coupler_front moves!
+                RenderPose worldArmAnchor = RenderPose.rigid(pivot, Quat.rotationY(facingYawRadians(facing)));
+                long rearGid = ActionGroupId.forMovingPart(carId, "crh1rear:" + cKey);
+                liveChildren.add(rearGid);
+                long rRev = nextRev(rearGid, Objects.hash("crh1rear", facing.ordinal()));
+                RenderPose rearPose = worldArmAnchor.compose(
+                        RenderPose.fromMat4(CouplerCoverKinematics.armAtAxis(InterCarriageVisualEmitter.CRH1A_ARM_ORIGIN)));
+                builder.addGroup(new ActionGroupFrame(
+                        rearGid, ActionGroupFrame.ROOT_PARENT, ActionGroupFrame.GroupKind.STATIC_WORLD, rRev,
+                        rearPose, Optional.empty(),
+                        List.of(ModelPartRef.of(CouplerRenderEmitter.CRH1_HEAD_COUPLER_REAR, "cutout")),
+                        InstanceParams.DEFAULT));
+                long frontSig = (Float.floatToIntBits(prog) * 31L) ^ facing.ordinal();
+                emitPoseAnimatedPartsCached(builder, armGid, ActionGroupFrame.ROOT_PARENT,
+                        ActionGroupFrame.GroupKind.COUPLER, worldArmAnchor, frontSig,
+                        () -> List.of(new ModelPartRef(
+                                CouplerRenderEmitter.CRH1_HEAD_COUPLER_FRONT, "cutout",
+                                RenderPose.fromMat4(CouplerCoverKinematics.crh1CouplerFrontTransform(
+                                        InterCarriageVisualEmitter.CRH1A_ARM_ORIGIN, true, prog)),
+                                InstanceParams.DEFAULT)),
+                        InstanceParams.DEFAULT, liveChildren);
+            } else {
+                double smoothYaw = armYaw(armGid, pivot, facingYawRadians(facing), cp);
+                long armSig = (Float.floatToIntBits(prog) * 31L) ^ Double.doubleToLongBits(smoothYaw);
+                emitPoseAnimatedPartsCached(builder, armGid, bodyGid, ActionGroupFrame.GroupKind.COUPLER,
+                        RenderPose.rigid(pivot, Quat.rotationY(smoothYaw)),
+                        armSig, () -> CouplerRenderEmitter.emitMovingArm("crh1a_head", prog, "", 0.0f),
+                        InstanceParams.DEFAULT, liveChildren);
             }
         }
 
-        if (!mergeRigid) {
-            for (CarriageAttachmentsMsg.AttachmentEntry att : signageAttachments) {
-                SignageAttachmentPayload sap = (SignageAttachmentPayload) att.data().payload();
-                emitSignageAttachment(carKey, bodyGid, att.anchorCell(), att.data().attachmentId(), sap, liveSurfaces, builder);
+        private void emitCr200Front(DynamicCellEntry entry, BlockStateData b) {
+            Cell cell = entry.cell();
+            String cKey = entry.cellKey();
+            Face facing = entry.facing();
+            Map<String, String> props = b.properties();
+            long gid = ActionGroupId.forMovingPart(carId, "cr200fair:" + cKey);
+            liveChildren.add(gid);
+            Optional<HeadCellData.Cr200jFront> cr200jOpt = b.payloadAs(HeadCellData.Cr200jFront.class);
+            boolean open = cr200jOpt.map(HeadCellData.Cr200jFront::fairingOpen).orElse(false)
+                    || "true".equalsIgnoreCase(props.get("open"));
+            float prog = sampleChaser(gid, open ? 1.0f : 0.0f, partialTick);
+            WiperAndPartKinematics.Cr200jWiperChaser ws = cr200jWipers.get(gid);
+            float wiperProg = ws != null ? ws.value(partialTick) : 0.5f;
+            long fairSig = (Float.floatToIntBits(prog) * 31L)
+                    ^ (Float.floatToIntBits(wiperProg) * 17L) ^ facing.ordinal();
+            emitPoseAnimatedPartsCached(builder, gid, bodyGid, ActionGroupFrame.GroupKind.DOOR_OR_MOVING_PART,
+                    RenderPose.translated(cell.x(), cell.y(), cell.z()),
+                    fairSig, () -> InterCarriageVisualEmitter.emitCr200jHeadParts(facing, prog, wiperProg),
+                    InstanceParams.DEFAULT, liveChildren);
+        }
+
+        private void emitSs7dHead(DynamicCellEntry entry, BlockStateData b) {
+            Cell cell = entry.cell();
+            String cKey = entry.cellKey();
+            Face facing = entry.facing();
+            String path = b.blockId().path();
+            Map<String, String> props = b.properties();
+            long wiperGid = ActionGroupId.forMovingPart(carId, "wiper:" + cKey);
+            liveChildren.add(wiperGid);
+            WiperAndPartKinematics.Ss7dWiperController ctrl = ss7dWipers.get(wiperGid);
+            float leftDeg = ctrl != null ? ctrl.leftAngleDegrees(partialTick) : 0.0f;
+            float rightDeg = ctrl != null ? ctrl.rightAngleDegrees(partialTick) : 0.0f;
+            HeadCellData.Ss7dHead ss7d = b.payloadAs(HeadCellData.Ss7dHead.class)
+                    .orElse(HeadCellData.Ss7dHead.DEFAULT);
+            boolean sidePlates = ss7d.hasSidePlates();
+            if (!mergeRigid && sidePlates) {
+                long plateGid = ActionGroupId.forMovingPart(carId, "ss7d_plates:" + cKey);
+                liveChildren.add(plateGid);
+                long pRev = nextRev(plateGid, Objects.hash("ss7d_plates", facing.ordinal()));
+                RenderPose sidePose = SignageSurfaceEmitter.blockFacingPose(new Cell(0, 0, 0), facing);
+                builder.addGroup(new ActionGroupFrame(
+                        plateGid, bodyGid,
+                        attachmentKind(),
+                        pRev, RenderPose.translated(cell.x(), cell.y(), cell.z()),
+                        Optional.empty(),
+                        List.of(new ModelPartRef(
+                                CouplerRenderEmitter.SS7D_HEAD_SIDE_PLATES, "cutout", sidePose, InstanceParams.DEFAULT)),
+                        InstanceParams.DEFAULT));
+            }
+            long wiperSig = (Float.floatToIntBits(leftDeg) * 31L)
+                    ^ (Float.floatToIntBits(rightDeg) * 17L) ^ facing.ordinal();
+            emitPoseAnimatedPartsCached(builder, wiperGid, bodyGid, ActionGroupFrame.GroupKind.DOOR_OR_MOVING_PART,
+                    RenderPose.translated(cell.x(), cell.y(), cell.z()),
+                    wiperSig, () -> WiperAndPartKinematics.emitSs7dWiperParts(facing, leftDeg, rightDeg),
+                    InstanceParams.DEFAULT, liveChildren);
+
+            long hookGid = ActionGroupId.forCoupler(carId, "ss7d_hook:" + cKey);
+            CoupledPartner cp = partner(hookGid, entry);
+            couplerCoupledState.put(hookGid, cp != null);
+            boolean openKnuckle = !"false".equalsIgnoreCase(props.get("open")) && cp == null;
+            float knuckleProg = sampleChaser(hookGid, openKnuckle ? 1.0f : 0.0f, partialTick);
+            Vec pivot = rotatedBlockPoint(cell, facing, CouplerRenderEmitter.SS7D_HEAD_ARM_ORIGIN)
+                    .add(new Vec(0.0, mergeRigid ? -carriageFloorOffset : 0.0, 0.0));
+            if (!mergeRigid) {
+                // Static world SS7D head: hook body never pivots -> STATIC_WORLD; ONLY knuckle rotates!
+                RenderPose worldHookAnchor = RenderPose.rigid(pivot, Quat.rotationY(facingYawRadians(facing)));
+                long staticHookGid = ActionGroupId.forMovingPart(carId, "ss7d_hook_static:" + cKey);
+                liveChildren.add(staticHookGid);
+                long hRev = nextRev(staticHookGid, Objects.hash("ss7d_hook_static", facing.ordinal()));
+                ModelPartRef hookPart = CouplerRenderEmitter.emitSs7dHeadHookOnly(Face.NORTH, true);
+                builder.addGroup(new ActionGroupFrame(
+                        staticHookGid, ActionGroupFrame.ROOT_PARENT, ActionGroupFrame.GroupKind.STATIC_WORLD, hRev,
+                        worldHookAnchor.compose(hookPart.localPose()), Optional.empty(),
+                        List.of(ModelPartRef.of(hookPart.geometryId(), hookPart.materialId())),
+                        InstanceParams.DEFAULT));
+                long hookSig = (Float.floatToIntBits(knuckleProg) * 31L) ^ facing.ordinal();
+                emitPoseAnimatedPartsCached(builder, hookGid, ActionGroupFrame.ROOT_PARENT,
+                        ActionGroupFrame.GroupKind.COUPLER, worldHookAnchor, hookSig,
+                        () -> CouplerRenderEmitter.emitSs7dHeadKnuckleOnly(Face.NORTH, knuckleProg, true),
+                        InstanceParams.DEFAULT, liveChildren);
+            } else {
+                double smoothYaw = armYaw(hookGid, pivot, facingYawRadians(facing), cp);
+                long hookSig = (Float.floatToIntBits(knuckleProg) * 31L) ^ Double.doubleToLongBits(smoothYaw);
+                emitPoseAnimatedPartsCached(builder, hookGid, bodyGid, ActionGroupFrame.GroupKind.COUPLER,
+                        RenderPose.rigid(pivot, Quat.rotationY(smoothYaw)),
+                        hookSig, () -> CouplerRenderEmitter.emitMovingArm("ss7d_head", knuckleProg, "", 0.0f),
+                        InstanceParams.DEFAULT, liveChildren);
+            }
+
+            if (!mergeRigid) {
+                emitFixedSignage(carKey, bodyGid, cell, b, facing, ctx.triangleSource(), liveChildren.surfaces, builder);
             }
         }
 
-        // 11. Carriage-attached Stickers: WINDOW cutouts first, then surface-projected DECALs onto bodyGid
-        //     (cached list keyed by bodyGid + ready decal bitmask -> ZERO per-frame toChannelFSubmission allocs!).
-        emitCachedBodyOpenings(parsedAtt, bodyGid, assets, builder);
-
-        // Flush local textures when caller did not supply an external deduplication sink
-        if (localTexFallback != null) {
-            for (DynamicTextureSpec spec : localTexFallback.values()) {
-                builder.addDynamicTexture(spec);
-            }
-        }
-
-        // Evict stale child groups removed via CELL_PATCH and recycle previous sets (zero steady-frame alloc!)
-        CarriageFrame previous = previousFrames.put(carId, liveChildren);
-        if (previous != null) {
-            if (!previous.sameGroups(liveChildren)) {
-                for (long oldGid : previous.removedGroups(liveChildren)) {
-                    builder.removeGroup(oldGid);
-                    evictChildState(oldGid);
+        private void emitConsole(DynamicCellEntry entry, BlockStateData b) {
+            Cell cell = entry.cell();
+            String cKey = entry.cellKey();
+            Face facing = entry.facing();
+            String path = b.blockId().path();
+            ConsoleKind kind = ConsoleKind.fromBlockPath(path);
+            if (kind == ConsoleKind.CRH2A_STANDARD) return;
+            if (!mergeRigid) {
+                List<ModelPartRef> staticParts = DrivingConsoleVisualEmitter.emitConsoleStaticParts(kind, facing);
+                if (!staticParts.isEmpty()) {
+                    long staticGid = ActionGroupId.forMovingPart(carId, "cab_static:" + cKey);
+                    liveChildren.add(staticGid);
+                    long sRev = nextRev(staticGid, Objects.hash("cab_static", kind.ordinal(), facing.ordinal()));
+                    builder.addGroup(new ActionGroupFrame(
+                            staticGid, bodyGid,
+                            attachmentKind(),
+                            sRev, RenderPose.translated(cell.x(), cell.y(), cell.z()),
+                            Optional.empty(), staticParts, InstanceParams.DEFAULT));
                 }
             }
-            if (!previous.surfaces.equals(liveSurfaces)) {
-                var removed = new HashSet<>(previous.surfaces);
-                removed.removeAll(liveSurfaces);
-                removed.forEach(surfaceStates::remove);
+            long gid = ActionGroupId.forMovingPart(carId, "cab:" + cKey);
+            liveChildren.add(gid);
+            HandleState rawHs = ctx.handleLookup().forConsole(ctx.trainId(), carId, cell, b);
+            if (rawHs == null) rawHs = HandleState.NEUTRAL;
+            HandleState prevHs = prevCabHandles.getOrDefault(gid, rawHs);
+            HandleState currHs = currCabHandles.getOrDefault(gid, rawHs);
+            HandleState hs = prevHs.lerp(currHs, partialTick);
+            long consoleSig = Objects.hash(kind.ordinal(), facing.ordinal(),
+                    Float.floatToIntBits((float) hs.crh1Notch()),
+                    Float.floatToIntBits((float) hs.crh2PowerNotch()),
+                    Float.floatToIntBits((float) hs.crh2BrakeNotch()),
+                    Float.floatToIntBits((float) hs.crh2ReverserNotch()),
+                    hs.emergency(), hs.automatic());
+            emitPoseAnimatedPartsCached(builder, gid, bodyGid, ActionGroupFrame.GroupKind.DOOR_OR_MOVING_PART,
+                    RenderPose.translated(cell.x(), cell.y(), cell.z()),
+                    consoleSig, () -> DrivingConsoleVisualEmitter.emitConsoleMovingParts(kind, facing, hs),
+                    InstanceParams.DEFAULT, liveChildren);
+            // Quantize DMI surface revision to 20 Hz tick state (currHs) instead of sub-tick partialTick
+            // so Java2D 800x600 canvas doesn't re-rasterize at 120-240 FPS during acceleration/braking!
+            long tickHandleSig = Objects.hash(kind, facing.ordinal(),
+                    Math.round(currHs.crh1Notch() * 100.0), Math.round(currHs.crh2PowerNotch() * 100.0),
+                    Math.round(currHs.crh2BrakeNotch() * 100.0), Math.round(currHs.crh2ReverserNotch() * 100.0),
+                    currHs.emergency(), currHs.automatic());
+
+            Vec worldConsole = bodyPose.transformPoint(new Vec(cell.x() + 0.5, cell.y() + 1.0, cell.z() + 0.5));
+            Vec camPos = ctx.cameraPosition();
+            if (camPos == null || worldConsole.subtract(camPos).lengthSquared() <= DMI_CULL_RANGE_SQ) {
+                Optional<CabDmiClientState.Entry> dmiOpt = ctx.dmiLookup().apply(ctx.trainId());
+                double liveSpeedKmh = Math.round(Math.abs(ctx.speedMps()) * 3.6 * 2.0) * 0.5;
+                CabDisplayState display;
+                boolean automatic = currHs.automatic() && !ctx.handleLookup().simple(carId, cell, b);
+                if (!mergeRigid) {
+                    display = DrivingConsoleVisualEmitter.staticBenchDisplayState(
+                            automatic, currHs.power(), currHs.brake());
+                } else {
+                    display = dmiOpt.map(CabDmiClientState.Entry::displayState)
+                            .orElseGet(() -> CabDisplayState.speedOnly(liveSpeedKmh))
+                            .forDesk(liveSpeedKmh, automatic);
+                }
+                int planRange = dmiOpt.map(CabDmiClientState.Entry::planningRangeM)
+                        .orElse(Ctcs2DmiSurface.RANGE_16KM);
+                String surfaceId = "cdmi_" + carKey + "_" + cellUnderscoreKey(cell);
+                DmiState dmi = display.dmi();
+                long dmiRev = nextSurfaceRev(surfaceId, bodyGid, Objects.hash(
+                        tickHandleSig, Math.round(display.speedKmh() * 2.0), dmi.mode().ordinal(),
+                        dmi.target(), Math.round(dmi.lineLimitKmh() * 10.0),
+                        Math.round(dmi.brake() * 100.0), dmi.time(), dmi.kilometerMarker(),
+                        dmi.trainNumber(), dmi.stationName(), dmi.compatibilityStatus(),
+                        dmi.ctcs().code().ordinal(), dmi.ctcs().targets().hashCode(),
+                        dmi.speedReadings(), planRange), liveChildren.surfaces);
+                final CabDisplayState finalDisplay = display;
+                emitCachedSurface(builder, surfaceId, () ->
+                        DrivingConsoleVisualEmitter.emitConsoleDmiSurface(
+                                surfaceId, bodyGid, dmiRev, cell, facing, kind, finalDisplay, planRange));
             }
-            previous.clear();
-            spareFrame = previous;
         }
+
+        private void emitFreePlace(DynamicCellEntry entry, BlockStateData b) {
+            Cell cell = entry.cell();
+            String cKey = entry.cellKey();
+            String path = b.blockId().path();
+            long gid = ActionGroupId.forMovingPart(carId, "fpl:" + cKey);
+            liveChildren.add(gid);
+            CachedStaticAttachment cached = staticAttachmentCache.get(gid);
+            if (cached != null && cached.srcState == b && cached.bodyGid == bodyGid && cached.frame != null) {
+                builder.addGroup(cached.frame);
+                return;
+            }
+            FreePlaceConfig cfg = resolveFreePlaceConfig(b, path);
+            FreePlaceModel model = FreePlaceModel.fromId(cfg.modelId());
+            long rev = nextRev(gid, Objects.hash(cfg.modelId(), cfg.yaw(), cfg.pitch(), cfg.roll(),
+                    cfg.offsetX(), cfg.offsetY(), cfg.offsetZ()));
+            ActionGroupFrame.GroupKind fplKind = attachmentKind();
+            ActionGroupFrame frame = CustomSceneEmitter.buildFreePlaceFrame(
+                    gid, bodyGid, fplKind, rev, cell, cfg,
+                    "block:" + model.blockId(), InstanceParams.DEFAULT);
+            if (cached == null) {
+                cached = new CachedStaticAttachment();
+                staticAttachmentCache.put(gid, cached);
+            }
+            cached.srcState = b;
+            cached.bodyGid = bodyGid;
+            cached.frame = frame;
+            builder.addGroup(frame);
+        }
+
+        private void emitPaint(DynamicCellEntry entry, BlockStateData state) {
+            String path = state.blockId().path();
+            boolean roof = "free_paint_roof".equals(path);
+            boolean omni = "free_paint_omni".equals(path);
+            long gid = ActionGroupId.forMovingPart(carId, (roof ? "fpr:" : omni ? "fpo:" : "fpp:") + entry.cellKey());
+            liveChildren.add(gid);
+            Cell cell = entry.cell();
+            long stickers = emitCellLocalCarriageStickers(builder, gid, cell, parsedAtt.carWindows, parsedAtt.carDecals);
+            long generation = assets.assetGeneration();
+            queueBuiltinDefaultTextures(assets, texSink, roof, omni);
+            CachedStaticAttachment cached = staticAttachmentCache.get(gid);
+            if (cached == null || cached.srcState != state || cached.bodyGid != bodyGid
+                    || cached.assetGen != generation || cached.stickSig != stickers || cached.frame == null) {
+                PaintModelCache.Key key = paintKey(state, entry.facing());
+                PaintModelCache.Model model = key.describe(assets::hasTexture);
+                String id = model.geometryId();
+                if (emittedSharedProceduralGeomIds.add(id) && !assets.hasCompiledGeometry(id, 1L)) {
+                    builder.addProceduralMesh(key.build(id, 1L, assets::hasTexture));
+                }
+                if (cached == null) {
+                    cached = new CachedStaticAttachment();
+                    staticAttachmentCache.put(gid, cached);
+                }
+                cached.srcState = state;
+                cached.bodyGid = bodyGid;
+                cached.assetGen = generation;
+                cached.stickSig = stickers;
+                cached.texHashes = model.hashes();
+                cached.frame = new ActionGroupFrame(gid, bodyGid, attachmentKind(),
+                        nextRev(gid, model.signature() ^ (stickers * 131L)),
+                        RenderPose.translated(cell.x(), cell.y(), cell.z()), Optional.empty(),
+                        List.of(ModelPartRef.of(id, model.material())), InstanceParams.DEFAULT);
+            }
+            for (int i = 0; i < cached.texHashes.size(); i++) {
+                String hash = cached.texHashes.get(i);
+                queueTexture("paint:" + hash, hash, assets, texSink);
+            }
+            builder.addGroup(cached.frame);
+        }
+
+        private CachedStaticAttachment workbenchData(long group, BlockStateData state) {
+            long generation = assets.assetGeneration();
+            var cached = staticAttachmentCache.get(group);
+            if (cached != null && cached.srcState == state && cached.wbCfg != null
+                    && (cached.assetGen == generation || cached.wbAssets.complete)) return cached;
+
+            var cfg = state.payloadAs(ModelWorkbenchCellData.class)
+                    .map(WorkbenchModels::fromCellData).orElse(WorkbenchModels.SceneConfig.EMPTY);
+            cached = new CachedStaticAttachment();
+            cached.srcState = state;
+            cached.assetGen = generation;
+            cached.wbCfg = cfg;
+            cached.wbAssets = new WorkbenchAssets(cfg, assets, false);
+            cached.doors = cfg.doorTiming();
+            cached.hasCouplerNode = hasTopLevelCouplerRoot(cfg);
+            cached.hasDirLamp = CustomSceneEmitter.hasAnyDirectionalLampNode(cfg);
+            staticAttachmentCache.put(group, cached);
+            return cached;
+        }
+
+        private void emitWorkbench(DynamicCellEntry entry, BlockStateData state) {
+            Cell cell = entry.cell();
+            long group = ActionGroupId.forMovingPart(carId, "wb:" + entry.cellKey());
+            var cached = workbenchData(group, state);
+            WorkbenchAssets wb = cached.wbAssets;
+            for (int i = 0; i < wb.textureHashes.size(); i++) {
+                String hash = wb.textureHashes.get(i);
+                queueTexture(CustomSceneEmitter.workbenchSmoothTextureId(hash, false), hash, assets, texSink);
+                queueTexture(CustomSceneEmitter.workbenchSmoothTextureId(hash, true), hash, assets, texSink);
+            }
+            var props = state.properties();
+            boolean leading = !mergeRigid || isWorkbenchCellLeading(
+                    cell, entry.facing(), travelSign, bodyPose.rotation(), ctx.worldVelocity());
+            boolean hasCoupler = mergeRigid && cached.hasCouplerNode;
+            int leadBit = mergeRigid && cached.hasDirLamp ? (leading ? 1 : 2) : 0;
+            if (!cached.doors.hasDoors() && !hasCoupler) {
+                emitFixedWorkbench(group, cell, cached, leading, leadBit);
+                return;
+            }
+
+            boolean open = props.containsKey("open") ? Boolean.parseBoolean(props.get("open"))
+                    : state.payloadAs(ModelWorkbenchCellData.class).map(ModelWorkbenchCellData::doorOpen).orElse(false);
+            float progress = cached.doors.hasDoors() ? sampleChaser(group, open ? 1.0f : 0.0f, partialTick) : 0.0f;
+            if (cached.doors.hasNestedDoors()) {
+                emitNestedWorkbench(group, cell, cached, leading, leadBit, progress);
+                return;
+            }
+
+            var cfg = cached.wbCfg;
+            // On a moving carriage, non-directional static roots are already in the rigid bundle.
+            if ((!mergeRigid || cached.hasDirLamp) && hasVisibleStaticRoots(cfg, !mergeRigid)) {
+                emitStaticRoots(entry, cached, leading, leadBit);
+            }
+            var roots = cfg.roots();
+            for (int i = 0; i < roots.size(); i++) {
+                var root = roots.get(i);
+                if (root == null || !root.visible()) continue;
+                if (root.nodeType() == WorkbenchModels.NodeType.DOOR) {
+                    emitWorkbenchDoor(entry, root, wb, leading, leadBit, progress);
+                } else if (hasCoupler && root.nodeType() == WorkbenchModels.NodeType.COUPLER) {
+                    emitWorkbenchCoupler(entry, root, wb, leading, leadBit);
+                }
+            }
+        }
+
+        private void emitFixedWorkbench(long group, Cell cell, CachedStaticAttachment cached,
+                boolean leading, int leadBit) {
+            liveChildren.add(group);
+            if (cached.bodyGid != bodyGid || cached.frame == null || (leadBit != 0 && cached.lastLeading != leading)) {
+                var cfg = cached.wbCfg;
+                var wb = cached.wbAssets;
+                long sig = cfg.renderSignature();
+                String id = wb.geometryId("cfg", sig, false);
+                var meta = resolveWorkbenchSplitMeta(builder, id, assets,
+                        () -> CustomSceneEmitter.buildWorkbenchSplitMeshes(
+                                id, 1L, cfg, 0.0f, wb::meshForHash, wb::hasTexture));
+                var parts = buildWorkbenchPartRefs(id, meta, RenderPose.IDENTITY, mergeRigid, leading);
+                cached.bodyGid = bodyGid;
+                cached.lastLeading = leading;
+                cached.frame = new ActionGroupFrame(group, bodyGid, attachmentKind(),
+                        nextRev(group, (sig * 31L + wb.readyMask) * 7L + leadBit),
+                        RenderPose.translated(cell.x(), cell.y(), cell.z()), Optional.empty(), parts, InstanceParams.DEFAULT);
+            }
+            builder.addGroup(cached.frame);
+        }
+
+        private void emitStaticRoots(DynamicCellEntry entry, CachedStaticAttachment cached,
+                boolean leading, int leadBit) {
+            long group = ActionGroupId.forMovingPart(carId, "wb_static:" + entry.cellKey());
+            liveChildren.add(group);
+            var cfg = cached.wbCfg;
+            var wb = cached.wbAssets;
+            long sig = workbenchStaticSignature(cfg, !mergeRigid);
+            long stateSig = (sig * 31L + wb.readyMask) * 7L + leadBit;
+            var frames = animFramesCache.get(group);
+            if (frames != null && frames.matchesSingle(bodyGid, stateSig)) {
+                builder.addGroup(frames.frames[0]);
+                return;
+            }
+            String id = wb.geometryId("st", sig, !mergeRigid);
+            var meta = resolveWorkbenchSplitMeta(builder, id, assets,
+                    () -> CustomSceneEmitter.buildWorkbenchStaticSplitMeshes(
+                            id, 1L, cfg, true, false, !mergeRigid, 0.5, 0, 0.5, wb::meshForHash, wb::hasTexture));
+            var parts = buildWorkbenchPartRefs(id, meta, RenderPose.IDENTITY, mergeRigid, leading);
+            Cell cell = entry.cell();
+            var frame = new ActionGroupFrame(group, bodyGid, attachmentKind(), nextRev(group, stateSig),
+                    RenderPose.translated(cell.x(), cell.y(), cell.z()), Optional.empty(), parts, InstanceParams.DEFAULT);
+            cacheSingleFrame(frames, stateSig, frame);
+            builder.addGroup(frame);
+        }
+
+        private void emitWorkbenchDoor(DynamicCellEntry entry, WorkbenchModels.Node root, WorkbenchAssets wb,
+                boolean leading, int leadBit, float progress) {
+            long group = ActionGroupId.forMovingPart(carId, "wb_door:" + entry.cellKey() + ":" + root.id());
+            liveChildren.add(group);
+            long sig = root.renderSignature();
+            long geometry = sig * 31L + wb.readyMask;
+            long stateSig = (geometry * 31L + Float.floatToIntBits(progress)) * 7L + leadBit;
+            var frames = animFramesCache.get(group);
+            if (frames != null && frames.matchesSingle(bodyGid, stateSig)) {
+                frames.finishInterpolation();
+                builder.addGroup(frames.frames[0]);
+                return;
+            }
+
+            // Bind pose geometry stays constant. Only the pose changes while the door moves.
+            String id = wb.geometryId("dr", sig, false);
+            var meta = resolveWorkbenchSplitMeta(builder, id, assets,
+                    () -> CustomSceneEmitter.buildWorkbenchRootSplitMeshes(
+                            id, 1L, root, 0, 0, 0, wb::meshForHash, wb::hasTexture));
+            var parts = buildWorkbenchPartRefs(id, meta, RenderPose.IDENTITY, mergeRigid, leading);
+            Cell cell = entry.cell();
+            RenderPose pose = CustomSceneEmitter.emitWorkbenchDoorPose(
+                    cell.x() + 0.5, cell.y(), cell.z() + 0.5, root, progress);
+            var previous = previousPose(frames, bodyGid, pose);
+            var frame = new ActionGroupFrame(group, bodyGid, ActionGroupFrame.GroupKind.DOOR_OR_MOVING_PART,
+                    nextRev(group, geometry * 7L + leadBit), pose, previous, parts, InstanceParams.DEFAULT);
+            cacheSingleFrame(frames, stateSig, frame);
+            builder.addGroup(frame);
+        }
+
+        private void emitWorkbenchCoupler(DynamicCellEntry entry, WorkbenchModels.Node root, WorkbenchAssets wb,
+                boolean isLeading, int leadBit) {
+            var cs = root.couplerSpec() != null ? root.couplerSpec() : WorkbenchModels.CouplerSpec.DEFAULT;
+            long couplerGid = ActionGroupId.forMovingPart(carId, "wb_cpl:" + entry.cellKey() + ":" + root.id());
+            DynamicCellEntry hook = cellIndex.workbenchCouplers().get(couplerGid);
+            if (hook == null) {
+                hook = DynamicCellEntry.workbench(entry, WorkbenchModels.toCellCouplerSpec(cs));
+            }
+            Vec pivot = hook.wbCoupler().pivotInCarBody();
+            Face effFacing = hook.facing();
+            CoupledPartner cp = partners.resolve(couplerGid, hook, ctx);
+            double restDx = cs.contactX() - cs.pivotX();
+            double restDz = cs.contactZ() - cs.pivotZ();
+            double restYaw = Math.hypot(restDx, restDz) > 1e-4
+                    ? Math.atan2(-restDx, -restDz)
+                    : facingYawRadians(effFacing);
+            double smoothYaw = armYaw(couplerGid, pivot, restYaw, cp);
+            double deltaYaw = Math.atan2(Math.sin(smoothYaw - restYaw), Math.cos(smoothYaw - restYaw));
+            long rSig = root.renderSignature();
+            String couplerGeomId = wb.geometryId("cp", rSig, false);
+            WorkbenchSplitMeta meta = resolveWorkbenchSplitMeta(builder, couplerGeomId, assets,
+                    () -> CustomSceneEmitter.buildWorkbenchRootSplitMeshes(
+                            couplerGeomId, 1L, root,
+                            -cs.pivotX(), -cs.pivotY(), -cs.pivotZ(),
+                            wb::meshForHash, wb::hasTexture));
+            List<ModelPartRef> parts = buildWorkbenchPartRefs(
+                    couplerGeomId, meta, RenderPose.IDENTITY, mergeRigid, isLeading);
+            long structSig = (rSig * 31L + wb.readyMask) * 7L + leadBit;
+            RenderPose couplerPose = RenderPose.rigid(pivot, Quat.rotationY(deltaYaw));
+            emitRigidMovingGroupCached(builder, couplerGid, bodyGid, ActionGroupFrame.GroupKind.COUPLER,
+                    couplerPose, structSig, structSig, () -> parts, InstanceParams.DEFAULT, liveChildren);
+        }
+
+        private void emitNestedWorkbench(long chaserGid, Cell cell, CachedStaticAttachment cached,
+                boolean isLeading, int leadBit, float doorProg) {
+            // Legacy scenes may animate a door inside a non-door parent. Rebuild just this cell.
+            var cfg = cached.wbCfg;
+            var wb = cached.wbAssets;
+            liveChildren.add(chaserGid);
+            long cfgSig = cfg.renderSignature();
+            long meshSig = (cfgSig * 31L + Float.floatToIntBits(doorProg) * 17L + wb.readyMask) * 7L + leadBit;
+            long rev = nextRev(chaserGid, meshSig);
+            String geomId = "hexie:car_wb:" + carKey + ":" + cellUnderscoreKey(cell);
+            CustomSceneEmitter.WorkbenchSplitMeshes split = CustomSceneEmitter.buildWorkbenchSplitMeshes(
+                    geomId, rev, cfg, doorProg, wb::meshForHash, wb::hasTexture);
+            List<ModelPartRef> fallbackParts = new ArrayList<>(1 + split.lampBuckets().size());
+            if (!split.normalMesh().isEmpty()) {
+                if (needsMesh(chaserGid, meshSig)) {
+                    builder.addProceduralMesh(split.normalMesh());
+                }
+                fallbackParts.add(ModelPartRef.of(geomId, "solid"));
+            }
+            for (CustomSceneEmitter.WorkbenchLampBucket lb : split.lampBuckets()) {
+                if (lb.mesh().isEmpty()) continue;
+                builder.addProceduralMesh(lb.mesh());
+                boolean lit = !mergeRigid
+                        || lb.mode() == WorkbenchModels.LampMode.ALWAYS
+                        || (lb.mode() == WorkbenchModels.LampMode.HEADLIGHT ? isLeading : !isLeading);
+                fallbackParts.add(new ModelPartRef(
+                        lb.mesh().geometryId(), "solid", RenderPose.IDENTITY,
+                        lit ? lb.litParams() : InstanceParams.DEFAULT));
+            }
+            builder.addGroup(new ActionGroupFrame(
+                    chaserGid, bodyGid, ActionGroupFrame.GroupKind.DOOR_OR_MOVING_PART, rev,
+                    RenderPose.translated(cell.x(), cell.y(), cell.z()),
+                    Optional.empty(),
+                    fallbackParts,
+                    InstanceParams.DEFAULT));
+        }
+    }
+
+    static boolean isPaint(String path) {
+        return switch (path) {
+            case "free_paint_panel", "free_paint_roof", "free_paint_omni" -> true;
+            default -> false;
+        };
+    }
+
+    private static PaintModelCache.Key paintKey(BlockStateData b, Face facing) {
+        return switch (b.blockId().path()) {
+            case "free_paint_panel" -> new PaintModelCache.Key(facing,
+                    b.payloadAs(FreePaintPanelCellData.class).map(PanelConfig::fromCellData)
+                            .orElse(PanelConfig.DEFAULT), null, false, null);
+            case "free_paint_roof" -> new PaintModelCache.Key(facing, null,
+                    b.payloadAs(FreePaintRoofCellData.class).map(RoofConfig::fromCellData)
+                            .orElse(RoofConfig.DEFAULT), Boolean.parseBoolean(b.properties().get("open")), null);
+            case "free_paint_omni" -> new PaintModelCache.Key(facing, null, null, false,
+                    b.payloadAs(FreePaintOmniCellData.class).map(OmniConfig::fromCellData)
+                            .orElse(OmniConfig.DEFAULT));
+            default -> null;
+        };
     }
 
     // ==================== Steady-Frame Moving Carriage Caches ====================
@@ -3182,14 +2701,14 @@ public final class CarriageDynamicVisualEmitter {
                 if (se.mode() == StickerMode.WINDOW) {
                     if (carWindows == null) carWindows = new ArrayList<>(4);
                     carWindows.add(se);
-                    if (stickeredCells == null) stickeredCells = new HashSet<>(8);
-                    stickeredCells.addAll(se.affectedCells());
                 } else if (se.mode() == StickerMode.DECAL && se.decal().hasImage()) {
                     if (carDecals == null) carDecals = new ArrayList<>(4);
                     carDecals.add(se);
-                    if (stickeredCells == null) stickeredCells = new HashSet<>(8);
-                    stickeredCells.addAll(se.affectedCells());
+                } else {
+                    continue;
                 }
+                if (stickeredCells == null) stickeredCells = new HashSet<>(8);
+                for (Cell cell : se.footprint()) stickeredCells.add(cell);
             } else if (att.data().payload() instanceof SignageAttachmentPayload) {
                 if (signageAttachments == null) signageAttachments = new ArrayList<>(4);
                 signageAttachments.add(att);
@@ -3277,302 +2796,251 @@ public final class CarriageDynamicVisualEmitter {
     }
 
     private CachedCarriageRigidBundle resolveOrBuildRigidBundle(
-            UUID carId,
-            String carKey,
-            long bodyGid,
-            Map<Cell, BlockStateData> cellsRef,
-            List<CarriageAttachmentsMsg.AttachmentEntry> attachmentsRef,
-            DynamicCellIndex cellIndex,
-            CachedCarriageAttachments parsedAtt,
-            double carriageFloorOffset,
-            AssetAvailability assets,
-            RenderSubmission.Builder builder) {
-        long curAssetGen = assets.assetGeneration();
+            UUID carId, long bodyGid, DynamicCellIndex index, CachedCarriageAttachments attachments,
+            AssetAvailability assets, RenderSubmission.Builder builder) {
+        long generation = assets.assetGeneration();
         CachedCarriageRigidBundle cached = rigidBundleByCarriage.get(carId);
-        if (cached != null
-                && cached.cellsRef == cellsRef
-                && cached.attachmentsRef == attachmentsRef
-                && cached.bodyGid == bodyGid
-                && cached.assetGen == curAssetGen
-                && Double.compare(cached.floorOffset, carriageFloorOffset) == 0) {
+        if (cached != null && cached.cellsRef == index.sourceCells()
+                && cached.attachmentsRef == attachments.sourceAttachments && cached.bodyGid == bodyGid
+                && cached.assetGen == generation && Double.compare(cached.floorOffset, attachments.floorOffset(index)) == 0) {
             return cached;
         }
-
-        List<ModelPartRef> rigidParts = new ArrayList<>(32);
-        long rigidSig = 17L;
-        boolean needBaseDef = false, needRoofDef = false, needOmniDef = false;
-        Set<String> paintHashSet = null;
-        Set<String> wbHashSet = null;
-        List<ModelPartRef> stickeredFpParts = null;
-        Set<Cell> stickeredFpCellSet = null;
-        long stickeredFpSig = 23L;
-        List<DynamicCellEntry> nonRigid = new ArrayList<>(12);
-
-        // 1. Attached bogey bolsters
-        for (int i = 0, n = parsedAtt.attachedBogeys.size(); i < n; i++) {
-            BogeyAttachmentPayload bp = parsedAtt.attachedBogeys.get(i);
-            BogeyTop top = BogeyTop.attached(bp);
-            top.appendParts(rigidParts, bp.anchorCell());
-            rigidSig = rigidSig * 31L + top.signature(bp.anchorCell());
-        }
-
-        List<DynamicCellEntry> dynamicCells = cellIndex.dynamicCells();
-        Set<Cell> stickeredCells = parsedAtt.stickeredCells;
-        PaintModelCache.Batch paintBatch = null;
-        for (int di = 0, dn = dynamicCells.size(); di < dn; di++) {
-            DynamicCellEntry dce = dynamicCells.get(di);
-            if (dce.arm() != null) {
-                nonRigid.add(dce);
-                continue;
-            }
-            Cell cell = dce.cell();
-            BlockStateData b = dce.state();
-            Map<String, String> props = b.properties();
-
-            if (isStandaloneBogeyBlock(b)) {
-                BogeyTop top = BogeyTop.standalone(b);
-                top.appendParts(rigidParts, cell);
-                rigidSig = rigidSig * 31L + top.signature(cell);
-                continue;
-            }
-
-            String path = b.blockId().path();
-            Face facing = dce.facing();
-
-            if (isFreePlaceBlock(b)) {
-                FreePlaceConfig cfg = resolveFreePlaceConfig(b, path);
-                FreePlaceModel model = FreePlaceModel.fromId(cfg.modelId());
-                RenderPose fpPose = CustomSceneEmitter.computeFreePlacePose(cell, cfg);
-                rigidParts.add(ModelPartRef.of("block:" + model.blockId(), "atlas:blocks", fpPose));
-                rigidSig = rigidSig * 31L + Objects.hash(cell, cfg.modelId(), cfg.yaw(), cfg.pitch(), cfg.roll(),
-                        cfg.offsetX(), cfg.offsetY(), cfg.offsetZ());
-                continue;
-            }
-
-            PaintModelCache.Key paintKey = switch (path) {
-                case "free_paint_panel" -> new PaintModelCache.Key(facing,
-                        b.payloadAs(FreePaintPanelCellData.class).map(PanelConfig::fromCellData)
-                                .orElse(PanelConfig.DEFAULT), null, false, null);
-                case "free_paint_roof" -> new PaintModelCache.Key(facing, null,
-                        b.payloadAs(FreePaintRoofCellData.class).map(RoofConfig::fromCellData)
-                                .orElse(RoofConfig.DEFAULT), Boolean.parseBoolean(props.get("open")), null);
-                case "free_paint_omni" -> new PaintModelCache.Key(facing, null, null, false,
-                        b.payloadAs(FreePaintOmniCellData.class).map(OmniConfig::fromCellData)
-                                .orElse(OmniConfig.DEFAULT));
-                default -> null;
-            };
-            if (paintKey != null) {
-                needBaseDef = true;
-                needRoofDef |= paintKey.roof() != null;
-                needOmniDef |= paintKey.omni() != null;
-                if (paintBatch == null) {
-                    // Use one availability snapshot for the descriptor, the mesh and texture requests.
-                    Map<String, Boolean> ready = new java.util.LinkedHashMap<>();
-                    paintHashSet = ready.keySet();
-                    paintBatch = paintModels.new Batch(
-                            hash -> ready.computeIfAbsent(hash, assets::hasTexture),
-                            id -> !emittedSharedProceduralGeomIds.add(id) || assets.hasCompiledGeometry(id, 1L),
-                            builder::addProceduralMesh);
-                }
-                // Positions belong to the carriage revision. Keep the shared vertices in block space.
-                PaintModelCache.Model model = paintBatch.resolve(paintKey, hash -> assets.bindPaintFallback(paintKey, hash));
-                ModelPartRef part = model.place(cell.x(), cell.y(), cell.z());
-                if (stickeredCells.contains(cell)) {
-                    if (stickeredFpParts == null) stickeredFpParts = new ArrayList<>(8);
-                    if (stickeredFpCellSet == null) stickeredFpCellSet = new HashSet<>(8);
-                    stickeredFpParts.add(part);
-                    stickeredFpCellSet.add(cell);
-                    stickeredFpSig = paintPartSignature(stickeredFpSig, model, cell);
-                } else {
-                    rigidParts.add(part);
-                    rigidSig = paintPartSignature(rigidSig, model, cell);
-                }
-                continue;
-            }
-
-            if ("model_workbench".equals(path)) {
-                Optional<ModelWorkbenchCellData> wbOpt = b.payloadAs(ModelWorkbenchCellData.class);
-                WorkbenchModels.SceneConfig cfg = wbOpt.map(WorkbenchModels::fromCellData)
-                        .orElse(WorkbenchModels.SceneConfig.EMPTY);
-                DoorTiming doors = cfg.doorTiming();
-                boolean anyCoupler = hasTopLevelCouplerRoot(cfg);
-                boolean hasDirLamp = CustomSceneEmitter.hasAnyDirectionalLampNode(cfg);
-                if (!doors.hasDoors() && !anyCoupler && !hasDirLamp) {
-                    WorkbenchAssets wb = new WorkbenchAssets(cfg, assets, false);
-                    if (!wb.textureHashes.isEmpty()) {
-                        if (wbHashSet == null) wbHashSet = new java.util.LinkedHashSet<>();
-                        wbHashSet.addAll(wb.textureHashes);
-                    }
-                    long readyMask = wb.readyMask;
-                    long cfgSig = cfg.renderSignature();
-                    String geomId = "hexie:wb_cfg:" + Long.toHexString(cfgSig) + "_" + Long.toHexString(readyMask) + (wb.complete ? "" : "~pending");
-                    WorkbenchSplitMeta meta = resolveWorkbenchSplitMeta(builder, geomId, assets,
-                            () -> CustomSceneEmitter.buildWorkbenchSplitMeshes(
-                                    geomId, 1L, cfg, 0.0f, wb::meshForHash, wb::hasTexture));
-                    rigidParts.addAll(buildWorkbenchPartRefs(
-                            geomId, meta, RenderPose.translated(cell.x(), cell.y(), cell.z()), true, true));
-                    rigidSig = rigidSig * 31L + (cfgSig * 31L + readyMask) ^ cell.hashCode();
-                    continue;
-                }
-                if (!doors.hasNestedDoors() && !hasDirLamp) {
-                    // Split static-only roots into rigid_attach while top-level DOOR and COUPLER roots emit as moving children!
-                    if (hasVisibleStaticRoots(cfg, false)) {
-                        WorkbenchAssets wb = new WorkbenchAssets(cfg, assets, true);
-                        if (!wb.textureHashes.isEmpty()) {
-                            if (wbHashSet == null) wbHashSet = new java.util.LinkedHashSet<>();
-                            wbHashSet.addAll(wb.textureHashes);
-                        }
-                        long readyMask = wb.readyMask;
-                        long sSig = workbenchStaticSignature(cfg, false);
-                        String staticGeomId = "hexie:wb_st:" + Long.toHexString(sSig) + "_" + Long.toHexString(readyMask) + (wb.complete ? "" : "~pending");
-                        WorkbenchSplitMeta meta = resolveWorkbenchSplitMeta(builder, staticGeomId, assets,
-                                () -> CustomSceneEmitter.buildWorkbenchStaticSplitMeshes(
-                                        staticGeomId, 1L, cfg, true, false, false,
-                                        0.5, 0.0, 0.5, wb::meshForHash, wb::hasTexture));
-                        rigidParts.addAll(buildWorkbenchPartRefs(
-                                staticGeomId, meta, RenderPose.translated(cell.x(), cell.y(), cell.z()), true, true));
-                        rigidSig = rigidSig * 31L + (sSig * 31L + readyMask) ^ cell.hashCode();
-                    }
-                    nonRigid.add(dce);
-                    continue;
-                }
-                nonRigid.add(dce);
-                continue;
-            }
-
-            // Custom rendered doors: merge static door frames into rigid_attach while moving leaves stay in nonRigid!
-            if (isCustomRenderedDoorPath(path)) {
-                if (!"upper".equalsIgnoreCase(props.get("half"))) {
-                    Optional<DoorCellData> doorData = b.payloadAs(DoorCellData.class);
-                    boolean leftSide = !"right".equalsIgnoreCase(props.get("hinge"));
-                    boolean hasFrame = supportsPassengerDoorFrame(path) && doorData.map(DoorCellData::passengerFrame).orElse(true);
-                    List<ModelPartRef> frameParts = emitDoorFrameParts(path, facing, leftSide, hasFrame);
-                    if (!frameParts.isEmpty()) {
-                        RenderPose cellShift = RenderPose.translated(cell.x(), cell.y(), cell.z());
-                        for (int pi = 0, pn = frameParts.size(); pi < pn; pi++) {
-                            ModelPartRef fp = frameParts.get(pi);
-                            RenderPose posed = fp.localPose().equals(RenderPose.IDENTITY)
-                                    ? cellShift : cellShift.compose(fp.localPose());
-                            rigidParts.add(new ModelPartRef(fp.geometryId(), fp.materialId(), posed, fp.params()));
-                        }
-                        rigidSig = rigidSig * 31L + Objects.hash(cell, "dframe", path, facing.ordinal(), leftSide, hasFrame);
-                    }
-                    nonRigid.add(dce);
-                }
-                continue;
-            }
-
-            // SS7D Head: merge static side plates into rigid_attach while wipers & coupler hook stay in nonRigid!
-            if ("ss7d_head".equals(path)) {
-                HeadCellData.Ss7dHead ss7d = b.payloadAs(HeadCellData.Ss7dHead.class)
-                        .orElse(HeadCellData.Ss7dHead.DEFAULT);
-                if (ss7d.hasSidePlates()) {
-                    RenderPose sidePose = RenderPose.translated(cell.x(), cell.y(), cell.z())
-                            .compose(SignageSurfaceEmitter.blockFacingPose(new Cell(0, 0, 0), facing));
-                    rigidParts.add(new ModelPartRef(
-                            CouplerRenderEmitter.SS7D_HEAD_SIDE_PLATES, "cutout", sidePose, InstanceParams.DEFAULT));
-                    rigidSig = rigidSig * 31L + Objects.hash(cell, "ss7d_plates", facing.ordinal());
-                }
-                nonRigid.add(dce);
-                continue;
-            }
-
-            // Standalone couplers: merge static base into rigid_attach while moving arm/covers stay in nonRigid!
-            if (isStandaloneCouplerPath(path)) {
-                String modelId = defaultCouplerModelId(path);
-                List<ModelPartRef> baseParts = CouplerRenderEmitter.emitAttachedBase(modelId, facing);
-                if (!baseParts.isEmpty()) {
-                    RenderPose baseShift = RenderPose.translated(cell.x(), cell.y() - carriageFloorOffset, cell.z());
-                    for (int pi = 0, pn = baseParts.size(); pi < pn; pi++) {
-                        ModelPartRef bp = baseParts.get(pi);
-                        RenderPose posed = bp.localPose().equals(RenderPose.IDENTITY)
-                                ? baseShift : baseShift.compose(bp.localPose());
-                        rigidParts.add(new ModelPartRef(bp.geometryId(), bp.materialId(), posed, bp.params()));
-                    }
-                    rigidSig = rigidSig * 31L + Objects.hash(cell, "cbase", modelId, facing.ordinal(), carriageFloorOffset);
-                }
-                nonRigid.add(dce);
-                continue;
-            }
-
-            // Driving consoles: merge static sub-parts (buttons and DMI housings) into bodyGid
-            // while ONLY genuinely moving handles/levers stay in nonRigid!
-            if (path.endsWith("_driving_console")) {
-                ConsoleKind kind = ConsoleKind.fromBlockPath(path);
-                if (kind != ConsoleKind.CRH2A_STANDARD) {
-                    List<ModelPartRef> staticParts = DrivingConsoleVisualEmitter.emitConsoleStaticParts(kind, facing);
-                    if (!staticParts.isEmpty()) {
-                        RenderPose cellShift = RenderPose.translated(cell.x(), cell.y(), cell.z());
-                        for (int pi = 0, pn = staticParts.size(); pi < pn; pi++) {
-                            ModelPartRef sp = staticParts.get(pi);
-                            RenderPose posed = sp.localPose().equals(RenderPose.IDENTITY)
-                                    ? cellShift : cellShift.compose(sp.localPose());
-                            rigidParts.add(new ModelPartRef(sp.geometryId(), sp.materialId(), posed, sp.params()));
-                        }
-                        rigidSig = rigidSig * 31L + Objects.hash(cell, "cab_static", kind.ordinal(), facing.ordinal());
-                    }
-                    nonRigid.add(dce);
-                }
-                continue;
-            }
-
-            // Keep ONLY genuinely dynamic/animated/live-PIS cells in nonRigid!
-            if (isBlockStateDoor(path) || isObjEndFacePath(path)
-                    || EndFaceDeformEmitter.isSupportedEndFace(path)
-                    || "crh1a_head".equals(path)
-                    || "cr200j_front".equals(path)
-                    || isLivePisCell(path, props)) {
-                nonRigid.add(dce);
-            }
-        }
-
-        List<ModelPartRef> immutableRigidParts = rigidParts.isEmpty() ? List.of() : List.copyOf(rigidParts);
-        long finalRigidSig = rigidParts.isEmpty() ? 0L : (rigidSig ^ (rigidParts.size() * 0x9E3779B97F4A7C15L));
-
-        long stickeredPaintGid = ActionGroupId.forMovingPart(carId, "stickered_paint");
-        ActionGroupFrame stickeredPaintFrame = null;
-        List<OpeningCutoutSubmission> stickeredPaintOpenings = List.of();
-        if (stickeredFpParts != null && !stickeredFpParts.isEmpty() && stickeredFpCellSet != null) {
-            orderPaintPanels(stickeredFpParts);
-            List<OpeningCutoutSubmission> spOps = new ArrayList<>(4);
-            long seq = 1L;
-            List<StickerEntry> carWins = parsedAtt.carWindows;
-            for (int wi = 0, wn = carWins.size(); wi < wn; wi++) {
-                StickerEntry se = carWins.get(wi);
-                if (intersectsCellSet(se.affectedCells(), stickeredFpCellSet)) {
-                    spOps.add(se.toChannelFSubmission(stickeredPaintGid, seq++, false));
-                    stickeredFpSig = stickeredFpSig * 31L + se.id().hashCode() * 17L + se.revision();
-                }
-            }
-            List<StickerEntry> carDecs = parsedAtt.carDecals;
-            for (int di = 0, dn = carDecs.size(); di < dn; di++) {
-                StickerEntry se = carDecs.get(di);
-                if (assets.hasDecalTexture(se.decal().imageHash())
-                        && intersectsCellSet(se.affectedCells(), stickeredFpCellSet)) {
-                    spOps.add(se.toChannelFSubmission(stickeredPaintGid, seq++, false));
-                    stickeredFpSig = stickeredFpSig * 31L + se.id().hashCode() * 19L + se.revision();
-                }
-            }
-            stickeredPaintOpenings = spOps.isEmpty() ? List.of() : List.copyOf(spOps);
-            long spRev = nextRev(stickeredPaintGid, stickeredFpSig ^ (stickeredFpParts.size() * 0x517CC1B727220A95L));
-            stickeredPaintFrame = new ActionGroupFrame(
-                    stickeredPaintGid, bodyGid, ActionGroupFrame.GroupKind.ATTACHMENT, spRev,
-                    RenderPose.IDENTITY, Optional.empty(), List.copyOf(stickeredFpParts), InstanceParams.DEFAULT);
-        }
-
-        CachedCarriageRigidBundle built = new CachedCarriageRigidBundle(
-                cellsRef, attachmentsRef, bodyGid, curAssetGen, carriageFloorOffset,
-                immutableRigidParts, finalRigidSig, stickeredPaintGid, stickeredPaintFrame, stickeredPaintOpenings,
-                needBaseDef, needRoofDef, needOmniDef,
-                paintHashSet == null ? List.of() : List.copyOf(paintHashSet),
-                wbHashSet == null ? List.of() : List.copyOf(wbHashSet),
-                nonRigid.isEmpty() ? List.of() : List.copyOf(nonRigid));
-        rigidBundleByCarriage.put(carId, built);
-        return built;
+        var assembly = new RigidAssembly(carId, bodyGid, index, attachments, assets, builder);
+        assembly.collect();
+        var bundle = new CachedCarriageRigidBundle(assembly, generation);
+        rigidBundleByCarriage.put(carId, bundle);
+        return bundle;
     }
 
-    private static boolean intersectsCellSet(Set<Cell> affected, Set<Cell> target) {
-        if (affected == null || affected.isEmpty() || target == null || target.isEmpty()) return false;
+    /** Collect only on a layout or asset change. The cached result never retains the current frame builder. */
+    private final class RigidAssembly {
+        private final long bodyGid, stickeredPaintGid;
+        private final DynamicCellIndex index;
+        private final CachedCarriageAttachments attachments;
+        private final double floorOffset;
+        private final AssetAvailability assets;
+        private final RenderSubmission.Builder builder;
+        private final List<ModelPartRef> rigidParts = new ArrayList<>(32);
+        private final List<DynamicCellEntry> nonRigid = new ArrayList<>(12);
+        private long rigidSig = 17L;
+
+        private Set<String> wbHashes;
+        private Map<String, Boolean> paintReady;
+        private PaintModelCache.Batch paintBatch;
+        private boolean needRoofDef, needOmniDef;
+        private List<ModelPartRef> stickeredParts;
+        private Set<Cell> stickeredCells;
+        private long stickeredSig = 23L;
+        private ActionGroupFrame stickeredPaintFrame;
+        private List<OpeningCutoutSubmission> stickeredPaintOpenings = List.of();
+
+        RigidAssembly(UUID carId, long bodyGid, DynamicCellIndex index, CachedCarriageAttachments attachments,
+                      AssetAvailability assets, RenderSubmission.Builder builder) {
+            this.bodyGid = bodyGid;
+            this.stickeredPaintGid = ActionGroupId.forMovingPart(carId, "stickered_paint");
+            this.index = index;
+            this.attachments = attachments;
+            this.floorOffset = attachments.floorOffset(index);
+            this.assets = assets;
+            this.builder = builder;
+        }
+
+        void collect() {
+            for (var payload : attachments.attachedBogeys) {
+                addBogey(BogeyTop.attached(payload), payload.anchorCell());
+            }
+            for (var entry : index.dynamicCells()) collectCell(entry);
+            if (stickeredParts != null) buildStickeredPaint();
+        }
+
+        CarriageRigidMerge merge() {
+            if (rigidParts.isEmpty()) return CarriageRigidMerge.EMPTY;
+            long signature = rigidSig ^ (rigidParts.size() * 0x9E3779B97F4A7C15L);
+            return new CarriageRigidMerge(List.copyOf(rigidParts), signature);
+        }
+
+        private void collectCell(DynamicCellEntry entry) {
+            if (entry.arm() != null) {
+                nonRigid.add(entry);
+                return;
+            }
+            Cell cell = entry.cell();
+            BlockStateData state = entry.state();
+            String path = state.blockId().path();
+            Face facing = entry.facing();
+            if (isStandaloneBogeyBlock(state)) {
+                addBogey(BogeyTop.standalone(state), cell);
+            } else if (isFreePlaceBlock(state)) {
+                addFreePlace(cell, resolveFreePlaceConfig(state, path));
+            } else if (isPaint(path)) {
+                addPaint(cell, paintKey(state, facing));
+            } else if ("model_workbench".equals(path)) {
+                addWorkbench(entry);
+            } else if (isCustomRenderedDoorPath(path)) {
+                if ("upper".equalsIgnoreCase(state.properties().get("half"))) return;
+                addDoorFrame(entry, path);
+                nonRigid.add(entry);
+            } else if ("ss7d_head".equals(path)) {
+                addSidePlates(entry);
+                nonRigid.add(entry);
+            } else if (isStandaloneCouplerPath(path)) {
+                addCouplerBase(cell, facing, defaultCouplerModelId(path));
+                nonRigid.add(entry);
+            } else if (path.endsWith("_driving_console")) {
+                var kind = ConsoleKind.fromBlockPath(path);
+                if (kind == ConsoleKind.CRH2A_STANDARD) return;
+                addConsole(cell, facing, kind);
+                nonRigid.add(entry);
+            } else if (isBlockStateDoor(path) || isObjEndFacePath(path)
+                    || EndFaceDeformEmitter.isSupportedEndFace(path)
+                    || "crh1a_head".equals(path) || "cr200j_front".equals(path)
+                    || isLivePisCell(path, state.properties())) {
+                nonRigid.add(entry);
+            }
+        }
+
+        private void addBogey(BogeyTop top, Cell cell) {
+            top.appendParts(rigidParts, cell);
+            rigidSig = rigidSig * 31L + top.signature(cell);
+        }
+
+        private void addFreePlace(Cell cell, FreePlaceConfig cfg) {
+            FreePlaceModel model = FreePlaceModel.fromId(cfg.modelId());
+            RenderPose fpPose = CustomSceneEmitter.computeFreePlacePose(cell, cfg);
+            rigidParts.add(ModelPartRef.of("block:" + model.blockId(), "atlas:blocks", fpPose));
+            rigidSig = rigidSig * 31L + Objects.hash(cell, cfg.modelId(), cfg.yaw(), cfg.pitch(), cfg.roll(),
+                    cfg.offsetX(), cfg.offsetY(), cfg.offsetZ());
+        }
+
+        private void addPaint(Cell cell, PaintModelCache.Key key) {
+            needRoofDef |= key.roof() != null;
+            needOmniDef |= key.omni() != null;
+            if (paintBatch == null) {
+                // One availability snapshot for the descriptor, mesh and texture requests.
+                paintReady = new LinkedHashMap<>();
+                paintBatch = paintModels.new Batch(
+                        hash -> paintReady.computeIfAbsent(hash, assets::hasTexture),
+                        id -> !emittedSharedProceduralGeomIds.add(id) || assets.hasCompiledGeometry(id, 1L),
+                        builder::addProceduralMesh);
+            }
+            var model = paintBatch.resolve(key, hash -> assets.bindPaintFallback(key, hash));
+            ModelPartRef part = model.place(cell.x(), cell.y(), cell.z());
+            if (!attachments.stickeredCells.contains(cell)) {
+                rigidParts.add(part);
+                rigidSig = paintPartSignature(rigidSig, model, cell);
+                return;
+            }
+            if (stickeredParts == null) {
+                stickeredParts = new ArrayList<>(8);
+                stickeredCells = new HashSet<>(8);
+            }
+            stickeredParts.add(part);
+            stickeredCells.add(cell);
+            stickeredSig = paintPartSignature(stickeredSig, model, cell);
+        }
+
+        private void buildStickeredPaint() {
+            orderPaintPanels(stickeredParts);
+            var openings = new ArrayList<OpeningCutoutSubmission>(4);
+            for (var window : attachments.carWindows) addOpening(window, 17L, openings);
+            for (var decal : attachments.carDecals) {
+                if (assets.hasDecalTexture(decal.decal().imageHash())) addOpening(decal, 19L, openings);
+            }
+            stickeredPaintOpenings = List.copyOf(openings);
+            long revision = nextRev(stickeredPaintGid, stickeredSig ^ (stickeredParts.size() * 0x517CC1B727220A95L));
+            stickeredPaintFrame = new ActionGroupFrame(
+                    stickeredPaintGid, bodyGid, ActionGroupFrame.GroupKind.ATTACHMENT, revision,
+                    RenderPose.IDENTITY, Optional.empty(), List.copyOf(stickeredParts), InstanceParams.DEFAULT);
+        }
+
+        private void addOpening(StickerEntry sticker, long salt, List<OpeningCutoutSubmission> openings) {
+            if (!intersectsCellSet(sticker.footprint(), stickeredCells)) return;
+            openings.add(sticker.toChannelFSubmission(stickeredPaintGid, openings.size() + 1L, false));
+            stickeredSig = stickeredSig * 31L + sticker.id().hashCode() * salt + sticker.revision();
+        }
+
+        private void addWorkbench(DynamicCellEntry entry) {
+            var cfg = entry.state().payloadAs(ModelWorkbenchCellData.class)
+                    .map(WorkbenchModels::fromCellData).orElse(WorkbenchModels.SceneConfig.EMPTY);
+            DoorTiming doors = cfg.doorTiming();
+            // Nested doors and directional lamps need the complete live hierarchy.
+            if (doors.hasNestedDoors() || CustomSceneEmitter.hasAnyDirectionalLampNode(cfg)) {
+                nonRigid.add(entry);
+                return;
+            }
+            boolean split = doors.hasDoors() || hasTopLevelCouplerRoot(cfg);
+            if (split) {
+                nonRigid.add(entry);
+                if (!hasVisibleStaticRoots(cfg, false)) return;
+            }
+
+            var wb = new WorkbenchAssets(cfg, assets, split);
+            if (!wb.textureHashes.isEmpty()) {
+                if (wbHashes == null) wbHashes = new java.util.LinkedHashSet<>();
+                wbHashes.addAll(wb.textureHashes);
+            }
+            long signature = split ? workbenchStaticSignature(cfg, false) : cfg.renderSignature();
+            String id = wb.geometryId(split ? "st" : "cfg", signature, false);
+            var meta = resolveWorkbenchSplitMeta(builder, id, assets, () -> split
+                    ? CustomSceneEmitter.buildWorkbenchStaticSplitMeshes(id, 1L, cfg, true, false, false,
+                            0.5, 0.0, 0.5, wb::meshForHash, wb::hasTexture)
+                    : CustomSceneEmitter.buildWorkbenchSplitMeshes(id, 1L, cfg, 0.0f, wb::meshForHash, wb::hasTexture));
+            Cell cell = entry.cell();
+            rigidParts.addAll(buildWorkbenchPartRefs(id, meta, translation(cell), true, true));
+            rigidSig = (rigidSig * 31L + (signature * 31L + wb.readyMask)) ^ cell.hashCode();
+        }
+
+        private void addDoorFrame(DynamicCellEntry entry, String path) {
+            Cell cell = entry.cell();
+            Face facing = entry.facing();
+            boolean leftSide = !"right".equalsIgnoreCase(entry.state().properties().get("hinge"));
+            boolean hasFrame = supportsPassengerDoorFrame(path)
+                    && entry.state().payloadAs(DoorCellData.class).map(DoorCellData::passengerFrame).orElse(true);
+            var parts = emitDoorFrameParts(path, facing, leftSide, hasFrame);
+            if (parts.isEmpty()) return;
+            addParts(parts, translation(cell));
+            rigidSig = rigidSig * 31L + Objects.hash(cell, "dframe", path, facing.ordinal(), leftSide, hasFrame);
+        }
+
+        private void addSidePlates(DynamicCellEntry entry) {
+            var head = entry.state().payloadAs(HeadCellData.Ss7dHead.class).orElse(HeadCellData.Ss7dHead.DEFAULT);
+            if (!head.hasSidePlates()) return;
+            Cell cell = entry.cell();
+            Face facing = entry.facing();
+            var pose = translation(cell).compose(SignageSurfaceEmitter.blockFacingPose(new Cell(0, 0, 0), facing));
+            rigidParts.add(new ModelPartRef(
+                    CouplerRenderEmitter.SS7D_HEAD_SIDE_PLATES, "cutout", pose, InstanceParams.DEFAULT));
+            rigidSig = rigidSig * 31L + Objects.hash(cell, "ss7d_plates", facing.ordinal());
+        }
+
+        private void addCouplerBase(Cell cell, Face facing, String modelId) {
+            var parts = CouplerRenderEmitter.emitAttachedBase(modelId, facing);
+            if (parts.isEmpty()) return;
+            addParts(parts, RenderPose.translated(cell.x(), cell.y() - floorOffset, cell.z()));
+            rigidSig = rigidSig * 31L + Objects.hash(cell, "cbase", modelId, facing.ordinal(), floorOffset);
+        }
+
+        private void addConsole(Cell cell, Face facing, ConsoleKind kind) {
+            var parts = DrivingConsoleVisualEmitter.emitConsoleStaticParts(kind, facing);
+            if (parts.isEmpty()) return;
+            addParts(parts, translation(cell));
+            rigidSig = rigidSig * 31L + Objects.hash(cell, "cab_static", kind.ordinal(), facing.ordinal());
+        }
+
+        private static RenderPose translation(Cell cell) {
+            return RenderPose.translated(cell.x(), cell.y(), cell.z());
+        }
+
+        private void addParts(List<ModelPartRef> parts, RenderPose anchor) {
+            for (var part : parts) {
+                var pose = part.localPose().equals(RenderPose.IDENTITY) ? anchor : anchor.compose(part.localPose());
+                rigidParts.add(new ModelPartRef(part.geometryId(), part.materialId(), pose, part.params()));
+            }
+        }
+    }
+
+    private static boolean intersectsCellSet(Iterable<Cell> affected, Set<Cell> target) {
+        if (target == null || target.isEmpty()) return false;
         for (Cell c : affected) {
             if (target.contains(c)) return true;
         }
@@ -3594,9 +3062,9 @@ public final class CarriageDynamicVisualEmitter {
         return path.contains("electronic_signage") || path.contains("carriage_number_display");
     }
 
-    private static boolean isLivePisCell(String path, Map<String, String> props) {
+    static boolean isLivePisCell(String path, Map<String, String> props) {
         if (isStandaloneDisplay(path)) return true;
-        String displays = props.get("displays");
+        String displays = PanelDisplayLayout.visibleMount(props);
         return displays != null && !displays.isBlank() && !"none".equalsIgnoreCase(displays);
     }
 
@@ -3652,7 +3120,7 @@ public final class CarriageDynamicVisualEmitter {
             CarriageEmitContext ctx,
             Collection<String> liveSurfaces,
             RenderSubmission.Builder builder) {
-        String displaysProp = props.getOrDefault("displays", "none");
+        String displaysProp = Objects.requireNonNullElse(PanelDisplayLayout.visibleMount(props), "none");
         PanelDisplayLayout mount = PanelDisplayLayout.fromName(displaysProp);
         boolean mountedDisplay = mount != PanelDisplayLayout.NONE
                 || (!"none".equalsIgnoreCase(displaysProp) && !displaysProp.isBlank());
@@ -3709,80 +3177,6 @@ public final class CarriageDynamicVisualEmitter {
                 return SignageSurfaceEmitter.buildPassengerDisplaySurface(sid, bodyGid, rev, numPose, info, true, elapsedSec);
             });
         }
-    }
-
-    private CoupledPartner resolveWorkbenchCouplerPartnerCached(
-            long cacheKey,
-            UUID carId,
-            RenderPose myPose,
-            Cell cell,
-            WorkbenchCouplerArm myWbCoupler,
-            TrainComposition composition,
-            Map<UUID, RenderPose> interpolatedAllPoses,
-            Function<UUID, Map<Cell, BlockStateData>> partnerCellsLookup) {
-        if (composition == null || interpolatedAllPoses == null || partnerCellsLookup == null
-                || myWbCoupler == null || composition.orderedCarriages().size() < 2) {
-            return null;
-        }
-        String cacheTag = "wb_cpl:" + myWbCoupler.rootId();
-        RenderPose ownPose = interpolatedAllPoses.get(carId);
-        CachedPartnerEntry cached = partnerCache.get(cacheKey);
-        if (cached != null && cached.composition() == composition && cached.facing() == myWbCoupler.facing()
-                && cached.path().equals(cacheTag) && cached.ownPose().equals(ownPose)) {
-            UUID partner = cached.result().partnerCarId();
-            if (cached.partnerPose().equals(interpolatedAllPoses.get(partner))
-                    && cached.partnerCells() == partnerCellsLookup.apply(partner)) {
-                return cached.result();
-            }
-        }
-        CoupledPartner resolved = resolveCoupledPartner(
-                carId, myPose, cell, "model_workbench", myWbCoupler.facing(), myWbCoupler,
-                composition, interpolatedAllPoses, partnerCellsLookup);
-        if (resolved == null) {
-            partnerCache.remove(cacheKey);
-        } else {
-            UUID partner = resolved.partnerCarId();
-            partnerCache.put(cacheKey, new CachedPartnerEntry(composition, cacheTag, myWbCoupler.facing(), ownPose,
-                    interpolatedAllPoses.get(partner), partnerCellsLookup.apply(partner), resolved));
-        }
-        return resolved;
-    }
-
-    private CoupledPartner resolveCoupledPartnerCached(
-            long cacheKey,
-            UUID carId,
-            RenderPose myPose,
-            Cell cell,
-            String myPath,
-            Face facing,
-            TrainComposition composition,
-            Map<UUID, RenderPose> interpolatedAllPoses,
-            Function<UUID, Map<Cell, BlockStateData>> partnerCellsLookup) {
-        if (composition == null || interpolatedAllPoses == null || partnerCellsLookup == null
-                || composition.orderedCarriages().size() < 2) {
-            return null;
-        }
-        RenderPose ownPose = interpolatedAllPoses.get(carId);
-        CachedPartnerEntry cached = partnerCache.get(cacheKey);
-        if (cached != null && cached.composition() == composition && cached.facing() == facing
-                && cached.path().equals(myPath) && cached.ownPose().equals(ownPose)) {
-            UUID partner = cached.result().partnerCarId();
-            if (cached.partnerPose().equals(interpolatedAllPoses.get(partner))
-                    && cached.partnerCells() == partnerCellsLookup.apply(partner)) {
-                return cached.result();
-            }
-        }
-        CoupledPartner resolved = resolveCoupledPartner(
-                carId, myPose, cell, myPath, facing, composition, interpolatedAllPoses, partnerCellsLookup);
-        if (resolved == null) {
-            // A pose or a body may arrive later without changing the composition.
-            partnerCache.remove(cacheKey);
-        } else {
-            UUID partner = resolved.partnerCarId();
-            partnerCache.put(cacheKey, new CachedPartnerEntry(composition, myPath, facing, ownPose,
-                    interpolatedAllPoses.get(partner), partnerCellsLookup.apply(partner), resolved));
-        }
-        return resolved;
     }
 
     // ==================== Typed Signage & PIS Emission ====================
@@ -3972,166 +3366,6 @@ public final class CarriageDynamicVisualEmitter {
         }
     }
 
-    // ==================== Inter-Carriage Partner Resolution (D3-02 Interpolated) ====================
-
-    private record CoupledPartner(
-            UUID partnerCarId,
-            String partnerPath,
-            String partnerVariant,
-            BellowsDeformation.PartnerMount partnerBlockLocalMount,
-            Vec partnerContactInMyBody
-    ) {}
-
-    /**
-     * Resolves the mating coupler / end-face block on the adjacent coupled carriage strictly from
-     * sub-tick {@code interpolatedAllPoses} ({@code D3-02}) using {@link BellowsDeformation.PartnerMount#between}.
-     */
-    private CoupledPartner resolveCoupledPartner(
-            UUID carId,
-            RenderPose myPose,
-            Cell cell,
-            String myPath,
-            Face facing,
-            TrainComposition composition,
-            Map<UUID, RenderPose> interpolatedAllPoses,
-            Function<UUID, Map<Cell, BlockStateData>> partnerCellsLookup) {
-        return resolveCoupledPartner(carId, myPose, cell, myPath, facing, null,
-                composition, interpolatedAllPoses, partnerCellsLookup);
-    }
-
-    private CoupledPartner resolveCoupledPartner(
-            UUID carId,
-            RenderPose myPose,
-            Cell cell,
-            String myPath,
-            Face facing,
-            WorkbenchCouplerArm myWbCoupler,
-            TrainComposition composition,
-            Map<UUID, RenderPose> interpolatedAllPoses,
-            Function<UUID, Map<Cell, BlockStateData>> partnerCellsLookup) {
-        if (composition == null || interpolatedAllPoses == null || partnerCellsLookup == null
-                || composition.orderedCarriages().size() < 2) {
-            return null;
-        }
-        RenderPose ownPose = interpolatedAllPoses.get(carId);
-        if (ownPose == null) return null;
-        List<UUID> cars = composition.orderedCarriages();
-        int idx = cars.indexOf(carId);
-        if (idx < 0) return null;
-
-        Vec outwardWorld = ownPose.rotation().normalize().rotate(outwardVector(facing));
-        Vec cellWorld = ownPose.transformPoint(myWbCoupler != null
-                ? myWbCoupler.pivotInCarBody()
-                : new Vec(cell.x() + 0.5, cell.y() + 0.5, cell.z() + 0.5));
-
-        UUID bestNeighbor = null;
-        double bestDot = 0.25;
-        for (int dirSign = -1; dirSign <= 1; dirSign += 2) {
-            int nIdx = idx + dirSign;
-            if (nIdx < 0 || nIdx >= cars.size()) continue;
-            UUID nId = cars.get(nIdx);
-            RenderPose nPose = interpolatedAllPoses.get(nId);
-            if (nPose == null) continue;
-            Vec delta = nPose.translation().subtract(cellWorld);
-            double len = delta.length();
-            if (len < 1e-4 || len > PARTNER_MAX_CARRIAGE_DIST) continue;
-            double dot = delta.scale(1.0 / len).dot(outwardWorld);
-            if (dot > bestDot) {
-                bestDot = dot;
-                bestNeighbor = nId;
-            }
-        }
-        if (bestNeighbor == null) return null;
-        RenderPose pCarPose = interpolatedAllPoses.get(bestNeighbor);
-        if (pCarPose == null) return null;
-
-        Map<Cell, BlockStateData> partnerCells = partnerCellsLookup.apply(bestNeighbor);
-        if (partnerCells == null || partnerCells.isEmpty()) return null;
-
-        List<DynamicCellEntry> partnerCouplers = indexForCarriage(bestNeighbor, partnerCells).couplerAndEndFaceCells();
-        if (partnerCouplers.isEmpty()) return null;
-
-        Cell pCell = null;
-        CatalogArm partnerArm = null;
-        WorkbenchCouplerArm partnerWbCoupler = null;
-        Face pFacing = null;
-        String pPath = "";
-        String pVariant = "original";
-        double bestDistSq = PARTNER_MAX_COUPLER_DIST_SQ;
-
-        for (int ci = 0, cn = partnerCouplers.size(); ci < cn; ci++) {
-            DynamicCellEntry dce = partnerCouplers.get(ci);
-            BlockStateData bd = dce.state();
-            Cell c2 = dce.cell();
-            WorkbenchCouplerArm wb2 = dce.wbCoupler();
-            Face f2 = wb2 != null ? wb2.facing() : dce.facing();
-            Vec c2OutWorld = pCarPose.rotation().normalize().rotate(outwardVector(f2));
-            if (c2OutWorld.dot(outwardWorld) > -0.25) continue;
-            Vec c2World = pCarPose.transformPoint(wb2 != null
-                    ? wb2.pivotInCarBody()
-                    : new Vec(c2.x() + 0.5, c2.y() + 0.5, c2.z() + 0.5));
-            double d2 = c2World.subtract(cellWorld).lengthSquared();
-            if (d2 < bestDistSq) {
-                bestDistSq = d2;
-                pCell = c2;
-                partnerArm = dce.arm();
-                partnerWbCoupler = wb2;
-                pFacing = f2;
-                pPath = bd.blockId().path();
-                pVariant = bd.properties().getOrDefault("variant", "original");
-            }
-        }
-        if (pCell == null) return null;
-
-        BellowsDeformation.PartnerMount blockLocalMount = BellowsDeformation.PartnerMount.between(
-                ownPose, cell, facing, pCarPose, pCell, pFacing);
-
-        CatalogArm myArm = null;
-        if (myWbCoupler == null) {
-            var index = cellIndexByCarriage.get(carId);
-            if (index != null) {
-                for (var candidate : index.couplerAndEndFaceCells()) {
-                    if (candidate.wbCoupler() == null && candidate.cell().equals(cell)) {
-                        myArm = candidate.arm();
-                        break;
-                    }
-                }
-            }
-        }
-        Vec myPivotInMyBody = myWbCoupler != null
-                ? myWbCoupler.pivotInCarBody()
-                : rotatedBlockPoint(cell, facing,
-                        myArm == null ? CouplerRenderEmitter.armPivotForBlock(myPath) : myArm.pivot());
-        Vec myPivotWorld = ownPose.transformPoint(myPivotInMyBody);
-        Vec pPivotInPBody = partnerWbCoupler != null
-                ? partnerWbCoupler.pivotInCarBody()
-                : rotatedBlockPoint(pCell, pFacing,
-                        partnerArm == null ? CouplerRenderEmitter.armPivotForBlock(pPath) : partnerArm.pivot());
-        Vec pPivotWorld = pCarPose.transformPoint(pPivotInPBody);
-        Vec chord = pPivotWorld.subtract(myPivotWorld);
-        Vec contactWorld;
-        if (chord.dot(outwardWorld) > 1e-4) {
-            double myArmLen = myWbCoupler != null
-                    ? myWbCoupler.length()
-                    : (myArm == null ? armLengthForCoupler(myPath) : myArm.length());
-            double pArmLen = partnerWbCoupler != null
-                    ? partnerWbCoupler.length()
-                    : (partnerArm == null ? armLengthForCoupler(pPath) : partnerArm.length());
-            double denom = myArmLen + pArmLen;
-            double fraction = denom > 1e-6 ? (myArmLen / denom) : 0.5;
-            contactWorld = myPivotWorld.add(chord.scale(fraction));
-        } else {
-            Vec pContactInPBody = partnerWbCoupler != null
-                    ? partnerWbCoupler.contactInCarBody()
-                    : rotatedBlockPoint(pCell, pFacing,
-                            partnerArm == null ? contactPointForCoupler(pPath) : partnerArm.contact());
-            contactWorld = pCarPose.transformPoint(pContactInPBody);
-        }
-        Vec pContactInMyBody = ownPose.rotation().normalize().conjugate()
-                .rotate(contactWorld.subtract(ownPose.translation()));
-        return new CoupledPartner(bestNeighbor, pPath, pVariant, blockLocalMount, pContactInMyBody);
-    }
-
     // ==================== Live Coupler Pose Query (Single Source of Truth for Client Picking) ====================
 
     public record CouplerLivePose(
@@ -4232,13 +3466,7 @@ public final class CarriageDynamicVisualEmitter {
         return out;
     }
 
-    private static double armLengthForCoupler(String modelOrPath) {
-        return CouplerRenderEmitter.armPivotForBlock(modelOrPath)
-                .subtract(contactPointForCoupler(modelOrPath))
-                .length();
-    }
-
-    private static Vec contactPointForCoupler(String modelOrPath) {
+    static Vec contactPointForCoupler(String modelOrPath) {
         String key = modelOrPath == null ? "" : modelOrPath.toLowerCase(Locale.ROOT);
         if (key.contains("crh2_auto") || key.contains("crh2a_auto") || key.contains("tightlock")) {
             return CRH2_AUTO_CONTACT;
@@ -4328,12 +3556,12 @@ public final class CarriageDynamicVisualEmitter {
         long sig = 0L;
         long seq = 1L;
         for (StickerEntry se : carWindows) {
-            if (!se.affectedCells().contains(cell)) continue;
+            if (!se.footprint().contains(cell)) continue;
             sig = sig * 31L + se.id().hashCode() * 17L + se.revision();
             emitCellLocalSticker(builder, childGid, (childGid << 8) ^ (seq++), cell, se);
         }
         for (StickerEntry se : carDecals) {
-            if (!se.affectedCells().contains(cell)) continue;
+            if (!se.footprint().contains(cell)) continue;
             sig = sig * 31L + se.id().hashCode() * 19L + se.revision();
             emitCellLocalSticker(builder, childGid, (childGid << 8) ^ (seq++), cell, se);
         }
@@ -4492,19 +3720,7 @@ public final class CarriageDynamicVisualEmitter {
         return devData.map(StationDeviceCellData::isDoorOpen).orElse(false);
     }
 
-    private static Face parseFace(String raw) {
-        if (raw == null) return Face.NORTH;
-        return switch (raw.toLowerCase(Locale.ROOT)) {
-            case "south" -> Face.SOUTH;
-            case "east" -> Face.EAST;
-            case "west" -> Face.WEST;
-            case "up" -> Face.UP;
-            case "down" -> Face.DOWN;
-            default -> Face.NORTH;
-        };
-    }
-
-    private static Vec outwardVector(Face facing) {
+    static Vec outwardVector(Face facing) {
         return switch (facing) {
             case SOUTH -> new Vec(0.0, 0.0, 1.0);
             case EAST -> new Vec(1.0, 0.0, 0.0);
@@ -4513,12 +3729,12 @@ public final class CarriageDynamicVisualEmitter {
         };
     }
 
-    private static Vec rotatedBlockPoint(Cell cell, Face facing, Vec northLocal) {
+    static Vec rotatedBlockPoint(Cell cell, Face facing, Vec northLocal) {
         Vec p = InterCarriageVisualEmitter.blockFacingTransform(facing).transformPosition(northLocal);
         return new Vec(cell.x() + p.x(), cell.y() + p.y(), cell.z() + p.z());
     }
 
-    private static String cellKey(Cell cell) {
+    static String cellKey(Cell cell) {
         return cell.x() + "," + cell.y() + "," + cell.z();
     }
 

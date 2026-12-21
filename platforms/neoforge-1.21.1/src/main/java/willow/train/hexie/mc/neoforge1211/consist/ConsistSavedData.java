@@ -7,6 +7,7 @@ import java.util.Objects;
 import java.util.UUID;
 import java.util.function.Function;
 import net.minecraft.core.HolderLookup;
+import net.minecraft.nbt.ByteArrayTag;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.Tag;
 import net.minecraft.server.level.ServerLevel;
@@ -27,7 +28,7 @@ public final class ConsistSavedData extends SavedData {
         legacyNameResolver = Objects.requireNonNull(resolver);
     }
 
-    private byte[] pendingBytes = new byte[0];
+    private Tag pending;
     private ConsistManager boundManager;
     private Function<UUID, ConsistStateCodec.TrackAnchor> anchorLookup = id -> null;
     private final Map<UUID, ConsistStateCodec.TrackAnchor> restoredAnchors = new LinkedHashMap<>();
@@ -39,9 +40,9 @@ public final class ConsistSavedData extends SavedData {
 
     private static ConsistSavedData load(CompoundTag tag, HolderLookup.Provider registries) {
         ConsistSavedData data = new ConsistSavedData();
-        if (tag.contains(KEY_BLOB, Tag.TAG_BYTE_ARRAY)) {
-            data.pendingBytes = tag.getByteArray(KEY_BLOB).clone();
-        }
+        // Keep even a malformed value until bind succeeds. A shutdown save can follow a failed load.
+        Tag payload = tag.get(KEY_BLOB);
+        if (payload != null) data.pending = payload.copy();
         return data;
     }
 
@@ -53,9 +54,12 @@ public final class ConsistSavedData extends SavedData {
         Objects.requireNonNull(manager, "manager");
         this.anchorLookup = anchorLookup == null ? id -> null : anchorLookup;
         this.restoredAnchors.clear();
-        if (pendingBytes.length > 0) {
+        if (pending != null) {
             try {
-                ConsistStateCodec.decodeInto(pendingBytes, manager, restoredAnchors, id -> {
+                if (!(pending instanceof ByteArrayTag blob) || blob.size() == 0) {
+                    throw new IOException("Expected a nonempty " + KEY_BLOB + " byte array");
+                }
+                ConsistStateCodec.decodeInto(blob.getAsByteArray(), manager, restoredAnchors, id -> {
                     setDirty();
                     return legacyNameResolver.apply(id);
                 });
@@ -63,7 +67,7 @@ public final class ConsistSavedData extends SavedData {
                 // Never bind an empty manager after a failed read. Shutdown may still request a save.
                 throw new IllegalStateException("Cannot restore " + DATA_NAME + ".dat. Original train data retained.", ex);
             }
-            pendingBytes = new byte[0];
+            pending = null;
         }
         this.boundManager = manager;
     }
@@ -80,8 +84,8 @@ public final class ConsistSavedData extends SavedData {
             } catch (IOException ex) {
                 throw new IllegalStateException("Refusing to save empty train data after an encoding failure", ex);
             }
-        } else if (pendingBytes.length > 0) {
-            tag.putByteArray(KEY_BLOB, pendingBytes);
+        } else if (pending != null) {
+            tag.put(KEY_BLOB, pending.copy());
         }
         return tag;
     }

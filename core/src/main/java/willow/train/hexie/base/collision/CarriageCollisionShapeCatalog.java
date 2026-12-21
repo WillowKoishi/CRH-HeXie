@@ -20,6 +20,7 @@ import willow.train.hexie.base.space.payload.FreePaintRoofCellData;
 import willow.train.hexie.base.space.payload.FreePlaceCellData;
 import willow.train.hexie.base.space.payload.ModelWorkbenchCellData;
 import willow.train.hexie.base.space.payload.WorkbenchColliderCellData;
+import willow.train.hexie.base.spatial.FreePaintBounds;
 import willow.train.hexie.base.spatial.model.AABB;
 import willow.train.hexie.base.spatial.model.Cell;
 import willow.train.hexie.base.spatial.model.Face;
@@ -30,7 +31,7 @@ import willow.train.hexie.base.spatial.model.Vec;
  * {@link PlayerCollisionShell} / {@link PlayerCollisionShells} registry, verbatim seat and
  * facility/sign/custom/vanilla collision tables, and authoritative climbable-block policy.
  *
- * <p>Faithfully preserves original {@code H:\hexie} contracts with zero Minecraft/NeoForge/JOML
+ * <p>Faithfully preserves legacy HeXie contracts with zero Minecraft/NeoForge/JOML
  * dependencies and zero higher-zone imports:
  * <ul>
  *   <li>{@link DirectionalShape}: exact 4-facing cached rotations around {@code (0.5, y, 0.5)}
@@ -55,7 +56,7 @@ public final class CarriageCollisionShapeCatalog {
 
     /**
      * Four cached horizontal rotations of authored north-facing geometry around {@code (0.5, y, 0.5)},
-     * matching original {@code H:\hexie} {@code DirectionalShape} verbatim.
+     * matching legacy HeXie {@code DirectionalShape} verbatim.
      */
     public static final class DirectionalShape {
         private final List<AABB>[] boxesByFacing;
@@ -318,7 +319,7 @@ public final class CarriageCollisionShapeCatalog {
 
     /**
      * All 7 HeXie boarding-stair ladder block paths that are explicitly NON-climbable
-     * (verbatim {@code H:\hexie}: walkable stair collision geometry, NEVER added to {@code climbableCells}).
+     * (legacy HeXie: walkable stair collision geometry, NEVER added to {@code climbableCells}).
      */
     public static final Set<String> HEXIE_NON_CLIMBABLE_LADDER_PATHS = Set.of(
             "ladder_25b_original",
@@ -393,7 +394,6 @@ public final class CarriageCollisionShapeCatalog {
     private static final List<AABB> ELECTRIC_FENCE_CLOSED = List.of(boxPx(1, 1, 1, 15, 24, 15));
     private static final List<AABB> TICKET_VENDOR_BOXES = List.of(boxPx(0, 0, 0, 16, 32, 16));
     private static final List<AABB> CARPET_BOXES = List.of(boxPx(0, 0, 0, 16, 1, 16));
-    private static final List<AABB> TRAIN_SPEED_BOXES = List.of(boxPx(0, 8, 0, 16, 16, 16));
 
     private static final DirectionalShape THIN_PANEL_2 = new DirectionalShape(boxPx(0, 0, 0, 16, 16, 2));
     private static final DirectionalShape THIN_PANEL_4 = new DirectionalShape(boxPx(0, 0, 0, 16, 16, 4));
@@ -612,9 +612,7 @@ public final class CarriageCollisionShapeCatalog {
 
     /** Authoritative climbable test by {@link BlockId}. */
     public static boolean isClimbable(BlockId blockId) {
-        if (blockId == null) return false;
-        if (isNonClimbableHexieLadder(blockId)) return false;
-        return NAMESPACE_MINECRAFT.equals(blockId.namespace())
+        return blockId != null && NAMESPACE_MINECRAFT.equals(blockId.namespace())
                 && VANILLA_CLIMBABLE_PATHS.contains(blockId.path());
     }
 
@@ -632,161 +630,72 @@ public final class CarriageCollisionShapeCatalog {
         Objects.requireNonNull(state, "state");
         Objects.requireNonNull(cell, "cell");
         if (state.isAir()) return Optional.of(List.of());
-        BlockId id = state.blockId();
-        if (!NAMESPACE_HEXIE.equals(id.namespace())) {
-            return Optional.empty();
-        }
-        String path = id.path();
-
-        // --- Seats (verbatim PLAYER_COLLISION=0..3/16 vs COLLISION=0..6/16, RZ, Driver/Cab) ---
-        switch (path) {
-            case "seat_yz", "yz_seat22" -> {
-                return Optional.of(translateToConvex(seatYzCollisionBoxes(forPlayer), cell));
-            }
-            case "seat_rz" -> {
-                return Optional.of(translateToConvex(seatRzCollisionBoxes(horizontalFacing(state, Face.NORTH)), cell));
-            }
-            case "crh2a_driver_seat" -> {
-                return Optional.of(translateToConvex(driverSeatCollisionBoxes(false, horizontalFacing(state, Face.NORTH)), cell));
-            }
-            case "crh2a_cab_seat" -> {
-                return Optional.of(translateToConvex(driverSeatCollisionBoxes(true, horizontalFacing(state, Face.NORTH)), cell));
-            }
-
-            // --- FreePlace (随心放): exact OBB for non-seat equipment; LOW_COLLISION for seats ---
-            case "free_place", "free_place_soft_seat", "carriage25g_ac_kld29", "carriage25g_ac_kld40" -> {
-                return Optional.of(resolveFreePlaceCollision(state, cell, path));
-            }
-
-            // --- FreePaint Panel (随心涂方块): 6-facing exact thickness & depth offset ---
-            case "free_paint_panel" -> {
-                FreePaintPanelCellData cfg = state.payloadAs(FreePaintPanelCellData.class)
-                        .orElse(FreePaintPanelCellData.DEFAULT);
-                AABB local = computeFreePaintPanelBox(anyFacing(state, Face.NORTH), cfg);
-                return Optional.of(List.of(ConvexShape.OrientedBox.fromAabb(translateBox(local, cell))));
-            }
-
-            // --- FreePaint Roof (随心涂车顶): exact 3-zone parametric boxes ---
-            case "free_paint_roof" -> {
-                FreePaintRoofCellData cfg = state.payloadAs(FreePaintRoofCellData.class)
-                        .orElse(FreePaintRoofCellData.DEFAULT);
-                Face facing = horizontalFacing(state, Face.EAST);
-                boolean acCutoutOpen = state.booleanProperty("open", false);
-                List<AABB> boxes = computeFreePaintRoofBoxes(facing, cfg, acCutoutOpen);
-                return Optional.of(translateToConvex(boxes, cell));
-            }
-
-            // --- FreePaint Omni (随心涂万象方块): dynamic 3-axis cuboid or empty when noCollision ---
-            case "free_paint_omni" -> {
-                FreePaintOmniCellData cfg = state.payloadAs(FreePaintOmniCellData.class)
-                        .orElse(FreePaintOmniCellData.DEFAULT);
-                if (cfg.noCollision()) {
-                    return Optional.of(List.of());
-                }
-                AABB local = computeFreePaintOmniBox(horizontalFacing(state, Face.NORTH), cfg);
-                return Optional.of(List.of(ConvexShape.OrientedBox.fromAabb(translateBox(local, cell))));
-            }
-
-            // --- ModelWorkbench (anchor & standalone collider fallback) ---
-            case "model_workbench" -> {
-                return Optional.of(resolveModelWorkbenchCollision(state, cell));
-            }
-            case "model_workbench_collider" -> {
-                return Optional.of(resolveWorkbenchColliderCollision(state, cell));
-            }
-
-            // --- Station & Facility blocks (verbatim FacilityCollision) ---
-            case "smooth_quartz_angle_22_up" -> {
-                return Optional.of(translateToConvex(ANGLE_BLOCK_22.get(horizontalFacing(state, Face.EAST)), cell));
-            }
-            case "ceilin_shelf" -> {
-                return Optional.of(translateToConvex(CEILING_SHELF_BOXES, cell));
-            }
-            case "electric_fence_door_block" -> {
-                boolean open = state.booleanProperty("open", false);
-                return Optional.of(open ? List.of() : translateToConvex(ELECTRIC_FENCE_CLOSED, cell));
-            }
-            case "electric_fence_wall_block" -> {
-                return Optional.of(translateToConvex(ELECTRIC_FENCE_CLOSED, cell));
-            }
-            case "green_fence" -> {
-                boolean right = !"left".equalsIgnoreCase(state.propertyOrDefault("hinge", "right"));
-                Face f = horizontalFacing(state, Face.EAST);
-                return Optional.of(translateToConvex((right ? GREEN_FENCE_RIGHT : GREEN_FENCE_LEFT).get(f), cell));
-            }
-            case "green_fence_45" -> {
-                boolean right = !"left".equalsIgnoreCase(state.propertyOrDefault("hinge", "right"));
-                Face f = horizontalFacing(state, Face.NORTH);
-                boolean eastWest = (f == Face.EAST || f == Face.WEST);
-                List<AABB> diag = (right == eastWest) ? GREEN_FENCE_45_WE : GREEN_FENCE_45_NS;
-                return Optional.of(translateToConvex(diag, cell));
-            }
-            case "smooth_quartz_panel_2" -> {
-                return Optional.of(translateToConvex(THIN_PANEL_2.get(horizontalFacing(state, Face.NORTH)), cell));
-            }
-            case "smooth_quartz_panel_4" -> {
-                return Optional.of(translateToConvex(THIN_PANEL_4.get(horizontalFacing(state, Face.NORTH)), cell));
-            }
-            case "smooth_quartz_panel_half", "boiling_water_place" -> {
-                return Optional.of(translateToConvex(THIN_PANEL_HALF.get(horizontalFacing(state, Face.NORTH)), cell));
-            }
-            case "ticket_vendor" -> {
-                return Optional.of(translateToConvex(TICKET_VENDOR_BOXES, cell));
-            }
-            case "turns_a_block" -> {
-                boolean open = state.booleanProperty("open", false);
-                Face f = horizontalFacing(state, Face.NORTH);
-                return Optional.of(translateToConvex((open ? TURNSTILE_A_OPEN : TURNSTILE_A_CLOSED).get(f), cell));
-            }
-            case "turns_b_block" -> {
-                boolean open = state.booleanProperty("open", false);
-                Face f = horizontalFacing(state, Face.NORTH);
-                return Optional.of(translateToConvex((open ? TURNSTILE_B_OPEN : TURNSTILE_B_CLOSED).get(f), cell));
-            }
-            case "yz_table" -> {
-                return Optional.of(translateToConvex(YZ_TABLE.get(horizontalFacing(state, Face.NORTH)), cell));
-            }
-            case "original_25z_floor_carpet" -> {
-                return Optional.of(translateToConvex(CARPET_BOXES, cell));
-            }
-            case "clay_slab" -> {
-                return Optional.of(translateToConvex(vanillaSlabBoxes(state), cell));
-            }
-            case "clay_stairs" -> {
-                return Optional.of(translateToConvex(vanillaStairBoxes(state), cell));
-            }
-            case "megaphone", "cr_logo" -> {
-                return Optional.of(translateToConvex(UNIT_CUBE_LIST, cell));
-            }
-
-            // --- Signage blocks (verbatim SignCollision) ---
-            case "ground_station_sign" -> {
-                return Optional.of(translateToConvex(computeGroundStationSignBoxes(state), cell));
-            }
-            case "laquered_board_block", "train_no_block", "train_bottom_panel_block" -> {
-                return Optional.of(translateToConvex(SIGN_PLATE.get(horizontalFacing(state, Face.EAST)), cell));
-            }
-            case "train_speed_block" -> {
-                return Optional.of(translateToConvex(TRAIN_SPEED_BOXES, cell));
-            }
-            case "crh2a_electronic_signage", "crh2a_carriage_number_display" -> {
-                return Optional.of(translateToConvex(UNIT_CUBE_LIST, cell));
-            }
-
-            // --- Bogey blocks (StandaloneBogeyBlock: head_mounted=true -> empty; else shifted unit cube) ---
-            case "crh2a_physical_head_bogey" -> {
-                return Optional.of(List.of());
-            }
+        if (!state.blockId().isHexie()) return Optional.empty();
+        String path = state.blockId().path();
+        return switch (path) {
+            case "free_place", "free_place_soft_seat", "carriage25g_ac_kld29", "carriage25g_ac_kld40" ->
+                    Optional.of(resolveFreePlaceCollision(state, cell, path));
+            case "model_workbench" -> Optional.of(resolveModelWorkbenchCollision(state, cell));
+            case "model_workbench_collider" -> Optional.of(resolveWorkbenchColliderCollision(state, cell));
+            case "crh2a_physical_head_bogey" -> Optional.of(List.of());
             default -> {
-                if (BOGEY_BLOCK_PATHS.contains(path)) {
-                    return Optional.of(resolveBogeyCollision(state, cell));
-                }
-                if (path.startsWith("weathering_resistant_steel") || path.startsWith("waxed_weathering_resistant_steel")) {
-                    return Optional.of(translateToConvex(UNIT_CUBE_LIST, cell));
-                }
-                return Optional.empty();
+                if (BOGEY_BLOCK_PATHS.contains(path)) yield Optional.of(resolveBogeyCollision(state, cell));
+                List<AABB> boxes = hexieBoxes(state, forPlayer);
+                yield boxes == null ? Optional.empty() : Optional.of(translateToConvex(boxes, cell));
             }
-        }
+        };
+    }
+
+    /** A null result defers to the pack or carbody resolver. An empty list is a known passable block. */
+    private static List<AABB> hexieBoxes(BlockStateData state, boolean forPlayer) {
+        String path = state.blockId().path();
+        return switch (path) {
+            case "seat_yz", "yz_seat22" -> seatYzCollisionBoxes(forPlayer);
+            case "seat_rz" -> seatRzCollisionBoxes(horizontalFacing(state, Face.NORTH));
+            case "crh2a_driver_seat", "crh2a_cab_seat" ->
+                    driverSeatCollisionBoxes("crh2a_cab_seat".equals(path), horizontalFacing(state, Face.NORTH));
+            case "free_paint_panel" -> List.of(computeFreePaintPanelBox(anyFacing(state, Face.NORTH),
+                    state.payloadAs(FreePaintPanelCellData.class).orElse(FreePaintPanelCellData.DEFAULT)));
+            case "free_paint_roof" -> computeFreePaintRoofBoxes(horizontalFacing(state, Face.EAST),
+                    state.payloadAs(FreePaintRoofCellData.class).orElse(FreePaintRoofCellData.DEFAULT),
+                    state.booleanProperty("open", false));
+            case "free_paint_omni" -> {
+                var cfg = state.payloadAs(FreePaintOmniCellData.class).orElse(FreePaintOmniCellData.DEFAULT);
+                yield cfg.noCollision() ? List.of() : List.of(computeFreePaintOmniBox(horizontalFacing(state, Face.NORTH), cfg));
+            }
+            case "smooth_quartz_angle_22_up" -> ANGLE_BLOCK_22.get(horizontalFacing(state, Face.EAST));
+            case "ceilin_shelf", "train_speed_block" -> CEILING_SHELF_BOXES;
+            case "electric_fence_door_block" -> state.booleanProperty("open", false) ? List.of() : ELECTRIC_FENCE_CLOSED;
+            case "electric_fence_wall_block" -> ELECTRIC_FENCE_CLOSED;
+            case "green_fence", "green_fence_45" -> greenFence(state, "green_fence_45".equals(path));
+            case "smooth_quartz_panel_2" -> THIN_PANEL_2.get(horizontalFacing(state, Face.NORTH));
+            case "smooth_quartz_panel_4" -> THIN_PANEL_4.get(horizontalFacing(state, Face.NORTH));
+            case "smooth_quartz_panel_half", "boiling_water_place" -> THIN_PANEL_HALF.get(horizontalFacing(state, Face.NORTH));
+            case "ticket_vendor" -> TICKET_VENDOR_BOXES;
+            case "turns_a_block" -> turnstile(state, TURNSTILE_A_OPEN, TURNSTILE_A_CLOSED);
+            case "turns_b_block" -> turnstile(state, TURNSTILE_B_OPEN, TURNSTILE_B_CLOSED);
+            case "yz_table" -> YZ_TABLE.get(horizontalFacing(state, Face.NORTH));
+            case "original_25z_floor_carpet" -> CARPET_BOXES;
+            case "clay_slab" -> vanillaSlabBoxes(state);
+            case "clay_stairs" -> vanillaStairBoxes(state);
+            case "ground_station_sign" -> computeGroundStationSignBoxes(state);
+            case "laquered_board_block", "train_no_block", "train_bottom_panel_block" ->
+                    SIGN_PLATE.get(horizontalFacing(state, Face.EAST));
+            case "megaphone", "cr_logo", "crh2a_electronic_signage", "crh2a_carriage_number_display" -> UNIT_CUBE_LIST;
+            default -> path.startsWith("weathering_resistant_steel") || path.startsWith("waxed_weathering_resistant_steel")
+                    ? UNIT_CUBE_LIST : null;
+        };
+    }
+
+    private static List<AABB> greenFence(BlockStateData state, boolean diagonal) {
+        boolean right = !"left".equalsIgnoreCase(state.propertyOrDefault("hinge", "right"));
+        Face facing = horizontalFacing(state, diagonal ? Face.NORTH : Face.EAST);
+        if (!diagonal) return (right ? GREEN_FENCE_RIGHT : GREEN_FENCE_LEFT).get(facing);
+        return right == (facing.dx() != 0) ? GREEN_FENCE_45_WE : GREEN_FENCE_45_NS;
+    }
+
+    private static List<AABB> turnstile(BlockStateData state, DirectionalShape opened, DirectionalShape closed) {
+        return (state.booleanProperty("open", false) ? opened : closed).get(horizontalFacing(state, Face.NORTH));
     }
 
     /**
@@ -838,185 +747,76 @@ public final class CarriageCollisionShapeCatalog {
         if (external.isPresent()) {
             return external.get();
         }
+        List<AABB> boxes = NAMESPACE_MINECRAFT.equals(state.blockId().namespace()) ? vanillaBoxes(state) : UNIT_CUBE_LIST;
         boolean climbable = isClimbable(state);
-        BlockId id = state.blockId();
-        String path = id.path();
+        if (boxes.isEmpty() && !climbable) return CellShape.EMPTY;
+        return new CellShape(translateToConvex(boxes, cell), climbable);
+    }
 
-        if (NAMESPACE_MINECRAFT.equals(id.namespace())) {
-            if ("ladder".equals(path)) {
-                return new CellShape(translateToConvex(vanillaLadderBoxes(state), cell), true);
+    private static List<AABB> vanillaBoxes(BlockStateData state) {
+        String path = state.blockId().path();
+        if (isVanillaPassable(path)) return List.of();
+        return switch (path) {
+            case "ladder" -> vanillaLadderBoxes(state);
+            case "scaffolding" -> List.of(VANILLA_SCAFFOLDING_TOP);
+            case "snow" -> {
+                int layers = Math.min(8, state.intProperty("layers", 1));
+                yield layers <= 1 ? List.of() : List.of(boxPx(0, 0, 0, 16, (layers - 1) * 2, 16));
             }
-            if ("scaffolding".equals(path)) {
-                return new CellShape(translateToConvex(List.of(VANILLA_SCAFFOLDING_TOP), cell), true);
-            }
-            if (isVanillaPassable(path)) {
-                return new CellShape(List.of(), climbable);
-            }
-            if ("snow".equals(path)) {
-                int layers = state.intProperty("layers", 1);
-                if (layers <= 1) return CellShape.EMPTY;
-                int clamped = Math.min(8, layers);
-                return new CellShape(translateToConvex(List.of(boxPx(0, 0, 0, 16, (clamped - 1) * 2, 16)), cell), false);
-            }
-            if (path.endsWith("_slab")) {
-                return new CellShape(translateToConvex(vanillaSlabBoxes(state), cell), false);
-            }
-            if (path.endsWith("_stairs")) {
-                return new CellShape(translateToConvex(vanillaStairBoxes(state), cell), false);
-            }
-            if (path.endsWith("_trapdoor")) {
-                return new CellShape(translateToConvex(vanillaTrapdoorBoxes(state), cell), false);
-            }
-            if (path.endsWith("_door")) {
-                return new CellShape(translateToConvex(vanillaDoorBoxes(state), cell), false);
-            }
-            if (path.endsWith("_fence_gate")) {
-                return new CellShape(translateToConvex(vanillaFenceGateBoxes(state), cell), false);
-            }
-            if (path.endsWith("_fence")) {
-                return new CellShape(translateToConvex(vanillaFenceBoxes(state), cell), false);
-            }
-            if (path.endsWith("_wall")) {
-                return new CellShape(translateToConvex(vanillaWallBoxes(state), cell), false);
-            }
-            if (path.endsWith("_pane") || "iron_bars".equals(path)) {
-                return new CellShape(translateToConvex(vanillaPaneBoxes(state), cell), false);
-            }
-            if (path.endsWith("_carpet") || "moss_carpet".equals(path)) {
-                return new CellShape(translateToConvex(CARPET_BOXES, cell), false);
-            }
-            if (path.endsWith("_bed")) {
-                return new CellShape(translateToConvex(List.of(VANILLA_BED), cell), false);
-            }
-            if ("chest".equals(path) || "trapped_chest".equals(path) || "ender_chest".equals(path)) {
-                return new CellShape(translateToConvex(List.of(VANILLA_CHEST), cell), false);
-            }
-            if ("lantern".equals(path) || "soul_lantern".equals(path)) {
-                AABB box = state.booleanProperty("hanging", false)
-                        ? VANILLA_LANTERN_HANGING : VANILLA_LANTERN_STANDING;
-                return new CellShape(translateToConvex(List.of(box), cell), false);
-            }
-            if ("chain".equals(path)) {
-                return new CellShape(translateToConvex(List.of(vanillaAxialBox(state, VANILLA_CHAIN_X, VANILLA_CHAIN_Y, VANILLA_CHAIN_Z)), cell), false);
-            }
-            if ("end_rod".equals(path) || "lightning_rod".equals(path)) {
-                Face f = anyFacing(state, Face.UP);
-                AABB box = switch (f) {
-                    case EAST, WEST -> VANILLA_ROD_X;
-                    case NORTH, SOUTH -> VANILLA_ROD_Z;
-                    default -> VANILLA_ROD_Y;
-                };
-                return new CellShape(translateToConvex(List.of(box), cell), false);
-            }
-            if ("daylight_detector".equals(path)) {
-                return new CellShape(translateToConvex(List.of(VANILLA_DAYLIGHT_DETECTOR), cell), false);
-            }
-            if ("repeater".equals(path) || "comparator".equals(path)) {
-                return new CellShape(translateToConvex(List.of(VANILLA_DIODE), cell), false);
-            }
-            if ("campfire".equals(path) || "soul_campfire".equals(path)) {
-                return new CellShape(translateToConvex(List.of(VANILLA_CAMPFIRE), cell), false);
-            }
-            if ("enchanting_table".equals(path)) {
-                return new CellShape(translateToConvex(List.of(VANILLA_ENCHANTING_TABLE), cell), false);
-            }
-            if ("stonecutter".equals(path)) {
-                return new CellShape(translateToConvex(List.of(VANILLA_STONECUTTER), cell), false);
-            }
-            if ("flower_pot".equals(path) || path.startsWith("potted_")) {
-                return new CellShape(translateToConvex(List.of(VANILLA_FLOWER_POT), cell), false);
-            }
-        }
-        return new CellShape(translateToConvex(UNIT_CUBE_LIST, cell), climbable);
+            case "chest", "trapped_chest", "ender_chest" -> List.of(VANILLA_CHEST);
+            case "lantern", "soul_lantern" -> List.of(state.booleanProperty("hanging", false)
+                    ? VANILLA_LANTERN_HANGING : VANILLA_LANTERN_STANDING);
+            case "chain" -> List.of(vanillaAxialBox(state, VANILLA_CHAIN_X, VANILLA_CHAIN_Y, VANILLA_CHAIN_Z));
+            case "end_rod", "lightning_rod" -> List.of(switch (anyFacing(state, Face.UP)) {
+                case EAST, WEST -> VANILLA_ROD_X;
+                case NORTH, SOUTH -> VANILLA_ROD_Z;
+                default -> VANILLA_ROD_Y;
+            });
+            case "daylight_detector" -> List.of(VANILLA_DAYLIGHT_DETECTOR);
+            case "repeater", "comparator" -> List.of(VANILLA_DIODE);
+            case "campfire", "soul_campfire" -> List.of(VANILLA_CAMPFIRE);
+            case "enchanting_table" -> List.of(VANILLA_ENCHANTING_TABLE);
+            case "stonecutter" -> List.of(VANILLA_STONECUTTER);
+            default -> vanillaFamilyBoxes(path, state);
+        };
+    }
+
+    private static List<AABB> vanillaFamilyBoxes(String path, BlockStateData state) {
+        if (path.endsWith("_slab")) return vanillaSlabBoxes(state);
+        if (path.endsWith("_stairs")) return vanillaStairBoxes(state);
+        if (path.endsWith("_trapdoor")) return vanillaTrapdoorBoxes(state);
+        if (path.endsWith("_door")) return vanillaDoorBoxes(state);
+        if (path.endsWith("_fence_gate")) return vanillaFenceGateBoxes(state);
+        if (path.endsWith("_fence")) return vanillaFenceBoxes(state);
+        if (path.endsWith("_wall")) return vanillaWallBoxes(state);
+        if (path.endsWith("_pane") || "iron_bars".equals(path)) return vanillaPaneBoxes(state);
+        if (path.endsWith("_carpet")) return CARPET_BOXES;
+        if (path.endsWith("_bed")) return List.of(VANILLA_BED);
+        if ("flower_pot".equals(path) || path.startsWith("potted_")) return List.of(VANILLA_FLOWER_POT);
+        return UNIT_CUBE_LIST;
     }
 
     // =========================================================================
     // 6. Exact Parametric Shape Builders (FreePaint, FreePlace, Workbench, Vanilla)
     // =========================================================================
 
-    /** Verbatim {@code FreePaintPanelBlock.computeShape(Direction, PanelConfig)} in block-local [0..1] units. */
+    /** Six-way sheet thickness and depth offset, in block-local coordinates. */
     public static AABB computeFreePaintPanelBox(Face facing, FreePaintPanelCellData cfg) {
         FreePaintPanelCellData safe = cfg == null ? FreePaintPanelCellData.DEFAULT : cfg;
-        Face f = facing == null ? Face.NORTH : facing;
-        double min = safe.minAlongNormal();
-        double max = safe.maxAlongNormal();
-        return switch (f) {
-            case SOUTH -> new AABB(0.0, 0.0, min, 1.0, 1.0, max);
-            case NORTH -> new AABB(0.0, 0.0, 1.0 - max, 1.0, 1.0, 1.0 - min);
-            case EAST -> new AABB(min, 0.0, 0.0, max, 1.0, 1.0);
-            case WEST -> new AABB(1.0 - max, 0.0, 0.0, 1.0 - min, 1.0, 1.0);
-            case UP -> new AABB(0.0, min, 0.0, 1.0, max, 1.0);
-            case DOWN -> new AABB(0.0, 1.0 - max, 0.0, 1.0, 1.0 - min, 1.0);
-        };
+        return FreePaintBounds.panel(facing, safe.minAlongNormal(), safe.maxAlongNormal());
     }
 
-    /**
-     * Exact 3-zone parametric roof collision boxes matching {@code FreePaintRoofGeometry.computeCollisionBoxes}
-     * verbatim without depending on higher zones.
-     */
     public static List<AABB> computeFreePaintRoofBoxes(Face facing, FreePaintRoofCellData cfg, boolean acCutoutOpen) {
         FreePaintRoofCellData safe = cfg == null ? FreePaintRoofCellData.DEFAULT : cfg;
-        Face dir = isHorizontal(facing) ? facing : Face.EAST;
-        float h = safe.wallHeight();
-        float vOff = safe.verticalOffset();
-        float shift = (h - 5.0f) + vOff;
-        List<AABB> boxes = new ArrayList<>(8);
-        if (h > 0.0f) {
-            boxes.add(roofOrientedBox(dir, 5.4, vOff, -8.0, 9.0, h + vOff, 8.0));
-        }
-        boxes.add(roofOrientedBox(dir, 4.0, 5.0 + shift, -8.0, 9.0, 8.2 + shift, 8.0));
-        boxes.add(roofOrientedBox(dir, -16.0, 8.2 + shift, -8.0, 7.6, 11.0 + shift, 8.0));
-        if (!acCutoutOpen) {
-            boxes.add(roofOrientedBox(dir, -16.0, 11.0 + shift, -8.0, 4.0, 13.6 + shift, 8.0));
-            boxes.add(roofOrientedBox(dir, -16.0, 13.6 + shift, -8.0, -1.5, 15.8 + shift, 8.0));
-            boxes.add(roofOrientedBox(dir, -16.0, 15.8 + shift, -8.0, -7.0, 17.2 + shift, 8.0));
-            boxes.add(roofOrientedBox(dir, -16.0, 17.2 + shift, -8.0, -12.0, 18.2 + shift, 8.0));
-        }
-        return List.copyOf(boxes);
+        return List.copyOf(FreePaintBounds.roof(facing, safe.wallHeight(), safe.verticalOffset(), acCutoutOpen,
+                CarriageCollisionShapeCatalog::roofOrientedBox));
     }
 
     /** Exact local AABB in block-local coordinates for {@code free_paint_omni} rotated by facing. */
     public static AABB computeFreePaintOmniBox(Face facing, FreePaintOmniCellData cfg) {
         FreePaintOmniCellData safe = cfg == null ? FreePaintOmniCellData.DEFAULT : cfg;
-        Face fDir = facing == null ? Face.NORTH : facing;
-        Face rDir = switch (fDir) {
-            case SOUTH, UP, DOWN -> Face.EAST;
-            case NORTH -> Face.WEST;
-            case EAST -> Face.NORTH;
-            case WEST -> Face.SOUTH;
-        };
-        Face uDir = switch (fDir) {
-            case UP -> Face.NORTH;
-            case DOWN -> Face.SOUTH;
-            default -> Face.UP;
-        };
-        double halfR = safe.sizeX() / 32.0;
-        double halfU = safe.sizeY() / 32.0;
-        double halfF = safe.sizeZ() / 32.0;
-        double cR = safe.offsetX() / 16.0;
-        double cU = safe.offsetY() / 16.0;
-        double cF = safe.offsetZ() / 16.0;
-        double[] rs = {cR - halfR, cR + halfR};
-        double[] us = {cU - halfU, cU + halfU};
-        double[] fs = {cF - halfF, cF + halfF};
-        double minX = Double.POSITIVE_INFINITY, minY = Double.POSITIVE_INFINITY, minZ = Double.POSITIVE_INFINITY;
-        double maxX = Double.NEGATIVE_INFINITY, maxY = Double.NEGATIVE_INFINITY, maxZ = Double.NEGATIVE_INFINITY;
-        for (double r : rs) {
-            for (double u : us) {
-                for (double f : fs) {
-                    double x = 0.5 + r * rDir.dx() + u * uDir.dx() + f * fDir.dx();
-                    double y = 0.5 + r * rDir.dy() + u * uDir.dy() + f * fDir.dy();
-                    double z = 0.5 + r * rDir.dz() + u * uDir.dz() + f * fDir.dz();
-                    if (x < minX) minX = x;
-                    if (y < minY) minY = y;
-                    if (z < minZ) minZ = z;
-                    if (x > maxX) maxX = x;
-                    if (y > maxY) maxY = y;
-                    if (z > maxZ) maxZ = z;
-                }
-            }
-        }
-        return new AABB(minX, minY, minZ, maxX, maxY, maxZ);
+        return FreePaintBounds.omni(facing, FreePaintBounds.basis(safe.sizeX(), safe.sizeY(), safe.sizeZ(),
+                safe.offsetX(), safe.offsetY(), safe.offsetZ()));
     }
 
     /** Exact vanilla {@code DoorBlock} collision slab (3/16 thick) rotated by {@code facing}, {@code open}, {@code hinge}. */
@@ -1076,6 +876,10 @@ public final class CarriageCollisionShapeCatalog {
 
     /** Translates a list of block-local AABBs by {@code (cell.x, cell.y, cell.z)} into carriage-local {@link ConvexShape}s. */
     public static List<ConvexShape> translateToConvex(List<AABB> localBoxes, Cell cell) {
+        if (localBoxes.size() == 1) {
+            AABB box = localBoxes.get(0);
+            return box == null ? List.of() : List.of(ConvexShape.OrientedBox.fromAabb(translateBox(box, cell)));
+        }
         if (localBoxes == null || localBoxes.isEmpty()) return List.of();
         List<ConvexShape> out = new ArrayList<>(localBoxes.size());
         for (AABB b : localBoxes) {
@@ -1345,14 +1149,10 @@ public final class CarriageCollisionShapeCatalog {
         return path.endsWith("_button")
                 || path.endsWith("_pressure_plate")
                 || path.endsWith("_sign")
-                || path.endsWith("_wall_sign")
-                || path.endsWith("_hanging_sign")
                 || path.endsWith("_banner")
-                || path.endsWith("_wall_banner")
                 || path.endsWith("_sapling")
                 || path.endsWith("_coral")
-                || path.endsWith("_coral_fan")
-                || path.endsWith("_coral_wall_fan");
+                || path.endsWith("_coral_fan") || path.endsWith("_coral_wall_fan");
     }
 
     private static DirectionalShape buildSeatRzOutline() {

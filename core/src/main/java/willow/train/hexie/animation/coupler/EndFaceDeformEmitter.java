@@ -35,7 +35,7 @@ import willow.train.hexie.render.RenderSubmission;
  *
  * <p>Verbatim port of {@code CRH2EndFaceRenderer}, {@code CRH1EndFaceRenderer},
  * {@code Carriage25EndFaceRenderer}, {@code BellowsTriangles}, {@code BellowsVertices}, and
- * {@code CableTriangles} from {@code H:\hexie}. Each deformable part is uploaded once as a single-model
+ * {@code CableTriangles} from legacy HeXie. Each deformable part is uploaded once as a single-model
  * {@link ActionGroupFrame} so the platform renderer retains its canonical authored mesh (UVs, atlas
  * sprites, AO, submeshes) while updating deformed vertex positions and covector normals in-place.
  */

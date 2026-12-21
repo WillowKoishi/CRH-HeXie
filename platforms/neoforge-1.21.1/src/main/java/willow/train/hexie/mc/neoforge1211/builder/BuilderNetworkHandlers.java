@@ -1,20 +1,14 @@
 package willow.train.hexie.mc.neoforge1211.builder;
 
-import java.io.BufferedOutputStream;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
-import java.io.OutputStream;
 import java.nio.ByteBuffer;
-import java.nio.channels.FileChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
-import java.nio.file.StandardOpenOption;
-import java.security.MessageDigest;
-import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -28,7 +22,6 @@ import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.NbtAccounter;
 import net.minecraft.nbt.NbtIo;
-import net.minecraft.nbt.Tag;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.MinecraftServer;
@@ -37,7 +30,6 @@ import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.block.Block;
-import net.minecraft.world.level.block.state.properties.Half;
 import net.neoforged.api.distmarker.Dist;
 import net.neoforged.fml.loading.FMLEnvironment;
 import net.neoforged.neoforge.common.NeoForge;
@@ -52,34 +44,27 @@ import willow.train.hexie.HexieCore;
 import willow.train.hexie.base.asset.AssetHash;
 import willow.train.hexie.base.asset.AssetKind;
 import willow.train.hexie.base.asset.ContentAssetStore;
+import willow.train.hexie.base.asset.HxmbHeader;
 import willow.train.hexie.base.network.NetworkChannel;
 import willow.train.hexie.base.network.PacketDirection;
 import willow.train.hexie.base.network.PacketId;
 import willow.train.hexie.base.spatial.model.Face;
-import willow.train.hexie.builder.archive.CrhArchive;
 import willow.train.hexie.builder.archive.CrhArchiveCodec;
 import willow.train.hexie.builder.bench.CarriageAssemblyBench;
 import willow.train.hexie.builder.blueprint.BlueprintTableService;
 import willow.train.hexie.builder.blueprint.BlueprintTableService.BlueprintEntry;
 import willow.train.hexie.builder.carrier.DeploymentRoute;
 import willow.train.hexie.builder.carrier.StorageMediaRef;
-import willow.train.hexie.consist.model.TrainName;
-import willow.train.hexie.custom.freeplace.FreePlaceConfig;
-import willow.train.hexie.custom.paint.FreePaintConfigs.OmniConfig;
-import willow.train.hexie.custom.paint.FreePaintConfigs.PanelConfig;
-import willow.train.hexie.custom.paint.FreePaintConfigs.RoofConfig;
-import willow.train.hexie.custom.workbench.WorkbenchMeshData;
-import willow.train.hexie.custom.workbench.WorkbenchModels.SceneConfig;
+import willow.train.hexie.mc.neoforge1211.builder.BuilderMessages.Menu;
+import willow.train.hexie.mc.neoforge1211.builder.BuilderMessages.Offset;
+import willow.train.hexie.mc.neoforge1211.builder.BuilderMessages.Settings;
 import willow.train.hexie.mc.neoforge1211.base.ItemData;
+import willow.train.hexie.mc.neoforge1211.builder.BlueprintTransfer.Header;
+import willow.train.hexie.mc.neoforge1211.builder.BlueprintTransfer.Incoming;
+import willow.train.hexie.mc.neoforge1211.builder.BlueprintTransfer.Mode;
+import willow.train.hexie.mc.neoforge1211.builder.BlueprintTransfer.Outgoing;
 import willow.train.hexie.mc.neoforge1211.custom.CustomNetworkHandlers;
-import willow.train.hexie.mc.neoforge1211.custom.FreePaintNbtCodec;
-import willow.train.hexie.mc.neoforge1211.custom.FreePaintOmniBlockItem;
-import willow.train.hexie.mc.neoforge1211.custom.FreePaintPanelBlockItem;
-import willow.train.hexie.mc.neoforge1211.custom.FreePaintRoofBlockItem;
-import willow.train.hexie.mc.neoforge1211.custom.FreePlaceItem;
-import willow.train.hexie.mc.neoforge1211.custom.FreePlaceNbtCodec;
-import willow.train.hexie.mc.neoforge1211.custom.ModelWorkbenchItem;
-import willow.train.hexie.mc.neoforge1211.custom.WorkbenchNbtCodec;
+import willow.train.hexie.mc.neoforge1211.custom.client.CustomClientAssetCache;
 import willow.train.hexie.mc.neoforge1211.flow.CarriageFlowPrefabBridge;
 import willow.train.hexie.mc.neoforge1211.world.NeoForgeHexieServerState;
 import willow.train.hexie.mc.neoforge1211.world.NeoForgeLevelBlockSpace;
@@ -90,11 +75,9 @@ import willow.train.hexie.mc.neoforge1211.world.NeoForgeLevelBlockSpace;
  * appearance editing, plus {@link AssemblyBenchMenu} capture bounds / floor height / pack &amp;
  * eject controls).
  *
- * <p>Pre-authenticates {@code containerMenu instanceof McIntosh128KMenu/AssemblyBenchMenu &&
- * stillValid && !isSpectator} strictly BEFORE upload staging or {@code listBlueprints}, clears
- * transient chunk staging ONLY on {@link PlayerEvent.PlayerLoggedOutEvent},
- * {@link ServerStoppingEvent}, and client {@code LoggingOut} (NEVER {@code ChunkEvent.Unload}),
- * and strictly obeys Negative Ban #6: zero raw archive bytes ever touch ItemStack NBT.
+ * <p>Checks the active menu, interaction distance and spectator state before staging
+ * an upload or listing blueprints. A transfer survives chunk unloads and ends on logout,
+ * disconnect or server shutdown. Items carry only the reference and summary metadata.
  */
 public final class BuilderNetworkHandlers {
     private static final Logger LOGGER = LoggerFactory.getLogger("HeXie-Builder-Net");
@@ -132,10 +115,6 @@ public final class BuilderNetworkHandlers {
 
     /** 256 KiB per streaming chunk (4x below NetworkChannel 1 MiB frame limit, ~10.6x fewer packets than 24 KiB). */
     public static final int STREAM_CHUNK_BYTES = 256 * 1024;
-    private static final int WINDOW_CHUNKS = 4;       // <= 1 MiB in flight per peer
-    private static final int ACK_INTERVAL = 2;        // ACK every 2 chunks to keep sliding window saturated
-    private static final int MAX_CHUNKS_PER_TICK = 4; // <= 1 MiB/tick (~20 MiB/s smooth, no Netty buffer blowup)
-    private static final long TRANSFER_IDLE_TIMEOUT_MS = 60_000L;
     private static final int MAX_PICK_CUSTOM_NBT_BYTES = 262_144;
     private static final long MAX_PICK_UNCOMPRESSED_NBT_BYTES = 1_048_576L;
 
@@ -161,169 +140,19 @@ public final class BuilderNetworkHandlers {
         default void onBenchCreateMorph(int containerId, BlockPos benchPos) {}
     }
 
-    /** Server-side incoming C2S upload stream or client-side incoming S2C download stream (backed by temp file + incremental SHA-256). */
-    private static final class IncomingFileTransfer {
-        final long transferId;
-        final int containerId;
-        final String fileName;
-        final AssetHash expectedHash;
-        final long totalSize;
-        final int chunkSize;
-        final int totalChunks;
-        final Path tempFile;
-        final boolean previewOnly;
-        boolean deployment;
-        final OutputStream out;
-        final MessageDigest sha256;
-        int nextExpectedChunk;
-        long bytesWritten;
-        long lastActivityMs;
-
-        IncomingFileTransfer(long transferId, int containerId, String fileName, AssetHash expectedHash,
-                             long totalSize, int chunkSize, int totalChunks, Path tempFile) throws IOException {
-            this(transferId, containerId, fileName, expectedHash, totalSize, chunkSize, totalChunks, tempFile, false);
-        }
-
-        IncomingFileTransfer(long transferId, int containerId, String fileName, AssetHash expectedHash,
-                             long totalSize, int chunkSize, int totalChunks, Path tempFile,
-                             boolean previewOnly) throws IOException {
-            this.transferId = transferId;
-            this.containerId = containerId;
-            this.fileName = fileName;
-            this.expectedHash = expectedHash;
-            this.totalSize = totalSize;
-            this.chunkSize = chunkSize;
-            this.totalChunks = totalChunks;
-            this.tempFile = tempFile;
-            this.previewOnly = previewOnly;
-            this.out = new BufferedOutputStream(Files.newOutputStream(tempFile, StandardOpenOption.WRITE), 64 * 1024);
-            this.sha256 = AssetHash.newSha256();
-            this.nextExpectedChunk = 0;
-            this.bytesWritten = 0L;
-            this.lastActivityMs = System.currentTimeMillis();
-        }
-
-        void closeQuietly(boolean deleteTemp) {
-            try {
-                out.close();
-            } catch (IOException ignored) {}
-            if (deleteTemp) {
-                try {
-                    Files.deleteIfExists(tempFile);
-                } catch (IOException ignored) {}
-            }
-        }
-    }
-
-    /** Outgoing streaming sender reading 256 KiB slices lazily from disk (or byte[]) within receiver ACK window. */
-    private static final class OutgoingFileTransfer {
-        final long transferId;
-        final String fileName;
-        final AssetHash hash;
-        final long totalSize;
-        final int chunkSize;
-        final int totalChunks;
-        final Path sourceFile;
-        final FileChannel channel;
-        final byte[] memoryFallback;
-        final boolean deleteSourceOnClose;
-        final boolean previewOnly;
-        boolean deployment;
-        int nextChunkToSend;
-        int ackedNextChunk;
-        int windowChunks;
-        boolean started;
-        long lastActivityMs;
-
-        OutgoingFileTransfer(long transferId, String fileName, AssetHash hash, long totalSize,
-                             int chunkSize, Path sourceFile, boolean deleteSourceOnClose) throws IOException {
-            this(transferId, fileName, hash, totalSize, chunkSize, sourceFile, deleteSourceOnClose, false);
-        }
-
-        OutgoingFileTransfer(long transferId, String fileName, AssetHash hash, long totalSize,
-                             int chunkSize, Path sourceFile, boolean deleteSourceOnClose,
-                             boolean previewOnly) throws IOException {
-            this.transferId = transferId;
-            this.fileName = fileName;
-            this.hash = hash;
-            this.totalSize = totalSize;
-            this.chunkSize = chunkSize;
-            this.totalChunks = (int) ((totalSize + (long) chunkSize - 1L) / (long) chunkSize);
-            this.sourceFile = sourceFile;
-            this.channel = FileChannel.open(sourceFile, StandardOpenOption.READ);
-            this.memoryFallback = null;
-            this.deleteSourceOnClose = deleteSourceOnClose;
-            this.previewOnly = previewOnly;
-            this.nextChunkToSend = 0;
-            this.ackedNextChunk = 0;
-            this.windowChunks = 0;
-            this.started = false;
-            this.lastActivityMs = System.currentTimeMillis();
-        }
-
-        OutgoingFileTransfer(long transferId, String fileName, AssetHash hash, int chunkSize, byte[] bytes) {
-            this.transferId = transferId;
-            this.fileName = fileName;
-            this.hash = hash;
-            this.totalSize = bytes.length;
-            this.chunkSize = chunkSize;
-            this.totalChunks = (int) (((long) bytes.length + (long) chunkSize - 1L) / (long) chunkSize);
-            this.sourceFile = null;
-            this.channel = null;
-            this.memoryFallback = bytes;
-            this.deleteSourceOnClose = false;
-            this.previewOnly = false;
-            this.nextChunkToSend = 0;
-            this.ackedNextChunk = 0;
-            this.windowChunks = 0;
-            this.started = false;
-            this.lastActivityMs = System.currentTimeMillis();
-        }
-
-        boolean canSendMore() {
-            return started
-                    && nextChunkToSend < totalChunks
-                    && nextChunkToSend < ackedNextChunk + windowChunks;
-        }
-
-        byte[] readChunk(int chunkIdx) throws IOException {
-            long offset = (long) chunkIdx * (long) chunkSize;
-            int len = (int) Math.min((long) chunkSize, totalSize - offset);
-            byte[] buf = new byte[len];
-            if (channel != null) {
-                ByteBuffer bb = ByteBuffer.wrap(buf);
-                long pos = offset;
-                while (bb.hasRemaining()) {
-                    int n = channel.read(bb, pos);
-                    if (n < 0) throw new IOException("Unexpected EOF while reading blueprint chunk " + chunkIdx);
-                    pos += n;
-                }
-            } else {
-                System.arraycopy(memoryFallback, (int) offset, buf, 0, len);
-            }
-            return buf;
-        }
-
-        void closeQuietly() {
-            if (channel != null) {
-                try {
-                    channel.close();
-                } catch (IOException ignored) {}
-            }
-            if (deleteSourceOnClose && sourceFile != null) {
-                try {
-                    Files.deleteIfExists(sourceFile);
-                } catch (IOException ignored) {}
-            }
+    /** A menu id can be reused after closing, and a new disk can occupy the very same slot. */
+    private record ServerUpload(McIntosh128KMenu menu, int revision, Incoming stream) {
+        boolean stillCurrent(ServerPlayer player) {
+            return requireMcIntoshMenu(player) == menu && menu.revision() == revision;
         }
     }
 
     private static final AtomicLong NEXT_TRANSFER_ID = new AtomicLong(1L);
-    private static final Map<UUID, IncomingFileTransfer> SERVER_INCOMING_UPLOADS = new ConcurrentHashMap<>();
-    private static final Map<UUID, OutgoingFileTransfer> SERVER_OUTGOING_DOWNLOADS = new ConcurrentHashMap<>();
+    private static final Map<UUID, ServerUpload> SERVER_INCOMING_UPLOADS = new ConcurrentHashMap<>();
+    private static final Map<UUID, Outgoing> SERVER_OUTGOING_DOWNLOADS = new ConcurrentHashMap<>();
     private static final Object CLIENT_TRANSFER_LOCK = new Object();
-    private static IncomingFileTransfer clientIncomingDownload;
-    private static OutgoingFileTransfer clientOutgoingUpload;
+    private static Incoming clientIncomingDownload;
+    private static Outgoing clientOutgoingUpload;
     private static int serverTickCounter = 0;
 
     private static final ClientSink NOOP_SINK = new ClientSink() {
@@ -348,21 +177,16 @@ public final class BuilderNetworkHandlers {
     /** Clears transient upload/download staging for one departing player (called on logout, NEVER chunk unload). */
     public static void clearPlayerUploadStaging(UUID playerId) {
         if (playerId == null) return;
-        IncomingFileTransfer in = SERVER_INCOMING_UPLOADS.remove(playerId);
-        if (in != null) in.closeQuietly(true);
-        OutgoingFileTransfer out = SERVER_OUTGOING_DOWNLOADS.remove(playerId);
-        if (out != null) out.closeQuietly();
+        cancelUpload(playerId);
+        Outgoing out = SERVER_OUTGOING_DOWNLOADS.remove(playerId);
+        if (out != null) out.close();
     }
 
     /** Clears all transient server-side upload/download staging (called on server stop, NEVER chunk unload). */
     public static void clearAllServerUploadStaging() {
-        for (IncomingFileTransfer in : SERVER_INCOMING_UPLOADS.values()) {
-            in.closeQuietly(true);
-        }
+        SERVER_INCOMING_UPLOADS.values().forEach(upload -> upload.stream().close());
         SERVER_INCOMING_UPLOADS.clear();
-        for (OutgoingFileTransfer out : SERVER_OUTGOING_DOWNLOADS.values()) {
-            out.closeQuietly();
-        }
+        SERVER_OUTGOING_DOWNLOADS.values().forEach(Outgoing::close);
         SERVER_OUTGOING_DOWNLOADS.clear();
     }
 
@@ -370,11 +194,11 @@ public final class BuilderNetworkHandlers {
     public static void clearClientDownloadStaging() {
         synchronized (CLIENT_TRANSFER_LOCK) {
             if (clientIncomingDownload != null) {
-                clientIncomingDownload.closeQuietly(true);
+                clientIncomingDownload.close();
                 clientIncomingDownload = null;
             }
             if (clientOutgoingUpload != null) {
-                clientOutgoingUpload.closeQuietly();
+                clientOutgoingUpload.close();
                 clientOutgoingUpload = null;
             }
         }
@@ -390,9 +214,6 @@ public final class BuilderNetworkHandlers {
 
         registerC2S(DEPLOY_AIM, BuilderNetworkHandlers::handleDeployAim);
         registerC2S(DEPLOY_ARCHIVE, BuilderNetworkHandlers::handleDeployArchive);
-        HexieCore.network().register(PacketDirection.S2C, DEPLOY_ROUTE, (ctx, payload) -> {
-            if (FMLEnvironment.dist == Dist.CLIENT) ClientSideHooks.receiveRoute(payload);
-        });
         registerC2S(BLUEPRINT_LIST_C2S, (player, payload) -> sendBlueprintList(player));
         registerC2S(BLUEPRINT_EXPORT_C2S, BuilderNetworkHandlers::handleBlueprintExport);
         registerC2S(BLUEPRINT_IMPORT_C2S, BuilderNetworkHandlers::handleBlueprintImport);
@@ -407,106 +228,37 @@ public final class BuilderNetworkHandlers {
         registerC2S(BENCH_EJECT_C2S, BuilderNetworkHandlers::handleBenchEject);
         registerC2S(BENCH_CLEAR_CONFLICTS_C2S, BuilderNetworkHandlers::handleBenchClearConflicts);
         registerC2S(BENCH_OVERWRITE_RESPONSE_C2S, BuilderNetworkHandlers::handleBenchOverwriteResponse);
+        registerC2S(MEDIA_FLIP_DEPLOY_C2S, BuilderNetworkHandlers::handleMediaFlip);
 
-        HexieCore.network().register(PacketDirection.S2C, BLUEPRINT_LIST_S2C, (ctx, payload) -> {
-            List<BlueprintEntry> entries = decodeBlueprintList(payload);
-            clientSink.onBlueprintList(entries);
+        registerClient(BLUEPRINT_LIST_S2C, BuilderMessages::readList);
+        registerClient(BUILDER_STATUS_S2C, BuilderMessages::readStatus);
+        registerClient(BENCH_STATE_S2C, BuilderMessages::readState);
+        registerClient(BENCH_OVERWRITE_CONFIRM_S2C, BuilderMessages::readConfirm);
+        registerClient(BENCH_CREATE_MORPH_S2C, BuilderMessages::readMorph);
+        HexieCore.network().register(PacketDirection.S2C, DEPLOY_ROUTE, (ctx, payload) -> {
+            if (FMLEnvironment.dist == Dist.CLIENT) ClientSideHooks.receiveRoute(payload);
         });
-        HexieCore.network().register(PacketDirection.S2C, BLUEPRINT_DOWNLOAD_INIT_S2C, (ctx, payload) -> {
-            handleBlueprintDownloadInitClient(payload);
-        });
-        HexieCore.network().register(PacketDirection.S2C, BLUEPRINT_DOWNLOAD_CHUNK_S2C, (ctx, payload) -> {
-            handleBlueprintDownloadChunkClient(payload);
-        });
-        HexieCore.network().register(PacketDirection.S2C, BLUEPRINT_TRANSFER_ACK_S2C, (ctx, payload) -> {
-            handleUploadAckFromServer(payload);
-        });
-        HexieCore.network().register(PacketDirection.S2C, BUILDER_STATUS_S2C, (ctx, payload) -> {
-            try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(payload))) {
-                boolean ok = in.readBoolean();
-                boolean translatable = in.readBoolean();
-                String keyOrMsg = in.readUTF();
-                int argCount = Math.max(0, Math.min(8, in.readUnsignedByte()));
-                Object[] args = new Object[argCount];
-                for (int i = 0; i < argCount; i++) args[i] = in.readUTF();
-                Component comp = translatable
-                        ? Component.translatable(keyOrMsg, args)
-                        : Component.literal(keyOrMsg);
-                clientSink.onStatusMessage(ok, comp);
-            } catch (IOException ex) {
-                LOGGER.debug("Failed to decode builder status payload", ex);
-            }
-        });
-        HexieCore.network().register(PacketDirection.S2C, BENCH_STATE_S2C, (ctx, payload) -> {
-            try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(payload))) {
-                int ord = in.readUnsignedByte();
-                CarriageAssemblyBench.SlotState[] states = CarriageAssemblyBench.SlotState.values();
-                CarriageAssemblyBench.SlotState st = ord < states.length ? states[ord] : CarriageAssemblyBench.SlotState.EMPTY;
-                int conflicts = in.readInt();
-                String title = in.readUTF();
-                int floorH = in.readInt();
-                int wx = in.readInt();
-                int hy = in.readInt();
-                int lz = in.readInt();
-                boolean xAxis = in.available() > 0 && in.readBoolean();
-                String trainName = in.available() > 0 ? TrainName.normalize(in.readUTF()) : "";
-                int ox = 0;
-                int oy = 0;
-                int oz = 0;
-                if (in.available() >= 12) {
-                    ox = Math.max(CarriageAssemblyBench.MIN_OFFSET, Math.min(CarriageAssemblyBench.MAX_OFFSET, in.readInt()));
-                    oy = Math.max(CarriageAssemblyBench.MIN_OFFSET, Math.min(CarriageAssemblyBench.MAX_OFFSET, in.readInt()));
-                    oz = Math.max(CarriageAssemblyBench.MIN_OFFSET, Math.min(CarriageAssemblyBench.MAX_OFFSET, in.readInt()));
-                }
-                clientSink.onBenchState(st, conflicts, title, floorH, wx, hy, lz, xAxis, trainName, ox, oy, oz);
-            } catch (IOException ex) {
-                LOGGER.debug("Failed to decode bench state payload", ex);
-            }
-        });
-        HexieCore.network().register(PacketDirection.S2C, BENCH_OVERWRITE_CONFIRM_S2C, (ctx, payload) -> {
-            try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(payload))) {
-                int containerId = in.readInt();
-                BlockPos pos = new BlockPos(in.readInt(), in.readInt(), in.readInt());
-                int requestId = in.readInt();
-                int occupiedCount = Math.max(0, in.readInt());
-                int confirmKind = in.available() > 0 ? in.readUnsignedByte() : CONFIRM_KIND_OVERWRITE_TWO_CLICK;
-                clientSink.onBenchOverwriteConfirm(containerId, pos, requestId, occupiedCount, confirmKind);
-            } catch (IOException ex) {
-                LOGGER.debug("Failed to decode bench overwrite confirm payload", ex);
-            }
-        });
-        HexieCore.network().register(PacketDirection.S2C, BENCH_CREATE_MORPH_S2C, (ctx, payload) -> {
-            try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(payload))) {
-                int containerId = in.readInt();
-                BlockPos pos = new BlockPos(in.readInt(), in.readInt(), in.readInt());
-                clientSink.onBenchCreateMorph(containerId, pos);
-            } catch (IOException ex) {
-                LOGGER.debug("Failed to decode bench create morph payload", ex);
-            }
-        });
+        HexieCore.network().register(PacketDirection.S2C, BLUEPRINT_DOWNLOAD_INIT_S2C,
+                (ctx, payload) -> handleBlueprintDownloadInitClient(payload));
+        HexieCore.network().register(PacketDirection.S2C, BLUEPRINT_DOWNLOAD_CHUNK_S2C,
+                (ctx, payload) -> handleBlueprintDownloadChunkClient(payload));
+        HexieCore.network().register(PacketDirection.S2C, BLUEPRINT_TRANSFER_ACK_S2C,
+                (ctx, payload) -> handleUploadAckFromServer(payload));
+        installEvents();
+    }
 
-        HexieCore.network().register(PacketDirection.C2S, MEDIA_FLIP_DEPLOY_C2S, (ctx, payload) -> {
-            if (payload == null || payload.length < 1 || ctx.senderPlayerId().isEmpty()) return;
-            boolean offhand = payload[0] != 0;
-            MinecraftServer server = ServerLifecycleHooks.getCurrentServer();
-            if (server == null) return;
-            UUID senderId = ctx.senderPlayerId().get();
-            server.execute(() -> {
-                ServerPlayer player = server.getPlayerList().getPlayer(senderId);
-                if (player == null || player.isSpectator()) return;
-                ItemStack held = offhand ? player.getOffhandItem() : player.getMainHandItem();
-                if (held.getItem() instanceof HarmonyMediaItem media && media.isLoadedOrPrefab(held)) {
-                    boolean reversed = HarmonyMediaItem.toggleDeployReversed(held);
-                    player.displayClientMessage(
-                            Component.translatable(reversed
-                                    ? "gui.hexie.media.deploy_direction.reversed"
-                                    : "gui.hexie.media.deploy_direction.forward"),
-                            true);
-                }
-            });
-        });
+    private static void handleMediaFlip(ServerPlayer player, byte[] payload) {
+        if (payload.length != 1 || player.isSpectator()) return;
+        ItemStack held = payload[0] == 0 ? player.getMainHandItem() : player.getOffhandItem();
+        if (!(held.getItem() instanceof HarmonyMediaItem media) || !media.isLoadedOrPrefab(held)) return;
+        boolean reversed = HarmonyMediaItem.toggleDeployReversed(held);
+        player.displayClientMessage(Component.translatable(reversed
+                ? "gui.hexie.media.deploy_direction.reversed"
+                : "gui.hexie.media.deploy_direction.forward"), true);
+    }
 
-        // Override #3: clear transient chunk staging ONLY on logout / server stop / client disconnect (NEVER chunk unload).
+    private static void installEvents() {
+        // Keep partial uploads through chunk unloads. A session ending releases them.
         NeoForge.EVENT_BUS.addListener((PlayerEvent.PlayerLoggedOutEvent ev) -> {
             if (ev.getEntity() != null) {
                 clearPlayerUploadStaging(ev.getEntity().getUUID());
@@ -540,18 +292,14 @@ public final class BuilderNetworkHandlers {
         AssetHash hash = media.readRef(held).archiveHash();
         if (hash == null) return;
         var previous = SERVER_OUTGOING_DOWNLOADS.get(player.getUUID());
-        if (previous != null && (!previous.deployment || previous.hash.equals(hash))) return;
+        if (previous != null && (previous.header.mode() != Mode.DEPLOYMENT || previous.header.hash().equals(hash))) return;
         var store = NeoForgeHexieServerState.assetStore().orElse(null);
         if (store == null || store.meta(hash).filter(meta -> meta.kind() == AssetKind.CRH_ARCHIVE).isEmpty()) return;
         try {
             Path file = store.blobFilePath(hash).orElse(null);
             if (file == null) return;
-            var transfer = new OutgoingFileTransfer(NEXT_TRANSFER_ID.getAndIncrement(), hash.hex() + ".crh",
-                    hash, Files.size(file), STREAM_CHUNK_BYTES, file, false, true);
-            transfer.deployment = true;
-            SERVER_OUTGOING_DOWNLOADS.put(player.getUUID(), transfer);
-            if (previous != null) previous.closeQuietly();
-            sendDownloadInit(player, transfer);
+            startDownload(player, Outgoing.file(NEXT_TRANSFER_ID.getAndIncrement(), hash.hex() + ".crh",
+                    file, Mode.DEPLOYMENT, hash));
         } catch (IOException ex) {
             LOGGER.debug("Cannot stream held train archive", ex);
         }
@@ -689,9 +437,10 @@ public final class BuilderNetworkHandlers {
         ResourceLocation id = BuiltInRegistries.ITEM.getKey(item);
         if (id == null) return;
 
-        if (FMLEnvironment.dist == Dist.CLIENT && !ClientSideHooks.ensurePickedItemAssetsUploaded(stack)) return;
-
-        byte[] compressedNbt = encodeWhitelistedPickCustomData(stack);
+        BlueprintPick type = BlueprintPick.forItem(item);
+        CompoundTag data = type.copy(stack);
+        if (data != null && FMLEnvironment.dist == Dist.CLIENT && !ClientSideHooks.uploadAssets(type, data)) return;
+        byte[] compressedNbt = compressPick(data);
         CustomNetworkHandlers.afterAssetUploads(() -> sendToServer(BLUEPRINT_PICK_BLOCK_C2S, out -> {
             out.writeInt(containerId);
             out.writeUTF(id.toString());
@@ -705,37 +454,8 @@ public final class BuilderNetworkHandlers {
         }));
     }
 
-    private static byte[] encodeWhitelistedPickCustomData(ItemStack stack) {
-        if (stack == null || stack.isEmpty()) return null;
-        Item item = stack.getItem();
-        CompoundTag filtered = new CompoundTag();
-        if (item instanceof ModelWorkbenchItem) {
-            CompoundTag copy = ItemData.getTagElement(stack, ModelWorkbenchItem.COPIED_SCENE_KEY);
-            if (copy != null && !copy.isEmpty()) {
-                filtered.put(ModelWorkbenchItem.COPIED_SCENE_KEY, copy.copy());
-            }
-        } else if (item instanceof FreePaintPanelBlockItem) {
-            CompoundTag panel = ItemData.getTagElement(stack, FreePaintNbtCodec.PANEL_NBT_KEY);
-            if (panel != null && !panel.isEmpty()) {
-                filtered.put(FreePaintNbtCodec.PANEL_NBT_KEY, panel.copy());
-            }
-        } else if (item instanceof FreePaintRoofBlockItem) {
-            CompoundTag roof = ItemData.getTagElement(stack, FreePaintNbtCodec.ROOF_NBT_KEY);
-            if (roof != null && !roof.isEmpty()) {
-                filtered.put(FreePaintNbtCodec.ROOF_NBT_KEY, roof.copy());
-            }
-        } else if (item instanceof FreePaintOmniBlockItem) {
-            CompoundTag omni = ItemData.getTagElement(stack, FreePaintNbtCodec.OMNI_NBT_KEY);
-            if (omni != null && !omni.isEmpty()) {
-                filtered.put(FreePaintNbtCodec.OMNI_NBT_KEY, omni.copy());
-            }
-        } else if (item instanceof FreePlaceItem) {
-            CompoundTag copy = ItemData.getTagElement(stack, FreePlaceNbtCodec.COPIED_CONFIG_TAG);
-            if (copy != null && !copy.isEmpty()) {
-                filtered.put(FreePlaceNbtCodec.COPIED_CONFIG_TAG, copy.copy());
-            }
-        }
-        if (filtered.isEmpty()) return null;
+    private static byte[] compressPick(CompoundTag filtered) {
+        if (filtered == null) return null;
         try {
             ByteArrayOutputStream baos = new ByteArrayOutputStream(512);
             NbtIo.writeCompressed(filtered, baos);
@@ -762,61 +482,40 @@ public final class BuilderNetworkHandlers {
      * using SHA-256 deduplication handshake + ACK-windowed 256 KiB chunked transfer (~256 KiB RAM).
      */
     public static void uploadLocalBlueprintFile(int containerId, String fileName, Path file) throws IOException {
-        if (file == null || !Files.isRegularFile(file)) {
-            throw new IOException("Blueprint file does not exist");
-        }
-        long size = Files.size(file);
-        if (size <= 0L) {
-            throw new IOException("Blueprint file is empty");
-        }
-        AssetHash hash = AssetHash.ofFile(file);
-        long transferId = NEXT_TRANSFER_ID.getAndIncrement();
-        String safeName = (fileName == null || fileName.isBlank()) ? file.getFileName().toString() : fileName.trim();
-        OutgoingFileTransfer next = new OutgoingFileTransfer(
-                transferId, safeName, hash, size, STREAM_CHUNK_BYTES, file, false);
-        synchronized (CLIENT_TRANSFER_LOCK) {
-            if (clientOutgoingUpload != null) {
-                clientOutgoingUpload.closeQuietly();
-            }
-            clientOutgoingUpload = next;
-        }
-        sendToServer(BLUEPRINT_UPLOAD_INIT_C2S, out -> {
-            out.writeLong(transferId);
-            out.writeInt(containerId);
-            out.writeUTF(safeName);
-            out.writeUTF(hash.hex());
-            out.writeLong(size);
-            out.writeInt(STREAM_CHUNK_BYTES);
-            out.writeInt(next.totalChunks);
-        });
+        if (file == null || !Files.isRegularFile(file)) throw new IOException("Blueprint file does not exist");
+        String name = fileName == null || fileName.isBlank() ? file.getFileName().toString() : fileName.trim();
+        startUpload(containerId, Outgoing.file(NEXT_TRANSFER_ID.getAndIncrement(), name, file, Mode.FILE, null));
     }
 
-    /** Backwards-compatible byte[] entry point delegating to ACK-windowed chunked upload. */
+    /** Backwards-compatible byte[] entry point using the same send window as files. */
     public static void uploadLocalBlueprintChunked(int containerId, String fileName, byte[] rawBytes) {
         if (rawBytes == null || rawBytes.length == 0) {
             clientSink.onStatusMessage(false, Component.translatable("message.hexie.builder.file_too_large"));
             return;
         }
-        AssetHash hash = AssetHash.ofBytes(rawBytes);
-        long transferId = NEXT_TRANSFER_ID.getAndIncrement();
-        String safeName = (fileName == null || fileName.isBlank()) ? "upload.crh" : fileName.trim();
-        OutgoingFileTransfer next = new OutgoingFileTransfer(
-                transferId, safeName, hash, STREAM_CHUNK_BYTES, rawBytes);
-        synchronized (CLIENT_TRANSFER_LOCK) {
-            if (clientOutgoingUpload != null) {
-                clientOutgoingUpload.closeQuietly();
-            }
-            clientOutgoingUpload = next;
+        String name = fileName == null || fileName.isBlank() ? "upload.crh" : fileName.trim();
+        try {
+            startUpload(containerId, Outgoing.memory(NEXT_TRANSFER_ID.getAndIncrement(), name, rawBytes));
+        } catch (IOException ex) {
+            clientSink.onStatusMessage(false, Component.translatable("message.hexie.builder.local_read_failed", safeMsg(ex)));
         }
-        sendToServer(BLUEPRINT_UPLOAD_INIT_C2S, out -> {
-            out.writeLong(transferId);
-            out.writeInt(containerId);
-            out.writeUTF(safeName);
-            out.writeUTF(hash.hex());
-            out.writeLong(next.totalSize);
-            out.writeInt(STREAM_CHUNK_BYTES);
-            out.writeInt(next.totalChunks);
-        });
+    }
+
+    private static void startUpload(int containerId, Outgoing next) throws IOException {
+        try {
+            byte[] init = next.header.encode(containerId);
+            synchronized (CLIENT_TRANSFER_LOCK) {
+                if (clientOutgoingUpload != null) clientOutgoingUpload.close();
+                clientOutgoingUpload = next;
+            }
+            HexieCore.network().sendToServer(BLUEPRINT_UPLOAD_INIT_C2S, init);
+        } catch (IOException | RuntimeException ex) {
+            synchronized (CLIENT_TRANSFER_LOCK) {
+                if (clientOutgoingUpload == next) clientOutgoingUpload = null;
+            }
+            next.close();
+            throw ex;
+        }
     }
 
     // The active server menu determines the configuration schema. No per-keystroke messages.
@@ -864,49 +563,29 @@ public final class BuilderNetworkHandlers {
                                        boolean xAxis, String trainName,
                                        int offsetX, int offsetY, int offsetZ,
                                        boolean immediateOffsetOnly) {
+        sendBenchConfig(containerId, pos, Settings.edit(title, floorHeight, widthX, heightY, lengthZ,
+                xAxis, trainName, new Offset(offsetX, offsetY, offsetZ)), immediateOffsetOnly);
+    }
+
+    static void sendBenchConfig(int containerId, BlockPos pos, Settings settings, boolean quiet) {
         sendToServer(BENCH_CONFIG_C2S, out -> {
-            out.writeInt(containerId);
-            out.writeInt(pos.getX());
-            out.writeInt(pos.getY());
-            out.writeInt(pos.getZ());
-            out.writeUTF(title == null ? "" : title.trim());
-            out.writeInt(floorHeight);
-            out.writeInt(widthX);
-            out.writeInt(heightY);
-            out.writeInt(lengthZ);
-            out.writeBoolean(xAxis);
-            out.writeUTF(TrainName.normalize(trainName));
-            out.writeInt(Math.max(CarriageAssemblyBench.MIN_OFFSET, Math.min(CarriageAssemblyBench.MAX_OFFSET, offsetX)));
-            out.writeInt(Math.max(CarriageAssemblyBench.MIN_OFFSET, Math.min(CarriageAssemblyBench.MAX_OFFSET, offsetY)));
-            out.writeInt(Math.max(CarriageAssemblyBench.MIN_OFFSET, Math.min(CarriageAssemblyBench.MAX_OFFSET, offsetZ)));
-            out.writeBoolean(immediateOffsetOnly);
+            new Menu(containerId, pos).write(out);
+            settings.write(out);
+            out.writeBoolean(quiet);
         });
     }
 
     public static void sendBenchEject(int containerId, BlockPos pos) {
-        sendToServer(BENCH_EJECT_C2S, out -> {
-            out.writeInt(containerId);
-            out.writeInt(pos.getX());
-            out.writeInt(pos.getY());
-            out.writeInt(pos.getZ());
-        });
+        sendToServer(BENCH_EJECT_C2S, new Menu(containerId, pos)::write);
     }
 
     public static void sendBenchClearConflicts(int containerId, BlockPos pos) {
-        sendToServer(BENCH_CLEAR_CONFLICTS_C2S, out -> {
-            out.writeInt(containerId);
-            out.writeInt(pos.getX());
-            out.writeInt(pos.getY());
-            out.writeInt(pos.getZ());
-        });
+        sendToServer(BENCH_CLEAR_CONFLICTS_C2S, new Menu(containerId, pos)::write);
     }
 
     public static void sendBenchOverwriteResponse(int containerId, BlockPos pos, int requestId, boolean confirmed) {
         sendToServer(BENCH_OVERWRITE_RESPONSE_C2S, out -> {
-            out.writeInt(containerId);
-            out.writeInt(pos.getX());
-            out.writeInt(pos.getY());
-            out.writeInt(pos.getZ());
+            new Menu(containerId, pos).write(out);
             out.writeInt(requestId);
             out.writeBoolean(confirmed);
         });
@@ -931,9 +610,11 @@ public final class BuilderNetworkHandlers {
         return menu.stillValid(player) ? menu : null;
     }
 
-    private static AssemblyBenchMenu requireBenchMenu(ServerPlayer player, int containerId, BlockPos pos) {
-        AssemblyBenchMenu menu = requireBenchMenu(player);
-        return (menu != null && menu.containerId == containerId && menu.benchPos().equals(pos)) ? menu : null;
+    private static AssemblyBenchMenu readBenchMenu(ServerPlayer player, DataInputStream in) throws IOException {
+        var menu = requireBenchMenu(player);
+        if (menu == null) return null;
+        Menu key = Menu.read(in);
+        return menu.containerId == key.id() && menu.benchPos().equals(key.pos()) ? menu : null;
     }
 
     // ---- Server-side handlers ----
@@ -941,8 +622,8 @@ public final class BuilderNetworkHandlers {
     public static void sendBlueprintList(ServerPlayer player) {
         if (requireMcIntoshMenu(player) == null) return;
         try {
-            List<BlueprintEntry> entries = NeoForgeHexieServerState.blueprintService().listBlueprints();
-            byte[] encoded = encodeBlueprintList(entries);
+            var files = NeoForgeHexieServerState.blueprintService().listBlueprints();
+            byte[] encoded = encode(out -> BuilderMessages.writeList(out, files));
             HexieCore.network().sendToPlayer(player.getUUID(), BLUEPRINT_LIST_S2C, encoded);
         } catch (IOException ex) {
             sendStatusKey(player, false, "message.hexie.builder.list_failed", safeMsg(ex));
@@ -1108,48 +789,13 @@ public final class BuilderNetworkHandlers {
         }
     }
 
-    /**
-     * Strictly parses and re-encodes ONLY whitelisted HeXie custom block item data (ModelWorkbench,
-     * FreePaint Panel/Roof/Omni, FreePlace) so arbitrary client NBT can never be smuggled onto items.
-     */
     private static ItemStack buildSanitizedPickedPrototype(Item item, CompoundTag customTag) {
-        if (customTag == null || customTag.isEmpty()) {
-            return new ItemStack(item);
-        }
         try {
-            if (item instanceof ModelWorkbenchItem
-                    && customTag.contains(ModelWorkbenchItem.COPIED_SCENE_KEY, Tag.TAG_COMPOUND)) {
-                CompoundTag copyTag = customTag.getCompound(ModelWorkbenchItem.COPIED_SCENE_KEY);
-                SceneConfig scene = WorkbenchNbtCodec.readScene(copyTag);
-                if (scene != null && !scene.isEmpty()) {
-                    Direction d = Direction.byName(copyTag.getString(ModelWorkbenchItem.SRC_FACING_KEY));
-                    Direction srcFacing = (d != null && d.getAxis().isHorizontal()) ? d : Direction.NORTH;
-                    Half srcHalf = copyTag.getBoolean(ModelWorkbenchItem.SRC_HALF_KEY) ? Half.TOP : Half.BOTTOM;
-                    return ModelWorkbenchItem.withConfig(item, scene, srcFacing, srcHalf);
-                }
-            } else if (item instanceof FreePaintPanelBlockItem
-                    && customTag.contains(FreePaintNbtCodec.PANEL_NBT_KEY, Tag.TAG_COMPOUND)) {
-                PanelConfig cfg = FreePaintNbtCodec.readPanel(customTag.getCompound(FreePaintNbtCodec.PANEL_NBT_KEY));
-                return FreePaintPanelBlockItem.withConfig(item, cfg);
-            } else if (item instanceof FreePaintRoofBlockItem
-                    && customTag.contains(FreePaintNbtCodec.ROOF_NBT_KEY, Tag.TAG_COMPOUND)) {
-                RoofConfig cfg = FreePaintNbtCodec.readRoof(customTag.getCompound(FreePaintNbtCodec.ROOF_NBT_KEY));
-                return FreePaintRoofBlockItem.withConfig(item, cfg);
-            } else if (item instanceof FreePaintOmniBlockItem
-                    && customTag.contains(FreePaintNbtCodec.OMNI_NBT_KEY, Tag.TAG_COMPOUND)) {
-                OmniConfig cfg = FreePaintNbtCodec.readOmni(customTag.getCompound(FreePaintNbtCodec.OMNI_NBT_KEY));
-                return FreePaintOmniBlockItem.withConfig(item, cfg);
-            } else if (item instanceof FreePlaceItem
-                    && customTag.contains(FreePlaceNbtCodec.COPIED_CONFIG_TAG, Tag.TAG_COMPOUND)) {
-                FreePlaceConfig cfg = FreePlaceNbtCodec.readNbt(customTag.getCompound(FreePlaceNbtCodec.COPIED_CONFIG_TAG));
-                ItemStack stack = new ItemStack(item);
-                FreePlaceNbtCodec.writeCopiedConfig(stack, cfg);
-                return stack;
-            }
+            return BlueprintPick.forItem(item).restore(item, customTag);
         } catch (RuntimeException ex) {
             LOGGER.debug("Rejected malformed custom NBT on blueprint pick for {}", item, ex);
+            return new ItemStack(item);
         }
-        return new ItemStack(item);
     }
 
     private static void handleBlueprintDiscardCarried(ServerPlayer player, byte[] payload) {
@@ -1174,74 +820,32 @@ public final class BuilderNetworkHandlers {
     }
 
     private static void sendBlueprintDownloadFile(ServerPlayer player, String fileName, Path file, boolean previewOnly) {
-        if (player == null || fileName == null || fileName.isBlank() || file == null || !Files.isRegularFile(file)) {
-            return;
-        }
+        if (player == null || fileName == null || fileName.isBlank() || file == null || !Files.isRegularFile(file)) return;
         try {
-            long size = Files.size(file);
-            if (size <= 0L) return;
-            AssetHash hash = AssetHash.ofFile(file);
-            long transferId = NEXT_TRANSFER_ID.getAndIncrement();
-            OutgoingFileTransfer transfer = new OutgoingFileTransfer(
-                    transferId, fileName, hash, size, STREAM_CHUNK_BYTES, file, false, previewOnly);
-            OutgoingFileTransfer prev = SERVER_OUTGOING_DOWNLOADS.put(player.getUUID(), transfer);
-            if (prev != null) prev.closeQuietly();
-            sendDownloadInit(player, transfer);
+            startDownload(player, Outgoing.file(NEXT_TRANSFER_ID.getAndIncrement(), fileName, file,
+                    previewOnly ? Mode.PREVIEW : Mode.FILE, null));
         } catch (IOException ex) {
             LOGGER.warn("Failed starting blueprint download '{}'", fileName, ex);
         }
     }
 
-    /** Backwards-compatible byte[] download entry point using ACK-windowed 256 KiB streaming. */
     public static void sendBlueprintDownloadChunks(ServerPlayer player, String fileName, byte[] rawBytes) {
-        if (player == null || fileName == null || fileName.isBlank()
-                || rawBytes == null || rawBytes.length == 0) {
-            return;
+        if (player == null || fileName == null || fileName.isBlank() || rawBytes == null || rawBytes.length == 0) return;
+        startDownload(player, Outgoing.memory(NEXT_TRANSFER_ID.getAndIncrement(), fileName, rawBytes));
+    }
+
+    private static void startDownload(ServerPlayer player, Outgoing next) {
+        UUID id = player.getUUID();
+        try {
+            byte[] init = next.header.encode(null);
+            Outgoing previous = SERVER_OUTGOING_DOWNLOADS.put(id, next);
+            if (previous != null) previous.close();
+            HexieCore.network().sendToPlayer(id, BLUEPRINT_DOWNLOAD_INIT_S2C, init);
+        } catch (IOException | RuntimeException ex) {
+            LOGGER.warn("Failed sending blueprint download init {}", next.header.fileName(), ex);
+            SERVER_OUTGOING_DOWNLOADS.remove(id, next);
+            next.close();
         }
-        AssetHash hash = AssetHash.ofBytes(rawBytes);
-        long transferId = NEXT_TRANSFER_ID.getAndIncrement();
-        OutgoingFileTransfer transfer = new OutgoingFileTransfer(
-                transferId, fileName, hash, STREAM_CHUNK_BYTES, rawBytes);
-        OutgoingFileTransfer prev = SERVER_OUTGOING_DOWNLOADS.put(player.getUUID(), transfer);
-        if (prev != null) prev.closeQuietly();
-        sendDownloadInit(player, transfer);
-    }
-
-    private static void sendDownloadInit(ServerPlayer player, OutgoingFileTransfer transfer) {
-        ByteArrayOutputStream baos = new ByteArrayOutputStream(160);
-        try (DataOutputStream out = new DataOutputStream(baos)) {
-            out.writeLong(transfer.transferId);
-            out.writeUTF(transfer.fileName);
-            out.writeUTF(transfer.hash.hex());
-            out.writeLong(transfer.totalSize);
-            out.writeInt(transfer.chunkSize);
-            out.writeInt(transfer.totalChunks);
-            out.writeBoolean(transfer.previewOnly);
-            out.writeBoolean(transfer.deployment);
-            HexieCore.network().sendToPlayer(player.getUUID(), BLUEPRINT_DOWNLOAD_INIT_S2C, baos.toByteArray());
-        } catch (IOException ex) {
-            LOGGER.warn("Failed sending blueprint download init {}", transfer.fileName, ex);
-            SERVER_OUTGOING_DOWNLOADS.remove(player.getUUID(), transfer);
-            transfer.closeQuietly();
-        }
-    }
-
-    private static void sendAckToPlayer(ServerPlayer player, long transferId, int nextChunk, int windowChunks) {
-        ByteArrayOutputStream baos = new ByteArrayOutputStream(24);
-        try (DataOutputStream out = new DataOutputStream(baos)) {
-            out.writeLong(transferId);
-            out.writeInt(nextChunk);
-            out.writeInt(windowChunks);
-            HexieCore.network().sendToPlayer(player.getUUID(), BLUEPRINT_TRANSFER_ACK_S2C, baos.toByteArray());
-        } catch (IOException ignored) {}
-    }
-
-    private static void sendAckToServer(long transferId, int nextChunk, int windowChunks) {
-        sendToServer(BLUEPRINT_TRANSFER_ACK_C2S, out -> {
-            out.writeLong(transferId);
-            out.writeInt(nextChunk);
-            out.writeInt(windowChunks);
-        });
     }
 
     private static void handleBlueprintImport(ServerPlayer player, byte[] payload) {
@@ -1263,10 +867,7 @@ public final class BuilderNetworkHandlers {
             }
             StorageMediaRef imported = NeoForgeHexieServerState.blueprintService().importFromFile(
                     fileName, mediaItem.mediaKind(), storeOpt.get());
-            mediaItem.writeRef(mediaStack, imported);
-            menu.updateMediaInPlace(player, mediaStack);
-            menu.broadcastChanges();
-            McIntoshDriveSounds.playStepperSeek(player.level(), menu.tablePos(), mediaItem.mediaKind());
+            writeMedia(player, menu, mediaItem, imported);
             sendStatusKey(player, true, "message.hexie.builder.import_ok",
                     imported.mediaKind().name(), imported.title().isBlank() ? fileName : imported.title());
         } catch (Exception ex) {
@@ -1274,516 +875,283 @@ public final class BuilderNetworkHandlers {
         }
     }
 
+    private static void writeMedia(ServerPlayer player, McIntosh128KMenu menu,
+                                   HarmonyMediaItem media, StorageMediaRef ref) {
+        ItemStack next = menu.mediaStack().copy();
+        media.writeRef(next, ref);
+        menu.updateMediaInPlace(player, next);
+        menu.broadcastChanges();
+        McIntoshDriveSounds.playStepperSeek(player.level(), menu.tablePos(), media.mediaKind());
+    }
+
     private static void handleBlueprintUploadInit(ServerPlayer player, byte[] payload) {
-        // Pre-authenticate containerMenu instanceof McIntosh128KMenu && stillValid && !isSpectator
-        // strictly BEFORE allocating temp staging files!
-        if (requireMcIntoshMenu(player) == null) return;
-        try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(payload))) {
-            long transferId = in.readLong();
-            int containerId = in.readInt();
-            McIntosh128KMenu menu = requireMcIntoshMenu(player, containerId);
+        if (payload.length < Long.BYTES) return;
+        long id = ByteBuffer.wrap(payload).getLong();
+        try (DataInputStream in = new DataInputStream(
+                new ByteArrayInputStream(payload, Long.BYTES, payload.length - Long.BYTES))) {
+            McIntosh128KMenu menu = requireMcIntoshMenu(player, in.readInt());
             if (menu == null) {
-                sendAckToPlayer(player, transferId, -1, 0);
+                stopUpload(player, id);
                 return;
             }
-            ItemStack mediaStack = menu.mediaStack();
-            if (!(mediaStack.getItem() instanceof HarmonyMediaItem mediaItem)) {
+            // A new selection invalidates the old one even if this archive is already cached.
+            cancelUpload(player.getUUID());
+            if (!(menu.mediaStack().getItem() instanceof HarmonyMediaItem media)) {
                 sendStatusKey(player, false, "message.hexie.builder.insert_media");
-                sendAckToPlayer(player, transferId, -1, 0);
+                stopUpload(player, id);
                 return;
             }
-            Optional<ContentAssetStore> storeOpt = NeoForgeHexieServerState.assetStore();
-            if (storeOpt.isEmpty()) {
-                sendStatusKey(player, false, "message.hexie.builder.upload_failed", "Asset store unavailable");
-                sendAckToPlayer(player, transferId, -1, 0);
+            var header = Header.read(id, in, false);
+            ContentAssetStore store = uploadStore();
+            if (store.exists(header.hash())) {
+                StorageMediaRef ref = BlueprintTableService.importStored(header.hash(), media.mediaKind(), store);
+                finishUpload(player, menu, media, ref, header.fileName());
+                stopUpload(player, id);
                 return;
             }
-            ContentAssetStore store = storeOpt.get();
-            String fileName = in.readUTF();
-            String hashHex = in.readUTF();
-            if (!AssetHash.isValidHex(hashHex)) {
-                sendAckToPlayer(player, transferId, -1, 0);
-                return;
-            }
-            AssetHash expectedHash = new AssetHash(hashHex);
-            long totalSize = in.readLong();
-            int chunkSize = in.readInt();
-            int totalChunks = in.readInt();
-            int maxChunk = NetworkChannel.MAX_PAYLOAD_BYTES - 1024;
-            if (totalSize <= 0L || chunkSize <= 0 || chunkSize > maxChunk) {
-                sendAckToPlayer(player, transferId, -1, 0);
-                return;
-            }
-            long expectedChunks = (totalSize + (long) chunkSize - 1L) / (long) chunkSize;
-            if (expectedChunks <= 0L || expectedChunks > Integer.MAX_VALUE || totalChunks != (int) expectedChunks) {
-                sendAckToPlayer(player, transferId, -1, 0);
-                return;
-            }
-
-            // SHA-256 deduplication: if server already stores this exact .crh blob, bind immediately (0 bytes transferred!)
-            if (store.exists(expectedHash)) {
-                try {
-                    CrhArchive archive;
-                    Optional<Path> existingFile = store.blobFilePath(expectedHash);
-                    if (existingFile.isPresent()) {
-                        archive = CrhArchiveCodec.decode(existingFile.get());
-                    } else {
-                        Optional<byte[]> existingBytes = store.get(expectedHash);
-                        archive = existingBytes.isPresent() ? CrhArchiveCodec.decode(existingBytes.get()) : null;
-                    }
-                    if (archive != null) {
-                        if (mediaItem.mediaKind() == StorageMediaRef.MediaKind.FLOPPY
-                                && archive.kind() != CrhArchive.Kind.CARRIAGE) {
-                            sendStatusKey(player, false, "message.hexie.builder.floppy_carriage_only");
-                            sendAckToPlayer(player, transferId, -1, 0);
-                            return;
-                        }
-                        for (var e : archive.embeddedAssets().entrySet()) {
-                            store.putVerified(e.getValue().kind(), e.getKey(), e.getValue().bytes());
-                            store.retain(e.getKey());
-                        }
-                        store.retain(expectedHash);
-                        StorageMediaRef ref = StorageMediaRef.fromArchive(mediaItem.mediaKind(), expectedHash, archive);
-                        mediaItem.writeRef(mediaStack, ref);
-                        menu.updateMediaInPlace(player, mediaStack);
-                        menu.broadcastChanges();
-                        McIntoshDriveSounds.playStepperSeek(player.level(), menu.tablePos(), mediaItem.mediaKind());
-                        sendStatusKey(player, true, "message.hexie.builder.upload_ok",
-                                ref.title().isBlank() ? fileName : ref.title());
-                        sendAckToPlayer(player, transferId, -1, 0);
-                        return;
-                    }
-                } catch (Exception ignored) {
-                    // Fall through to fresh upload if existing blob could not be decoded
-                }
-            }
-
-            Path tempFile = Files.createTempFile("hexie-bp-up-", ".part");
-            IncomingFileTransfer incoming = new IncomingFileTransfer(
-                    transferId, containerId, fileName, expectedHash, totalSize, chunkSize, totalChunks, tempFile);
-            IncomingFileTransfer prev = SERVER_INCOMING_UPLOADS.put(player.getUUID(), incoming);
-            if (prev != null) prev.closeQuietly(true);
-            sendAckToPlayer(player, transferId, 0, WINDOW_CHUNKS);
+            Incoming stream = new Incoming(header, null);
+            SERVER_INCOMING_UPLOADS.put(player.getUUID(), new ServerUpload(menu, menu.revision(), stream));
+            HexieCore.network().sendToPlayer(player.getUUID(), BLUEPRINT_TRANSFER_ACK_S2C, stream.ack());
         } catch (Exception ex) {
+            discardUpload(player.getUUID(), id);
+            uploadFailed(player, id, ex);
+        }
+    }
+
+    private static ContentAssetStore uploadStore() throws IOException {
+        return NeoForgeHexieServerState.assetStore().orElseThrow(() -> new IOException("Asset store unavailable"));
+    }
+
+    private static void finishUpload(ServerPlayer player, McIntosh128KMenu menu, HarmonyMediaItem media,
+                                     StorageMediaRef ref, String name) {
+        writeMedia(player, menu, media, ref);
+        sendStatusKey(player, true, "message.hexie.builder.upload_ok", ref.title().isBlank() ? name : ref.title());
+    }
+
+    private static void uploadFailed(ServerPlayer player, long id, Exception ex) {
+        stopUpload(player, id);
+        if (ex instanceof BlueprintTableService.IncompatibleMediaException) {
+            sendStatusKey(player, false, "message.hexie.builder.floppy_carriage_only");
+        } else {
             sendStatusKey(player, false, "message.hexie.builder.upload_failed", safeMsg(ex));
         }
     }
 
+    private static void stopUpload(ServerPlayer player, long id) {
+        HexieCore.network().sendToPlayer(player.getUUID(), BLUEPRINT_TRANSFER_ACK_S2C,
+                BlueprintTransfer.acknowledgement(id, -1));
+    }
+
+    private static void cancelUpload(UUID playerId) {
+        ServerUpload old = SERVER_INCOMING_UPLOADS.remove(playerId);
+        if (old != null) old.stream().close();
+    }
+
+    private static void discardUpload(UUID playerId, long transferId) {
+        ServerUpload current = SERVER_INCOMING_UPLOADS.get(playerId);
+        if (current != null && current.stream().header.id() == transferId
+                && SERVER_INCOMING_UPLOADS.remove(playerId, current)) current.stream().close();
+    }
+
     private static void handleBlueprintUploadChunk(ServerPlayer player, byte[] payload) {
-        if (requireMcIntoshMenu(player) == null) return;
-        IncomingFileTransfer incoming = SERVER_INCOMING_UPLOADS.get(player.getUUID());
-        if (incoming == null) return;
-        try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(payload))) {
-            long transferId = in.readLong();
-            if (transferId != incoming.transferId) return;
-            McIntosh128KMenu menu = requireMcIntoshMenu(player, incoming.containerId);
-            if (menu == null) {
-                SERVER_INCOMING_UPLOADS.remove(player.getUUID(), incoming);
-                incoming.closeQuietly(true);
-                sendAckToPlayer(player, transferId, -1, 0);
+        UUID playerId = player.getUUID();
+        ServerUpload upload = SERVER_INCOMING_UPLOADS.get(playerId);
+        if (upload == null) return;
+        Incoming stream = upload.stream();
+        Header header = stream.header;
+        try {
+            if (!upload.stillCurrent(player) || !(upload.menu().mediaStack().getItem() instanceof HarmonyMediaItem media)) {
+                discardUpload(playerId, header.id());
+                stopUpload(player, header.id());
                 return;
             }
-            int chunkIdx = in.readInt();
-            int sliceLen = in.readInt();
-            if (chunkIdx != incoming.nextExpectedChunk) {
-                throw new IOException("Out-of-order upload chunk " + chunkIdx + " != " + incoming.nextExpectedChunk);
-            }
-            long expectedLen = Math.min((long) incoming.chunkSize, incoming.totalSize - incoming.bytesWritten);
-            if (sliceLen <= 0 || sliceLen != expectedLen) {
-                throw new IOException("Invalid upload chunk size " + sliceLen + " != " + expectedLen);
-            }
-            byte[] slice = in.readNBytes(sliceLen);
-            if (slice.length != sliceLen) {
-                throw new IOException("Truncated upload chunk payload");
-            }
-
-            incoming.out.write(slice);
-            incoming.sha256.update(slice);
-            incoming.bytesWritten += sliceLen;
-            incoming.nextExpectedChunk++;
-            incoming.lastActivityMs = System.currentTimeMillis();
-
-            if (incoming.nextExpectedChunk < incoming.totalChunks) {
-                if (incoming.nextExpectedChunk % ACK_INTERVAL == 0
-                        || incoming.totalChunks - incoming.nextExpectedChunk <= WINDOW_CHUNKS) {
-                    sendAckToPlayer(player, transferId, incoming.nextExpectedChunk, WINDOW_CHUNKS);
-                }
-                return;
-            }
-
-            // Final chunk received: flush, verify SHA-256, decode & store from disk without full-file byte[]!
-            SERVER_INCOMING_UPLOADS.remove(player.getUUID(), incoming);
-            incoming.out.close();
-            try {
-                if (incoming.bytesWritten != incoming.totalSize) {
-                    throw new IOException("Size mismatch: " + incoming.bytesWritten + " != " + incoming.totalSize);
-                }
-                AssetHash actual = AssetHash.ofDigest(incoming.sha256);
-                if (!actual.equals(incoming.expectedHash)) {
-                    throw new IOException("SHA-256 mismatch: expected " + incoming.expectedHash + ", got " + actual);
-                }
-                ItemStack mediaStack = menu.mediaStack();
-                if (!(mediaStack.getItem() instanceof HarmonyMediaItem mediaItem)) {
-                    sendStatusKey(player, false, "message.hexie.builder.insert_media");
-                    return;
-                }
-                Optional<ContentAssetStore> storeOpt = NeoForgeHexieServerState.assetStore();
-                if (storeOpt.isEmpty()) {
-                    sendStatusKey(player, false, "message.hexie.builder.upload_failed", "Asset store unavailable");
-                    return;
-                }
-                CrhArchive archive = CrhArchiveCodec.decode(incoming.tempFile);
-                if (mediaItem.mediaKind() == StorageMediaRef.MediaKind.FLOPPY
-                        && archive.kind() != CrhArchive.Kind.CARRIAGE) {
-                    sendStatusKey(player, false, "message.hexie.builder.floppy_carriage_only");
-                    return;
-                }
-                ContentAssetStore store = storeOpt.get();
-                List<AssetHash> retained = new ArrayList<>();
-                try {
-                    for (var e : archive.embeddedAssets().entrySet()) {
-                        store.putVerified(e.getValue().kind(), e.getKey(), e.getValue().bytes());
-                        store.retain(e.getKey());
-                        retained.add(e.getKey());
+            switch (stream.accept(payload)) {
+                case IGNORED, PENDING -> {}
+                case ACKNOWLEDGE -> HexieCore.network().sendToPlayer(playerId, BLUEPRINT_TRANSFER_ACK_S2C, stream.ack());
+                case COMPLETE -> {
+                    if (!SERVER_INCOMING_UPLOADS.remove(playerId, upload)) return;
+                    try (stream) {
+                        StorageMediaRef ref = BlueprintTableService.importFromPath(
+                                stream.verifiedFile(), header.hash(), media.mediaKind(), uploadStore());
+                        finishUpload(player, upload.menu(), media, ref, header.fileName());
                     }
-                    AssetHash hash = store.putFromFile(AssetKind.CRH_ARCHIVE, incoming.expectedHash, incoming.tempFile);
-                    store.retain(hash);
-                    retained.add(hash);
-                    StorageMediaRef ref = StorageMediaRef.fromArchive(mediaItem.mediaKind(), hash, archive);
-                    mediaItem.writeRef(mediaStack, ref);
-                    menu.updateMediaInPlace(player, mediaStack);
-                    menu.broadcastChanges();
-                    McIntoshDriveSounds.playStepperSeek(player.level(), menu.tablePos(), mediaItem.mediaKind());
-                    sendStatusKey(player, true, "message.hexie.builder.upload_ok",
-                            ref.title().isBlank() ? incoming.fileName : ref.title());
-                } catch (Exception inner) {
-                    store.releaseAll(retained);
-                    throw inner;
                 }
-            } finally {
-                Files.deleteIfExists(incoming.tempFile);
             }
         } catch (Exception ex) {
-            SERVER_INCOMING_UPLOADS.remove(player.getUUID(), incoming);
-            incoming.closeQuietly(true);
-            sendAckToPlayer(player, incoming.transferId, -1, 0);
-            sendStatusKey(player, false, "message.hexie.builder.upload_failed", safeMsg(ex));
+            discardUpload(playerId, header.id());
+            uploadFailed(player, header.id(), ex);
         }
     }
 
     private static void handleDownloadAckFromClient(ServerPlayer player, byte[] payload) {
-        OutgoingFileTransfer out = SERVER_OUTGOING_DOWNLOADS.get(player.getUUID());
+        Outgoing out = SERVER_OUTGOING_DOWNLOADS.get(player.getUUID());
         if (out == null) return;
-        try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(payload))) {
-            long transferId = in.readLong();
-            int nextChunk = in.readInt();
-            int window = in.readInt();
-            if (transferId != out.transferId) return;
-            if (nextChunk < 0 || window <= 0) {
-                SERVER_OUTGOING_DOWNLOADS.remove(player.getUUID(), out);
-                out.closeQuietly();
-                return;
-            }
-            out.started = true;
-            out.ackedNextChunk = Math.max(out.ackedNextChunk, nextChunk);
-            out.windowChunks = Math.min(WINDOW_CHUNKS, window);
-            out.lastActivityMs = System.currentTimeMillis();
-            pumpServerDownload(player, out);
-        } catch (IOException ignored) {}
+        switch (out.acknowledge(payload)) {
+            case IGNORED -> {}
+            case CANCEL -> endDownload(player.getUUID(), out);
+            case SEND -> pumpServerDownload(player, out);
+        }
+    }
+
+    private static void endDownload(UUID playerId, Outgoing out) {
+        if (SERVER_OUTGOING_DOWNLOADS.remove(playerId, out)) out.close();
     }
 
     private static void tickServerTransfers() {
         MinecraftServer server = ServerLifecycleHooks.getCurrentServer();
         if (server == null) return;
-        long now = System.currentTimeMillis();
-
-        if (!SERVER_OUTGOING_DOWNLOADS.isEmpty()) {
-            for (var entry : SERVER_OUTGOING_DOWNLOADS.entrySet()) {
-                UUID playerId = entry.getKey();
-                OutgoingFileTransfer out = entry.getValue();
-                if (now - out.lastActivityMs > TRANSFER_IDLE_TIMEOUT_MS) {
-                    if (SERVER_OUTGOING_DOWNLOADS.remove(playerId, out)) {
-                        out.closeQuietly();
-                    }
-                    continue;
-                }
-                ServerPlayer player = server.getPlayerList().getPlayer(playerId);
-                if (player == null) {
-                    if (SERVER_OUTGOING_DOWNLOADS.remove(playerId, out)) {
-                        out.closeQuietly();
-                    }
-                    continue;
-                }
+        long now = System.nanoTime();
+        SERVER_OUTGOING_DOWNLOADS.forEach((playerId, out) -> {
+            ServerPlayer player = server.getPlayerList().getPlayer(playerId);
+            if (player == null || out.expired(now)) {
+                endDownload(playerId, out);
+            } else {
+                out.beginTick();
                 pumpServerDownload(player, out);
             }
-        }
-
-        if (++serverTickCounter >= 20) {
-            serverTickCounter = 0;
-            for (var entry : SERVER_INCOMING_UPLOADS.entrySet()) {
-                IncomingFileTransfer in = entry.getValue();
-                if (now - in.lastActivityMs > TRANSFER_IDLE_TIMEOUT_MS) {
-                    if (SERVER_INCOMING_UPLOADS.remove(entry.getKey(), in)) {
-                        in.closeQuietly(true);
-                    }
-                }
+        });
+        if (++serverTickCounter < 20) return;
+        serverTickCounter = 0;
+        SERVER_INCOMING_UPLOADS.forEach((playerId, upload) -> {
+            ServerPlayer player = server.getPlayerList().getPlayer(playerId);
+            if (player == null || upload.stream().expired(now) || !upload.stillCurrent(player)) {
+                if (SERVER_INCOMING_UPLOADS.remove(playerId, upload)) upload.stream().close();
             }
-        }
+        });
     }
 
-    private static void pumpServerDownload(ServerPlayer player, OutgoingFileTransfer out) {
-        int sent = 0;
-        while (sent < MAX_CHUNKS_PER_TICK && out.canSendMore()) {
-            int idx = out.nextChunkToSend;
-            try {
-                byte[] slice = out.readChunk(idx);
-                ByteArrayOutputStream baos = new ByteArrayOutputStream(slice.length + 24);
-                try (DataOutputStream dos = new DataOutputStream(baos)) {
-                    dos.writeLong(out.transferId);
-                    dos.writeInt(idx);
-                    dos.writeInt(slice.length);
-                    dos.write(slice);
-                }
-                HexieCore.network().sendToPlayer(player.getUUID(), BLUEPRINT_DOWNLOAD_CHUNK_S2C, baos.toByteArray());
-                out.nextChunkToSend++;
-                out.lastActivityMs = System.currentTimeMillis();
-                sent++;
-            } catch (IOException ex) {
-                LOGGER.warn("Failed sending blueprint download chunk {} of {}", idx, out.fileName, ex);
-                SERVER_OUTGOING_DOWNLOADS.remove(player.getUUID(), out);
-                out.closeQuietly();
+    private static void pumpServerDownload(ServerPlayer player, Outgoing out) {
+        UUID playerId = player.getUUID();
+        try {
+            if (!out.pump(bytes -> HexieCore.network().sendToPlayer(playerId, BLUEPRINT_DOWNLOAD_CHUNK_S2C, bytes))) {
                 return;
             }
+        } catch (IOException | RuntimeException ex) {
+            LOGGER.warn("Failed sending blueprint '{}'", out.header.fileName(), ex);
         }
-        if (out.nextChunkToSend >= out.totalChunks) {
-            SERVER_OUTGOING_DOWNLOADS.remove(player.getUUID(), out);
-            out.closeQuietly();
-        }
+        endDownload(playerId, out);
     }
 
     private static void handleUploadAckFromServer(byte[] payload) {
-        try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(payload))) {
-            long transferId = in.readLong();
-            int nextChunk = in.readInt();
-            int window = in.readInt();
-            synchronized (CLIENT_TRANSFER_LOCK) {
-                OutgoingFileTransfer out = clientOutgoingUpload;
-                if (out == null || out.transferId != transferId) return;
-                if (nextChunk < 0 || window <= 0) {
-                    out.closeQuietly();
-                    clientOutgoingUpload = null;
-                    return;
-                }
-                out.started = true;
-                out.ackedNextChunk = Math.max(out.ackedNextChunk, nextChunk);
-                out.windowChunks = Math.min(WINDOW_CHUNKS, window);
-                out.lastActivityMs = System.currentTimeMillis();
+        synchronized (CLIENT_TRANSFER_LOCK) {
+            Outgoing out = clientOutgoingUpload;
+            if (out == null) return;
+            switch (out.acknowledge(payload)) {
+                case IGNORED -> {}
+                case CANCEL -> endUpload(out);
+                case SEND -> pumpClientUpload(out);
             }
-            tickClientTransfers();
-        } catch (IOException ignored) {}
+        }
+    }
+
+    private static void endUpload(Outgoing out) {
+        if (clientOutgoingUpload == out) clientOutgoingUpload = null;
+        out.close();
+    }
+
+    private static void pumpClientUpload(Outgoing out) {
+        try {
+            if (out.pump(bytes -> HexieCore.network().sendToServer(BLUEPRINT_UPLOAD_CHUNK_C2S, bytes))) endUpload(out);
+        } catch (IOException | RuntimeException ex) {
+            endUpload(out);
+            LOGGER.warn("Failed uploading blueprint '{}'", out.header.fileName(), ex);
+            clientSink.onStatusMessage(false, Component.translatable("message.hexie.builder.local_read_failed", safeMsg(ex)));
+        }
     }
 
     private static void tickClientTransfers() {
-        long now = System.currentTimeMillis();
+        long now = System.nanoTime();
         synchronized (CLIENT_TRANSFER_LOCK) {
-            if (clientIncomingDownload != null
-                    && now - clientIncomingDownload.lastActivityMs > TRANSFER_IDLE_TIMEOUT_MS) {
-                clientIncomingDownload.closeQuietly(true);
+            if (clientIncomingDownload != null && clientIncomingDownload.expired(now)) {
+                clientIncomingDownload.close();
                 clientIncomingDownload = null;
             }
-            OutgoingFileTransfer out = clientOutgoingUpload;
+            Outgoing out = clientOutgoingUpload;
             if (out == null) return;
-            if (now - out.lastActivityMs > TRANSFER_IDLE_TIMEOUT_MS) {
-                out.closeQuietly();
-                clientOutgoingUpload = null;
+            if (out.expired(now)) {
+                endUpload(out);
                 return;
             }
-            int sent = 0;
-            while (sent < MAX_CHUNKS_PER_TICK && out.canSendMore()) {
-                int idx = out.nextChunkToSend;
-                try {
-                    byte[] slice = out.readChunk(idx);
-                    sendToServer(BLUEPRINT_UPLOAD_CHUNK_C2S, dos -> {
-                        dos.writeLong(out.transferId);
-                        dos.writeInt(idx);
-                        dos.writeInt(slice.length);
-                        dos.write(slice);
-                    });
-                    out.nextChunkToSend++;
-                    out.lastActivityMs = now;
-                    sent++;
-                } catch (IOException ex) {
-                    LOGGER.warn("Failed reading local blueprint chunk {} of {}", idx, out.fileName, ex);
-                    out.closeQuietly();
-                    clientOutgoingUpload = null;
-                    clientSink.onStatusMessage(false, Component.translatable("message.hexie.builder.local_read_failed",
-                            safeMsg(ex)));
-                    return;
-                }
-            }
-            if (out.nextChunkToSend >= out.totalChunks) {
-                out.closeQuietly();
-                clientOutgoingUpload = null;
-            }
+            out.beginTick();
+            pumpClientUpload(out);
         }
     }
 
     private static void handleBlueprintDownloadInitClient(byte[] payload) {
-        try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(payload))) {
-            long transferId = in.readLong();
-            String fileName = in.readUTF();
-            String hashHex = in.readUTF();
-            if (!AssetHash.isValidHex(hashHex)) {
-                sendAckToServer(transferId, -1, 0);
-                return;
-            }
-            AssetHash expectedHash = new AssetHash(hashHex);
-            long totalSize = in.readLong();
-            int chunkSize = in.readInt();
-            int totalChunks = in.readInt();
-            boolean previewOnly = in.available() > 0 && in.readBoolean();
-            boolean deployment = previewOnly && in.available() > 0 && in.readBoolean();
-            int maxChunk = NetworkChannel.MAX_PAYLOAD_BYTES - 1024;
-            if (totalSize <= 0L || chunkSize <= 0 || chunkSize > maxChunk) {
-                sendAckToServer(transferId, -1, 0);
-                return;
-            }
-            long expectedChunks = (totalSize + (long) chunkSize - 1L) / (long) chunkSize;
-            if (expectedChunks <= 0L || expectedChunks > Integer.MAX_VALUE || totalChunks != (int) expectedChunks) {
-                sendAckToServer(transferId, -1, 0);
-                return;
-            }
-
-            if (previewOnly) {
-                if (FMLEnvironment.dist == Dist.CLIENT) {
-                    Path cachedOrLocal = deployment ? cachedDeployArchive(expectedHash)
-                            : ClientSideHooks.findCachedOrLocalPreview(fileName, totalSize, expectedHash);
-                    if (cachedOrLocal != null) {
-                        sendAckToServer(transferId, -1, 0);
-                        if (!deployment) clientSink.onServerBlueprintPreviewReady(fileName, cachedOrLocal);
-                        return;
-                    }
-                }
-                Path tempFile = Files.createTempFile("hexie-bp-preview-", ".crh");
-                tempFile.toFile().deleteOnExit();
-                IncomingFileTransfer incoming = new IncomingFileTransfer(
-                        transferId, -1, fileName, expectedHash, totalSize, chunkSize, totalChunks, tempFile, true);
-                incoming.deployment = deployment;
-                synchronized (CLIENT_TRANSFER_LOCK) {
-                    if (clientIncomingDownload != null) {
-                        clientIncomingDownload.closeQuietly(true);
-                    }
-                    clientIncomingDownload = incoming;
-                }
-                sendAckToServer(transferId, 0, WINDOW_CHUNKS);
-                return;
-            }
-
-            // Local SHA-256 deduplication: skip transfer if client already has the exact file locally
-            if (FMLEnvironment.dist == Dist.CLIENT
-                    && ClientSideHooks.hasMatchingLocalBlueprint(fileName, totalSize, expectedHash)) {
-                sendAckToServer(transferId, -1, 0);
-                clientSink.onBlueprintDownloadedFile(fileName);
-                return;
-            }
-
-            Path tempFile = Files.createTempFile("hexie-bp-dl-", ".part");
-            IncomingFileTransfer incoming = new IncomingFileTransfer(
-                    transferId, -1, fileName, expectedHash, totalSize, chunkSize, totalChunks, tempFile, false);
+        if (payload.length < Long.BYTES || FMLEnvironment.dist != Dist.CLIENT) return;
+        long id = ByteBuffer.wrap(payload).getLong();
+        try (DataInputStream in = new DataInputStream(
+                new ByteArrayInputStream(payload, Long.BYTES, payload.length - Long.BYTES))) {
+            Header header = Header.read(id, in, true);
             synchronized (CLIENT_TRANSFER_LOCK) {
-                if (clientIncomingDownload != null) {
-                    clientIncomingDownload.closeQuietly(true);
+                if (clientIncomingDownload != null) clientIncomingDownload.close();
+                clientIncomingDownload = null;
+                Path cached = ClientSideHooks.matchingFile(header);
+                if (cached != null) {
+                    stopDownload(id);
+                    notifyDownload(header, cached);
+                    return;
                 }
-                clientIncomingDownload = incoming;
+                var target = header.mode() == Mode.FILE
+                        ? ClientSideHooks.localService().beginWrite(header.fileName()) : null;
+                clientIncomingDownload = new Incoming(header, target);
+                HexieCore.network().sendToServer(BLUEPRINT_TRANSFER_ACK_C2S, clientIncomingDownload.ack());
             }
-            sendAckToServer(transferId, 0, WINDOW_CHUNKS);
         } catch (Exception ex) {
-            LOGGER.warn("Failed handling blueprint download init", ex);
+            downloadFailed(id, ex);
+        }
+    }
+
+    private static void stopDownload(long id) {
+        HexieCore.network().sendToServer(BLUEPRINT_TRANSFER_ACK_C2S, BlueprintTransfer.acknowledgement(id, -1));
+    }
+
+    private static void downloadFailed(long id, Exception ex) {
+        synchronized (CLIENT_TRANSFER_LOCK) {
+            if (clientIncomingDownload != null && clientIncomingDownload.header.id() == id) {
+                clientIncomingDownload.close();
+                clientIncomingDownload = null;
+            }
+        }
+        stopDownload(id);
+        LOGGER.warn("Failed receiving blueprint", ex);
+        clientSink.onStatusMessage(false, Component.translatable("message.hexie.builder.local_save_failed", safeMsg(ex)));
+    }
+
+    private static void notifyDownload(Header header, Path file) {
+        switch (header.mode()) {
+            case FILE -> clientSink.onBlueprintDownloadedFile(header.fileName());
+            case PREVIEW -> clientSink.onServerBlueprintPreviewReady(header.fileName(), file);
+            case DEPLOYMENT -> {} // cachedDeployArchive supplies it to the deployment preview.
         }
     }
 
     private static void handleBlueprintDownloadChunkClient(byte[] payload) {
-        IncomingFileTransfer incoming;
         synchronized (CLIENT_TRANSFER_LOCK) {
-            incoming = clientIncomingDownload;
-        }
-        if (incoming == null) return;
-        try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(payload))) {
-            long transferId = in.readLong();
-            if (transferId != incoming.transferId) return;
-            int chunkIdx = in.readInt();
-            int sliceLen = in.readInt();
-            if (chunkIdx != incoming.nextExpectedChunk) {
-                throw new IOException("Out-of-order download chunk " + chunkIdx + " != " + incoming.nextExpectedChunk);
-            }
-            long expectedLen = Math.min((long) incoming.chunkSize, incoming.totalSize - incoming.bytesWritten);
-            if (sliceLen <= 0 || sliceLen != expectedLen) {
-                throw new IOException("Invalid download chunk size " + sliceLen + " != " + expectedLen);
-            }
-            byte[] slice = in.readNBytes(sliceLen);
-            if (slice.length != sliceLen) {
-                throw new IOException("Truncated download chunk payload");
-            }
-
-            incoming.out.write(slice);
-            incoming.sha256.update(slice);
-            incoming.bytesWritten += sliceLen;
-            incoming.nextExpectedChunk++;
-            incoming.lastActivityMs = System.currentTimeMillis();
-
-            if (incoming.nextExpectedChunk < incoming.totalChunks) {
-                if (incoming.nextExpectedChunk % ACK_INTERVAL == 0
-                        || incoming.totalChunks - incoming.nextExpectedChunk <= WINDOW_CHUNKS) {
-                    sendAckToServer(transferId, incoming.nextExpectedChunk, WINDOW_CHUNKS);
-                }
-                return;
-            }
-
-            synchronized (CLIENT_TRANSFER_LOCK) {
-                if (clientIncomingDownload == incoming) {
-                    clientIncomingDownload = null;
-                }
-            }
-            incoming.out.close();
-            boolean keepPreviewTemp = false;
+            Incoming incoming = clientIncomingDownload;
+            if (incoming == null) return;
+            Header header = incoming.header;
             try {
-                if (incoming.bytesWritten != incoming.totalSize) {
-                    throw new IOException("Download size mismatch: " + incoming.bytesWritten + " != " + incoming.totalSize);
-                }
-                AssetHash actual = AssetHash.ofDigest(incoming.sha256);
-                if (!actual.equals(incoming.expectedHash)) {
-                    throw new IOException("Download SHA-256 mismatch: expected " + incoming.expectedHash + ", got " + actual);
-                }
-                CrhArchiveCodec.readHeader(incoming.tempFile);
-                if (incoming.previewOnly) {
-                    Path previewFile = incoming.tempFile;
-                    if (FMLEnvironment.dist == Dist.CLIENT) {
-                        ClientSideHooks.registerPreviewFile(incoming.expectedHash, previewFile);
+                switch (incoming.accept(payload)) {
+                    case IGNORED, PENDING -> {}
+                    case ACKNOWLEDGE -> HexieCore.network().sendToServer(BLUEPRINT_TRANSFER_ACK_C2S, incoming.ack());
+                    case COMPLETE -> {
+                        clientIncomingDownload = null;
+                        try (incoming) {
+                            Path file;
+                            if (header.mode() == Mode.FILE) {
+                                file = incoming.verifiedFile();
+                            } else {
+                                file = incoming.takePreview();
+                                ClientSideHooks.registerPreviewFile(header.hash(), file);
+                            }
+                            notifyDownload(header, file);
+                        }
                     }
-                    keepPreviewTemp = true;
-                    if (!incoming.deployment) clientSink.onServerBlueprintPreviewReady(incoming.fileName, previewFile);
-                } else {
-                    if (FMLEnvironment.dist == Dist.CLIENT) {
-                        ClientSideHooks.moveLocalBlueprint(incoming.fileName, incoming.tempFile);
-                    }
-                    clientSink.onBlueprintDownloadedFile(incoming.fileName);
                 }
-            } finally {
-                if (!keepPreviewTemp) {
-                    Files.deleteIfExists(incoming.tempFile);
-                }
+            } catch (Exception ex) {
+                downloadFailed(header.id(), ex);
             }
-        } catch (Exception ex) {
-            synchronized (CLIENT_TRANSFER_LOCK) {
-                if (clientIncomingDownload == incoming) {
-                    clientIncomingDownload = null;
-                }
-            }
-            incoming.closeQuietly(true);
-            sendAckToServer(incoming.transferId, -1, 0);
-            LOGGER.warn("Failed decoding blueprint download chunk", ex);
-            clientSink.onStatusMessage(false, Component.translatable("message.hexie.builder.local_save_failed",
-                    safeMsg(ex)));
         }
     }
 
@@ -1792,120 +1160,71 @@ public final class BuilderNetworkHandlers {
             handleMediaEdit(player, menu, payload);
             return;
         }
-        if (requireBenchMenu(player) == null) return;
         try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(payload))) {
-            int containerId = in.readInt();
-            BlockPos pos = new BlockPos(in.readInt(), in.readInt(), in.readInt());
-            if (requireBenchMenu(player, containerId, pos) == null) return;
-            String title = in.readUTF();
-            if (title.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > CrhArchiveCodec.MAX_TITLE_BYTES) return;
-            int floorH = Math.max(CarriageAssemblyBench.MIN_FLOOR_HEIGHT,
-                    Math.min(CarriageAssemblyBench.MAX_FLOOR_HEIGHT, in.readInt()));
-            int widthX = Math.max(CarriageAssemblyBench.MIN_WIDTH_X,
-                    Math.min(CarriageAssemblyBench.MAX_WIDTH_X, in.readInt()));
-            int heightY = Math.max(CarriageAssemblyBench.MIN_HEIGHT_Y,
-                    Math.min(CarriageAssemblyBench.MAX_HEIGHT_Y, in.readInt()));
-            int lengthZ = Math.max(CarriageAssemblyBench.MIN_LENGTH_Z,
-                    Math.min(CarriageAssemblyBench.MAX_LENGTH_Z, in.readInt()));
-            Boolean requestedXAxis = in.available() > 0 ? in.readBoolean() : null;
-            String trainName = in.available() > 0 ? in.readUTF() : null;
-            Integer requestedOffsetX = null;
-            Integer requestedOffsetY = null;
-            Integer requestedOffsetZ = null;
-            if (in.available() >= 12) {
-                requestedOffsetX = Math.max(CarriageAssemblyBench.MIN_OFFSET,
-                        Math.min(CarriageAssemblyBench.MAX_OFFSET, in.readInt()));
-                requestedOffsetY = Math.max(CarriageAssemblyBench.MIN_OFFSET,
-                        Math.min(CarriageAssemblyBench.MAX_OFFSET, in.readInt()));
-                requestedOffsetZ = Math.max(CarriageAssemblyBench.MIN_OFFSET,
-                        Math.min(CarriageAssemblyBench.MAX_OFFSET, in.readInt()));
+            var menu = readBenchMenu(player, in);
+            if (menu == null) return;
+            var settings = Settings.read(in);
+            boolean immediate = in.available() > 0 && in.readBoolean();
+            if (in.available() != 0 || !settings.validEdit()) return;
+            if (player.level().getBlockEntity(menu.benchPos()) instanceof CarriageAssemblyBenchBlockEntity be) {
+                applyBenchConfig(player, be, settings, immediate);
             }
-            boolean immediateOffsetOnly = in.available() > 0 && in.readBoolean();
-            if (in.available() != 0 || (trainName != null && !trainName.strip().equals(TrainName.normalize(trainName)))) return;
-
-            if (!(player.level().getBlockEntity(pos) instanceof CarriageAssemblyBenchBlockEntity be)) return;
-            CarriageAssemblyBench currentBench = be.bench();
-            int ox = requestedOffsetX != null ? requestedOffsetX : currentBench.offsetX();
-            int oy = requestedOffsetY != null ? requestedOffsetY : currentBench.offsetY();
-            int oz = requestedOffsetZ != null ? requestedOffsetZ : currentBench.offsetZ();
-            Direction curDir = be.facing();
-            Direction nextDir = curDir;
-            if (requestedXAxis != null) {
-                Direction.Axis targetAxis = requestedXAxis ? Direction.Axis.X : Direction.Axis.Z;
-                if (curDir.getAxis() != targetAxis) {
-                    nextDir = targetAxis == Direction.Axis.X
-                            ? (curDir == Direction.SOUTH ? Direction.WEST : Direction.EAST)
-                            : (curDir == Direction.WEST ? Direction.SOUTH : Direction.NORTH);
-                }
-            }
-            Face targetFace = NeoForgeLevelBlockSpace.toFace(nextDir);
-            if (currentBench.wouldContainBenchPos(targetFace, widthX, heightY, lengthZ, ox, oy, oz)) {
-                sendBenchState(player, currentBench);
-                sendStatusKey(player, false, "message.hexie.builder.bench_offset_self_overlap");
-                return;
-            }
-            be.snapshotVoidHelpersBeforeGeometryChange(player.level());
-            if (requestedXAxis != null) {
-                be.setAxis(player.level(), requestedXAxis ? Direction.Axis.X : Direction.Axis.Z);
-            }
-            CarriageAssemblyBench bench = be.bench();
-            bench.configure(title, floorH, widthX, heightY, lengthZ, ox, oy, oz);
-            if (trainName != null) bench.setTrainName(trainName);
-            be.alignBogeysInBox(player.level());
-            be.reconcileVoidHelpers(player.level(), false);
-            be.syncToClients();
-            sendBenchState(player, bench);
-            if (!immediateOffsetOnly) {
-                sendStatusKey(player, true, "message.hexie.builder.bench_saved",
-                        Integer.toString(widthX), Integer.toString(heightY), Integer.toString(lengthZ), Integer.toString(floorH));
-            }
-        } catch (Exception ex) {
+        } catch (IOException | RuntimeException ex) {
             LOGGER.warn("Invalid bench config packet from {}", player.getGameProfile().getName(), ex);
             sendStatusKey(player, false, "message.hexie.builder.save_failed", safeMsg(ex));
         }
     }
 
+    private static void applyBenchConfig(ServerPlayer player, CarriageAssemblyBenchBlockEntity be,
+                                         Settings settings, boolean immediate) {
+        var bench = be.bench();
+        Offset offset = settings.offset() != null ? settings.offset() : Offset.of(bench);
+        Direction.Axis axis = settings.xAxis() == null ? be.facing().getAxis()
+                : settings.xAxis() ? Direction.Axis.X : Direction.Axis.Z;
+        Face facing = NeoForgeLevelBlockSpace.toFace(be.facingFor(axis));
+        if (bench.wouldContainBenchPos(facing, settings.width(), settings.height(), settings.length(),
+                offset.x(), offset.y(), offset.z())) {
+            sendBenchState(player, bench);
+            sendStatusKey(player, false, "message.hexie.builder.bench_offset_self_overlap");
+            return;
+        }
+        if (axis == be.facing().getAxis()) be.snapshotVoidHelpersBeforeGeometryChange(player.level());
+        else be.setAxis(player.level(), axis);
+        bench.configure(settings.title(), settings.floor(), settings.width(), settings.height(), settings.length(),
+                offset.x(), offset.y(), offset.z());
+        if (settings.trainName() != null) bench.setTrainName(settings.trainName());
+        be.alignBogeysInBox(player.level());
+        be.reconcileVoidHelpers(player.level(), false);
+        be.syncToClients();
+        sendBenchState(player, bench);
+        if (!immediate) {
+            sendStatusKey(player, true, "message.hexie.builder.bench_saved",
+                    Integer.toString(settings.width()), Integer.toString(settings.height()), Integer.toString(settings.length()));
+        }
+    }
+
     private static void handleBenchEject(ServerPlayer player, byte[] payload) {
-        if (requireBenchMenu(player) == null) return;
         try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(payload))) {
-            int containerId = in.readInt();
-            BlockPos pos = new BlockPos(in.readInt(), in.readInt(), in.readInt());
-            if (requireBenchMenu(player, containerId, pos) == null) return;
-            if (!(player.level().getBlockEntity(pos) instanceof CarriageAssemblyBenchBlockEntity be)) return;
+            var menu = readBenchMenu(player, in);
+            if (menu == null || in.available() > 0) return;
+            if (!(player.level().getBlockEntity(menu.benchPos()) instanceof CarriageAssemblyBenchBlockEntity be)) return;
             CarriageAssemblyBench bench = be.bench();
             if (bench.slotState() != CarriageAssemblyBench.SlotState.LOADED_EDITING) {
                 sendBenchState(player, bench);
                 sendStatusKey(player, false, "message.hexie.builder.bench_no_floppy");
                 return;
             }
-            var res = be.extractFloppyStack(player.level(), player.getGameProfile().getName());
-            if (res.success() && !res.floppy().isEmpty()) {
-                ItemStack out = res.floppy();
-                if (!player.getInventory().add(out)) {
-                    player.drop(out, false);
-                }
-                if (player.containerMenu instanceof AssemblyBenchMenu activeMenu) {
-                    activeMenu.syncFloppySlotFromBench();
-                    activeMenu.broadcastFullState();
-                }
-                sendBenchState(player, bench);
-                sendStatus(player, true, res.message());
-            } else {
-                sendBenchState(player, bench);
-                sendStatus(player, false, res.message());
-            }
+            menu.ejectToInventory(player, be);
         } catch (Exception ex) {
             sendStatusKey(player, false, "message.hexie.builder.eject_failed", safeMsg(ex));
         }
     }
 
     private static void handleBenchClearConflicts(ServerPlayer player, byte[] payload) {
-        if (requireBenchMenu(player) == null) return;
         try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(payload))) {
-            int containerId = in.readInt();
-            BlockPos pos = new BlockPos(in.readInt(), in.readInt(), in.readInt());
-            if (requireBenchMenu(player, containerId, pos) == null) return;
-            if (!(player.level().getBlockEntity(pos) instanceof CarriageAssemblyBenchBlockEntity be)) return;
+            var menu = readBenchMenu(player, in);
+            if (menu == null || in.available() > 0) return;
+            if (!(player.level().getBlockEntity(menu.benchPos()) instanceof CarriageAssemblyBenchBlockEntity be)) return;
             be.bench().clearConflicts();
             be.syncToClients();
             sendBenchState(player, be.bench());
@@ -1916,12 +1235,9 @@ public final class BuilderNetworkHandlers {
     }
 
     private static void handleBenchOverwriteResponse(ServerPlayer player, byte[] payload) {
-        if (requireBenchMenu(player) == null) return;
         try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(payload))) {
-            int containerId = in.readInt();
-            BlockPos pos = new BlockPos(in.readInt(), in.readInt(), in.readInt());
-            AssemblyBenchMenu menu = requireBenchMenu(player, containerId, pos);
-            if (menu == null) return;
+            var menu = readBenchMenu(player, in);
+            if (menu == null || in.available() != Integer.BYTES + 1) return;
             int requestId = in.readInt();
             boolean confirmed = in.readBoolean();
             menu.handleOverwriteResponse(player, requestId, confirmed);
@@ -1937,56 +1253,24 @@ public final class BuilderNetworkHandlers {
 
     static void sendBenchOverwriteConfirm(
             ServerPlayer player, int containerId, BlockPos pos, int requestId, int occupiedCount, int confirmKind) {
-        ByteArrayOutputStream baos = new ByteArrayOutputStream(36);
-        try (DataOutputStream out = new DataOutputStream(baos)) {
-            out.writeInt(containerId);
-            out.writeInt(pos.getX());
-            out.writeInt(pos.getY());
-            out.writeInt(pos.getZ());
+        sendToPlayer(player, BENCH_OVERWRITE_CONFIRM_S2C, out -> {
+            new Menu(containerId, pos).write(out);
             out.writeInt(requestId);
             out.writeInt(Math.max(0, occupiedCount));
-            out.writeByte(confirmKind & 0xFF);
-        } catch (IOException ex) {
-            LOGGER.debug("Failed to encode bench overwrite confirm", ex);
-            return;
-        }
-        HexieCore.network().sendToPlayer(player.getUUID(), BENCH_OVERWRITE_CONFIRM_S2C, baos.toByteArray());
+            out.writeByte(confirmKind);
+        });
     }
 
     static void sendBenchCreateMorph(ServerPlayer player, int containerId, BlockPos pos) {
-        ByteArrayOutputStream baos = new ByteArrayOutputStream(20);
-        try (DataOutputStream out = new DataOutputStream(baos)) {
-            out.writeInt(containerId);
-            out.writeInt(pos.getX());
-            out.writeInt(pos.getY());
-            out.writeInt(pos.getZ());
-        } catch (IOException ex) {
-            LOGGER.debug("Failed to encode bench create morph", ex);
-            return;
-        }
-        HexieCore.network().sendToPlayer(player.getUUID(), BENCH_CREATE_MORPH_S2C, baos.toByteArray());
+        sendToPlayer(player, BENCH_CREATE_MORPH_S2C, new Menu(containerId, pos)::write);
     }
 
     static void sendBenchState(ServerPlayer player, CarriageAssemblyBench bench) {
-        ByteArrayOutputStream baos = new ByteArrayOutputStream();
-        try (DataOutputStream out = new DataOutputStream(baos)) {
+        sendToPlayer(player, BENCH_STATE_S2C, out -> {
             out.writeByte(bench.slotState().ordinal());
             out.writeInt(bench.lastConflicts().size());
-            out.writeUTF(bench.carriageTitle() == null ? "" : bench.carriageTitle());
-            out.writeInt(bench.floorHeight());
-            out.writeInt(bench.widthX());
-            out.writeInt(bench.heightY());
-            out.writeInt(bench.lengthZ());
-            out.writeBoolean(AssemblyBenchMenu.isXAxis(bench.benchFacing()));
-            out.writeUTF(bench.trainName());
-            out.writeInt(bench.offsetX());
-            out.writeInt(bench.offsetY());
-            out.writeInt(bench.offsetZ());
-        } catch (IOException ex) {
-            LOGGER.debug("Failed to encode bench state update", ex);
-            return;
-        }
-        HexieCore.network().sendToPlayer(player.getUUID(), BENCH_STATE_S2C, baos.toByteArray());
+            Settings.of(bench).write(out);
+        });
     }
 
     private static String safeMsg(Throwable ex) {
@@ -1994,78 +1278,26 @@ public final class BuilderNetworkHandlers {
     }
 
     static void sendStatusKey(ServerPlayer player, boolean success, String key, String... args) {
-        ByteArrayOutputStream baos = new ByteArrayOutputStream();
-        try (DataOutputStream out = new DataOutputStream(baos)) {
-            out.writeBoolean(success);
-            out.writeBoolean(true);
-            out.writeUTF(key == null ? "" : key);
-            int n = args == null ? 0 : Math.min(8, args.length);
-            out.writeByte(n);
-            for (int i = 0; i < n; i++) out.writeUTF(args[i] == null ? "" : args[i]);
-        } catch (IOException ex) {
-            LOGGER.debug("Failed to encode builder status key", ex);
-        }
-        HexieCore.network().sendToPlayer(player.getUUID(), BUILDER_STATUS_S2C, baos.toByteArray());
+        sendToPlayer(player, BUILDER_STATUS_S2C, out -> BuilderMessages.writeStatus(out, success, true, key, args));
     }
 
     static void sendStatus(ServerPlayer player, boolean success, String message) {
-        ByteArrayOutputStream baos = new ByteArrayOutputStream();
-        try (DataOutputStream out = new DataOutputStream(baos)) {
-            out.writeBoolean(success);
-            out.writeBoolean(false);
-            out.writeUTF(message == null ? "" : message);
-            out.writeByte(0);
-        } catch (IOException ex) {
-            LOGGER.debug("Failed to encode builder status message", ex);
-        }
-        HexieCore.network().sendToPlayer(player.getUUID(), BUILDER_STATUS_S2C, baos.toByteArray());
+        sendToPlayer(player, BUILDER_STATUS_S2C, out -> BuilderMessages.writeStatus(out, success, false, message, null));
     }
 
-    private static byte[] encodeBlueprintList(List<BlueprintEntry> entries) throws IOException {
-        ByteArrayOutputStream baos = new ByteArrayOutputStream();
-        try (DataOutputStream out = new DataOutputStream(baos)) {
-            out.writeInt(entries.size());
-            for (BlueprintEntry e : entries) {
-                out.writeUTF(e.fileName());
-                out.writeByte(e.kind().ordinal());
-                out.writeUTF(e.title() == null ? "" : e.title());
-                out.writeInt(e.carriageCount());
-                out.writeLong(e.fileSizeBytes());
-            }
-            // Optional trailing credits preserve the original per-entry layout.
-            for (BlueprintEntry e : entries) {
-                out.writeUTF(e.author());
-            }
-        }
-        return baos.toByteArray();
+    @FunctionalInterface
+    private interface ClientReader {
+        void read(ClientSink sink, DataInputStream data) throws IOException;
     }
 
-    private static List<BlueprintEntry> decodeBlueprintList(byte[] payload) {
-        List<BlueprintEntry> list = new ArrayList<>();
-        try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(payload))) {
-            int total = in.readInt();
-            int count = Math.max(0, Math.min(2048, total));
-            for (int i = 0; i < count; i++) {
-                String name = in.readUTF();
-                int kindOrd = in.readUnsignedByte();
-                CrhArchive.Kind kind = kindOrd < CrhArchive.Kind.values().length
-                        ? CrhArchive.Kind.values()[kindOrd] : CrhArchive.Kind.CARRIAGE;
-                String title = in.readUTF();
-                int cars = in.readInt();
-                long size = in.readLong();
-                list.add(new BlueprintEntry(name, kind, title, "", cars, size));
+    private static void registerClient(PacketId id, ClientReader reader) {
+        HexieCore.network().register(PacketDirection.S2C, id, (ctx, payload) -> {
+            try (var in = new DataInputStream(new ByteArrayInputStream(payload))) {
+                reader.read(clientSink, in);
+            } catch (IOException ex) {
+                LOGGER.debug("Could not decode builder packet {}", id, ex);
             }
-            if (in.available() > 0 && count == total) {
-                for (int i = 0; i < count; i++) {
-                    BlueprintEntry e = list.get(i);
-                    list.set(i, new BlueprintEntry(e.fileName(), e.kind(), e.title(), in.readUTF(),
-                            e.carriageCount(), e.fileSizeBytes()));
-                }
-            }
-        } catch (IOException ex) {
-            LOGGER.debug("Failed to decode blueprint list payload", ex);
-        }
-        return list;
+        });
     }
 
     @FunctionalInterface
@@ -2089,14 +1321,28 @@ public final class BuilderNetworkHandlers {
         });
     }
 
-    private static void sendToServer(PacketId id, Writer writer) {
-        ByteArrayOutputStream baos = new ByteArrayOutputStream();
-        try (DataOutputStream out = new DataOutputStream(baos)) {
+    private static byte[] encode(Writer writer) throws IOException {
+        var bytes = new ByteArrayOutputStream();
+        try (var out = new DataOutputStream(bytes)) {
             writer.write(out);
-            out.flush();
-            HexieCore.network().sendToServer(id, baos.toByteArray());
+        }
+        if (bytes.size() > NetworkChannel.MAX_PAYLOAD_BYTES) throw new IOException("Builder packet too large");
+        return bytes.toByteArray();
+    }
+
+    private static void sendToServer(PacketId id, Writer writer) {
+        try {
+            HexieCore.network().sendToServer(id, encode(writer));
         } catch (IOException ex) {
             LOGGER.error("Failed encoding builder packet {}", id, ex);
+        }
+    }
+
+    private static void sendToPlayer(ServerPlayer player, PacketId id, Writer writer) {
+        try {
+            HexieCore.network().sendToPlayer(player.getUUID(), id, encode(writer));
+        } catch (IOException ex) {
+            LOGGER.debug("Failed encoding builder packet {}", id, ex);
         }
     }
 
@@ -2120,94 +1366,39 @@ public final class BuilderNetworkHandlers {
                     tickClientTransfers());
         }
 
-        private static boolean isPngMagic(byte[] bytes) {
-            return bytes != null && bytes.length >= 8
-                    && (bytes[0] & 0xFF) == 0x89 && bytes[1] == 0x50
-                    && bytes[2] == 0x4E && bytes[3] == 0x47
-                    && bytes[4] == 0x0D && bytes[5] == 0x0A
-                    && bytes[6] == 0x1A && bytes[7] == 0x0A;
-        }
-
-        private static boolean isGzipMagic(byte[] bytes) {
-            return bytes != null && bytes.length >= 2
-                    && (bytes[0] & 0xFF) == 0x1F && (bytes[1] & 0xFF) == 0x8B;
-        }
-
-        /**
-         * Ensures any client-cached ModelWorkbench (.hxmb + nested .png) or FreePaint (.png) blobs
-         * referenced by a picked CarriageFlow item are uploaded to the server before placement.
-         */
-        static boolean ensurePickedItemAssetsUploaded(ItemStack stack) {
-            if (stack == null || stack.isEmpty()) return true;
-            net.minecraft.client.Minecraft mc = net.minecraft.client.Minecraft.getInstance();
+        static boolean uploadAssets(BlueprintPick type, CompoundTag data) {
+            var mc = net.minecraft.client.Minecraft.getInstance();
             if (mc == null || mc.player == null || !mc.player.isCreative()) return true;
-
-            Item item = stack.getItem();
-            if (item instanceof ModelWorkbenchItem && ModelWorkbenchItem.hasCopiedScene(stack)) {
-                SceneConfig cfg = ModelWorkbenchItem.readCopiedScene(stack);
-                if (cfg == null || cfg.isEmpty()) return true;
-                for (String hash : cfg.referencedAssetHashes()) {
-                    if (hash == null || hash.isEmpty()) continue;
-                    byte[] bytes = willow.train.hexie.mc.neoforge1211.custom.client.CustomClientAssetCache.getCachedBlob(hash);
-                    if (bytes == null || bytes.length == 0) continue;
-                    if (isPngMagic(bytes)) {
-                        if (!CustomNetworkHandlers.sendAssetUpload(AssetKind.WORKBENCH_PNG, hash, bytes)) return false;
-                    } else {
-                        if (!CustomNetworkHandlers.sendAssetUpload(AssetKind.WORKBENCH_MESH, hash, bytes)) return false;
-                        if (isGzipMagic(bytes)) {
-                            try {
-                                WorkbenchMeshData mesh = WorkbenchMeshData.decodeGzip(bytes);
-                                for (String texHash : mesh.referencedTextureHashes()) {
-                                    if (texHash == null || texHash.isEmpty()) continue;
-                                    byte[] texBytes = willow.train.hexie.mc.neoforge1211.custom.client.CustomClientAssetCache
-                                            .getCachedBlob(texHash);
-                                    if (texBytes != null && texBytes.length > 0
-                                            && !CustomNetworkHandlers.sendAssetUpload(AssetKind.WORKBENCH_PNG, texHash, texBytes)) {
-                                        return false;
-                                    }
-                                }
-                            } catch (Exception ex) {
-                                LOGGER.debug("Could not inspect nested workbench textures for {}", hash, ex);
-                            }
-                        }
-                    }
-                }
-                return true;
+            Set<String> hashes = type.assets(data);
+            if (type == BlueprintPick.WORKBENCH) return uploadWorkbench(hashes);
+            for (String hash : hashes) {
+                if (CustomClientAssetCache.serverKnowsHash(hash)) continue;
+                byte[] png = CustomClientAssetCache.getVerifiedPaintBlob(hash);
+                if (png == null) png = CustomClientAssetCache.getCachedBlob(hash);
+                if (!uploadCached(AssetKind.PAINT_PNG, hash, png)) return false;
             }
+            return true;
+        }
 
-            Set<String> paintHashes = null;
-            if (item instanceof FreePaintPanelBlockItem) {
-                CompoundTag tag = ItemData.getTagElement(stack, FreePaintNbtCodec.PANEL_NBT_KEY);
-                if (tag != null && !tag.isEmpty()) {
-                    paintHashes = FreePaintNbtCodec.readPanel(tag).allReferencedHashes();
-                }
-            } else if (item instanceof FreePaintRoofBlockItem) {
-                CompoundTag tag = ItemData.getTagElement(stack, FreePaintNbtCodec.ROOF_NBT_KEY);
-                if (tag != null && !tag.isEmpty()) {
-                    paintHashes = FreePaintNbtCodec.readRoof(tag).allReferencedHashes();
-                }
-            } else if (item instanceof FreePaintOmniBlockItem) {
-                CompoundTag tag = ItemData.getTagElement(stack, FreePaintNbtCodec.OMNI_NBT_KEY);
-                if (tag != null && !tag.isEmpty()) {
-                    paintHashes = FreePaintNbtCodec.readOmni(tag).allReferencedHashes();
-                }
-            }
-            if (paintHashes != null && !paintHashes.isEmpty()) {
-                for (String hash : paintHashes) {
-                    if (hash == null || hash.isEmpty()) continue;
-                    if (willow.train.hexie.mc.neoforge1211.custom.client.CustomClientAssetCache.serverKnowsHash(hash)) {
-                        continue;
-                    }
-                    byte[] png = willow.train.hexie.mc.neoforge1211.custom.client.CustomClientAssetCache
-                            .getVerifiedPaintBlob(hash);
-                    if (png == null) {
-                        png = willow.train.hexie.mc.neoforge1211.custom.client.CustomClientAssetCache.getCachedBlob(hash);
-                    }
-                    if (png != null && png.length > 0
-                            && !CustomNetworkHandlers.sendAssetUpload(AssetKind.PAINT_PNG, hash, png)) return false;
+        private static boolean uploadWorkbench(Set<String> hashes) {
+            Set<String> queued = new HashSet<>();
+            for (String hash : hashes) {
+                if (!queued.add(hash)) continue;
+                byte[] bytes = CustomClientAssetCache.getCachedBlob(hash);
+                if (bytes == null || bytes.length == 0) continue;
+                if (!CustomNetworkHandlers.sendAssetUpload(AssetKind.workbenchKind(bytes), hash, bytes)) return false;
+                for (String texture : HxmbHeader.textureHashes(bytes)) {
+                    if (!queued.add(texture)) continue;
+                    byte[] png = CustomClientAssetCache.getCachedBlob(texture);
+                    if (!uploadCached(AssetKind.WORKBENCH_PNG, texture, png)) return false;
                 }
             }
             return true;
+        }
+
+        // Assets absent from this client's cache can already exist on the server.
+        private static boolean uploadCached(AssetKind kind, String hash, byte[] bytes) {
+            return bytes == null || bytes.length == 0 || CustomNetworkHandlers.sendAssetUpload(kind, hash, bytes);
         }
 
         private static BlueprintTableService localService() {
@@ -2216,24 +1407,33 @@ public final class BuilderNetworkHandlers {
             return new BlueprintTableService(dir);
         }
 
-        static Path findCachedOrLocalPreview(String fileName, long expectedSize, AssetHash expectedHash) {
-            Path cached = PREVIEW_CACHE.get(expectedHash);
-            if (cached != null) {
-                try {
-                    if (Files.isRegularFile(cached) && Files.size(cached) == expectedSize) {
-                        return cached;
+        private static boolean matches(Header header, Path file) {
+            try {
+                if (!Files.isRegularFile(file) || Files.size(file) != header.size()) return false;
+                CrhArchiveCodec.readVerifiedHeader(file, header.hash());
+                return true;
+            } catch (IOException ignored) {
+                return false;
+            }
+        }
+
+        static Path matchingFile(Header header) {
+            if (header.mode() != Mode.FILE) {
+                Path cached = cachedDeployArchive(header.hash());
+                if (cached != null) {
+                    if (matches(header, cached)) return cached;
+                    if (PREVIEW_CACHE.remove(header.hash(), cached)) {
+                        try { Files.deleteIfExists(cached); } catch (IOException ignored) {}
                     }
-                } catch (IOException ignored) {}
-                PREVIEW_CACHE.remove(expectedHash, cached);
+                }
+                if (header.mode() == Mode.DEPLOYMENT) return null;
             }
             try {
-                Path target = localService().resolveSafeFile(fileName);
-                if (Files.isRegularFile(target) && Files.size(target) == expectedSize
-                        && AssetHash.ofFile(target).equals(expectedHash)) {
-                    return target;
-                }
-            } catch (Exception ignored) {}
-            return null;
+                Path target = localService().resolveSafeFile(header.fileName());
+                return matches(header, target) ? target : null;
+            } catch (IOException ignored) {
+                return null;
+            }
         }
 
         static void registerPreviewFile(AssetHash hash, Path tempFile) {
@@ -2253,30 +1453,6 @@ public final class BuilderNetworkHandlers {
                 } catch (IOException ignored) {}
             }
             PREVIEW_CACHE.clear();
-        }
-
-        static boolean hasMatchingLocalBlueprint(String fileName, long expectedSize, AssetHash expectedHash) {
-            try {
-                Path target = localService().resolveSafeFile(fileName);
-                if (!Files.isRegularFile(target) || Files.size(target) != expectedSize) {
-                    return false;
-                }
-                return AssetHash.ofFile(target).equals(expectedHash);
-            } catch (Exception ignored) {
-                return false;
-            }
-        }
-
-        static void moveLocalBlueprint(String fileName, Path tempFile) throws IOException {
-            BlueprintTableService local = localService();
-            Files.createDirectories(local.blueprintsDirectory());
-            Path out = local.resolveSafeFile(fileName);
-            try {
-                Files.move(tempFile, out, StandardCopyOption.REPLACE_EXISTING);
-            } catch (IOException moveFailed) {
-                Files.copy(tempFile, out, StandardCopyOption.REPLACE_EXISTING);
-                Files.deleteIfExists(tempFile);
-            }
         }
     }
 }

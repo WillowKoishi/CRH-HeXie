@@ -22,16 +22,6 @@ import willow.train.hexie.base.spatial.model.Vec;
 public sealed interface ConvexShape permits ConvexShape.OrientedBox, ConvexShape.ConvexPolyhedron {
     double AXIS_EPS = 1.0e-9;
 
-    /** Reusable per-thread scratch buffer eliminating heap allocations inside SAT &amp; swept SAT loops. */
-    final class SatScratch {
-        final double[] proj = new double[4]; // [minA, maxA, minB, maxB]
-        double tFirst;
-        double tLast;
-        double bestDepth;
-        double nx, ny, nz;
-        boolean hasHit;
-    }
-
     /** Tight axis-aligned bounding box in carriage-local space for fast spatial-grid broad-phase culling. */
     AABB localBounds();
 
@@ -57,6 +47,7 @@ public sealed interface ConvexShape permits ConvexShape.OrientedBox, ConvexShape
         public final double yx, yy, yz; // axisY
         public final double zx, zy, zz; // axisZ
         private final boolean axisAligned;
+        private final boolean identityAxes;
         private final AABB localBounds;
 
         private OrientedBox(double cx, double cy, double cz,
@@ -71,6 +62,9 @@ public sealed interface ConvexShape permits ConvexShape.OrientedBox, ConvexShape
             this.yx = yx; this.yy = yy; this.yz = yz;
             this.zx = zx; this.zy = zy; this.zz = zz;
             this.axisAligned = axisAligned;
+            // The merge tolerance also accepts tiny rotations. Skip duplicate SAT axes only for exact identities.
+            this.identityAxes = axisAligned && xx == 1.0 && yy == 1.0 && zz == 1.0
+                    && xy == 0.0 && xz == 0.0 && yx == 0.0 && yz == 0.0 && zx == 0.0 && zy == 0.0;
             this.localBounds = localBounds;
         }
 
@@ -125,6 +119,10 @@ public sealed interface ConvexShape permits ConvexShape.OrientedBox, ConvexShape
 
         /** Expresses a world-axis-aligned entity AABB as an exact {@link OrientedBox} inside any {@link SupportFrame}. */
         public static OrientedBox fromWorldAabbInFrame(AABB worldBox, SupportFrame frame) {
+            return fromWorldAabbInFrame(worldBox, frame, 0.0);
+        }
+
+        static OrientedBox fromWorldAabbInFrame(AABB worldBox, SupportFrame frame, double margin) {
             Vec worldCenter = new Vec(
                     (worldBox.min().x() + worldBox.max().x()) * 0.5,
                     (worldBox.min().y() + worldBox.max().y()) * 0.5,
@@ -133,7 +131,7 @@ public sealed interface ConvexShape permits ConvexShape.OrientedBox, ConvexShape
             double hy = (worldBox.max().y() - worldBox.min().y()) * 0.5;
             double hz = (worldBox.max().z() - worldBox.min().z()) * 0.5;
             Vec lc = frame.local(worldCenter);
-            return of(lc, new Vec(hx, hy, hz),
+            return of(lc, new Vec(hx + margin, hy + margin, hz + margin),
                     new Vec(frame.x().x(), frame.y().x(), frame.z().x()),
                     new Vec(frame.x().y(), frame.y().y(), frame.z().y()),
                     new Vec(frame.x().z(), frame.y().z(), frame.z().z()));
@@ -161,6 +159,11 @@ public sealed interface ConvexShape permits ConvexShape.OrientedBox, ConvexShape
 
         @Override
         public void projectOnto(double ax, double ay, double az, double[] out, int offset) {
+            projectAt(cx, cy, cz, ax, ay, az, out, offset);
+        }
+
+        private void projectAt(double cx, double cy, double cz, double ax, double ay, double az,
+                               double[] out, int offset) {
             double c = cx * ax + cy * ay + cz * az;
             double r = Math.abs(xx * ax + xy * ay + xz * az) * hx
                     + Math.abs(yx * ax + yy * ay + yz * az) * hy
@@ -426,215 +429,210 @@ public sealed interface ConvexShape permits ConvexShape.OrientedBox, ConvexShape
         }
     }
 
-    // =========================================================================
-    // 3. Zero-Allocation Exact 3D SAT Overlap MTV & Continuous Swept SAT
-    // =========================================================================
+    /** Reusable per-thread scratch buffer eliminating heap allocations inside SAT &amp; swept SAT loops. */
+    final class SatScratch {
+        final double[] proj = new double[4]; // [minA, maxA, minB, maxB]
+        double tFirst;
+        double tLast;
+        double bestDepth;
+        double nx, ny, nz;
+        boolean hasHit;
 
-    /**
-     * Static 3D SAT overlap test writing result into {@code s} ({@code s.hasHit, s.bestDepth, s.nx/ny/nz}).
-     * Allocates ZERO objects on the hot path!
-     */
-    static boolean overlapMtv(OrientedBox mover, ConvexShape obstacle, SatScratch s) {
-        if (!AabbCollisionSolver.intersects(mover.localBounds(), obstacle.localBounds())) {
-            s.hasHit = false;
-            return false;
-        }
-        s.bestDepth = Double.POSITIVE_INFINITY;
-        s.hasHit = false;
+        // Keep the moving center and its bounds together. Translate both incrementally, in the
+        // same order as OrientedBox.translated, without allocating a new box at each contact.
+        private OrientedBox mover;
+        private double cx, cy, cz;
+        private double minX, minY, minZ, maxX, maxY, maxZ;
+        private double dx, dy, dz;
+        private boolean sweeping;
 
-        // 1. Mover's 3 orthonormal axes
-        if (!testOverlapAxis(mover, obstacle, mover.xx, mover.xy, mover.xz, s)) return false;
-        if (!testOverlapAxis(mover, obstacle, mover.yx, mover.yy, mover.yz, s)) return false;
-        if (!testOverlapAxis(mover, obstacle, mover.zx, mover.zy, mover.zz, s)) return false;
-
-        // 2. Obstacle's face normals + edge x edge cross products (zero List allocations!)
-        if (obstacle instanceof OrientedBox ob) {
-            if (!testOverlapAxis(mover, ob, ob.xx, ob.xy, ob.xz, s)) return false;
-            if (!testOverlapAxis(mover, ob, ob.yx, ob.yy, ob.yz, s)) return false;
-            if (!testOverlapAxis(mover, ob, ob.zx, ob.zy, ob.zz, s)) return false;
-            if (!(mover.isAxisAlignedBox() && ob.isAxisAlignedBox())) {
-                if (!testOverlapCross3x3(mover, ob, s)) return false;
-            }
-        } else if (obstacle instanceof ConvexPolyhedron poly) {
-            for (int i = 0; i < poly.ux.length; i++) {
-                if (!testOverlapAxis(mover, poly, poly.ux[i], poly.uy[i], poly.uz[i], s)) return false;
-            }
-            for (int i = 0; i < poly.ex.length; i++) {
-                double bx = poly.ex[i], by = poly.ey[i], bz = poly.ez[i];
-                if (!testOverlapCross(mover, poly, mover.xx, mover.xy, mover.xz, bx, by, bz, s)) return false;
-                if (!testOverlapCross(mover, poly, mover.yx, mover.yy, mover.yz, bx, by, bz, s)) return false;
-                if (!testOverlapCross(mover, poly, mover.zx, mover.zy, mover.zz, bx, by, bz, s)) return false;
-            }
-        }
-        return s.hasHit;
-    }
-
-    /**
-     * Exact continuous 3D Swept SAT writing earliest hit into {@code s} ({@code s.hasHit, s.tFirst, s.nx/ny/nz}).
-     * Allocates ZERO objects on the hot path!
-     */
-    static boolean sweep(OrientedBox mover, double dx, double dy, double dz, ConvexShape obstacle, SatScratch s) {
-        AABB mb = mover.localBounds();
-        double sMinX = mb.min().x() + Math.min(0.0, dx), sMaxX = mb.max().x() + Math.max(0.0, dx);
-        double sMinY = mb.min().y() + Math.min(0.0, dy), sMaxY = mb.max().y() + Math.max(0.0, dy);
-        double sMinZ = mb.min().z() + Math.min(0.0, dz), sMaxZ = mb.max().z() + Math.max(0.0, dz);
-        AABB obBounds = obstacle.localBounds();
-        if (sMaxX <= obBounds.min().x() || sMinX >= obBounds.max().x()
-                || sMaxY <= obBounds.min().y() || sMinY >= obBounds.max().y()
-                || sMaxZ <= obBounds.min().z() || sMinZ >= obBounds.max().z()) {
-            s.hasHit = false;
-            return false;
+        void start(OrientedBox box) {
+            mover = box;
+            cx = box.cx;
+            cy = box.cy;
+            cz = box.cz;
+            AABB bounds = box.localBounds();
+            minX = bounds.minX();
+            minY = bounds.minY();
+            minZ = bounds.minZ();
+            maxX = bounds.maxX();
+            maxY = bounds.maxY();
+            maxZ = bounds.maxZ();
         }
 
-        s.tFirst = -1.0e-12;
-        s.tLast = 1.0;
-        s.hasHit = false;
-
-        if (!testSweepAxis(mover, dx, dy, dz, obstacle, mover.xx, mover.xy, mover.xz, s)) return false;
-        if (!testSweepAxis(mover, dx, dy, dz, obstacle, mover.yx, mover.yy, mover.yz, s)) return false;
-        if (!testSweepAxis(mover, dx, dy, dz, obstacle, mover.zx, mover.zy, mover.zz, s)) return false;
-
-        if (obstacle instanceof OrientedBox ob) {
-            if (!testSweepAxis(mover, dx, dy, dz, ob, ob.xx, ob.xy, ob.xz, s)) return false;
-            if (!testSweepAxis(mover, dx, dy, dz, ob, ob.yx, ob.yy, ob.yz, s)) return false;
-            if (!testSweepAxis(mover, dx, dy, dz, ob, ob.zx, ob.zy, ob.zz, s)) return false;
-            if (!(mover.isAxisAlignedBox() && ob.isAxisAlignedBox())) {
-                if (!testSweepCross3x3(mover, dx, dy, dz, ob, s)) return false;
-            }
-        } else if (obstacle instanceof ConvexPolyhedron poly) {
-            for (int i = 0; i < poly.ux.length; i++) {
-                if (!testSweepAxis(mover, dx, dy, dz, poly, poly.ux[i], poly.uy[i], poly.uz[i], s)) return false;
-            }
-            for (int i = 0; i < poly.ex.length; i++) {
-                double bx = poly.ex[i], by = poly.ey[i], bz = poly.ez[i];
-                if (!testSweepCross(mover, dx, dy, dz, poly, mover.xx, mover.xy, mover.xz, bx, by, bz, s)) return false;
-                if (!testSweepCross(mover, dx, dy, dz, poly, mover.yx, mover.yy, mover.yz, bx, by, bz, s)) return false;
-                if (!testSweepCross(mover, dx, dy, dz, poly, mover.zx, mover.zy, mover.zz, bx, by, bz, s)) return false;
-            }
+        void translate(Vec move) {
+            translate(move.x(), move.y(), move.z());
         }
-        if (s.hasHit && s.tFirst >= -1.0e-12 && s.tFirst <= 1.0 && s.tFirst <= s.tLast) {
-            if (s.tFirst < 0.0) s.tFirst = 0.0;
+
+        void translate(double x, double y, double z) {
+            cx += x;
+            cy += y;
+            cz += z;
+            minX += x;
+            minY += y;
+            minZ += z;
+            maxX += x;
+            maxY += y;
+            maxZ += z;
+        }
+
+        double bottom() {
+            return minY;
+        }
+
+        boolean liftIfClear(double lift, List<ConvexShape> candidates, double tolerance) {
+            double oldCenter = cy, oldMin = minY, oldMax = maxY;
+            cy += lift;
+            minY += lift;
+            maxY += lift;
+            for (int i = 0; i < candidates.size(); i++) {
+                if (overlap(candidates.get(i)) && bestDepth > tolerance) {
+                    cy = oldCenter;
+                    minY = oldMin;
+                    maxY = oldMax;
+                    return false;
+                }
+            }
             return true;
         }
-        return false;
+
+        boolean overlap(ConvexShape obstacle) {
+            hasHit = false;
+            AABB bounds = obstacle.localBounds();
+            if (maxX <= bounds.minX() || minX >= bounds.maxX()
+                    || maxY <= bounds.minY() || minY >= bounds.maxY()
+                    || maxZ <= bounds.minZ() || minZ >= bounds.maxZ()) return false;
+            sweeping = false;
+            bestDepth = Double.POSITIVE_INFINITY;
+            return testAxes(obstacle) && hasHit;
+        }
+
+        boolean sweep(double dx, double dy, double dz, ConvexShape obstacle) {
+            hasHit = false;
+            AABB bounds = obstacle.localBounds();
+            if (maxX + Math.max(0, dx) <= bounds.minX() || minX + Math.min(0, dx) >= bounds.maxX()
+                    || maxY + Math.max(0, dy) <= bounds.minY() || minY + Math.min(0, dy) >= bounds.maxY()
+                    || maxZ + Math.max(0, dz) <= bounds.minZ() || minZ + Math.min(0, dz) >= bounds.maxZ()) return false;
+            sweeping = true;
+            this.dx = dx;
+            this.dy = dy;
+            this.dz = dz;
+            tFirst = -1.0e-12;
+            tLast = 1.0;
+            if (!testAxes(obstacle) || !hasHit || tFirst < -1.0e-12 || tFirst > 1.0 || tFirst > tLast) return false;
+            if (tFirst < 0.0) tFirst = 0.0;
+            return true;
+        }
+
+        // Axis order breaks ties for contact normals. Use identical face and edge traversal
+        // for static penetration and continuous sweeps.
+        private boolean testAxes(ConvexShape obstacle) {
+            if (!testFaces(obstacle, mover)) return false;
+            if (obstacle instanceof OrientedBox other) {
+                if (mover.identityAxes && other.identityAxes) return true;
+                if (!testFaces(other, other)) return false;
+                if (mover.axisAligned && other.axisAligned) return true;
+                return testEdge(other, mover.xx, mover.xy, mover.xz)
+                        && testEdge(other, mover.yx, mover.yy, mover.yz)
+                        && testEdge(other, mover.zx, mover.zy, mover.zz);
+            }
+            ConvexPolyhedron poly = (ConvexPolyhedron) obstacle;
+            for (int i = 0; i < poly.ux.length; i++) {
+                if (!testAxis(poly, poly.ux[i], poly.uy[i], poly.uz[i])) return false;
+            }
+            for (int i = 0; i < poly.ex.length; i++) {
+                double bx = poly.ex[i], by = poly.ey[i], bz = poly.ez[i];
+                if (!testCross(poly, mover.xx, mover.xy, mover.xz, bx, by, bz)
+                        || !testCross(poly, mover.yx, mover.yy, mover.yz, bx, by, bz)
+                        || !testCross(poly, mover.zx, mover.zy, mover.zz, bx, by, bz)) return false;
+            }
+            return true;
+        }
+
+        private boolean testFaces(ConvexShape obstacle, OrientedBox axes) {
+            return testAxis(obstacle, axes.xx, axes.xy, axes.xz)
+                    && testAxis(obstacle, axes.yx, axes.yy, axes.yz)
+                    && testAxis(obstacle, axes.zx, axes.zy, axes.zz);
+        }
+
+        private boolean testEdge(OrientedBox b, double ax, double ay, double az) {
+            return testCross(b, ax, ay, az, b.xx, b.xy, b.xz)
+                    && testCross(b, ax, ay, az, b.yx, b.yy, b.yz)
+                    && testCross(b, ax, ay, az, b.zx, b.zy, b.zz);
+        }
+
+        private boolean testCross(ConvexShape obstacle, double ax, double ay, double az,
+                                  double bx, double by, double bz) {
+            double x = ay * bz - az * by;
+            double y = az * bx - ax * bz;
+            double z = ax * by - ay * bx;
+            double lengthSq = x * x + y * y + z * z;
+            if (lengthSq < AXIS_EPS * AXIS_EPS) return true;
+            double inverse = 1.0 / Math.sqrt(lengthSq);
+            return testAxis(obstacle, x * inverse, y * inverse, z * inverse);
+        }
+
+        private boolean testAxis(ConvexShape obstacle, double ax, double ay, double az) {
+            mover.projectAt(cx, cy, cz, ax, ay, az, proj, 0);
+            obstacle.projectOnto(ax, ay, az, proj, 2);
+            return sweeping ? sweepAxis(ax, ay, az) : overlapAxis(ax, ay, az);
+        }
+
+        private boolean overlapAxis(double ax, double ay, double az) {
+            double pushPos = proj[3] - proj[0];
+            double pushNeg = proj[1] - proj[2];
+            if (pushPos <= 0.0 || pushNeg <= 0.0) {
+                hasHit = false;
+                return false;
+            }
+            double depth = Math.min(pushPos, pushNeg);
+            if (depth < bestDepth) {
+                bestDepth = depth;
+                hit(ax, ay, az, pushPos <= pushNeg ? 1.0 : -1.0);
+            }
+            return true;
+        }
+
+        private boolean sweepAxis(double ax, double ay, double az) {
+            double minA = proj[0], maxA = proj[1], minB = proj[2], maxB = proj[3];
+            double v = dx * ax + dy * ay + dz * az;
+            if (Math.abs(v) < 1.0e-12) return maxA > minB && maxB > minA;
+            double enter, exit;
+            if (v > 0.0) {
+                if (minA >= maxB) return false;
+                enter = (minB - maxA) / v;
+                exit = (maxB - minA) / v;
+            } else {
+                if (maxA <= minB) return false;
+                enter = (maxB - minA) / v;
+                exit = (minB - maxA) / v;
+            }
+            if (enter > tFirst) {
+                tFirst = enter;
+                hit(ax, ay, az, v > 0.0 ? -1.0 : 1.0);
+            }
+            if (exit < tLast) tLast = exit;
+            return tFirst <= tLast && tLast >= 0.0;
+        }
+
+        private void hit(double ax, double ay, double az, double sign) {
+            nx = ax * sign;
+            ny = ay * sign;
+            nz = az * sign;
+            hasHit = true;
+        }
     }
 
-    private static boolean testOverlapCross3x3(OrientedBox a, OrientedBox b, SatScratch s) {
-        return testOverlapCross(a, b, a.xx, a.xy, a.xz, b.xx, b.xy, b.xz, s)
-                && testOverlapCross(a, b, a.xx, a.xy, a.xz, b.yx, b.yy, b.yz, s)
-                && testOverlapCross(a, b, a.xx, a.xy, a.xz, b.zx, b.zy, b.zz, s)
-                && testOverlapCross(a, b, a.yx, a.yy, a.yz, b.xx, b.xy, b.xz, s)
-                && testOverlapCross(a, b, a.yx, a.yy, a.yz, b.yx, b.yy, b.yz, s)
-                && testOverlapCross(a, b, a.yx, a.yy, a.yz, b.zx, b.zy, b.zz, s)
-                && testOverlapCross(a, b, a.zx, a.zy, a.zz, b.xx, b.xy, b.xz, s)
-                && testOverlapCross(a, b, a.zx, a.zy, a.zz, b.yx, b.yy, b.yz, s)
-                && testOverlapCross(a, b, a.zx, a.zy, a.zz, b.zx, b.zy, b.zz, s);
+    /** Write the minimum translation separating an overlapping pair into the supplied scratch. */
+    static boolean overlapMtv(OrientedBox mover, ConvexShape obstacle, SatScratch s) {
+        s.start(mover);
+        return s.overlap(obstacle);
     }
 
-    private static boolean testSweepCross3x3(OrientedBox a, double dx, double dy, double dz, OrientedBox b, SatScratch s) {
-        return testSweepCross(a, dx, dy, dz, b, a.xx, a.xy, a.xz, b.xx, b.xy, b.xz, s)
-                && testSweepCross(a, dx, dy, dz, b, a.xx, a.xy, a.xz, b.yx, b.yy, b.yz, s)
-                && testSweepCross(a, dx, dy, dz, b, a.xx, a.xy, a.xz, b.zx, b.zy, b.zz, s)
-                && testSweepCross(a, dx, dy, dz, b, a.yx, a.yy, a.yz, b.xx, b.xy, b.xz, s)
-                && testSweepCross(a, dx, dy, dz, b, a.yx, a.yy, a.yz, b.yx, b.yy, b.yz, s)
-                && testSweepCross(a, dx, dy, dz, b, a.yx, a.yy, a.yz, b.zx, b.zy, b.zz, s)
-                && testSweepCross(a, dx, dy, dz, b, a.zx, a.zy, a.zz, b.xx, b.xy, b.xz, s)
-                && testSweepCross(a, dx, dy, dz, b, a.zx, a.zy, a.zz, b.yx, b.yy, b.yz, s)
-                && testSweepCross(a, dx, dy, dz, b, a.zx, a.zy, a.zz, b.zx, b.zy, b.zz, s);
-    }
-
-    private static boolean testOverlapCross(OrientedBox mover, ConvexShape obstacle,
-                                            double ax, double ay, double az,
-                                            double bx, double by, double bz, SatScratch s) {
-        double cx = ay * bz - az * by;
-        double cy = az * bx - ax * bz;
-        double cz = ax * by - ay * bx;
-        double lenSq = cx * cx + cy * cy + cz * cz;
-        if (lenSq < AXIS_EPS * AXIS_EPS) return true;
-        double inv = 1.0 / Math.sqrt(lenSq);
-        return testOverlapAxis(mover, obstacle, cx * inv, cy * inv, cz * inv, s);
-    }
-
-    private static boolean testSweepCross(OrientedBox mover, double dx, double dy, double dz, ConvexShape obstacle,
-                                          double ax, double ay, double az,
-                                          double bx, double by, double bz, SatScratch s) {
-        double cx = ay * bz - az * by;
-        double cy = az * bx - ax * bz;
-        double cz = ax * by - ay * bx;
-        double lenSq = cx * cx + cy * cy + cz * cz;
-        if (lenSq < AXIS_EPS * AXIS_EPS) return true;
-        double inv = 1.0 / Math.sqrt(lenSq);
-        return testSweepAxis(mover, dx, dy, dz, obstacle, cx * inv, cy * inv, cz * inv, s);
-    }
-
-    private static boolean testOverlapAxis(OrientedBox mover, ConvexShape obstacle,
-                                           double ax, double ay, double az, SatScratch s) {
-        mover.projectOnto(ax, ay, az, s.proj, 0);
-        obstacle.projectOnto(ax, ay, az, s.proj, 2);
-        double minA = s.proj[0], maxA = s.proj[1];
-        double minB = s.proj[2], maxB = s.proj[3];
-        if (maxA <= minB || maxB <= minA) {
-            s.hasHit = false;
-            return false;
-        }
-        double pushPos = maxB - minA;
-        double pushNeg = maxA - minB;
-        double depth;
-        double sign;
-        if (pushPos <= pushNeg) {
-            depth = pushPos;
-            sign = 1.0;
-        } else {
-            depth = pushNeg;
-            sign = -1.0;
-        }
-        if (depth < s.bestDepth) {
-            s.bestDepth = depth;
-            s.nx = ax * sign;
-            s.ny = ay * sign;
-            s.nz = az * sign;
-            s.hasHit = true;
-        }
-        return true;
-    }
-
-    private static boolean testSweepAxis(OrientedBox mover, double dx, double dy, double dz,
-                                         ConvexShape obstacle, double ax, double ay, double az, SatScratch s) {
-        mover.projectOnto(ax, ay, az, s.proj, 0);
-        obstacle.projectOnto(ax, ay, az, s.proj, 2);
-        double minA = s.proj[0], maxA = s.proj[1];
-        double minB = s.proj[2], maxB = s.proj[3];
-        double v = dx * ax + dy * ay + dz * az;
-
-        if (Math.abs(v) < 1.0e-12) {
-            return maxA > minB && maxB > minA;
-        }
-
-        double tEnter, tExit;
-        double sign;
-        if (v > 0.0) {
-            if (minA >= maxB) return false;
-            tEnter = (minB - maxA) / v;
-            tExit = (maxB - minA) / v;
-            sign = -1.0;
-        } else {
-            if (maxA <= minB) return false;
-            tEnter = (maxB - minA) / v;
-            tExit = (minB - maxA) / v;
-            sign = 1.0;
-        }
-
-        if (tEnter > s.tFirst) {
-            s.tFirst = tEnter;
-            s.nx = ax * sign;
-            s.ny = ay * sign;
-            s.nz = az * sign;
-            s.hasHit = true;
-        }
-        if (tExit < s.tLast) {
-            s.tLast = tExit;
-        }
-        return s.tFirst <= s.tLast && s.tLast >= 0.0 && s.tFirst <= 1.0;
+    /** Write the first time of impact and its contact normal into the supplied scratch. */
+    static boolean sweep(OrientedBox mover, double dx, double dy, double dz, ConvexShape obstacle, SatScratch s) {
+        s.start(mover);
+        return s.sweep(dx, dy, dz, obstacle);
     }
 
     private static void addUniqueAxis(List<Vec> list, Vec axis) {

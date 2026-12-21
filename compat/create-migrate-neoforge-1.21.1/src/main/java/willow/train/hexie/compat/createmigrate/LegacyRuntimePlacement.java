@@ -1,6 +1,7 @@
 package willow.train.hexie.compat.createmigrate;
 
 import static willow.train.hexie.compat.createmigrate.LegacySnapshotReader.readRuntimeDouble;
+import static willow.train.hexie.compat.createmigrate.LegacySnapshotReader.records;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -35,6 +36,7 @@ final class LegacyRuntimePlacement {
     private final List<CouplingApproach> approaches = new ArrayList<>();
 
     LegacyRuntimePlacement(CompoundTag runtime) {
+        if (!runtime.contains("Placement", Tag.TAG_COMPOUND)) throw new IllegalArgumentException("Invalid legacy placement");
         var placement = runtime.getCompound("Placement");
         cars = index(runtime, "Carriages");
         bodies = index(placement, "Bodies");
@@ -42,7 +44,7 @@ final class LegacyRuntimePlacement {
         endpoints = index(placement, "Endpoints");
         if (!cars.keySet().equals(bodies.keySet()) || !runtime.contains("Connections", Tag.TAG_LIST))
             throw new IllegalArgumentException("Incomplete legacy runtime");
-        for (Tag entry : runtime.getList("Approaches", Tag.TAG_COMPOUND)) {
+        for (Tag entry : records(runtime, "Approaches")) {
             CompoundTag a = (CompoundTag) entry;
             approaches.add(new CouplingApproach(a.getUUID("First"), a.getUUID("Second"), number(a, "Speed")));
         }
@@ -50,9 +52,9 @@ final class LegacyRuntimePlacement {
 
     private static Map<UUID, CompoundTag> index(CompoundTag parent, String key) {
         var entries = new LinkedHashMap<UUID, CompoundTag>();
-        for (Tag entry : parent.getList(key, Tag.TAG_COMPOUND)) {
+        for (Tag entry : records(parent, key)) {
             var tag = (CompoundTag) entry;
-            if (entries.put(tag.getUUID("Id"), tag) != null)
+            if (entries.put(tag.getUUID("Id"), tag.copy()) != null)
                 throw new IllegalArgumentException("Duplicate legacy " + key + " ID");
         }
         return entries;
@@ -102,7 +104,7 @@ final class LegacyRuntimePlacement {
         var car = required(cars, id);
         var up = new Point3(0, readRuntimeDouble(car, "FloorOffset"), 0);
         var result = new ArrayList<BogeyDefinition>();
-        for (Tag entry : car.getList("Bogeys", Tag.TAG_COMPOUND)) {
+        for (Tag entry : records(car, "Bogeys")) {
             var b = (CompoundTag) entry;
             var mount = frame.canonical(point(b, "BodyMount")).plus(up);
             var pivot = frame.orient(point(b, "TrackPivot"));
@@ -135,7 +137,7 @@ final class LegacyRuntimePlacement {
             var body = body(id, frame);
             bodyPoses.put(id, body);
             var controls = new LinkedHashMap<UUID, TrainCommand>();
-            for (Tag entry : car.getList("Bogeys", Tag.TAG_COMPOUND)) {
+            for (Tag entry : records(car, "Bogeys")) {
                 var b = (CompoundTag) entry;
                 UUID bid = b.getUUID("Id");
                 controls.put(bid, new TrainCommand(number(b, "Throttle"), number(b, "Brake")));

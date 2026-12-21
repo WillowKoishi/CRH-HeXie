@@ -24,7 +24,6 @@ import willow.train.hexie.consist.model.CarriageDefinition;
 import willow.train.hexie.consist.model.ConsistTopology;
 import willow.train.hexie.consist.model.CouplerAdapter;
 import willow.train.hexie.consist.model.CouplingApproach;
-import willow.train.hexie.consist.model.CouplingConnection;
 import willow.train.hexie.consist.model.CouplingEndpoint;
 import willow.train.hexie.consist.model.CouplingFacing;
 import willow.train.hexie.consist.model.CouplingKind;
@@ -220,53 +219,7 @@ public final class ITrainsConsistController {
             TrainSimulationWorld sim,
             CouplerRegistry couplers,
             double gameTime) {
-        Objects.requireNonNull(topo, "topo");
-        List<UUID> fullUiOrder = buildFullUiOrder(topo, uiOrderReversed);
-        int total = fullUiOrder.size();
-        if (total == 0) {
-            return new WindowSlice(0, 0, 0, 0, ITrainsCouplerEnd.NONE, ITrainsCouplerEnd.NONE);
-        }
-
-        int clickedIdx = clickedCarriageId == null ? -1 : fullUiOrder.indexOf(clickedCarriageId);
-        if (clickedIdx < 0) {
-            clickedIdx = 0;
-        }
-
-        int windowStart = 0;
-        int windowEnd = total;
-        if (total > MAX_WINDOW_CARRIAGES) {
-            windowStart = Math.max(0, Math.min(total - MAX_WINDOW_CARRIAGES, clickedIdx - (MAX_WINDOW_CARRIAGES / 2)));
-            windowEnd = Math.min(total, windowStart + MAX_WINDOW_CARRIAGES);
-        }
-        int localClickedIndex = clickedIdx - windowStart;
-
-        Set<UUID> coupledEndpoints = collectCoupledEndpointIds(topo);
-        VehicleRuntime runtime = runtimeFor(sim, topo.trainId());
-        ConsistManager consists = sim == null ? null : sim.consists();
-
-        ITrainsCouplerEnd boundaryBefore = ITrainsCouplerEnd.NONE;
-        if (windowStart > 0) {
-            UUID prevId = fullUiOrder.get(windowStart - 1);
-            CarriageDefinition prevDef = topo.definition(prevId);
-            boolean prevRev = topo.isCarriageReversed(prevId);
-            CarriageBlockSpace prevSpace = consists == null ? null : consists.blockSpace(prevId).orElse(null);
-            // Right end of the carriage immediately left of the window faces into the window.
-            boundaryBefore = extractCouplerEnd(
-                    prevDef, prevRev, uiOrderReversed, coupledEndpoints, couplers, prevSpace, runtime, gameTime);
-        }
-
-        ITrainsCouplerEnd boundaryAfter = ITrainsCouplerEnd.NONE;
-        if (windowEnd < total) {
-            UUID nextId = fullUiOrder.get(windowEnd);
-            CarriageDefinition nextDef = topo.definition(nextId);
-            boolean nextRev = topo.isCarriageReversed(nextId);
-            CarriageBlockSpace nextSpace = consists == null ? null : consists.blockSpace(nextId).orElse(null);
-            // Left end of the carriage immediately right of the window faces into the window.
-            boundaryAfter = extractCouplerEnd(
-                    nextDef, nextRev, !uiOrderReversed, coupledEndpoints, couplers, nextSpace, runtime, gameTime);
-        }
-
-        return new WindowSlice(windowStart, windowEnd, total, localClickedIndex, boundaryBefore, boundaryAfter);
+        return new ITrainsConsistView(topo, uiOrderReversed, sim, couplers, gameTime).window(clickedCarriageId);
     }
 
     /**
@@ -344,21 +297,10 @@ public final class ITrainsConsistController {
             TrainSimulationWorld sim,
             CouplerRegistry couplers,
             double gameTime) {
-        Objects.requireNonNull(topo, "topo");
-        CarriageDefinition def = topo.definition(carriageId);
-        if (def == null) {
-            return CarriageEnds.NONE;
-        }
-        boolean reversed = topo.isCarriageReversed(carriageId);
-        Set<UUID> coupledIds = collectCoupledEndpointIds(topo);
-        VehicleRuntime runtime = runtimeFor(sim, topo.trainId());
-        CarriageBlockSpace space = sim == null ? null : sim.consists().blockSpace(carriageId).orElse(null);
-
-        ITrainsCouplerEnd north = extractCouplerEnd(
-                def, reversed, true, coupledIds, couplers, space, runtime, gameTime);
-        ITrainsCouplerEnd south = extractCouplerEnd(
-                def, reversed, false, coupledIds, couplers, space, runtime, gameTime);
-        return uiOrderReversed ? new CarriageEnds(south, north) : new CarriageEnds(north, south);
+        int index = topo.indexOfCarriage(carriageId);
+        if (index < 0) return CarriageEnds.NONE;
+        var view = new ITrainsConsistView(topo, uiOrderReversed, sim, couplers, gameTime);
+        return view.endsAt(uiOrderReversed ? view.order.size() - 1 - index : index);
     }
 
     /**
@@ -558,30 +500,14 @@ public final class ITrainsConsistController {
         proposed.add(toLocal, moved);
 
         if (hasBoundaryBefore) {
-            ITrainsCouplerEnd left = boundaryBefore == null ? ITrainsCouplerEnd.NONE : boundaryBefore;
-            ITrainsCouplerEnd right = proposed.get(0).leftEnd();
-            ITrainsCouplerEnd.MateFailure fail = ITrainsCouplerEnd.checkMate(left, right);
-            if (fail != null) {
-                return ValidationError.ofSeam(fail, baseStart, baseStart + 1, left, right);
-            }
+            ValidationError error = checkJunction(baseStart, boundaryBefore, proposed.get(0).leftEnd());
+            if (error != null) return error;
         }
-        for (int i = 0; i < n - 1; i++) {
-            ITrainsCouplerEnd left = proposed.get(i).rightEnd();
-            ITrainsCouplerEnd right = proposed.get(i + 1).leftEnd();
-            ITrainsCouplerEnd.MateFailure fail = ITrainsCouplerEnd.checkMate(left, right);
-            if (fail != null) {
-                return ValidationError.ofSeam(fail, baseStart + i + 1, baseStart + i + 2, left, right);
-            }
+        for (int i = 1; i < n; i++) {
+            ValidationError error = checkJunction(baseStart + i, proposed.get(i - 1).rightEnd(), proposed.get(i).leftEnd());
+            if (error != null) return error;
         }
-        if (hasBoundaryAfter) {
-            ITrainsCouplerEnd left = proposed.get(n - 1).rightEnd();
-            ITrainsCouplerEnd right = boundaryAfter == null ? ITrainsCouplerEnd.NONE : boundaryAfter;
-            ITrainsCouplerEnd.MateFailure fail = ITrainsCouplerEnd.checkMate(left, right);
-            if (fail != null) {
-                return ValidationError.ofSeam(fail, baseStart + n, baseStart + n + 1, left, right);
-            }
-        }
-        return null;
+        return hasBoundaryAfter ? checkJunction(baseStart + n, proposed.get(n - 1).rightEnd(), boundaryAfter) : null;
     }
 
     /**
@@ -603,45 +529,28 @@ public final class ITrainsConsistController {
         if (localIndex < 0 || localIndex >= n) {
             return ValidationError.ofCode(ErrorCode.OUT_OF_RANGE);
         }
-        int baseStart = Math.max(0, windowStart);
-        CarriageEnds target = windowEnds.get(localIndex);
-        CarriageEnds flipped = (target == null ? CarriageEnds.NONE : target).flipped();
+        int index = Math.max(0, windowStart) + localIndex;
+        CarriageEnds flipped = endsOrNone(windowEnds, localIndex).flipped();
 
-        if (localIndex > 0) {
-            CarriageEnds prev = windowEnds.get(localIndex - 1);
-            ITrainsCouplerEnd left = (prev == null ? CarriageEnds.NONE : prev).rightEnd();
-            ITrainsCouplerEnd right = flipped.leftEnd();
-            ITrainsCouplerEnd.MateFailure fail = ITrainsCouplerEnd.checkMate(left, right);
-            if (fail != null) {
-                return ValidationError.ofSeam(fail, baseStart + localIndex, baseStart + localIndex + 1, left, right);
-            }
-        } else if (hasBoundaryBefore) {
-            ITrainsCouplerEnd left = boundaryBefore == null ? ITrainsCouplerEnd.NONE : boundaryBefore;
-            ITrainsCouplerEnd right = flipped.leftEnd();
-            ITrainsCouplerEnd.MateFailure fail = ITrainsCouplerEnd.checkMate(left, right);
-            if (fail != null) {
-                return ValidationError.ofSeam(fail, baseStart, baseStart + 1, left, right);
-            }
+        if (localIndex > 0 || hasBoundaryBefore) {
+            ITrainsCouplerEnd left = localIndex > 0 ? endsOrNone(windowEnds, localIndex - 1).rightEnd() : boundaryBefore;
+            ValidationError error = checkJunction(index, left, flipped.leftEnd());
+            if (error != null) return error;
         }
-
-        if (localIndex < n - 1) {
-            CarriageEnds next = windowEnds.get(localIndex + 1);
-            ITrainsCouplerEnd left = flipped.rightEnd();
-            ITrainsCouplerEnd right = (next == null ? CarriageEnds.NONE : next).leftEnd();
-            ITrainsCouplerEnd.MateFailure fail = ITrainsCouplerEnd.checkMate(left, right);
-            if (fail != null) {
-                return ValidationError.ofSeam(
-                        fail, baseStart + localIndex + 1, baseStart + localIndex + 2, left, right);
-            }
-        } else if (hasBoundaryAfter) {
-            ITrainsCouplerEnd left = flipped.rightEnd();
-            ITrainsCouplerEnd right = boundaryAfter == null ? ITrainsCouplerEnd.NONE : boundaryAfter;
-            ITrainsCouplerEnd.MateFailure fail = ITrainsCouplerEnd.checkMate(left, right);
-            if (fail != null) {
-                return ValidationError.ofSeam(fail, baseStart + n, baseStart + n + 1, left, right);
-            }
+        if (localIndex + 1 < n || hasBoundaryAfter) {
+            ITrainsCouplerEnd right = localIndex + 1 < n ? endsOrNone(windowEnds, localIndex + 1).leftEnd() : boundaryAfter;
+            return checkJunction(index + 1, flipped.rightEnd(), right);
         }
         return null;
+    }
+
+    private static CarriageEnds endsOrNone(List<CarriageEnds> pairs, int index) {
+        return Objects.requireNonNullElse(pairs.get(index), CarriageEnds.NONE);
+    }
+
+    private static ValidationError checkJunction(int leftNumber, ITrainsCouplerEnd left, ITrainsCouplerEnd right) {
+        ITrainsCouplerEnd.MateFailure failure = ITrainsCouplerEnd.checkMate(left, right);
+        return failure == null ? null : ValidationError.ofSeam(failure, leftNumber, leftNumber + 1, left, right);
     }
 
     // =========================================================================
@@ -666,9 +575,9 @@ public final class ITrainsConsistController {
             return Result.failure(req.action(), ErrorCode.CARRIAGE_UNLOADED, 0, 0, 0, true);
         }
         boolean uiOrderReversed = detectUiOrderReversed(topo, sim.consists());
-        List<UUID> fullUiOrder = buildFullUiOrder(topo, uiOrderReversed);
-        WindowSlice slice = computeWindow(topo, req.carriageId(), uiOrderReversed, sim, couplers, sim.tickIndex());
-        return execute(req, sim, couplers, fullUiOrder, slice.windowStart(), uiOrderReversed, sim.tickIndex());
+        var view = new ITrainsConsistView(topo, uiOrderReversed, sim, couplers, sim.tickIndex());
+        int start = view.window(req.carriageId()).windowStart();
+        return executeInWindow(req, sim, view, view.order, start);
     }
 
     /**
@@ -690,183 +599,119 @@ public final class ITrainsConsistController {
             return Result.failure(action, ErrorCode.UNSUPPORTED, 0, 0, 0, true);
         }
 
-        ConsistManager consists = sim.consists();
         ConsistTopology topo = resolveTopology(sim, req.trainId(), req.carriageId());
         if (topo == null) {
             return Result.failure(action, ErrorCode.CARRIAGE_UNLOADED, 0, 0, 0, true);
         }
+        var view = new ITrainsConsistView(topo, uiOrderReversed, sim, couplers, gameTime);
+        return executeInWindow(req, sim, view, expectedFullUiOrder, windowStart);
+    }
 
-        List<UUID> liveFullUiOrder = buildFullUiOrder(topo, uiOrderReversed);
-        int total = liveFullUiOrder.size();
-        int safeWindowStart = Math.max(0, Math.min(windowStart, Math.max(0, total - 1)));
-        int windowEnd = Math.min(total, safeWindowStart + MAX_WINDOW_CARRIAGES);
-        int visibleCount = windowEnd - safeWindowStart;
-        boolean stopped = isConsistStopped(sim, topo.trainId());
-
-        List<CarriageEnds> currentEnds = readWindowEnds(
-                topo, liveFullUiOrder, safeWindowStart, windowEnd, uiOrderReversed, sim, couplers, gameTime);
-
-        int fromUi = liveFullUiOrder.indexOf(req.carriageId());
-        int fromLocal = fromUi >= 0 ? Math.max(0, Math.min(fromUi - safeWindowStart, Math.max(0, visibleCount - 1))) : 0;
-
-        // 1. Verify consist membership & order have not changed since session opened
-        if (expectedFullUiOrder != null && !expectedFullUiOrder.isEmpty()
-                && !expectedFullUiOrder.equals(liveFullUiOrder)) {
-            return Result.failure(action, ErrorCode.CONSIST_CHANGED,
-                    fromLocal, fromLocal, fromLocal, stopped, List.of(), currentEnds);
-        }
-        if (fromUi < 0) {
-            return Result.failure(action, ErrorCode.CONSIST_CHANGED,
-                    0, 0, 0, stopped, List.of(), currentEnds);
+    private static Result executeInWindow(Request request, TrainSimulationWorld sim, ITrainsConsistView view,
+                                          List<UUID> expectedOrder, int start) {
+        Action action = request.action();
+        int total = view.order.size();
+        boolean stopped = isConsistStopped(sim, view.topology.trainId());
+        if (start < 0 || start >= total) {
+            return Result.failure(action, ErrorCode.OUT_OF_RANGE, 0, 0, 0, stopped);
         }
 
-        // 2. Verify live derailment, runtime support, route validity, speed, and active approaches
-        if (topo.derailState().isDerailed()) {
-            return Result.failure(action, ErrorCode.TRAIN_DERAILED,
-                    fromLocal, fromLocal, fromLocal, stopped, List.of(), currentEnds);
-        }
-        Optional<TrainSimulationWorld.ConsistState> stateOpt = sim.runtimeState(topo.trainId());
-        if (stateOpt.isEmpty()) {
-            return Result.failure(action, ErrorCode.UNSUPPORTED,
-                    fromLocal, fromLocal, fromLocal, stopped, List.of(), currentEnds);
-        }
-        VehicleRuntime rt = stateOpt.get().runtime();
-        TrackPath path = rt.path();
-        if (path == null || path.minimumDistance() >= path.maximumDistance()) {
-            return Result.failure(action, ErrorCode.ROUTE_INVALID,
-                    fromLocal, fromLocal, fromLocal, stopped, List.of(), currentEnds);
-        }
-        if (!stopped) {
-            return Result.failure(action, ErrorCode.TRAIN_MOVING,
-                    fromLocal, fromLocal, fromLocal, false, List.of(), currentEnds);
-        }
-        if (hasActiveApproach(rt, topo)) {
-            return Result.failure(action, ErrorCode.ACTIVE_APPROACH,
-                    fromLocal, fromLocal, fromLocal, true, List.of(), currentEnds);
+        int size = Math.min(total - start, MAX_WINDOW_CARRIAGES);
+        int fromUi = view.order.indexOf(request.carriageId());
+        int from = fromUi - start;
+        List<CarriageEnds> ends = view.windowEnds(start, start + size);
+        ErrorCode blocked = editBlocker(view, expectedOrder, fromUi, stopped);
+        if (blocked != ErrorCode.NONE || from < 0 || from >= size) {
+            int focus = Math.max(0, Math.min(from, size - 1));
+            return Result.failure(action, blocked == ErrorCode.NONE ? ErrorCode.OUT_OF_RANGE : blocked,
+                    focus, focus, focus, stopped, List.of(), ends);
         }
 
-        // 3. Validate local window bounds & compute target UI index
-        int exactFromLocal = fromUi - safeWindowStart;
-        if (exactFromLocal < 0 || exactFromLocal >= visibleCount) {
-            return Result.failure(action, ErrorCode.OUT_OF_RANGE,
-                    fromLocal, fromLocal, fromLocal, true, List.of(), currentEnds);
+        int to = switch (action) {
+            case MOVE_LEFT -> from - 1;
+            case MOVE_RIGHT -> from + 1;
+            case REORDER -> request.targetIndex();
+            case FLIP_180 -> from;
+        };
+        if (to < 0 || to >= size || (from == to && action != Action.FLIP_180)) {
+            return Result.failure(action, ErrorCode.OUT_OF_RANGE, from, from, from, true, List.of(), ends);
         }
 
-        int toUi;
-        int toLocal;
-        switch (action) {
-            case MOVE_LEFT -> {
-                toLocal = exactFromLocal - 1;
-                if (toLocal < 0) {
-                    return Result.failure(action, ErrorCode.OUT_OF_RANGE,
-                            exactFromLocal, exactFromLocal, exactFromLocal, true, List.of(), currentEnds);
+        Edit edit = new Edit(action, start, from, to, ends);
+        ProposedOrder proposal = edit.propose(view);
+        TranslatedError invalid = proposal.firstInvalidJunction(view, start);
+        if (invalid != null) return edit.failure(invalid, true);
+        return edit.apply(proposal, sim, view);
+    }
+
+    private static ErrorCode editBlocker(ITrainsConsistView view, List<UUID> expected, int fromUi, boolean stopped) {
+        if (fromUi < 0 || (expected != null && !expected.isEmpty() && !expected.equals(view.order))) {
+            return ErrorCode.CONSIST_CHANGED;
+        }
+        if (view.topology.derailState().isDerailed()) return ErrorCode.TRAIN_DERAILED;
+        if (view.runtime == null) return ErrorCode.UNSUPPORTED;
+        TrackPath path = view.runtime.path();
+        if (path == null || path.minimumDistance() >= path.maximumDistance()) return ErrorCode.ROUTE_INVALID;
+        if (!stopped) return ErrorCode.TRAIN_MOVING;
+        if (hasActiveApproach(view.runtime, view.topology)) return ErrorCode.ACTIVE_APPROACH;
+        return ErrorCode.NONE;
+    }
+
+    /** Keep editor indices local until constructing the physical order for the simulation. */
+    private record Edit(Action action, int start, int from, int to, List<CarriageEnds> currentEnds) {
+        ProposedOrder propose(ITrainsConsistView view) {
+            int source = view.physicalIndex(start + from);
+            int destination = view.physicalIndex(start + to);
+            List<UUID> ids = new ArrayList<>(view.topology.orderedCarriages());
+            List<Boolean> directions = new ArrayList<>(view.topology.reversed());
+            if (action == Action.FLIP_180) {
+                directions.set(source, !directions.get(source));
+                return new ProposedOrder(ids, directions, Set.of(ids.get(source)));
+            }
+            ids.add(destination, ids.remove(source));
+            directions.add(destination, directions.remove(source));
+            return new ProposedOrder(ids, directions, Set.of());
+        }
+
+        Result apply(ProposedOrder proposal, TrainSimulationWorld sim, ITrainsConsistView view) {
+            UUID trainId = view.topology.trainId();
+            try {
+                if (!sim.rearrangeConsist(trainId, proposal.order, proposal.reversed, proposal.flipped)) {
+                    return Result.failure(action, ErrorCode.CARRIAGE_UNLOADED, from, to, from, true, List.of(), currentEnds);
                 }
-                toUi = safeWindowStart + toLocal;
+            } catch (RuntimeException ex) {
+                TranslatedError error = translateConsistException(ex, view.order.size(), view.reversed, start);
+                return failure(error, error.code != ErrorCode.TRAIN_MOVING && isConsistStopped(sim, trainId));
             }
-            case MOVE_RIGHT -> {
-                toLocal = exactFromLocal + 1;
-                if (toLocal >= visibleCount) {
-                    return Result.failure(action, ErrorCode.OUT_OF_RANGE,
-                            exactFromLocal, exactFromLocal, exactFromLocal, true, List.of(), currentEnds);
+
+            ITrainsConsistView updated = view.afterEdit();
+            List<CarriageEnds> ends = updated.windowEnds(start, start + currentEnds.size());
+            boolean flip = action == Action.FLIP_180;
+            String toast = flip ? ITrainsConsistOp.FLIPPED_TOAST_KEY : ITrainsConsistOp.REORDERED_TOAST_KEY;
+            String destination = Integer.toString(to + 1);
+            List<String> args = flip ? List.of(destination) : List.of(Integer.toString(from + 1), destination);
+            return Result.success(action, from, to, to, true, toast, args, ends);
+        }
+
+        Result failure(TranslatedError error, boolean stopped) {
+            return Result.failure(action, error.code, from, to, from, stopped, error.args, currentEnds);
+        }
+    }
+
+    private record ProposedOrder(List<UUID> order, List<Boolean> reversed, Set<UUID> flipped) {
+        TranslatedError firstInvalidJunction(ITrainsConsistView view, int start) {
+            for (int i = 0; i + 1 < order.size(); i++) {
+                ITrainsCouplerEnd south = view.end(order.get(i), reversed.get(i), false);
+                ITrainsCouplerEnd north = view.end(order.get(i + 1), reversed.get(i + 1), true);
+                ITrainsCouplerEnd.MateFailure failed = ITrainsCouplerEnd.checkMate(south, north);
+                if (failed != null) {
+                    ErrorCode code = ErrorCode.fromMateFailure(failed);
+                    return new TranslatedError(code, formatJunctionErrorArgs(
+                            code, i, order.size(), view.reversed, start, south, north));
                 }
-                toUi = safeWindowStart + toLocal;
             }
-            case REORDER -> {
-                toLocal = req.targetIndex();
-                if (toLocal < 0 || toLocal >= visibleCount) {
-                    return Result.failure(action, ErrorCode.OUT_OF_RANGE,
-                            exactFromLocal, exactFromLocal, exactFromLocal, true, List.of(), currentEnds);
-                }
-                toUi = safeWindowStart + toLocal;
-                if (toUi == fromUi) {
-                    return Result.failure(action, ErrorCode.OUT_OF_RANGE,
-                            exactFromLocal, exactFromLocal, exactFromLocal, true, List.of(), currentEnds);
-                }
-            }
-            case FLIP_180 -> {
-                toLocal = exactFromLocal;
-                toUi = fromUi;
-            }
-            default -> {
-                return Result.failure(action, ErrorCode.UNSUPPORTED,
-                        exactFromLocal, exactFromLocal, exactFromLocal, true, List.of(), currentEnds);
-            }
+            return null;
         }
-
-        // 4. Construct proposed canonical high-to-low order, reversal column, and newly-flipped set
-        List<UUID> nextFullUiOrder = new ArrayList<>(liveFullUiOrder);
-        Set<UUID> flippedNow;
-        if (action == Action.FLIP_180) {
-            flippedNow = Set.of(req.carriageId());
-        } else {
-            UUID moved = nextFullUiOrder.remove(fromUi);
-            nextFullUiOrder.add(toUi, moved);
-            flippedNow = Set.of();
-        }
-
-        List<UUID> newHighToLow = new ArrayList<>(nextFullUiOrder);
-        if (uiOrderReversed) {
-            Collections.reverse(newHighToLow);
-        }
-        List<Boolean> newHighToLowReversed = new ArrayList<>(total);
-        for (UUID cid : newHighToLow) {
-            boolean prevRev = topo.isCarriageReversed(cid);
-            newHighToLowReversed.add(flippedNow.contains(cid) ? !prevRev : prevRev);
-        }
-
-        // 5. Authoritative pre-validation of EVERY junction in proposed consist (including CRH1A readiness)
-        Set<UUID> coupledIds = collectCoupledEndpointIds(topo);
-        for (int k = 0; k < total - 1; k++) {
-            UUID highId = newHighToLow.get(k);
-            UUID lowId = newHighToLow.get(k + 1);
-            boolean highRev = newHighToLowReversed.get(k);
-            boolean lowRev = newHighToLowReversed.get(k + 1);
-            CarriageDefinition highDef = topo.definition(highId);
-            CarriageDefinition lowDef = topo.definition(lowId);
-            CarriageBlockSpace highSpace = consists.blockSpace(highId).orElse(null);
-            CarriageBlockSpace lowSpace = consists.blockSpace(lowId).orElse(null);
-
-            ITrainsCouplerEnd highSouth = extractCouplerEnd(
-                    highDef, highRev, false, coupledIds, couplers, highSpace, rt, gameTime);
-            ITrainsCouplerEnd lowNorth = extractCouplerEnd(
-                    lowDef, lowRev, true, coupledIds, couplers, lowSpace, rt, gameTime);
-            ITrainsCouplerEnd.MateFailure fail = ITrainsCouplerEnd.checkMate(highSouth, lowNorth);
-            if (fail != null) {
-                ErrorCode code = ErrorCode.fromMateFailure(fail);
-                List<String> args = formatJunctionErrorArgs(
-                        code, k, total, uiOrderReversed, safeWindowStart, highSouth, lowNorth);
-                return Result.failure(action, code,
-                        exactFromLocal, toLocal, exactFromLocal, true, args, currentEnds);
-            }
-        }
-
-        // 6. Commit atomically through TrainSimulationWorld
-        try {
-            boolean applied = sim.rearrangeConsist(
-                    topo.trainId(), newHighToLow, newHighToLowReversed, flippedNow);
-            if (!applied) {
-                return Result.failure(action, ErrorCode.CARRIAGE_UNLOADED,
-                        exactFromLocal, toLocal, exactFromLocal, true, List.of(), currentEnds);
-            }
-        } catch (RuntimeException ex) {
-            TranslatedError translated = translateConsistException(ex, total, uiOrderReversed, safeWindowStart);
-            boolean postStopped = translated.code != ErrorCode.TRAIN_MOVING && isConsistStopped(sim, topo.trainId());
-            return Result.failure(action, translated.code,
-                    exactFromLocal, toLocal, exactFromLocal, postStopped, translated.args, currentEnds);
-        }
-
-        // 7. Re-read updated window coupler ends after successful atomic commit
-        ConsistTopology updatedTopo = consists.consist(topo.trainId()).orElse(topo);
-        List<UUID> updatedUiOrder = buildFullUiOrder(updatedTopo, uiOrderReversed);
-        List<CarriageEnds> updatedEnds = readWindowEnds(
-                updatedTopo, updatedUiOrder, safeWindowStart, windowEnd, uiOrderReversed, sim, couplers, gameTime);
-        String toastKey = action == Action.FLIP_180
-                ? ITrainsConsistOp.FLIPPED_TOAST_KEY
-                : ITrainsConsistOp.REORDERED_TOAST_KEY;
-        List<String> toastArgs = action == Action.FLIP_180
-                ? List.of(Integer.toString(toLocal + 1))
-                : List.of(Integer.toString(exactFromLocal + 1), Integer.toString(toLocal + 1));
-        return Result.success(action, exactFromLocal, toLocal, toLocal, true, toastKey, toastArgs, updatedEnds);
     }
 
     /**
@@ -959,34 +804,10 @@ public final class ITrainsConsistController {
         return List.of();
     }
 
-    private static List<CarriageEnds> readWindowEnds(
-            ConsistTopology topo,
-            List<UUID> fullUiOrder,
-            int windowStart,
-            int windowEnd,
-            boolean uiOrderReversed,
-            TrainSimulationWorld sim,
-            CouplerRegistry couplers,
-            double gameTime) {
-        int count = Math.max(0, windowEnd - windowStart);
-        if (count == 0) {
-            return List.of();
-        }
-        List<CarriageEnds> out = new ArrayList<>(count);
-        for (int i = windowStart; i < windowEnd; i++) {
-            out.add(readCarriageEnds(topo, fullUiOrder.get(i), uiOrderReversed, sim, couplers, gameTime));
-        }
-        return List.copyOf(out);
-    }
-
     private static ConsistTopology resolveTopology(TrainSimulationWorld sim, UUID trainId, UUID carriageId) {
         ConsistManager consists = sim.consists();
-        if (trainId != null) {
-            Optional<ConsistTopology> byTrain = consists.consist(trainId);
-            if (byTrain.isPresent()) {
-                return byTrain.get();
-            }
-        }
+        // An explicit train ID scopes an edit. Only unscoped requests follow a carriage to its current owner.
+        if (trainId != null) return consists.consist(trainId).orElse(null);
         return carriageId == null ? null : consists.consistOfCarriage(carriageId).orElse(null);
     }
 
@@ -1043,40 +864,15 @@ public final class ITrainsConsistController {
         return CarriageRole.COACH;
     }
 
-    private static VehicleRuntime runtimeFor(TrainSimulationWorld sim, UUID trainId) {
-        if (sim == null || trainId == null) {
-            return null;
-        }
-        return sim.runtimeState(trainId).map(TrainSimulationWorld.ConsistState::runtime).orElse(null);
-    }
-
     private static CouplingEndpoint findRuntimeEndpoint(VehicleRuntime rt, UUID carriageId, UUID endpointId) {
         if (rt == null || carriageId == null || endpointId == null) {
             return null;
         }
         try {
-            CarriageDefinition rtDef = rt.definition(carriageId);
-            for (CouplingEndpoint ep : rtDef.couplings()) {
-                if (endpointId.equals(ep.id())) {
-                    return ep;
-                }
-            }
+            return rt.definition(carriageId).coupling(endpointId);
         } catch (IllegalArgumentException ignored) {
             return null;
         }
-        return null;
-    }
-
-    private static Set<UUID> collectCoupledEndpointIds(ConsistTopology topo) {
-        if (topo == null || topo.connections().isEmpty()) {
-            return Set.of();
-        }
-        Set<UUID> ids = new HashSet<>(topo.connections().size() * 2);
-        for (CouplingConnection c : topo.connections()) {
-            ids.add(c.first());
-            ids.add(c.second());
-        }
-        return ids;
     }
 
     private static CouplingEndpoint effectiveEndpoint(CouplingEndpoint raw, CarriageBlockSpace space) {

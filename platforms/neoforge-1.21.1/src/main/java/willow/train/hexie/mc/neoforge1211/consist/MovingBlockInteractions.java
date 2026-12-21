@@ -25,7 +25,7 @@ import willow.train.hexie.base.spatial.model.Cell;
 import willow.train.hexie.base.spatial.model.Vec;
 import willow.train.hexie.consist.sync.CarriageBlockSpace;
 import willow.train.hexie.consist.sync.CarriageInteractionProtocol.InteractMsg;
-import willow.train.hexie.mc.neoforge1211.base.BlockEntityEditMenu;
+import willow.train.hexie.mc.neoforge1211.codec.BlockStateCodec;
 import willow.train.hexie.mc.neoforge1211.world.NeoForgeHexieServerState;
 import willow.train.hexie.running.runtime.TrainSimulationWorld;
 
@@ -38,7 +38,7 @@ final class MovingBlockInteractions {
     private MovingBlockInteractions() {}
 
     static boolean supports(BlockStateData data) {
-        Block block = BlockEntityEditMenu.resolveBlockState(data).getBlock();
+        Block block = BlockStateCodec.resolveOrAir(data).getBlock();
         return isSwitch(block) || MovingContainer.supports(block) || block == Blocks.CRAFTING_TABLE;
     }
 
@@ -48,7 +48,7 @@ final class MovingBlockInteractions {
     }
 
     static boolean use(ServerPlayer player, CarriageBlockSpace space, InteractMsg msg, BlockStateData data) {
-        BlockState state = BlockEntityEditMenu.resolveBlockState(data);
+        BlockState state = BlockStateCodec.resolveOrAir(data);
         Block block = state.getBlock();
         if (!isSwitch(block) && !MovingContainer.supports(block) && block != Blocks.CRAFTING_TABLE) return false;
         // A native PASS (for example an iron door) must not fall through to a property-name toggle.
@@ -144,7 +144,7 @@ final class MovingBlockInteractions {
                 var level = NeoForgeHexieServerState.levelByDimension(train.dimensionId());
                 Cell c = key.cell();
                 Vec p = space.worldPose().transform(new Vec(c.x() + .5, c.y() + .5, c.z() + .5));
-                boolean wood = BlockEntityEditMenu.resolveBlockState(entry.getValue().pressed()).is(BlockTags.WOODEN_BUTTONS);
+                boolean wood = BlockStateCodec.resolveOrAir(entry.getValue().pressed()).is(BlockTags.WOODEN_BUTTONS);
                 if (level != null) level.playSound(null, p.x(), p.y(), p.z(),
                         wood ? SoundEvents.WOODEN_BUTTON_CLICK_OFF : SoundEvents.STONE_BUTTON_CLICK_OFF,
                         SoundSource.BLOCKS, .3f, .5f);

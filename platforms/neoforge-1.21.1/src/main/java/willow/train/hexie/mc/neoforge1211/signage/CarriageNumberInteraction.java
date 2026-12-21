@@ -14,7 +14,6 @@ import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.event.entity.player.PlayerInteractEvent;
 import willow.train.hexie.HexieCore;
 import willow.train.hexie.mc.neoforge1211.carbody.PartStructures;
-import willow.train.hexie.mc.neoforge1211.host.NeoForgeRayPickBridge;
 import willow.train.hexie.signage.SignageToolService.SignageEditorKind;
 import willow.train.hexie.signage.SignageToolService.SignageTool;
 import willow.train.hexie.signage.SignageToolService;
@@ -54,10 +53,7 @@ public final class CarriageNumberInteraction {
         PartStructures.Root root = PartStructures.resolve(level, event.getPos());
         if (root == null || !PassengerDisplayPanel.supports(root.state().getBlock())
                 || !PanelDisplayMount.get(root.state()).hasNumber()) {
-            if (NeoForgeRayPickBridge.currentPick(event.getPos()) != null) return;
-            var eye = player.getEyePosition();
-            var look = player.getLookAngle();
-            var overhang = PanelAttachmentSurface.pickNearbyOverhang(level, event.getPos(), eye, eye.add(look.scale(6.0)));
+            var overhang = PanelAttachmentSurface.overhang(player, event.getPos());
             if (overhang == null || overhang.control() != PanelAttachmentSurface.Control.NUMBER) {
                 return;
             }
@@ -68,6 +64,10 @@ public final class CarriageNumberInteraction {
             }
         }
         event.setCanceled(true);
+        if (!level.mayInteract(player, root.pos())) {
+            event.setCancellationResult(InteractionResult.FAIL);
+            return;
+        }
         if (!SignageToolService.canOpenEditor(
                 SignageEditorKind.ELECTRONIC_CARRIAGE_NUMBER,
                 activeTool,

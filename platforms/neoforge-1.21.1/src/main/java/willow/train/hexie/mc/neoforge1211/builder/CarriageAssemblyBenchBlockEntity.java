@@ -10,6 +10,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.WeakHashMap;
 import java.util.concurrent.ConcurrentHashMap;
+import javax.annotation.Nullable;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.core.Direction;
@@ -295,16 +296,21 @@ public final class CarriageAssemblyBenchBlockEntity extends BlockEntity {
         return (f == Face.EAST || f == Face.WEST) ? Direction.Axis.X : Direction.Axis.Z;
     }
 
+    Direction facingFor(Direction.Axis axis) {
+        Direction current = facing();
+        if (current.getAxis() == axis) return current;
+        return axis == Direction.Axis.X
+                ? (current == Direction.SOUTH ? Direction.WEST : Direction.EAST)
+                : (current == Direction.WEST ? Direction.SOUTH : Direction.NORTH);
+    }
+
     public void setAxis(Level level, Direction.Axis targetAxis) {
         if (level == null || targetAxis == null || !targetAxis.isHorizontal()) return;
         BlockState state = getBlockState();
         if (!state.hasProperty(CarriageAssemblyBenchBlock.FACING)) return;
-        Direction cur = state.getValue(CarriageAssemblyBenchBlock.FACING);
-        if (cur.getAxis() == targetAxis) return;
+        Direction next = facingFor(targetAxis);
+        if (next == facing()) return;
         snapshotVoidHelpersBeforeGeometryChange(level);
-        Direction next = targetAxis == Direction.Axis.X
-                ? (cur == Direction.SOUTH ? Direction.WEST : Direction.EAST)
-                : (cur == Direction.WEST ? Direction.SOUTH : Direction.NORTH);
         level.setBlock(worldPosition, state.setValue(CarriageAssemblyBenchBlock.FACING, next), Block.UPDATE_ALL);
     }
 
@@ -430,107 +436,78 @@ public final class CarriageAssemblyBenchBlockEntity extends BlockEntity {
     }
 
     public FloppyOpResult insertFloppyStack(Level level, ItemStack stack, boolean allowOverwrite) {
-        if (stack == null || stack.isEmpty() || !(stack.getItem() instanceof HarmonyMediaItem mediaItem)) {
-            return new FloppyOpResult(false, "Requires a Harmony Floppy", ItemStack.EMPTY);
-        }
-        if (mediaItem.mediaKind() != StorageMediaRef.MediaKind.FLOPPY) {
-            return new FloppyOpResult(false,
-                    "Assembly Bench accepts Harmony Floppy only (use Blueprint Table for Magneto-Optical Disc)",
-                    ItemStack.EMPTY);
-        }
-        if (bench.slotState() == CarriageAssemblyBench.SlotState.LOADED_EDITING) {
-            return new FloppyOpResult(false, "Bench already holds an active floppy", ItemStack.EMPTY);
-        }
-        Optional<ContentAssetStore> storeOpt = NeoForgeHexieServerState.assetStore();
-        if (storeOpt.isEmpty()) {
-            return new FloppyOpResult(false, "Asset store unavailable", ItemStack.EMPTY);
-        }
-        ContentAssetStore assetStore = storeOpt.get();
-        StorageMediaRef ref = mediaItem.readRef(stack);
-        try {
-            if (ref.isEmpty()) {
-                boolean taggedPrefab = HarmonyMediaItem.hasPrefabSchematic(stack);
-                Optional<StorageMediaRef> prefabOpt = CarriageFlowPrefabBridge.resolveIfPrefab(
-                        stack, assetStore, HexieCore.bogeys(), HexieCore.couplers());
-                if (prefabOpt.isPresent() && prefabOpt.get().isLoaded()) {
-                    ref = prefabOpt.get();
-                } else if (taggedPrefab) {
-                    return new FloppyOpResult(false, "Invalid prefab carriage schematic", ItemStack.EMPTY);
-                }
-            }
-            snapshotVoidHelpersBeforeGeometryChange(level);
-            CarriageAssemblyBench.ExpandResult res = runExpandSuppressingVoidHelpers(
-                    ref, level, assetStore, allowOverwrite);
-            if (res.success()) {
-                insertedStack = shellOf(stack);
-                NeoForgeMediaItemCodec.write(insertedStack, bench.insertedFloppy().orElseThrow());
-                reconcileVoidHelpers(level, false);
-            }
-            if (!res.requiresOverwriteConfirm()) {
-                syncToClients();
-            }
-            return new FloppyOpResult(
-                    res.success(),
-                    res.message(),
-                    res.success() ? mirrorFloppyStack() : ItemStack.EMPTY,
-                    res.conflictingWorldCells().size(),
-                    res.requiresOverwriteConfirm());
-        } catch (IOException e) {
-            return new FloppyOpResult(false, "Bench error: " + e.getMessage(), ItemStack.EMPTY);
-        }
+        return insert(level, stack == null ? ItemStack.EMPTY : stack, null, allowOverwrite, null);
     }
 
     public FloppyOpResult insertConvertedFloppyRef(Level level, StorageMediaRef ref, boolean allowOverwrite) {
-        if (ref == null || !ref.isLoaded() || ref.mediaKind() != StorageMediaRef.MediaKind.FLOPPY) {
+        return insert(level, null, ref, allowOverwrite, null);
+    }
+
+    FloppyOpResult insertFromMenu(Level level, ItemStack stack, BenchInsertion proposal) {
+        return proposal.conversion == null
+                ? insert(level, stack, null, false, proposal)
+                : insert(level, null, proposal.conversion.floppyRef(), false, proposal);
+    }
+
+    private FloppyOpResult insert(Level level, @Nullable ItemStack stack, @Nullable StorageMediaRef converted,
+                                  boolean overwrite, @Nullable BenchInsertion proposal) {
+        if (stack == null && (converted == null || !converted.isLoaded()
+                || converted.mediaKind() != StorageMediaRef.MediaKind.FLOPPY)) {
             return new FloppyOpResult(false, "Requires a loaded Harmony Floppy reference", ItemStack.EMPTY);
+        }
+        if (stack != null && !AssemblyBenchMenu.isHarmonyFloppy(stack)) {
+            return new FloppyOpResult(false, stack.getItem() instanceof HarmonyMediaItem
+                    ? "Assembly Bench accepts Harmony Floppy only (use Blueprint Table for Magneto-Optical Disc)"
+                    : "Requires a Harmony Floppy", ItemStack.EMPTY);
         }
         if (bench.slotState() == CarriageAssemblyBench.SlotState.LOADED_EDITING) {
             return new FloppyOpResult(false, "Bench already holds an active floppy", ItemStack.EMPTY);
         }
-        Optional<ContentAssetStore> storeOpt = NeoForgeHexieServerState.assetStore();
-        if (storeOpt.isEmpty()) {
-            return new FloppyOpResult(false, "Asset store unavailable", ItemStack.EMPTY);
-        }
-        ContentAssetStore assetStore = storeOpt.get();
+        var store = NeoForgeHexieServerState.assetStore().orElse(null);
+        if (store == null) return new FloppyOpResult(false, "Asset store unavailable", ItemStack.EMPTY);
+
+        StorageMediaRef ref = converted != null ? converted : ((HarmonyMediaItem) stack.getItem()).readRef(stack);
+        boolean builtPrefab = false;
+        boolean installed = false;
         try {
-            snapshotVoidHelpersBeforeGeometryChange(level);
-            CarriageAssemblyBench.ExpandResult res = runExpandSuppressingVoidHelpers(
-                    ref, level, assetStore, allowOverwrite);
-            if (res.success()) {
-                insertedStack = new ItemStack(NeoForgeBuilderRegistries.HARMONY_FLOPPY.get());
+            if (ref.isEmpty() && HarmonyMediaItem.hasPrefabSchematic(stack)) {
+                ref = CarriageFlowPrefabBridge.resolveIfPrefab(stack, store, HexieCore.bogeys(), HexieCore.couplers())
+                        .orElse(null);
+                if (ref == null || !ref.isLoaded()) {
+                    return new FloppyOpResult(false, "Invalid prefab carriage schematic", ItemStack.EMPTY);
+                }
+                builtPrefab = true;
+            }
+            // A converted schematic snapshots the original helper layer before temporarily resizing.
+            if (proposal == null || proposal.conversion == null) snapshotVoidHelpersBeforeGeometryChange(level);
+            var result = expand(ref, level, store, overwrite);
+            // Run the same non-destructive scan after the reply. Only the occupied cells
+            // shown by that specific prompt may be overwritten.
+            if (result.requiresOverwriteConfirm() && proposal != null
+                    && proposal.approved(level, result.conflictingWorldCells())) {
+                result = expand(ref, level, store, true);
+            }
+            installed = result.success();
+            if (installed) {
+                insertedStack = shellOf(stack == null ? ItemStack.EMPTY : stack);
                 NeoForgeMediaItemCodec.write(insertedStack, bench.insertedFloppy().orElseThrow());
                 reconcileVoidHelpers(level, false);
             }
-            if (!res.requiresOverwriteConfirm()) {
-                syncToClients();
-            }
-            return new FloppyOpResult(
-                    res.success(),
-                    res.message(),
-                    res.success() ? mirrorFloppyStack() : ItemStack.EMPTY,
-                    res.conflictingWorldCells().size(),
-                    res.requiresOverwriteConfirm());
+            if (installed || (!result.requiresOverwriteConfirm() && proposal == null)) syncToClients();
+            return new FloppyOpResult(installed, result.message(), installed ? mirrorFloppyStack() : ItemStack.EMPTY,
+                    result.conflictingWorldCells().size(), result.requiresOverwriteConfirm());
         } catch (IOException e) {
             return new FloppyOpResult(false, "Bench error: " + e.getMessage(), ItemStack.EMPTY);
+        } finally {
+            // Resolving a prefab creates a retained archive, including for a cancelled preview.
+            if (builtPrefab && !installed) store.release(ref.archiveHash());
         }
     }
 
-    private CarriageAssemblyBench.ExpandResult runExpandSuppressingVoidHelpers(
-            StorageMediaRef ref, Level level, ContentAssetStore assetStore, boolean allowOverwrite) throws IOException {
-        CarriageAssemblyBench.ExpandResult[] holder = new CarriageAssemblyBench.ExpandResult[1];
-        IOException[] err = new IOException[1];
-        BenchVoidHelperBlock.runSuppressingOnRemove(() -> {
-            try {
-                holder[0] = bench.insertAndExpand(
-                        ref, new NeoForgeLevelBlockSpace(level), assetStore, HexieCore.archives(), allowOverwrite);
-            } catch (IOException e) {
-                err[0] = e;
-            }
-        });
-        if (err[0] != null) {
-            throw err[0];
-        }
-        return holder[0];
+    private CarriageAssemblyBench.ExpandResult expand(StorageMediaRef ref, Level level, ContentAssetStore store,
+                                                       boolean overwrite) throws IOException {
+        return BenchVoidHelperBlock.suppressingOnRemove(() -> bench.insertAndExpand(
+                ref, new NeoForgeLevelBlockSpace(level), store, HexieCore.archives(), overwrite));
     }
 
     public FloppyOpResult extractFloppyStack(Level level, String authorName) {
@@ -541,16 +518,9 @@ public final class CarriageAssemblyBenchBlockEntity extends BlockEntity {
         if (storeOpt.isEmpty()) {
             return new FloppyOpResult(false, "Asset store unavailable", ItemStack.EMPTY);
         }
-        CarriageAssemblyBench.ExtractResult[] holder = new CarriageAssemblyBench.ExtractResult[1];
-        BenchVoidHelperBlock.runSuppressingOnRemove(() -> holder[0] = bench.extractPackAndClear(
-                new NeoForgeLevelBlockSpace(level),
-                storeOpt.get(),
-                HexieCore.archives(),
-                HexieCore.couplers(),
-                authorName,
-                System.currentTimeMillis(),
-                "3.0.0"));
-        var res = holder[0];
+        var res = BenchVoidHelperBlock.suppressingOnRemove(() -> bench.extractPackAndClear(
+                new NeoForgeLevelBlockSpace(level), storeOpt.get(), HexieCore.archives(), HexieCore.couplers(),
+                authorName, System.currentTimeMillis(), "3.0.0"));
         if (res.success() && res.floppyRef() != null) {
             ItemStack out = shellOf(insertedStack);
             StorageMediaRef packed = res.floppyRef();

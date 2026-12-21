@@ -7,7 +7,7 @@ import java.util.function.ToIntFunction;
 /**
  * Logical editing categories exposed by iTrains (Carriage Management Board).
  *
- * <p>Preserves all 11 original {@code H:\hexie} categories at exact bits {@code 0..10} and exact
+ * <p>Preserves all 11 legacy HeXie categories at exact bits {@code 0..10} and exact
  * {@link #defaultApplyMask(ToIntFunction)} semantics, appending {@link #EXTRA_FACETS} at bit 11
  * for Z0 {@code PanelFramework} addon facets (hidden whenever no extra facets are present).
  * The always-available Overview page is represented by {@code null} category selection.

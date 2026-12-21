@@ -6,7 +6,7 @@ import java.util.Objects;
 /**
  * Z10 station facilities: electric fence wall variants (Harmony Wrench cycled — zero {@code create:wrench}),
  * electric fence door sliding kinematics ({@code STEP = 0.005f}), loudspeaker (大喇叭) 24-tick redstone ringing
- * with ZERO manual right-click cooldown (verbatim {@code H:\hexie} Turn 94–98), turnstile gate timing (60 ticks),
+ * with no cooldown on manual use, turnstile gate timing (60 ticks),
  * and Chinese railway dining meal ({@code hexie:train_diet_1}) + {@code hexie:noodle_smell} effect constants.
  */
 public final class StationFacilities {
@@ -61,7 +61,7 @@ public final class StationFacilities {
      */
     public static final class MegaphoneController {
         public static final int REDSTONE_RING_INTERVAL_TICKS = 24;
-        /** Manual right-click ringing has ZERO cooldown (verbatim {@code MegaphoneBlock} / Override #1). */
+        /** Manual ringing has no cooldown. */
         public static final int MANUAL_RING_COOLDOWN_TICKS = 0;
         public static final float RING_SOUND_VOLUME = 10.0f;
         public static final float RING_SOUND_PITCH = 1.0f;

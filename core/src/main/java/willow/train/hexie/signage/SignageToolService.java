@@ -33,13 +33,12 @@ import willow.train.hexie.signage.PanelConversionCatalog.ConversionTool;
 import willow.train.hexie.signage.PanelConversionCatalog.RevertPlan;
 import willow.train.hexie.signage.SignagePanelEnums.PanelAttachmentHitKind;
 import willow.train.hexie.signage.SignagePanelEnums.PanelDisplayColumnKind;
-import willow.train.hexie.signage.SignagePanelEnums.PanelDisplayMountKind;
 
 /**
  * Z8 pure-Java signage tool rules, unified {@link BlockSpace} mutations, and strong-typed
  * API-4 {@link ArchiveParticipant} ({@code "hexie:signage"}).
  *
- * <p>Enforces exact {@code H:\hexie} tool invariants verbatim:
+ * <p>Enforces legacy HeXie tool invariants verbatim:
  * <ul>
  *   <li><b>White Brush ({@code hexie:brush}) is REMOVE ONLY</b> ({@code Brush.java},
  *       {@code PanelAttachmentRemoval.java}): removes only the clicked attachment / reverts
@@ -87,7 +86,7 @@ public final class SignageToolService implements ArchiveParticipant {
         OTHER;
 
         public static SignageTool fromItemId(BlockId itemId) {
-            if (itemId == null) return EMPTY_HAND;
+            if (itemId == null || itemId.isAir()) return EMPTY_HAND;
             if (PanelConversionCatalog.ITEM_BRUSH.equals(itemId)) return WHITE_BRUSH;
             if (PanelConversionCatalog.ITEM_COLORED_BRUSH.equals(itemId)) return COLORED_BRUSH;
             if (PanelConversionCatalog.ITEM_HARMONY_WRENCH.equals(itemId)
@@ -219,7 +218,7 @@ public final class SignageToolService implements ArchiveParticipant {
     /**
      * Authoritative permission check for opening any of the 10 signage editors.
      *
-     * <p>Enforces every {@code H:\hexie} rule verbatim:
+     * <p>Enforces every legacy HeXie rule verbatim:
      * <ul>
      *   <li>{@link SignageTool#WHITE_BRUSH} is NEVER allowed to open any editor (remove-only);</li>
      *   <li>{@link SignageEditorKind#CRH2A_HEAD_NUMBER}, {@link SignageEditorKind#SS7D_NUMBER},
@@ -321,140 +320,118 @@ public final class SignageToolService implements ArchiveParticipant {
         PanelAttachmentHitKind hitKind = attachmentHit == null ? PanelAttachmentHitKind.NONE : attachmentHit.kind();
         int hitSlot = attachmentHit == null ? 0 : attachmentHit.slot();
 
-        // 1. White Brush: strictly REMOVE ONLY, static world ONLY (PanelAttachmentRemoval.java:44-50, incl. empty main hand + offhand White Brush)
-        if (activeTool == SignageTool.WHITE_BRUSH
-                || (activeTool == SignageTool.EMPTY_HAND && otherHandTool == SignageTool.WHITE_BRUSH)) {
+        var click = new SignClick(activeTool, otherHandTool, sneaking, movingCarriage, mayBuild && !spectator);
+        if (click.holds(SignageTool.WHITE_BRUSH)) {
             if (movingCarriage) return InteractionDecision.PASS;
-            if (!mayBuild || spectator) return InteractionDecision.FAIL;
-            return hitKind != PanelAttachmentHitKind.NONE
-                    ? InteractionDecision.simple(ActionKind.REMOVE_ATTACHMENT, hitSlot)
-                    : InteractionDecision.PASS;
+            if (!click.editable) return InteractionDecision.FAIL;
+            return hitKind == PanelAttachmentHitKind.NONE ? InteractionDecision.PASS
+                    : InteractionDecision.simple(ActionKind.REMOVE_ATTACHMENT, hitSlot);
         }
 
-        // 2. CRH2A Head / SS7D Head / 25G EndFace: STRICTLY ColoredBrush ONLY (NO bare-hand edit!)
-        if (BLOCK_CRH2A_HEAD.equals(blockId)) {
-            if (activeTool != SignageTool.COLORED_BRUSH
-                    && (movingCarriage || otherHandTool != SignageTool.COLORED_BRUSH)) {
-                return InteractionDecision.PASS;
-            }
-            if (!mayBuild || spectator) return InteractionDecision.FAIL;
-            return InteractionDecision.openEditor(SignageEditorKind.CRH2A_HEAD_NUMBER, 0, movingCarriage);
+        if (BLOCK_CRH2A_HEAD.equals(blockId) || BLOCK_SS7D_HEAD.equals(blockId)
+                || BLOCK_CARRIAGE25G_ENDFACE.equals(blockId)) return click.endPlate(blockId);
+        if (hasMountedNumberDisplay && click.holds(SignageTool.HARMONY_WRENCH)) {
+            return click.editor(SignageEditorKind.ELECTRONIC_CARRIAGE_NUMBER, 0);
         }
-        if (BLOCK_SS7D_HEAD.equals(blockId)) {
-            if (activeTool != SignageTool.COLORED_BRUSH) return InteractionDecision.PASS;
-            if (!mayBuild || spectator) return InteractionDecision.FAIL;
-            return InteractionDecision.openEditor(SignageEditorKind.SS7D_NUMBER, 0, movingCarriage);
-        }
-        if (BLOCK_CARRIAGE25G_ENDFACE.equals(blockId)) {
-            boolean hasBrush = activeTool == SignageTool.COLORED_BRUSH
-                    || (activeTool == SignageTool.EMPTY_HAND && otherHandTool == SignageTool.COLORED_BRUSH);
-            if (!hasBrush || sneaking) return InteractionDecision.PASS;
-            if (!mayBuild || spectator) return InteractionDecision.FAIL;
-            return InteractionDecision.openEditor(SignageEditorKind.END_FACE_25G, 0, movingCarriage);
-        }
-
-        // 3. Harmony Wrench on mounted electronic carriage number display (static & moving)
-        if ((activeTool == SignageTool.HARMONY_WRENCH
-                || (activeTool == SignageTool.EMPTY_HAND && otherHandTool == SignageTool.HARMONY_WRENCH))
-                && hasMountedNumberDisplay) {
-            if (!mayBuild || spectator) return InteractionDecision.FAIL;
-            return InteractionDecision.openEditor(SignageEditorKind.ELECTRONIC_CARRIAGE_NUMBER, 0, movingCarriage);
-        }
-
-        // 4. Electronic display item installation (static ONLY)
         if (activeTool == SignageTool.ELECTRONIC_SIGNAGE_ITEM
                 || activeTool == SignageTool.CARRIAGE_NUMBER_DISPLAY_ITEM) {
-            if (movingCarriage) return InteractionDecision.PASS;
-            if (!mayBuild || spectator) return InteractionDecision.FAIL;
-            return InteractionDecision.simple(ActionKind.INSTALL_DISPLAY, 0);
+            return click.staticAction(ActionKind.INSTALL_DISPLAY, 0);
         }
 
-        // 5. Legacy converted sign blocks (TrainPanelBlock, TrainNoBlock, LacqueredBoardBlock, TrainSpeedSignBlock)
-        Optional<SignageEditorKind> legacyEditor = legacyEditorForBlock(blockId);
-        if (legacyEditor.isPresent()) {
-            if (activeTool == SignageTool.COLORED_BRUSH) {
-                if (!mayBuild || spectator) return InteractionDecision.FAIL;
-                return InteractionDecision.openEditor(legacyEditor.get(), 0, movingCarriage);
+        Optional<SignageEditorKind> legacy = legacyEditorForBlock(blockId);
+        if (legacy.isPresent()) return click.legacy(blockId, legacy.get());
+        if (click.canConvert(blockId)) return click.staticAction(ActionKind.CONVERT_PANEL, 0);
+
+        if (click.emptyHands() && click.editable) {
+            if (!movingCarriage && inDisplaySwapRegion) return InteractionDecision.simple(ActionKind.SWAP_DISPLAY, 0);
+            if (supportsVehicleMarkings) return click.adjust(hitKind, hitSlot, lowerMarkingSlot, hasAnyMarkingText);
+        }
+        if (!supportsVehicleMarkings) return InteractionDecision.PASS;
+        return click.marking(hitKind, hitSlot, Math.max(0, lowerMarkingSlot));
+    }
+
+    private record SignClick(SignageTool tool, SignageTool other, boolean sneaking, boolean moving, boolean editable) {
+        boolean holds(SignageTool wanted) {
+            return tool == wanted || (tool == SignageTool.EMPTY_HAND && other == wanted);
+        }
+
+        boolean emptyHands() {
+            return tool == SignageTool.EMPTY_HAND && (other == null || other == SignageTool.EMPTY_HAND);
+        }
+
+        InteractionDecision editor(SignageEditorKind kind, int slot) {
+            return editable ? InteractionDecision.openEditor(kind, slot, moving) : InteractionDecision.FAIL;
+        }
+
+        InteractionDecision staticAction(ActionKind action, int slot) {
+            if (moving) return InteractionDecision.PASS;
+            return editable ? InteractionDecision.simple(action, slot) : InteractionDecision.FAIL;
+        }
+
+        InteractionDecision endPlate(BlockId blockId) {
+            SignageEditorKind kind;
+            if (BLOCK_CRH2A_HEAD.equals(blockId)) {
+                if (tool != SignageTool.COLORED_BRUSH && (moving || other != SignageTool.COLORED_BRUSH)) {
+                    return InteractionDecision.PASS;
+                }
+                kind = SignageEditorKind.CRH2A_HEAD_NUMBER;
+            } else if (BLOCK_SS7D_HEAD.equals(blockId)) {
+                if (tool != SignageTool.COLORED_BRUSH) return InteractionDecision.PASS;
+                kind = SignageEditorKind.SS7D_NUMBER;
+            } else {
+                if (sneaking || !holds(SignageTool.COLORED_BRUSH)) return InteractionDecision.PASS;
+                kind = SignageEditorKind.END_FACE_25G;
             }
-            if (!movingCarriage && activeTool == SignageTool.EMPTY_HAND
+            return editor(kind, 0);
+        }
+
+        InteractionDecision legacy(BlockId blockId, SignageEditorKind kind) {
+            if (tool == SignageTool.COLORED_BRUSH) return editor(kind, 0);
+            if (!moving && tool == SignageTool.EMPTY_HAND
                     && (PanelConversionCatalog.TRAIN_BOTTOM_PANEL_BLOCK.equals(blockId)
-                        || PanelConversionCatalog.TRAIN_NO_BLOCK.equals(blockId))) {
+                    || PanelConversionCatalog.TRAIN_NO_BLOCK.equals(blockId))) {
                 return InteractionDecision.simple(ActionKind.MIRROR_LEGACY_SIGN, 0);
             }
             return InteractionDecision.PASS;
         }
 
-        // 6. Plain 25-series panel conversion (static ONLY)
-        if (!movingCarriage) {
-            ConversionTool convTool = switch (activeTool) {
-                case COLORED_BRUSH -> ConversionTool.COLORED_BRUSH;
-                case LACQUERED_BOARD_ITEM -> ConversionTool.LACQUERED_BOARD;
-                case STICKER_ITEM -> ConversionTool.STICKER;
-                default -> null;
+        boolean canConvert(BlockId blockId) {
+            if (moving) return false;
+            return switch (tool) {
+                case COLORED_BRUSH -> PanelConversionCatalog.canTransformBottom(blockId)
+                        || PanelConversionCatalog.canTransformSlab(blockId);
+                case LACQUERED_BOARD_ITEM -> PanelConversionCatalog.canTransformBottom(blockId);
+                case STICKER_ITEM -> PanelConversionCatalog.canTransformUpper(blockId);
+                default -> false;
             };
-            if (convTool != null) {
-                boolean matchesPlain = switch (convTool) {
-                    case COLORED_BRUSH -> PanelConversionCatalog.canTransformBottom(blockId)
-                            || PanelConversionCatalog.canTransformSlab(blockId);
-                    case LACQUERED_BOARD -> PanelConversionCatalog.canTransformBottom(blockId);
-                    case STICKER -> PanelConversionCatalog.canTransformUpper(blockId);
-                };
-                if (matchesPlain) {
-                    if (!mayBuild || spectator) return InteractionDecision.FAIL;
-                    return InteractionDecision.simple(ActionKind.CONVERT_PANEL, 0);
-                }
-            }
         }
 
-        // 7. Modern VehicleMarkingSurface interactions
-        if (supportsVehicleMarkings) {
-            if (activeTool == SignageTool.COLORED_BRUSH) {
-                if (!mayBuild || spectator) return InteractionDecision.FAIL;
-                return InteractionDecision.openEditor(
-                        SignageEditorKind.VEHICLE_MARKINGS, Math.max(0, lowerMarkingSlot), movingCarriage);
+        InteractionDecision adjust(PanelAttachmentHitKind hit, int hitSlot, int lowerSlot, boolean hasText) {
+            if (hit == PanelAttachmentHitKind.PANEL_TEXT) {
+                return sneaking ? editor(SignageEditorKind.PANEL_TEXT, hitSlot) : InteractionDecision.PASS;
             }
-            if (activeTool == SignageTool.PANEL_TEXT_ITEM) {
-                if (!mayBuild || spectator) return InteractionDecision.FAIL;
-                if (movingCarriage) {
-                    return hitKind == PanelAttachmentHitKind.PANEL_TEXT
-                            ? InteractionDecision.openEditor(SignageEditorKind.PANEL_TEXT, hitSlot, true)
-                            : InteractionDecision.PASS;
-                }
-                int slot = hitKind == PanelAttachmentHitKind.PANEL_TEXT ? hitSlot : Math.max(0, lowerMarkingSlot);
-                return InteractionDecision.openEditor(SignageEditorKind.PANEL_TEXT, slot, false);
+            if (moving) return InteractionDecision.PASS;
+            if (hit == PanelAttachmentHitKind.HARMONY) {
+                return InteractionDecision.simple(ActionKind.TOGGLE_HARMONY, hitSlot);
             }
-            if (activeTool == SignageTool.CRH_LOGO_ITEM) {
-                if (movingCarriage) return InteractionDecision.PASS;
-                if (!mayBuild || spectator) return InteractionDecision.FAIL;
-                return InteractionDecision.simple(ActionKind.ATTACH_HARMONY, Math.max(0, lowerMarkingSlot));
-            }
-            if (activeTool == SignageTool.EMPTY_HAND
-                    && (otherHandTool == null || otherHandTool == SignageTool.EMPTY_HAND)) {
-                if (!mayBuild || spectator) return InteractionDecision.PASS;
-                if (!movingCarriage && inDisplaySwapRegion) {
-                    return InteractionDecision.simple(ActionKind.SWAP_DISPLAY, 0);
-                }
-                if (sneaking && hitKind == PanelAttachmentHitKind.PANEL_TEXT) {
-                    return InteractionDecision.openEditor(SignageEditorKind.PANEL_TEXT, hitSlot, movingCarriage);
-                }
-                if (!movingCarriage) {
-                    if (hitKind == PanelAttachmentHitKind.PANEL_TEXT) return InteractionDecision.PASS;
-                    if (hitKind == PanelAttachmentHitKind.HARMONY) {
-                        return InteractionDecision.simple(ActionKind.TOGGLE_HARMONY, hitSlot);
-                    }
-                    if (lowerMarkingSlot >= 0 && hasAnyMarkingText) {
-                        return InteractionDecision.simple(ActionKind.TOGGLE_DESCRIPTION_SIDE, lowerMarkingSlot);
-                    }
-                }
-            }
-        } else if (!movingCarriage
-                && activeTool == SignageTool.EMPTY_HAND
-                && (otherHandTool == null || otherHandTool == SignageTool.EMPTY_HAND)
-                && mayBuild && !spectator && inDisplaySwapRegion) {
-            return InteractionDecision.simple(ActionKind.SWAP_DISPLAY, 0);
+            return lowerSlot >= 0 && hasText
+                    ? InteractionDecision.simple(ActionKind.TOGGLE_DESCRIPTION_SIDE, lowerSlot)
+                    : InteractionDecision.PASS;
         }
 
-        return InteractionDecision.PASS;
+        InteractionDecision marking(PanelAttachmentHitKind hit, int hitSlot, int lowerSlot) {
+            return switch (tool) {
+                case COLORED_BRUSH -> editor(SignageEditorKind.VEHICLE_MARKINGS, lowerSlot);
+                case CRH_LOGO_ITEM -> staticAction(ActionKind.ATTACH_HARMONY, lowerSlot);
+                case PANEL_TEXT_ITEM -> {
+                    if (!editable) yield InteractionDecision.FAIL;
+                    boolean onLabel = hit == PanelAttachmentHitKind.PANEL_TEXT;
+                    if (moving && !onLabel) yield InteractionDecision.PASS;
+                    yield editor(SignageEditorKind.PANEL_TEXT, onLabel ? hitSlot : lowerSlot);
+                }
+                default -> InteractionDecision.PASS;
+            };
+        }
     }
 
     public static Optional<SignageEditorKind> legacyEditorForBlock(BlockId blockId) {
@@ -492,94 +469,68 @@ public final class SignageToolService implements ArchiveParticipant {
         return space.removeAttachment(attachmentId);
     }
 
-    /**
-     * Executes White Brush removal of the single clicked panel attachment over {@code space},
-     * matching {@code PanelAttachmentRemoval.java:62-146} verbatim. Refused on moving carriages.
-     */
+    /** A recovered item is awarded only after the block space accepts the replacement. */
     public RemovalOutcome removePanelAttachment(
             BlockSpace space, HitResult hit, PanelMarkingProfile fallbackProfile) {
         Objects.requireNonNull(space, "space");
         Objects.requireNonNull(hit, "hit");
-        if (space.isCarriageSpace()) {
-            return RemovalOutcome.REFUSED;
-        }
-        if (!hit.isHit()) {
-            return RemovalOutcome.PASS;
-        }
-        Cell root = hit.rootCell();
-        BlockStateData state = space.getBlock(root);
-        if (state.isAir()) {
-            return RemovalOutcome.PASS;
-        }
+        if (space.isCarriageSpace()) return RemovalOutcome.REFUSED;
+        if (!hit.isHit()) return RemovalOutcome.PASS;
+        var state = space.getBlock(hit.rootCell());
+        var removal = planPanelRemoval(state, hit, fallbackProfile).orElse(null);
+        if (removal == null) return RemovalOutcome.PASS;
+        return space.setBlock(hit.rootCell(), removal.plainState())
+                ? RemovalOutcome.removed(removal.recoveredItem()) : RemovalOutcome.REFUSED;
+    }
 
-        return switch (hit.kind()) {
-            case SIGN, NUMBER -> {
-                boolean isNumber = hit.kind() == PanelAttachmentHitKind.NUMBER;
-                PanelDisplayMountKind current = PanelDisplayMountKind.fromName(
-                        state.propertyOrDefault(PanelConversionCatalog.PROP_DISPLAY_MOUNT, "none"));
-                PanelDisplayMountKind nextMount = current.remove(isNumber);
-                if (nextMount == current) yield RemovalOutcome.PASS;
-                BlockStateData next = state.withProperty(
-                        PanelConversionCatalog.PROP_DISPLAY_MOUNT, nextMount.serializedName());
-                if (nextMount == PanelDisplayMountKind.NONE) {
-                    next = next.withProperty(
-                            PanelConversionCatalog.PROP_DISPLAY_COLUMN, PanelDisplayColumnKind.ROOT.serializedName());
-                }
-                if (isNumber) {
-                    next = clearPassengerNumberPayload(next);
-                }
-                if (!space.setBlock(root, next)) yield RemovalOutcome.REFUSED;
-                BlockId recovered = isNumber
-                        ? PanelConversionCatalog.CRH2A_CARRIAGE_NUMBER_DISPLAY
-                        : PanelConversionCatalog.CRH2A_ELECTRONIC_SIGNAGE;
-                yield RemovalOutcome.removed(Optional.of(recovered));
-            }
-            case LEGACY -> {
-                Optional<RevertPlan> planOpt = PanelConversionCatalog.planRevert(state);
-                if (planOpt.isEmpty()) yield RemovalOutcome.PASS;
-                RevertPlan plan = planOpt.get();
-                if (plan.plainState().equals(state)) yield RemovalOutcome.PASS;
-                if (!space.setBlock(root, plan.plainState())) yield RemovalOutcome.REFUSED;
-                yield RemovalOutcome.removed(plan.recoveredItem());
-            }
-            case PANEL_TEXT -> {
-                Optional<SignageCellData.VehicleMarkingPanel> panelOpt =
-                        state.payloadAs(SignageCellData.VehicleMarkingPanel.class);
-                if (panelOpt.isEmpty()) yield RemovalOutcome.PASS;
-                int slot = hit.slot();
-                if (slot < 0 || slot > 1) yield RemovalOutcome.PASS;
-                SignDataModels.VehicleMarkingData current = fromCellData(panelOpt.get());
-                if (current.panelText(slot).isEmpty()) yield RemovalOutcome.PASS;
-                SignDataModels.VehicleMarkingData updated = current.withPanelText(slot, PanelTextData.EMPTY);
-                if (!space.setBlock(root, state.withPayload(toCellData(updated)))) yield RemovalOutcome.REFUSED;
-                yield RemovalOutcome.removed(Optional.of(PanelConversionCatalog.ITEM_PANEL_TEXT));
-            }
-            case HARMONY -> {
-                Optional<SignageCellData.VehicleMarkingPanel> panelOpt =
-                        state.payloadAs(SignageCellData.VehicleMarkingPanel.class);
-                if (panelOpt.isEmpty()) yield RemovalOutcome.PASS;
-                int slot = hit.slot();
-                if (slot < 0 || slot > 1) yield RemovalOutcome.PASS;
-                SignDataModels.VehicleMarkingData current = fromCellData(panelOpt.get());
-                if (current.harmony(slot) == 0) yield RemovalOutcome.PASS;
-                SignDataModels.VehicleMarkingData updated = current.withHarmony(slot, 0);
-                if (!space.setBlock(root, state.withPayload(toCellData(updated)))) yield RemovalOutcome.REFUSED;
-                yield RemovalOutcome.removed(Optional.of(PanelConversionCatalog.ITEM_CRH_LOGO));
-            }
-            case MARKING_FIELDS -> {
-                Optional<SignageCellData.VehicleMarkingPanel> panelOpt =
-                        state.payloadAs(SignageCellData.VehicleMarkingPanel.class);
-                if (panelOpt.isEmpty()) yield RemovalOutcome.PASS;
-                PanelMarkingProfile profile = fallbackProfile != null
-                        ? fallbackProfile
-                        : PanelMarkingProfile.inferFromModelName(state.blockId().path());
-                SignDataModels.VehicleMarkingData cleared =
-                        fromCellData(panelOpt.get()).clearMarkingText(profile);
-                if (!space.setBlock(root, state.withPayload(toCellData(cleared)))) yield RemovalOutcome.REFUSED;
-                yield RemovalOutcome.removed(Optional.empty());
-            }
-            case NONE -> RemovalOutcome.PASS;
-        };
+    /** Plan one edit without changing the world so the host can validate all affected cells first. */
+    public static Optional<RevertPlan> planPanelRemoval(
+            BlockStateData state, HitResult hit, PanelMarkingProfile fallbackProfile) {
+        if (state.isAir() || !hit.isHit()) return Optional.empty();
+        return Optional.ofNullable(switch (hit.kind()) {
+            case SIGN, NUMBER -> removeDisplay(state, hit.kind() == PanelAttachmentHitKind.NUMBER);
+            case LEGACY -> PanelConversionCatalog.planRevert(state)
+                    .filter(plan -> !plan.plainState().equals(state)).orElse(null);
+            case PANEL_TEXT, HARMONY, MARKING_FIELDS -> removeMarking(state, hit, fallbackProfile);
+            case NONE -> null;
+        });
+    }
+
+    private static RevertPlan removeDisplay(BlockStateData state, boolean number) {
+        PanelDisplayLayout current = PanelConversionCatalog.displayLayout(state);
+        PanelDisplayLayout mount = current.remove(number);
+        if (mount == current) return null;
+
+        BlockStateData next = mount.applyTo(state);
+        if (mount == PanelDisplayLayout.NONE) {
+            next = next.withProperty(PanelConversionCatalog.PROP_DISPLAY_COLUMN,
+                    PanelDisplayColumnKind.ROOT.serializedName());
+        }
+        if (number) next = clearPassengerNumberPayload(next);
+        return new RevertPlan(next, Optional.of(number
+                ? PanelConversionCatalog.CRH2A_CARRIAGE_NUMBER_DISPLAY
+                : PanelConversionCatalog.CRH2A_ELECTRONIC_SIGNAGE));
+    }
+
+    private static RevertPlan removeMarking(BlockStateData state, HitResult hit, PanelMarkingProfile profile) {
+        var panel = state.payloadAs(SignageCellData.VehicleMarkingPanel.class).orElse(null);
+        if (panel == null) return null;
+        var current = fromCellData(panel);
+        int slot = hit.slot();
+        if (hit.kind() == PanelAttachmentHitKind.MARKING_FIELDS) {
+            if (profile == null) profile = PanelMarkingProfile.inferFromModelName(state.blockId().path());
+            var cleared = current.clearMarkingText(profile);
+            return new RevertPlan(state.withPayload(toCellData(cleared)), Optional.empty());
+        }
+        if (slot < 0 || slot >= SignDataModels.VehicleMarkingData.MAX_SLOTS) return null;
+        if (hit.kind() == PanelAttachmentHitKind.PANEL_TEXT) {
+            if (current.panelText(slot).isEmpty()) return null;
+            var cleared = current.withPanelText(slot, PanelTextData.EMPTY);
+            return new RevertPlan(state.withPayload(toCellData(cleared)), Optional.of(PanelConversionCatalog.ITEM_PANEL_TEXT));
+        }
+        if (current.harmony(slot) == 0) return null;
+        var cleared = current.withHarmony(slot, 0);
+        return new RevertPlan(state.withPayload(toCellData(cleared)), Optional.of(PanelConversionCatalog.ITEM_CRH_LOGO));
     }
 
     // =========================================================================
@@ -611,19 +562,17 @@ public final class SignageToolService implements ArchiveParticipant {
             return DisplayInstallOutcome.FAILED;
         }
         BlockStateData state = space.getBlock(rootCell);
-        if (state.isAir() || !state.properties().containsKey(PanelConversionCatalog.PROP_DISPLAY_MOUNT)) {
+        if (state.isAir() || PanelDisplayLayout.mountName(state.properties()) == null) {
             return DisplayInstallOutcome.FAILED;
         }
-        PanelDisplayMountKind current = PanelDisplayMountKind.fromName(
-                state.propertyOrDefault(PanelConversionCatalog.PROP_DISPLAY_MOUNT, "none"));
+        PanelDisplayLayout current = PanelConversionCatalog.displayLayout(state);
         PanelDisplayColumnKind currentCol = PanelDisplayColumnKind.fromName(
                 state.propertyOrDefault(PanelConversionCatalog.PROP_DISPLAY_COLUMN, "root"));
-        PanelDisplayMountKind next = current.add(number);
+        PanelDisplayLayout next = current.add(number);
         if (current == next && currentCol == column) {
             return DisplayInstallOutcome.FAILED;
         }
-        BlockStateData updated = state
-                .withProperty(PanelConversionCatalog.PROP_DISPLAY_MOUNT, next.serializedName())
+        BlockStateData updated = next.applyTo(state)
                 .withProperty(PanelConversionCatalog.PROP_DISPLAY_COLUMN, column.serializedName());
         if (!space.setBlock(rootCell, updated)) {
             return DisplayInstallOutcome.FAILED;
@@ -637,12 +586,8 @@ public final class SignageToolService implements ArchiveParticipant {
         Objects.requireNonNull(rootCell, "rootCell");
         if (space.isCarriageSpace()) return false;
         BlockStateData state = space.getBlock(rootCell);
-        PanelDisplayMountKind current = PanelDisplayMountKind.fromName(
-                state.propertyOrDefault(PanelConversionCatalog.PROP_DISPLAY_MOUNT, "none"));
-        if (current == PanelDisplayMountKind.NONE) return false;
-        PanelDisplayMountKind swapped = current.swap();
-        return space.setBlock(rootCell,
-                state.withProperty(PanelConversionCatalog.PROP_DISPLAY_MOUNT, swapped.serializedName()));
+        PanelDisplayLayout current = PanelConversionCatalog.displayLayout(state);
+        return current != PanelDisplayLayout.NONE && space.setBlock(rootCell, current.swap().applyTo(state));
     }
 
     /** Attaches a CRH Harmony emblem (direction 1 = left) if the slot is empty (static ONLY, verbatim {@code CRHLogoItem}). */

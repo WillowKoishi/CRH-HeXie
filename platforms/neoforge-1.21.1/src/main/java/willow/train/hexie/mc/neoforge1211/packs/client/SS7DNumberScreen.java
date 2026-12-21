@@ -48,7 +48,7 @@ public final class SS7DNumberScreen extends TextInputScreen<SS7DNumberMenu> {
 
         bureau = new EditBox(font, leftPos + 12, topPos + 64, 62, 20,
                 Component.translatable("gui.hexie.ss7d_bureau"));
-        bureau.setMaxLength(SignTypography.MAX_SS7D_UNIT);
+        bureau.setMaxLength(2 * SignTypography.MAX_SS7D_UNIT);
         bureau.setFilter(SignTypography::validSs7dUnit);
         bureau.setHint(Component.literal("X"));
         bureau.setValue(bureauText);
@@ -56,7 +56,7 @@ public final class SS7DNumberScreen extends TextInputScreen<SS7DNumberMenu> {
 
         depot = new EditBox(font, leftPos + 98, topPos + 64, 62, 20,
                 Component.translatable("gui.hexie.ss7d_depot"));
-        depot.setMaxLength(SignTypography.MAX_SS7D_UNIT);
+        depot.setMaxLength(2 * SignTypography.MAX_SS7D_UNIT);
         depot.setFilter(SignTypography::validSs7dUnit);
         depot.setHint(Component.literal("X"));
         depot.setValue(depotText);

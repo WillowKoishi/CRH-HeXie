@@ -1,5 +1,6 @@
 package willow.train.hexie.compat.create.shadow;
 
+import com.simibubi.create.Create;
 import com.simibubi.create.content.trains.entity.Carriage;
 import com.simibubi.create.content.trains.entity.Train;
 import com.simibubi.create.content.trains.entity.TrainIconType;
@@ -8,6 +9,7 @@ import com.simibubi.create.content.trains.station.GlobalStation;
 import java.lang.reflect.Field;
 import java.lang.reflect.Modifier;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -42,6 +44,16 @@ public final class HexieShadowTrain extends Train {
     public final UUID hexieTrainId;
     public final List<UUID> carriageIds;
     public final StationStopControl stationStop = new StationStopControl();
+    private final CreateWaypointSupport.PreviewCache waypointRoute = new CreateWaypointSupport.PreviewCache();
+
+    public CreateWaypointSupport.Preview waypointPreview(long trackGeneration, long pointsRevision) {
+        return waypointRoute.observe(this, trackGeneration, pointsRevision);
+    }
+
+    public boolean departurePermitted() {
+        return !psiStalled && (!stationStop.state().waitingForDeparture() || navigation.destination != null
+                || runtime.getSchedule() == null || runtime.paused || runtime.completed);
+    }
 
     /** Only set {@code true} by {@link CreateShadowTrainManager} when Z2 removes or rebuilds this consist. */
     public volatile boolean allowRemovalFromManager = false;
@@ -177,23 +189,45 @@ public final class HexieShadowTrain extends Train {
 
     @Override
     public void earlyTick(Level level) {
-        if (invalid) {
-            return;
-        }
-        // Keep occupied/reserved SignalEdgeGroups and TrackObservers populated inside Create's OWN
-        // single GlobalRailwayManager.tick() pass (eliminating extra graph.tickPoints(false) passes!).
+        if (invalid) return;
+        // Native earlyTick already publishes both sets and ticks track observers for an attached train.
         super.earlyTick(level);
-        var railways = com.simibubi.create.Create.RAILWAYS;
+        if (graph == null) syncSignalGroups(true);
+    }
+
+    void syncSignalGroups(boolean present) {
+        var railways = Create.RAILWAYS;
+        if (railways == null || railways.signalEdgeGroups == null) return;
+        syncSignalGroups(occupiedSignalBlocks.keySet(), present);
+        syncSignalGroups(reservedSignalBlocks, present);
+    }
+
+    private void syncSignalGroups(Collection<UUID> ids, boolean present) {
+        for (UUID id : ids) {
+            var group = Create.RAILWAYS.signalEdgeGroups.get(id);
+            if (group == null) continue;
+            if (present) group.trains.add(this);
+            else group.trains.remove(this);
+        }
+    }
+
+    /** Withdraw only the route ahead. The train may still be physically occupying a reserved section. */
+    void releaseReservations() {
+        if (reservedSignalBlocks.isEmpty()) return;
+        var railways = Create.RAILWAYS;
         if (railways != null && railways.signalEdgeGroups != null) {
-            for (UUID groupId : this.occupiedSignalBlocks.keySet()) {
-                var group = railways.signalEdgeGroups.get(groupId);
-                if (group != null) group.trains.add(this);
-            }
-            for (UUID groupId : this.reservedSignalBlocks) {
-                var group = railways.signalEdgeGroups.get(groupId);
-                if (group != null) group.trains.add(this);
+            for (UUID id : reservedSignalBlocks) {
+                if (occupiedSignalBlocks.containsKey(id)) continue;
+                var group = railways.signalEdgeGroups.get(id);
+                if (group != null) group.trains.remove(this);
             }
         }
+        reservedSignalBlocks.clear();
+    }
+
+    void cancelRoute() {
+        releaseReservations();
+        navigation.cancelNavigation();
     }
 
     @Override

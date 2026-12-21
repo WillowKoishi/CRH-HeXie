@@ -48,7 +48,16 @@ public record PlaneFrame(Vec origin, Vec u, Vec v, Vec w) {
         }
     }
 
-    public record UV(double u, double v) {}
+    public record UV(double u, double v) {
+        static double cross2D(UV a, UV b, UV c) {
+            return (b.u() - a.u()) * (c.v() - a.v()) - (b.v() - a.v()) * (c.u() - a.u());
+        }
+
+        static double distSq(UV a, UV b) {
+            double du = a.u() - b.u(), dv = a.v() - b.v();
+            return du * du + dv * dv;
+        }
+    }
 
     /** Conservative rejection against a window or decal's footprint. Never clip along depth here. */
     record Footprint(PlaneFrame frame, double minU, double maxU, double minV, double maxV) {

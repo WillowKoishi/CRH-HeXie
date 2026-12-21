@@ -2,14 +2,12 @@ package willow.train.hexie.consist.player;
 
 import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
-import java.util.Set;
 import java.util.UUID;
 import java.util.function.Function;
 import willow.train.hexie.base.collision.SupportFrame;
@@ -29,10 +27,9 @@ import willow.train.hexie.consist.sync.CarriagePlayerProtocol.RestoreAckC2S;
  * seat/dismount/login handoffs, settling observer broadcasts, boarding retention history,
  * and relative-position-first disconnect persistence.
  *
- * <h3>Critical Architectural Invariants (1:1 Parity with {@code H:\hexie} &amp; Turn 83)</h3>
+ * <h3>Client and server responsibilities</h3>
  * <ul>
- *   <li><strong>ZERO server-side carriage collision or carry/movement validation</strong>:
- *       all moving-carriage collision and standing/walking resolution run strictly on the client.
+ *   <li>The client resolves surface contact and movement aboard trains.
  *       The server enforces ONLY lifecycle eligibility, exact dimension match, vanilla world
  *       coordinate bounds ({@code |x|,|z| <= 3.0E7}, {@code |y| <= 2.0E7}), and one-shot
  *       detach ownership ({@code owned || wasCarriedBy}).</li>
@@ -613,47 +610,29 @@ public final class ServerCarriagePlayerTracker {
         boolean wasCarriedBy(UUID carriageId) {
             return carriageId != null && carriageId.equals(rememberedCarriageId);
         }
-
-        void forget() {
-            this.awaitingCarriageDismount = false;
-            this.awaitingCarriageRestore = 0L;
-            this.rememberedCarriageId = null;
-        }
     }
 
     private static final class PendingLoginRestore {
         final SavedAnchor anchor;
         boolean teleported;
 
-        PendingLoginRestore(SavedAnchor anchor, boolean teleported) {
+        PendingLoginRestore(SavedAnchor anchor) {
             this.anchor = anchor;
-            this.teleported = teleported;
         }
     }
-
-    private record SentSync(RelativeStateS2C packet, boolean settling, WorldPoseSnapshot lastWorldPose) {}
 
     private final Object lock = new Object();
     private final Map<UUID, ActiveAttachment> standingByPlayer = new LinkedHashMap<>();
     private final Map<UUID, SeatedAttachment> seatedByPlayer = new LinkedHashMap<>();
     private final Map<UUID, ConnectionState> connectionByPlayer = new HashMap<>();
-    private final Map<UUID, SentSync> lastPublishedByPlayer = new LinkedHashMap<>();
-    private final Map<UUID, WorldPoseSnapshot> lastWorldPoseByPlayer = new HashMap<>();
+    private final Map<UUID, StandingPlayerSync> observerSync = new LinkedHashMap<>();
     private final Map<UUID, PendingLoginRestore> pendingLoginRestores = new LinkedHashMap<>();
     private final Map<UUID, CarriageBoardingHistory> boardingHistoryByCarriage = new HashMap<>();
     private long restoreSequence = 0L;
 
     public ServerCarriagePlayerTracker() {}
 
-    // =========================================================================
-    // 1. Client -> Server Packet Handling (Zero Server Collision / Carry Validation)
-    // =========================================================================
-
-    /**
-     * Handles {@link CarriagePlayerProtocol#PLAYER_RELATIVE_MOVE_C2S} with verbatim
-     * {@code CarriagePlayerMovePacket} lifecycle and coordinate-domain semantics and ZERO server
-     * collision or carry/movement validation.
-     */
+    /** The client resolves contact. The server checks lifecycle, ownership and coordinate domains. */
     public MoveResult handleMoveC2S(
             UUID playerId,
             PlayerContext player,
@@ -662,10 +641,6 @@ public final class ServerCarriagePlayerTracker {
             long serverTick) {
         if (playerId == null || CarriagePlayerProtocol.isNilUuid(playerId)
                 || player == null || msg == null || carriages == null) {
-            return new MoveResult.Rejected(RejectionReason.NULL_OR_INVALID_INPUT);
-        }
-        if (!isFinite(msg.position()) || !Float.isFinite(msg.yaw()) || !Float.isFinite(msg.pitch())
-                || !isFinite(msg.localDelta())) {
             return new MoveResult.Rejected(RejectionReason.NULL_OR_INVALID_INPUT);
         }
         if (!player.isEligibleForMoveBase()) {
@@ -677,92 +652,89 @@ public final class ServerCarriagePlayerTracker {
 
         synchronized (lock) {
             ConnectionState conn = connectionByPlayer.get(playerId);
-            UUID restoreRemembered = conn != null ? conn.rememberedCarriageId : null;
-            boolean matchedRestoreAck = false;
-            if (conn != null && conn.awaitingCarriageRestore != 0L) {
-                if (msg.restoreToken() != 0L && conn.acknowledgeRestore(msg.restoreToken())) {
-                    matchedRestoreAck = true;
-                } else {
-                    return new MoveResult.Rejected(RejectionReason.AWAITING_RESTORE_ACK);
-                }
+            boolean restoring = conn != null && conn.awaitingCarriageRestore != 0L;
+            if (restoring && msg.restoreToken() != conn.awaitingCarriageRestore) {
+                return new MoveResult.Rejected(RejectionReason.AWAITING_RESTORE_ACK);
             }
-
-            ActiveAttachment active = standingByPlayer.get(playerId);
-            if (!msg.attached()) {
-                // Verbatim CarriagePlayerMovePacket lines 40-54:
-                // Sync or lifecycle cleanup can already have removed Standing. The last
-                // accepted identity still permits exactly one world-space exit report,
-                // until any vanilla movement or server teleport revokes it.
-                boolean owned = active != null && active.carriageId().equals(msg.carriageId());
-                boolean remembered = conn != null && conn.wasCarriedBy(msg.carriageId());
-                boolean restoreAbortWithNil = matchedRestoreAck && CarriagePlayerProtocol.isNilUuid(msg.carriageId());
-                if (!owned && !remembered && !restoreAbortWithNil) {
-                    return new MoveResult.Rejected(RejectionReason.NOT_CARRIED_BY_CARRIAGE);
-                }
-                if (!isValidWorldPosition(msg.position())) {
-                    return new MoveResult.Rejected(RejectionReason.WORLD_OUT_OF_BOUNDS);
-                }
-
-                UUID detachedCarId = !CarriagePlayerProtocol.isNilUuid(msg.carriageId())
-                        ? msg.carriageId()
-                        : (active != null ? active.carriageId()
-                                : (restoreRemembered != null ? restoreRemembered : CarriagePlayerProtocol.NIL_UUID));
-                standingByPlayer.remove(playerId);
-                forgetConnectionLocked(playerId);
-                float worldYaw = wrapDegrees(msg.yaw());
-                float pitch = wrapDegrees(msg.pitch());
-                Optional<RelativeStateS2C> detachBroadcast = emitDetachIfPublishedLocked(
-                        playerId, new WorldPoseSnapshot(msg.position(), worldYaw, pitch), serverTick);
-                return new MoveResult.AcceptedDetach(
-                        detachedCarId, msg.position(), worldYaw, pitch, msg.onGround(), detachBroadcast);
-            }
-
-            // Attached branch (verbatim CarriagePlayerMovePacket lines 56-80; zero collision/carry checks!)
-            if (!player.isEligibleForAttached()) {
-                return new MoveResult.Rejected(RejectionReason.INELIGIBLE_PLAYER_STATE);
-            }
-            Optional<LiveCarriage> carOpt = carriages.find(msg.carriageId());
-            if (carOpt == null || carOpt.isEmpty()) {
-                return new MoveResult.Rejected(RejectionReason.CARRIAGE_NOT_FOUND);
-            }
-            LiveCarriage car = carOpt.get();
-            if (!car.dimensionId().equals(player.dimensionId())) {
-                return new MoveResult.Rejected(RejectionReason.DIMENSION_MISMATCH);
-            }
-
-            SupportFrame frame = car.frame();
-            Vec worldPos = frame.world(msg.position());
-            if (!isValidWorldPosition(worldPos)) {
-                return new MoveResult.Rejected(RejectionReason.WORLD_OUT_OF_BOUNDS);
-            }
-
-            // A seat handoff owns the carriage identity but has no earlier client-local feet.
-            // Its first position (and any carriage switch) is placement, not a walking/jumping delta.
-            boolean hadStandingLocalOnSameCar = active != null
-                    && active.hasClientLocal()
-                    && active.carriageId().equals(car.carriageId());
-            Vec localMovement = hadStandingLocalOnSameCar
-                    ? msg.position().subtract(active.localPos())
-                    : Vec.ZERO;
-            Vec worldMovement = frame.rotateVectorToWorld(localMovement);
-            if (!isFinite(localMovement) || !isFinite(worldMovement)) {
-                return new MoveResult.Rejected(RejectionReason.NON_FINITE_DELTA);
-            }
-
-            float localYaw = wrapDegrees(msg.yaw());
-            float pitch = wrapDegrees(msg.pitch());
-            float worldYaw = wrapDegrees((float) Math.toDegrees(frame.yawRadians()) + localYaw);
-
-            standingByPlayer.put(playerId, ActiveAttachment.standing(
-                    car.carriageId(), car.trainId(), car.dimensionId(),
-                    msg.position(), localYaw, pitch, msg.onGround(), serverTick));
-            recordLastWorldPoseLocked(playerId, worldPos, worldYaw, pitch);
-            connectionForLocked(playerId).rememberCarriage(car.carriageId());
-
-            return new MoveResult.AcceptedAttached(
-                    car.carriageId(), car.trainId(), worldPos,
-                    localMovement, worldMovement, worldYaw, pitch, msg.onGround());
+            // Both accepted paths consume the handoff. A rejected move must leave it armed.
+            return msg.attached()
+                    ? attachLocked(playerId, player, msg, carriages, serverTick)
+                    : exitLocked(playerId, msg, conn, restoring, serverTick);
         }
+    }
+
+    private MoveResult exitLocked(UUID playerId, RelativeMoveC2S msg, ConnectionState conn,
+                                  boolean restoring, long serverTick) {
+        // A removed carriage still permits one final exit in world coordinates.
+        ActiveAttachment active = standingByPlayer.get(playerId);
+        UUID carriageId = msg.carriageId();
+        if (restoring && CarriagePlayerProtocol.isNilUuid(carriageId)) {
+            carriageId = active != null ? active.carriageId() : conn.rememberedCarriageId;
+        } else if ((active == null || !active.carriageId().equals(carriageId))
+                && (conn == null || !conn.wasCarriedBy(carriageId))) {
+            return new MoveResult.Rejected(RejectionReason.NOT_CARRIED_BY_CARRIAGE);
+        }
+        if (!isValidWorldPosition(msg.position())) {
+            return new MoveResult.Rejected(RejectionReason.WORLD_OUT_OF_BOUNDS);
+        }
+
+        float yaw = wrapDegrees(msg.yaw());
+        float pitch = wrapDegrees(msg.pitch());
+        var pose = new WorldPoseSnapshot(msg.position(), yaw, pitch);
+        return new MoveResult.AcceptedDetach(carriageId, msg.position(), yaw, pitch, msg.onGround(),
+                detachStandingLocked(playerId, pose, serverTick));
+    }
+
+    private MoveResult attachLocked(UUID playerId, PlayerContext player, RelativeMoveC2S msg,
+                                    CarriageLookup carriages, long serverTick) {
+        if (!player.isEligibleForAttached()) {
+            return new MoveResult.Rejected(RejectionReason.INELIGIBLE_PLAYER_STATE);
+        }
+        LiveCarriage car = findLive(carriages, msg.carriageId());
+        if (car == null) return new MoveResult.Rejected(RejectionReason.CARRIAGE_NOT_FOUND);
+        if (!car.dimensionId().equals(player.dimensionId())) {
+            return new MoveResult.Rejected(RejectionReason.DIMENSION_MISMATCH);
+        }
+        SupportFrame frame = car.frame();
+        Vec worldPos = frame.world(msg.position());
+        if (!isValidWorldPosition(worldPos)) {
+            return new MoveResult.Rejected(RejectionReason.WORLD_OUT_OF_BOUNDS);
+        }
+
+        // The first placement, a seat handoff and a carriage change all start with zero movement.
+        ActiveAttachment active = standingByPlayer.get(playerId);
+        boolean hadStandingLocalOnSameCar = active != null
+                && active.hasClientLocal()
+                && active.carriageId().equals(car.carriageId());
+        Vec localMovement = hadStandingLocalOnSameCar
+                ? msg.position().subtract(active.localPos())
+                : Vec.ZERO;
+        Vec worldMovement = frame.rotateVectorToWorld(localMovement);
+        if (!isFinite(localMovement) || !isFinite(worldMovement)) {
+            return new MoveResult.Rejected(RejectionReason.NON_FINITE_DELTA);
+        }
+
+        float localYaw = wrapDegrees(msg.yaw());
+        float pitch = wrapDegrees(msg.pitch());
+        float worldYaw = wrapDegrees((float) Math.toDegrees(frame.yawRadians()) + localYaw);
+
+        seatedByPlayer.remove(playerId);
+        standingByPlayer.put(playerId, ActiveAttachment.standing(
+                car.carriageId(), car.trainId(), car.dimensionId(),
+                msg.position(), localYaw, pitch, msg.onGround(), serverTick));
+        observerSync.computeIfAbsent(playerId, StandingPlayerSync::new)
+                .moved(frame, car.carriageId(), worldPos, worldYaw, pitch);
+        connectionForLocked(playerId).rememberCarriage(car.carriageId());
+
+        return new MoveResult.AcceptedAttached(
+                car.carriageId(), car.trainId(), worldPos,
+                localMovement, worldMovement, worldYaw, pitch, msg.onGround());
+    }
+
+    private static LiveCarriage findLive(CarriageLookup lookup, UUID carriageId) {
+        Optional<LiveCarriage> result = lookup.find(carriageId);
+        LiveCarriage live = result == null ? null : result.orElse(null);
+        return live != null && carriageId.equals(live.carriageId()) ? live : null;
     }
 
     /**
@@ -791,7 +763,7 @@ public final class ServerCarriagePlayerTracker {
     }
 
     // =========================================================================
-    // 2. Seat Mount / Dismount Lifecycle Transitions (ADAPT-07)
+    // Seat mount and dismount transitions
     // =========================================================================
 
     /**
@@ -846,9 +818,7 @@ public final class ServerCarriagePlayerTracker {
             if (carriageId == null || CarriagePlayerProtocol.isNilUuid(carriageId)) {
                 standingByPlayer.remove(playerId);
                 forgetConnectionLocked(playerId);
-                if (!lastPublishedByPlayer.containsKey(playerId)) {
-                    lastWorldPoseByPlayer.remove(playerId);
-                }
+                discardUnpublishedLocked(playerId);
                 return;
             }
             Vec validHint = (safeLocalFeetHint != null && isFinite(safeLocalFeetHint)) ? safeLocalFeetHint : null;
@@ -933,10 +903,7 @@ public final class ServerCarriagePlayerTracker {
             if (isWaitingForClientHandoffLocked(playerId, player, rememberedCarriageAlive)) {
                 return new VanillaMoveDecision(true, Optional.empty());
             }
-            forgetConnectionLocked(playerId);
-            standingByPlayer.remove(playerId);
-            Optional<RelativeStateS2C> detach = emitDetachIfPublishedLocked(playerId, currentWorldPose, serverTick);
-            return new VanillaMoveDecision(false, detach);
+            return new VanillaMoveDecision(false, detachStandingLocked(playerId, currentWorldPose, serverTick));
         }
     }
 
@@ -953,26 +920,15 @@ public final class ServerCarriagePlayerTracker {
             return Optional.empty();
         }
         synchronized (lock) {
-            forgetConnectionLocked(playerId);
-            standingByPlayer.remove(playerId);
             pendingLoginRestores.remove(playerId);
-            return emitDetachIfPublishedLocked(playerId, currentWorldPose, serverTick);
+            return detachStandingLocked(playerId, currentWorldPose, serverTick);
         }
     }
 
     /** Cleans up all active/pending carriage state on player death. */
     public Optional<RelativeStateS2C> onPlayerDeath(
             UUID playerId, WorldPoseSnapshot currentWorldPose, long serverTick) {
-        if (playerId == null) {
-            return Optional.empty();
-        }
-        synchronized (lock) {
-            forgetConnectionLocked(playerId);
-            standingByPlayer.remove(playerId);
-            seatedByPlayer.remove(playerId);
-            pendingLoginRestores.remove(playerId);
-            return emitDetachIfPublishedLocked(playerId, currentWorldPose, serverTick);
-        }
+        return endSession(playerId, currentWorldPose, serverTick);
     }
 
     /**
@@ -984,15 +940,15 @@ public final class ServerCarriagePlayerTracker {
             boolean isRestoreTeleport,
             WorldPoseSnapshot currentWorldPose,
             long serverTick) {
-        if (playerId == null || isRestoreTeleport) {
-            return Optional.empty();
-        }
+        return isRestoreTeleport ? Optional.empty() : endSession(playerId, currentWorldPose, serverTick);
+    }
+
+    private Optional<RelativeStateS2C> endSession(UUID playerId, WorldPoseSnapshot pose, long serverTick) {
+        if (playerId == null) return Optional.empty();
         synchronized (lock) {
-            forgetConnectionLocked(playerId);
-            standingByPlayer.remove(playerId);
             seatedByPlayer.remove(playerId);
             pendingLoginRestores.remove(playerId);
-            return emitDetachIfPublishedLocked(playerId, currentWorldPose, serverTick);
+            return detachStandingLocked(playerId, pose, serverTick);
         }
     }
 
@@ -1002,12 +958,7 @@ public final class ServerCarriagePlayerTracker {
             return;
         }
         synchronized (lock) {
-            forgetConnectionLocked(playerId);
-            standingByPlayer.remove(playerId);
-            seatedByPlayer.remove(playerId);
-            pendingLoginRestores.remove(playerId);
-            lastPublishedByPlayer.remove(playerId);
-            lastWorldPoseByPlayer.remove(playerId);
+            clearPlayerSessionLocked(playerId);
         }
     }
 
@@ -1018,9 +969,7 @@ public final class ServerCarriagePlayerTracker {
             return Optional.empty();
         }
         synchronized (lock) {
-            standingByPlayer.remove(playerId);
-            forgetConnectionLocked(playerId);
-            return emitDetachIfPublishedLocked(playerId, currentWorldPose, serverTick);
+            return detachStandingLocked(playerId, currentWorldPose, serverTick);
         }
     }
 
@@ -1081,7 +1030,7 @@ public final class ServerCarriagePlayerTracker {
             return Optional.empty();
         }
         synchronized (lock) {
-            return captureLogoutAnchorLocked(playerId, liveSeatOverride, currentWorldPose, playerDimensionId, carriages);
+            return captureLogoutAnchorLocked(playerId, liveSeatOverride, currentWorldPose, carriages);
         }
     }
 
@@ -1106,17 +1055,13 @@ public final class ServerCarriagePlayerTracker {
                 clearPlayerSessionLocked(playerId);
                 return new LogoutResult(true, Optional.empty(), Optional.empty());
             }
-            if (pendingLoginRestores.containsKey(playerId)) {
-                Optional<RelativeStateS2C> detach = emitDetachIfPublishedLocked(playerId, currentWorldPose, serverTick);
-                clearPlayerSessionLocked(playerId);
-                return new LogoutResult(true, Optional.empty(), detach);
-            }
-            Optional<SavedAnchor> anchor = currentWorldPose != null
-                    ? captureLogoutAnchorLocked(playerId, liveSeatOverride, currentWorldPose, playerDimensionId, carriages)
+            boolean pending = pendingLoginRestores.containsKey(playerId);
+            Optional<SavedAnchor> anchor = !pending && currentWorldPose != null
+                    ? captureLogoutAnchorLocked(playerId, liveSeatOverride, currentWorldPose, carriages)
                     : Optional.empty();
             Optional<RelativeStateS2C> detach = emitDetachIfPublishedLocked(playerId, currentWorldPose, serverTick);
             clearPlayerSessionLocked(playerId);
-            return new LogoutResult(false, anchor, detach);
+            return new LogoutResult(pending, anchor, detach);
         }
     }
 
@@ -1138,14 +1083,15 @@ public final class ServerCarriagePlayerTracker {
             return new LoginResult(List.of(), new RestorePlan.None());
         }
         synchronized (lock) {
-            List<RelativeStateS2C> others = snapshotStandingStatesLocked(playerId, serverTick);
-            if (savedAnchor == null || savedAnchor.isEmpty() || resolver == null) {
+            List<RelativeStateS2C> others = snapshotStandingStatesLocked(playerId, null, serverTick);
+            if (savedAnchor == null || savedAnchor.isEmpty() || resolver == null
+                    || !playerId.equals(savedAnchor.get().playerId())) {
                 pendingLoginRestores.remove(playerId);
                 return new LoginResult(others, new RestorePlan.None());
             }
-            PendingLoginRestore pending = new PendingLoginRestore(savedAnchor.get(), false);
+            PendingLoginRestore pending = new PendingLoginRestore(savedAnchor.get());
             pendingLoginRestores.put(playerId, pending);
-            RestorePlan plan = evaluateRestorePhase1Locked(playerId, pending, resolver);
+            RestorePlan plan = evaluateRestoreLocked(playerId, pending, null, resolver, false, serverTick);
             return new LoginResult(others, plan);
         }
     }
@@ -1193,7 +1139,7 @@ public final class ServerCarriagePlayerTracker {
                 pendingLoginRestores.remove(playerId);
                 return new RestorePlan.None();
             }
-            return evaluateRestoreTickLocked(playerId, pending, player, resolver, carriageTracked, serverTick);
+            return evaluateRestoreLocked(playerId, pending, player, resolver, carriageTracked, serverTick);
         }
     }
 
@@ -1215,11 +1161,8 @@ public final class ServerCarriagePlayerTracker {
         synchronized (lock) {
             seatedByPlayer.remove(playerId);
             pendingLoginRestores.remove(playerId);
-            Optional<LiveCarriage> liveOpt = carriages.find(failedSeated.carriageId());
-            if (liveOpt == null || liveOpt.isEmpty()) {
-                return fallbackWorldPlan(failedSeated);
-            }
-            LiveCarriage car = liveOpt.get();
+            LiveCarriage car = findLive(carriages, failedSeated.carriageId());
+            if (car == null) return fallbackWorldPlan(failedSeated);
             Vec worldPos = car.frame().world(failedSeated.localPos());
             if (!isValidWorldPosition(worldPos)) {
                 return fallbackWorldPlan(failedSeated);
@@ -1245,17 +1188,14 @@ public final class ServerCarriagePlayerTracker {
             CarriageLookup carriages,
             long serverTick) {
         if (playerId == null || CarriagePlayerProtocol.isNilUuid(playerId)
-                || anchor == null || carriages == null) {
+                || anchor == null || !playerId.equals(anchor.playerId()) || carriages == null) {
             return new RestorePlan.None();
         }
         synchronized (lock) {
             seatedByPlayer.remove(playerId);
             pendingLoginRestores.remove(playerId);
-            Optional<LiveCarriage> liveOpt = carriages.find(anchor.carriageId());
-            if (liveOpt == null || liveOpt.isEmpty()) {
-                return fallbackWorldPlan(anchor);
-            }
-            LiveCarriage car = liveOpt.get();
+            LiveCarriage car = findLive(carriages, anchor.carriageId());
+            if (car == null) return fallbackWorldPlan(anchor);
             Vec worldPos = car.frame().world(anchor.localPos());
             if (!isValidWorldPosition(worldPos)) {
                 return fallbackWorldPlan(anchor);
@@ -1291,40 +1231,18 @@ public final class ServerCarriagePlayerTracker {
                 Map.Entry<UUID, ActiveAttachment> entry = it.next();
                 UUID playerId = entry.getKey();
                 ActiveAttachment att = entry.getValue();
-                Optional<LiveCarriage> carOpt = carriages.find(att.carriageId());
-                if (carOpt == null || carOpt.isEmpty()) {
-                    // Carriage disappeared: remove standing record (sync tick will publish detach),
-                    // leaving rememberedCarriageId intact for one final client world-exit report.
+                LiveCarriage car = findLive(carriages, att.carriageId());
+                if (car == null || !car.dimensionId().equals(att.dimensionId())) {
+                    // Keep exit ownership until the last report or the next vanilla move.
                     it.remove();
-                    if (!lastPublishedByPlayer.containsKey(playerId)) {
-                        lastWorldPoseByPlayer.remove(playerId);
-                    }
+                    discardUnpublishedLocked(playerId);
                     continue;
                 }
-                LiveCarriage car = carOpt.get();
-                if (!car.dimensionId().equals(att.dimensionId())) {
-                    // Carriage dimension no longer matches standing attachment (CarriagePlayerSupport.java:130).
-                    it.remove();
-                    if (!lastPublishedByPlayer.containsKey(playerId)) {
-                        lastWorldPoseByPlayer.remove(playerId);
-                    }
-                    continue;
-                }
-                if (!att.hasClientLocal()) {
-                    // Identity-only seat dismount handoff: never place or advance server player yet.
-                    continue;
-                }
+                if (!att.hasClientLocal()) continue;
                 ConnectionState conn = connectionByPlayer.get(playerId);
-                if (conn != null && conn.awaitingCarriageRestore != 0L) {
-                    continue;
-                }
-                Vec worldPos = car.frame().world(att.localPos());
-                if (!isValidWorldPosition(worldPos)) {
-                    continue;
-                }
-                float worldYaw = wrapDegrees((float) Math.toDegrees(car.frame().yawRadians()) + att.localYaw());
-                recordLastWorldPoseLocked(playerId, worldPos, worldYaw, att.pitch());
-                out.add(new IdleProjection(playerId, att.carriageId(), worldPos, worldYaw, att.pitch()));
+                if (conn != null && conn.awaitingCarriageRestore != 0L) continue;
+                IdleProjection projection = observerSync.get(playerId).project(car.frame(), att);
+                if (projection != null) out.add(projection);
             }
             return List.copyOf(out);
         }
@@ -1341,56 +1259,25 @@ public final class ServerCarriagePlayerTracker {
     public List<RelativeStateS2C> collectSyncBroadcasts(
             long serverTick, Function<UUID, WorldPoseSnapshot> worldPoseLookup) {
         synchronized (lock) {
-            if (standingByPlayer.isEmpty() && lastPublishedByPlayer.isEmpty()) {
-                return List.of();
-            }
-            Set<UUID> candidates = new HashSet<>(standingByPlayer.size() + lastPublishedByPlayer.size());
-            candidates.addAll(standingByPlayer.keySet());
-            candidates.addAll(lastPublishedByPlayer.keySet());
-
+            if (observerSync.isEmpty()) return List.of();
             List<RelativeStateS2C> broadcasts = new ArrayList<>();
-            for (UUID playerId : candidates) {
-                SentSync previous = lastPublishedByPlayer.get(playerId);
-                ActiveAttachment att = standingByPlayer.get(playerId);
-                ActiveAttachment standing = (att != null && att.hasClientLocal()) ? att : null;
-                if (standing == null && previous == null) {
-                    continue;
-                }
-
-                if (standing == null) {
-                    // Detached from carriage -> publish immediate detach sample and forget sent state.
-                    WorldPoseSnapshot fallback = worldPoseLookup != null ? worldPoseLookup.apply(playerId) : null;
-                    emitDetachIfPublishedLocked(playerId, fallback, serverTick).ifPresent(broadcasts::add);
-                    continue;
-                }
-
-                boolean changedCar = previous == null
-                        || !previous.packet().attached()
-                        || !previous.packet().carriageId().equals(standing.carriageId());
-                boolean moved = !changedCar && (
-                        !previous.packet().position().equals(standing.localPos())
-                                || Float.compare(previous.packet().yaw(), standing.localYaw()) != 0
-                                || Float.compare(previous.packet().pitch(), standing.pitch()) != 0);
-                if (!changedCar) {
-                    long elapsed = serverTick - previous.packet().sampleTick();
-                    if ((elapsed >= 0L && elapsed < SYNC_UPDATE_INTERVAL_TICKS)
-                            || (!moved && !previous.settling())) {
-                        continue;
+            for (var it = observerSync.entrySet().iterator(); it.hasNext(); ) {
+                var entry = it.next();
+                UUID playerId = entry.getKey();
+                StandingPlayerSync sync = entry.getValue();
+                ActiveAttachment standing = standingByPlayer.get(playerId);
+                if (standing == null || !standing.hasClientLocal()) {
+                    it.remove();
+                    if (sync.published()) {
+                        var pose = worldPoseLookup == null ? null : worldPoseLookup.apply(playerId);
+                        broadcasts.add(sync.detach(pose, serverTick));
                     }
+                } else {
+                    var sample = sync.broadcast(standing, serverTick);
+                    if (sample != null) broadcasts.add(sample);
                 }
-
-                RelativeStateS2C packet = new RelativeStateS2C(
-                        playerId, true, standing.carriageId(),
-                        standing.localPos(), standing.localYaw(), standing.pitch(),
-                        false, serverTick, 0L);
-                broadcasts.add(packet);
-                WorldPoseSnapshot worldPose = lastWorldPoseByPlayer.get(playerId);
-                if (worldPose == null && previous != null) {
-                    worldPose = previous.lastWorldPose();
-                }
-                lastPublishedByPlayer.put(playerId, new SentSync(packet, moved, worldPose));
             }
-            return broadcasts.isEmpty() ? List.of() : List.copyOf(broadcasts);
+            return List.copyOf(broadcasts);
         }
     }
 
@@ -1411,20 +1298,14 @@ public final class ServerCarriagePlayerTracker {
                     UUID playerId = entry.getKey();
                     ActiveAttachment att = entry.getValue();
                     PlayerContext ctx = playerContextLookup.apply(playerId);
-                    if (ctx == null || !ctx.alive() || ctx.removed()) {
-                        it.remove();
-                        seatedByPlayer.remove(playerId);
-                        forgetConnectionLocked(playerId);
-                        if (!lastPublishedByPlayer.containsKey(playerId)) {
-                            lastWorldPoseByPlayer.remove(playerId);
-                        }
+                    if (ctx != null && ctx.isEligibleForAttached() && att.dimensionId().equals(ctx.dimensionId())) {
                         continue;
                     }
-                    if (!ctx.isEligibleForAttached() || !att.dimensionId().equals(ctx.dimensionId())) {
-                        it.remove();
-                        if (!lastPublishedByPlayer.containsKey(playerId)) {
-                            lastWorldPoseByPlayer.remove(playerId);
-                        }
+                    it.remove();
+                    discardUnpublishedLocked(playerId);
+                    if (ctx == null || !ctx.alive() || ctx.removed()) {
+                        seatedByPlayer.remove(playerId);
+                        forgetConnectionLocked(playerId);
                     }
                 }
             }
@@ -1445,10 +1326,7 @@ public final class ServerCarriagePlayerTracker {
             if (att == null || !att.hasClientLocal()) {
                 return Optional.empty();
             }
-            return Optional.of(new RelativeStateS2C(
-                    targetPlayerId, true, att.carriageId(),
-                    att.localPos(), att.localYaw(), att.pitch(),
-                    false, serverTick, 0L));
+            return Optional.of(observerSync.get(targetPlayerId).direct(att, serverTick));
         }
     }
 
@@ -1459,26 +1337,14 @@ public final class ServerCarriagePlayerTracker {
             return List.of();
         }
         synchronized (lock) {
-            List<RelativeStateS2C> out = new ArrayList<>();
-            for (Map.Entry<UUID, ActiveAttachment> entry : standingByPlayer.entrySet()) {
-                UUID pid = entry.getKey();
-                if (pid.equals(observerId)) continue;
-                ActiveAttachment att = entry.getValue();
-                if (att.hasClientLocal() && carriageId.equals(att.carriageId())) {
-                    out.add(new RelativeStateS2C(
-                            pid, true, att.carriageId(),
-                            att.localPos(), att.localYaw(), att.pitch(),
-                            false, serverTick, 0L));
-                }
-            }
-            return out.isEmpty() ? List.of() : List.copyOf(out);
+            return snapshotStandingStatesLocked(observerId, carriageId, serverTick);
         }
     }
 
     /** Returns current standing states of all other online players for a joining observer. */
     public List<RelativeStateS2C> snapshotStandingStatesForObserver(UUID observerId, long serverTick) {
         synchronized (lock) {
-            return snapshotStandingStatesLocked(observerId, serverTick);
+            return snapshotStandingStatesLocked(observerId, null, serverTick);
         }
     }
 
@@ -1683,8 +1549,7 @@ public final class ServerCarriagePlayerTracker {
             standingByPlayer.clear();
             seatedByPlayer.clear();
             connectionByPlayer.clear();
-            lastPublishedByPlayer.clear();
-            lastWorldPoseByPlayer.clear();
+            observerSync.clear();
             pendingLoginRestores.clear();
             boardingHistoryByCarriage.clear();
             restoreSequence = 0L;
@@ -1731,18 +1596,14 @@ public final class ServerCarriagePlayerTracker {
     }
 
     private void forgetConnectionLocked(UUID playerId) {
-        ConnectionState conn = connectionByPlayer.remove(playerId);
-        if (conn != null) {
-            conn.forget();
-        }
+        connectionByPlayer.remove(playerId);
     }
 
     private void clearPlayerSessionLocked(UUID playerId) {
         standingByPlayer.remove(playerId);
         seatedByPlayer.remove(playerId);
         forgetConnectionLocked(playerId);
-        lastPublishedByPlayer.remove(playerId);
-        lastWorldPoseByPlayer.remove(playerId);
+        observerSync.remove(playerId);
         pendingLoginRestores.remove(playerId);
     }
 
@@ -1783,93 +1644,45 @@ public final class ServerCarriagePlayerTracker {
         return remembered != null && isAttachedToCarriageLocked(playerId, remembered);
     }
 
-    private void recordLastWorldPoseLocked(UUID playerId, Vec worldPos, float worldYaw, float pitch) {
-        if (!isFinite(worldPos) || !Float.isFinite(worldYaw) || !Float.isFinite(pitch)) {
-            return;
-        }
-        WorldPoseSnapshot snapshot = new WorldPoseSnapshot(worldPos, wrapDegrees(worldYaw), wrapDegrees(pitch));
-        lastWorldPoseByPlayer.put(playerId, snapshot);
-        SentSync published = lastPublishedByPlayer.get(playerId);
-        if (published != null) {
-            lastPublishedByPlayer.put(playerId, new SentSync(published.packet(), published.settling(), snapshot));
-        }
+    private void discardUnpublishedLocked(UUID playerId) {
+        StandingPlayerSync sync = observerSync.get(playerId);
+        if (sync != null && !sync.published()) observerSync.remove(playerId);
     }
 
-    private Optional<RelativeStateS2C> emitDetachIfPublishedLocked(
-            UUID playerId, WorldPoseSnapshot pose, long serverTick) {
-        SentSync previous = lastPublishedByPlayer.remove(playerId);
-        WorldPoseSnapshot cachedWorldPose = lastWorldPoseByPlayer.remove(playerId);
-        if (previous == null) {
-            return Optional.empty();
-        }
-        WorldPoseSnapshot resolved = pose != null ? pose
-                : (previous.lastWorldPose() != null ? previous.lastWorldPose() : cachedWorldPose);
-        if (resolved == null) {
-            return Optional.of(new RelativeStateS2C(
-                    playerId, false, CarriagePlayerProtocol.NIL_UUID,
-                    Vec.ZERO, 0.0f, 0.0f, false, serverTick, 0L));
-        }
-        return Optional.of(new RelativeStateS2C(
-                playerId, false, CarriagePlayerProtocol.NIL_UUID,
-                resolved.worldPos(), wrapDegrees(resolved.worldYaw()), wrapDegrees(resolved.pitch()),
-                false, serverTick, 0L));
+    private Optional<RelativeStateS2C> detachStandingLocked(UUID playerId, WorldPoseSnapshot pose, long tick) {
+        standingByPlayer.remove(playerId);
+        forgetConnectionLocked(playerId);
+        return emitDetachIfPublishedLocked(playerId, pose, tick);
     }
 
-    private List<RelativeStateS2C> snapshotStandingStatesLocked(UUID observerId, long serverTick) {
-        if (standingByPlayer.isEmpty()) {
-            return List.of();
-        }
-        List<RelativeStateS2C> out = new ArrayList<>(standingByPlayer.size());
-        for (Map.Entry<UUID, ActiveAttachment> entry : standingByPlayer.entrySet()) {
-            UUID pid = entry.getKey();
-            if (pid.equals(observerId)) continue;
+    private Optional<RelativeStateS2C> emitDetachIfPublishedLocked(UUID playerId, WorldPoseSnapshot pose, long tick) {
+        StandingPlayerSync sync = observerSync.remove(playerId);
+        return sync == null || !sync.published() ? Optional.empty() : Optional.of(sync.detach(pose, tick));
+    }
+
+    private List<RelativeStateS2C> snapshotStandingStatesLocked(UUID observerId, UUID carriageId, long tick) {
+        if (standingByPlayer.isEmpty()) return List.of();
+        List<RelativeStateS2C> out = new ArrayList<>();
+        for (var entry : standingByPlayer.entrySet()) {
+            UUID playerId = entry.getKey();
             ActiveAttachment att = entry.getValue();
-            if (!att.hasClientLocal()) continue;
-            out.add(new RelativeStateS2C(
-                    pid, true, att.carriageId(),
-                    att.localPos(), att.localYaw(), att.pitch(),
-                    false, serverTick, 0L));
+            if (playerId.equals(observerId) || !att.hasClientLocal()) continue;
+            if (carriageId != null && !carriageId.equals(att.carriageId())) continue;
+            out.add(observerSync.get(playerId).direct(att, tick));
         }
-        return out.isEmpty() ? List.of() : List.copyOf(out);
+        return List.copyOf(out);
     }
 
     private Optional<SavedAnchor> captureLogoutAnchorLocked(
             UUID playerId,
             SeatedAttachment liveSeatOverride,
             WorldPoseSnapshot currentWorldPose,
-            String playerDimensionId,
             CarriageLookup carriages) {
-        if (pendingLoginRestores.containsKey(playerId)) {
-            return Optional.empty();
-        }
-        String fallbackDim = normalizeDimensionId(playerDimensionId);
-
-        // Priority 1: Player seated inside a running carriage -> save carriage-relative seat anchor!
+        if (pendingLoginRestores.containsKey(playerId)) return Optional.empty();
         SeatedAttachment seat = liveSeatOverride != null ? liveSeatOverride : seatedByPlayer.get(playerId);
-        if (seat != null) {
-            UUID trainId = seat.trainId();
-            String dim = seat.dimensionId();
-            float localYaw = wrapDegrees(currentWorldPose.worldYaw());
-            if (carriages != null) {
-                Optional<LiveCarriage> carOpt = carriages.find(seat.carriageId());
-                if (carOpt != null && carOpt.isPresent()) {
-                    LiveCarriage car = carOpt.get();
-                    if (trainId == null) trainId = car.trainId();
-                    dim = car.dimensionId();
-                    localYaw = wrapDegrees(currentWorldPose.worldYaw() - (float) Math.toDegrees(car.frame().yawRadians()));
-                }
-            }
-            return Optional.of(new SavedAnchor(
-                    playerId, seat.carriageId(), trainId, dim,
-                    seat.localPos(), localYaw, wrapDegrees(currentWorldPose.pitch()),
-                    true, seat.seatCell(), seat.seatSlot(), seat.consoleCell(),
-                    seat.cabMode(), seat.simpleMode(), seat.eyeHeightOffset(),
-                    currentWorldPose.worldPos()));
-        }
-
-        // Priority 2: Standing inside a running carriage OR pending seat-dismount handoff!
         ActiveAttachment standing = standingByPlayer.get(playerId);
-        if (standing != null) {
+        if (seat == null) {
+            if (standing == null) return Optional.empty();
             if (standing.hasClientLocal()) {
                 return Optional.of(new SavedAnchor(
                         playerId, standing.carriageId(), standing.trainId(), standing.dimensionId(),
@@ -1877,67 +1690,32 @@ public final class ServerCarriagePlayerTracker {
                         false, null, -1, Optional.empty(), false, false,
                         DEFAULT_SEAT_EYE_HEIGHT, currentWorldPose.worldPos()));
             }
-            // Verbatim CarriagePlayerPersistence lines 62-67: disconnect preceded first post-dismount
-            // client report; preserve carriage identity with local hint or save-only frame conversion.
-            Vec savedLocal = standing.dismountHintLocalPos();
-            float localYaw = wrapDegrees(currentWorldPose.worldYaw());
-            String dim = standing.dimensionId();
-            UUID trainId = standing.trainId();
-            if (carriages != null) {
-                Optional<LiveCarriage> carOpt = carriages.find(standing.carriageId());
-                if (carOpt != null && carOpt.isPresent()) {
-                    LiveCarriage car = carOpt.get();
-                    if (trainId == null) trainId = car.trainId();
-                    dim = car.dimensionId();
-                    if (savedLocal == null) {
-                        savedLocal = car.frame().local(currentWorldPose.worldPos());
-                    }
-                    localYaw = wrapDegrees(currentWorldPose.worldYaw() - (float) Math.toDegrees(car.frame().yawRadians()));
-                }
-            }
-            if (savedLocal != null && isFinite(savedLocal)) {
-                return Optional.of(new SavedAnchor(
-                        playerId, standing.carriageId(), trainId, dim != null ? dim : fallbackDim,
-                        savedLocal, localYaw, wrapDegrees(currentWorldPose.pitch()),
-                        false, null, -1, Optional.empty(), false, false,
-                        DEFAULT_SEAT_EYE_HEIGHT, currentWorldPose.worldPos()));
-            }
         }
 
-        return Optional.empty();
+        // The seat and the first post-dismount hint both need a carriage-relative view angle.
+        UUID carriageId = seat == null ? standing.carriageId() : seat.carriageId();
+        UUID trainId = seat == null ? standing.trainId() : seat.trainId();
+        String dim = seat == null ? standing.dimensionId() : seat.dimensionId();
+        Vec local = seat == null ? standing.dismountHintLocalPos() : seat.localPos();
+        float yaw = currentWorldPose.worldYaw();
+        LiveCarriage car = carriages == null ? null : findLive(carriages, carriageId);
+        if (car != null) {
+            if (trainId == null) trainId = car.trainId();
+            dim = car.dimensionId();
+            if (local == null) local = car.frame().local(currentWorldPose.worldPos());
+            yaw -= (float) Math.toDegrees(car.frame().yawRadians());
+        }
+        if (!isFinite(local)) return Optional.empty();
+        if (seat == null) {
+            return Optional.of(new SavedAnchor(playerId, carriageId, trainId, dim, local, yaw, currentWorldPose.pitch(),
+                    false, null, -1, Optional.empty(), false, false, DEFAULT_SEAT_EYE_HEIGHT, currentWorldPose.worldPos()));
+        }
+        return Optional.of(new SavedAnchor(playerId, carriageId, trainId, dim, local, yaw, currentWorldPose.pitch(),
+                true, seat.seatCell(), seat.seatSlot(), seat.consoleCell(), seat.cabMode(), seat.simpleMode(),
+                seat.eyeHeightOffset(), currentWorldPose.worldPos()));
     }
 
-    private RestorePlan evaluateRestorePhase1Locked(
-            UUID playerId,
-            PendingLoginRestore pending,
-            RestoreCarriageResolver resolver) {
-        SavedAnchor anchor = pending.anchor;
-        Optional<LiveCarriage> liveOpt = resolver.find(anchor.carriageId());
-        if (liveOpt == null || liveOpt.isEmpty()) {
-            Optional<String> pendingDim = resolver.knownDimensionIfPending(anchor.carriageId());
-            if (pendingDim != null && pendingDim.isPresent()) {
-                return new RestorePlan.WaitForCarriage(anchor.carriageId(), pendingDim.get());
-            }
-            pendingLoginRestores.remove(playerId);
-            return fallbackWorldPlan(anchor);
-        }
-
-        LiveCarriage car = liveOpt.get();
-        Vec worldPos = car.frame().world(anchor.localPos());
-        if (!isValidWorldPosition(worldPos)) {
-            pendingLoginRestores.remove(playerId);
-            return fallbackWorldPlan(anchor);
-        }
-
-        UUID liveTrainId = car.trainId() != null ? car.trainId() : anchor.trainId();
-        float worldYaw = wrapDegrees((float) Math.toDegrees(car.frame().yawRadians()) + anchor.localYaw());
-        pending.teleported = true;
-        return new RestorePlan.TeleportToCarriage(
-                liveTrainId, car.carriageId(), car.dimensionId(),
-                worldPos, worldYaw, anchor.pitch());
-    }
-
-    private RestorePlan evaluateRestoreTickLocked(
+    private RestorePlan evaluateRestoreLocked(
             UUID playerId,
             PendingLoginRestore pending,
             PlayerContext player,
@@ -1945,8 +1723,8 @@ public final class ServerCarriagePlayerTracker {
             boolean carriageTracked,
             long serverTick) {
         SavedAnchor anchor = pending.anchor;
-        Optional<LiveCarriage> liveOpt = resolver.find(anchor.carriageId());
-        if (liveOpt == null || liveOpt.isEmpty()) {
+        LiveCarriage car = findLive(resolver, anchor.carriageId());
+        if (car == null) {
             Optional<String> pendingDim = resolver.knownDimensionIfPending(anchor.carriageId());
             if (pendingDim != null && pendingDim.isPresent()) {
                 return new RestorePlan.WaitForCarriage(anchor.carriageId(), pendingDim.get());
@@ -1956,7 +1734,6 @@ public final class ServerCarriagePlayerTracker {
             return fallbackWorldPlan(anchor);
         }
 
-        LiveCarriage car = liveOpt.get();
         UUID liveTrainId = car.trainId() != null ? car.trainId() : anchor.trainId();
         String liveDim = car.dimensionId();
         Vec worldPos = car.frame().world(anchor.localPos());
@@ -1966,18 +1743,14 @@ public final class ServerCarriagePlayerTracker {
         }
         float worldYaw = wrapDegrees((float) Math.toDegrees(car.frame().yawRadians()) + anchor.localYaw());
 
-        // Phase 1: teleport player to carriage first and keep pending entry until teleport ACK arrives.
-        if (!pending.teleported) {
-            pending.teleported = true;
-            return new RestorePlan.TeleportToCarriage(
-                    liveTrainId, car.carriageId(), liveDim,
-                    worldPos, worldYaw, anchor.pitch());
-        }
-
-        // Phase 2 gates (CarriagePlayerPersistence.java:158-161): wait for vanilla teleport ACK and
-        // (for seated anchors) carriage tracking before completing seat mount or standing restore.
-        if (player.awaitingVanillaTeleport()) {
+        // A carriage can cross a dimension boundary between the initial teleport and its ACK.
+        if (pending.teleported && player != null && player.awaitingVanillaTeleport()) {
             return new RestorePlan.WaitForCarriage(car.carriageId(), liveDim);
+        }
+        if (!pending.teleported || player == null || !liveDim.equals(player.dimensionId())) {
+            pending.teleported = true;
+            return new RestorePlan.TeleportToCarriage(liveTrainId, car.carriageId(), liveDim,
+                    worldPos, worldYaw, anchor.pitch());
         }
         if (anchor.seated() && !carriageTracked) {
             return new RestorePlan.WaitForCarriage(car.carriageId(), liveDim);
@@ -1988,8 +1761,7 @@ public final class ServerCarriagePlayerTracker {
         if (anchor.seated()) {
             standingByPlayer.remove(playerId);
             forgetConnectionLocked(playerId);
-            lastPublishedByPlayer.remove(playerId);
-            lastWorldPoseByPlayer.remove(playerId);
+            observerSync.remove(playerId);
             seatedByPlayer.put(playerId, new SeatedAttachment(
                     car.carriageId(), liveTrainId, liveDim,
                     anchor.localPos(), anchor.seatCell(), anchor.seatSlot(),
@@ -2025,21 +1797,18 @@ public final class ServerCarriagePlayerTracker {
         float wrappedWorldYaw = wrapDegrees(worldYaw);
         seatedByPlayer.remove(playerId);
         connectionForLocked(playerId).beginRestore(car.carriageId(), token);
-        standingByPlayer.put(playerId, ActiveAttachment.standing(
-                car.carriageId(), liveTrainId, liveDim,
-                localPos, wrappedLocalYaw, wrappedPitch, true, serverTick));
+        ActiveAttachment standing = ActiveAttachment.standing(car.carriageId(), liveTrainId, liveDim,
+                localPos, wrappedLocalYaw, wrappedPitch, true, serverTick);
+        standingByPlayer.put(playerId, standing);
 
         RelativeStateS2C ownerPacket = new RelativeStateS2C(
                 playerId, true, car.carriageId(),
                 localPos, wrappedLocalYaw, wrappedPitch,
                 true, serverTick, token);
-        RelativeStateS2C observerPacket = new RelativeStateS2C(
-                playerId, true, car.carriageId(),
-                localPos, wrappedLocalYaw, wrappedPitch,
-                false, serverTick, 0L);
-        WorldPoseSnapshot worldPose = new WorldPoseSnapshot(worldPos, wrappedWorldYaw, wrappedPitch);
-        lastWorldPoseByPlayer.put(playerId, worldPose);
-        lastPublishedByPlayer.put(playerId, new SentSync(observerPacket, false, worldPose));
+        var sync = new StandingPlayerSync(playerId);
+        sync.moved(car.frame(), car.carriageId(), worldPos, wrappedWorldYaw, wrappedPitch);
+        observerSync.put(playerId, sync);
+        RelativeStateS2C observerPacket = sync.broadcast(standing, serverTick);
 
         return new RestorePlan.RestoreStanding(
                 liveTrainId, car.carriageId(), liveDim,

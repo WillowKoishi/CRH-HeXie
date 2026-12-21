@@ -222,24 +222,7 @@ public final class ModelWorkbenchGizmoEngine {
             Function<String, WorkbenchMeshData> meshLookup
     ) {
         Objects.requireNonNull(state, "state");
-        return buildWorldOverlay(
-                CHANNEL_ID,
-                state.anchorPos(),
-                state.currentDraft(),
-                state.showGrid(),
-                state.selectedCollisionBoxId(),
-                state.selectedDoorHingeRootId(),
-                state.selectedCouplerHandleRootId(),
-                state.selectedCouplerHandleKind(),
-                state.selectedWorldBounds(meshLookup),
-                state.activeGizmoWorldOrigin(meshLookup),
-                state.activeGizmoBasis(),
-                cameraWorldPos,
-                state.activeGizmoToolMode(),
-                state.hoveredGizmoAxis(),
-                state.activeGizmoAxis(),
-                state.doorPreviewProgress(),
-                meshLookup);
+        return overlay(state, state.anchorCenter(), cameraWorldPos, meshLookup);
     }
 
     /** Builds the complete world-space API-6 Channel E overlay (grid, collision boxes, selection box, RGB gizmo). */
@@ -305,30 +288,11 @@ public final class ModelWorkbenchGizmoEngine {
             Function<String, WorkbenchMeshData> meshLookup
     ) {
         Objects.requireNonNull(anchor, "anchor");
-        String id = (channelId == null || channelId.isBlank()) ? CHANNEL_ID : channelId;
-        List<GizmoPrimitive> prims = new ArrayList<>(192);
-
-        double ox = anchor.x() + 0.5;
-        double oy = anchor.y();
-        double oz = anchor.z() + 0.5;
-
-        if (showGrid) {
-            appendReferenceGrid(prims, ox, oy, oz);
-        }
-        if (draft != null) {
-            appendCollisionBoxes(prims, draft, anchor.x(), anchor.y(), anchor.z(), selectedCollisionBoxId, doorPreviewProgress);
-            appendAnchorTags(prims, draft, anchor.x(), anchor.y(), anchor.z());
-            appendFoldingDoorHinges(prims, draft, ox, oy, oz, selectedDoorHingeRootId, meshLookup);
-            appendCouplerGuides(prims, draft, ox, oy, oz, selectedCouplerRootId, selectedCouplerKind);
-        }
-        if (selectedWorldBounds != null && selectedWorldBounds.length >= 6) {
-            appendSelectionBounds(prims, selectedWorldBounds);
-        }
-        if (gizmoWorldOrigin != null && cameraWorldPos != null) {
-            appendGizmo(prims, gizmoWorldOrigin, gizmoBasis, cameraWorldPos, mode, hoveredAxis, activeAxis);
-        }
-
-        return new GizmoOverlaySubmission(id, ActionGroupFrame.ROOT_PARENT, RenderPose.IDENTITY, prims);
+        var selection = new Selection(selectedCollisionBoxId, selectedDoorHingeRootId,
+                selectedCouplerRootId, selectedCouplerKind, selectedWorldBounds, Vec.ZERO, gizmoWorldOrigin, gizmoBasis);
+        Vec center = new Vec(anchor.x() + 0.5, anchor.y(), anchor.z() + 0.5);
+        return overlay(channelId, center, draft, showGrid, selection, cameraWorldPos, mode,
+                hoveredAxis, activeAxis, doorPreviewProgress, meshLookup);
     }
 
     /** Builds the complete scene-local API-6 Channel E overlay (anchor floor center at {@code (0, 0, 0)}) for studio viewports. */
@@ -338,23 +302,7 @@ public final class ModelWorkbenchGizmoEngine {
             Function<String, WorkbenchMeshData> meshLookup
     ) {
         Objects.requireNonNull(state, "state");
-        return buildLocalOverlay(
-                CHANNEL_ID,
-                state.currentDraft(),
-                state.showGrid(),
-                state.selectedCollisionBoxId(),
-                state.selectedDoorHingeRootId(),
-                state.selectedCouplerHandleRootId(),
-                state.selectedCouplerHandleKind(),
-                state.selectedLocalBounds(meshLookup),
-                state.activeGizmoLocalOrigin(meshLookup),
-                state.activeGizmoBasis(),
-                cameraLocalPos,
-                state.activeGizmoToolMode(),
-                state.hoveredGizmoAxis(),
-                state.activeGizmoAxis(),
-                state.doorPreviewProgress(),
-                meshLookup);
+        return overlay(state, Vec.ZERO, cameraLocalPos, meshLookup);
     }
 
     /** Builds a scene-local API-6 Channel E overlay centered at {@code (0, 0, 0)} (collision boxes offset by {@code -0.5} in X/Z). */
@@ -416,25 +364,46 @@ public final class ModelWorkbenchGizmoEngine {
             float doorPreviewProgress,
             Function<String, WorkbenchMeshData> meshLookup
     ) {
+        var selection = new Selection(selectedCollisionBoxId, selectedDoorHingeRootId,
+                selectedCouplerRootId, selectedCouplerKind, selectedLocalBounds, Vec.ZERO, gizmoLocalOrigin, gizmoBasis);
+        return overlay(channelId, Vec.ZERO, draft, showGrid, selection, cameraLocalPos, mode,
+                hoveredAxis, activeAxis, doorPreviewProgress, meshLookup);
+    }
+
+    private record Selection(String box, String hinge, String coupler, CouplerHandleKind handle,
+                             float[] bounds, Vec boundsOffset, Vec origin, Mat4 basis) {}
+
+    private static GizmoOverlaySubmission overlay(ModelWorkbenchEditorState state, Vec center, Vec camera,
+                                                   Function<String, WorkbenchMeshData> meshLookup) {
+        float[] bounds = state.selectedLocalBounds(meshLookup);
+        Vec local = state.gizmoOriginForSelection(bounds);
+        var selection = new Selection(state.selectedCollisionBoxId(), state.selectedDoorHingeRootId(),
+                state.selectedCouplerHandleRootId(), state.selectedCouplerHandleKind(), bounds, center,
+                local == null ? null : center.add(local), state.activeGizmoBasis());
+        return overlay(CHANNEL_ID, center, state.currentDraft(), state.showGrid(), selection, camera,
+                state.activeGizmoToolMode(), state.hoveredGizmoAxis(), state.activeGizmoAxis(),
+                state.doorPreviewProgress(), meshLookup);
+    }
+
+    private static GizmoOverlaySubmission overlay(String channelId, Vec center, SceneConfig draft, boolean showGrid,
+                                                   Selection selection, Vec camera, ToolMode mode, int hoveredAxis,
+                                                   int activeAxis, float preview, Function<String, WorkbenchMeshData> lookup) {
         String id = (channelId == null || channelId.isBlank()) ? CHANNEL_ID : channelId;
         List<GizmoPrimitive> prims = new ArrayList<>(192);
-
-        if (showGrid) {
-            appendReferenceGrid(prims, 0.0, 0.0, 0.0);
-        }
+        double x = center.x(), y = center.y(), z = center.z();
+        if (showGrid) appendReferenceGrid(prims, x, y, z);
         if (draft != null) {
-            appendCollisionBoxes(prims, draft, -0.5, 0.0, -0.5, selectedCollisionBoxId, doorPreviewProgress);
-            appendAnchorTags(prims, draft, -0.5, 0.0, -0.5);
-            appendFoldingDoorHinges(prims, draft, 0.0, 0.0, 0.0, selectedDoorHingeRootId, meshLookup);
-            appendCouplerGuides(prims, draft, 0.0, 0.0, 0.0, selectedCouplerRootId, selectedCouplerKind);
+            appendCollisionBoxes(prims, draft, x - 0.5, y, z - 0.5, selection.box, preview);
+            appendAnchorTags(prims, draft, x - 0.5, y, z - 0.5);
+            appendFoldingDoorHinges(prims, draft, x, y, z, selection.hinge, lookup);
+            appendCouplerGuides(prims, draft, x, y, z, selection.coupler, selection.handle);
         }
-        if (selectedLocalBounds != null && selectedLocalBounds.length >= 6) {
-            appendSelectionBounds(prims, selectedLocalBounds);
+        if (selection.bounds != null && selection.bounds.length >= 6) {
+            appendSelectionBounds(prims, selection.bounds, selection.boundsOffset);
         }
-        if (gizmoLocalOrigin != null && cameraLocalPos != null) {
-            appendGizmo(prims, gizmoLocalOrigin, gizmoBasis, cameraLocalPos, mode, hoveredAxis, activeAxis);
+        if (selection.origin != null && camera != null) {
+            appendGizmo(prims, selection.origin, selection.basis, camera, mode, hoveredAxis, activeAxis);
         }
-
         return new GizmoOverlaySubmission(id, ActionGroupFrame.ROOT_PARENT, RenderPose.IDENTITY, prims);
     }
 
@@ -551,11 +520,8 @@ public final class ModelWorkbenchGizmoEngine {
         if (root == null) return new float[]{-0.2f, 1.8f};
         int axis = root.doorPreset().moveDirection().axisIndex();
         float[] fallback = axis == 1 ? new float[]{-0.2f, 1.8f} : new float[]{-0.8f, 0.8f};
-        float[] acc = new float[]{
-                Float.POSITIVE_INFINITY, Float.POSITIVE_INFINITY, Float.POSITIVE_INFINITY,
-                Float.NEGATIVE_INFINITY, Float.NEGATIVE_INFINITY, Float.NEGATIVE_INFINITY
-        };
-        accumulateSubtreeBounds(root, Mat4.IDENTITY, acc, meshLookup, 0);
+        float[] acc = WorkbenchBounds.empty();
+        WorkbenchBounds.accumulate(root, Mat4.IDENTITY, acc, meshLookup, true);
         if (!Float.isFinite(acc[0])) {
             return fallback;
         }
@@ -593,24 +559,6 @@ public final class ModelWorkbenchGizmoEngine {
         float minZ = axis == 2 ? (hz + span[0]) : (hz - pad);
         float maxZ = axis == 2 ? (hz + span[1]) : (hz + pad);
         return new float[]{minX, minY, minZ, maxX, maxY, maxZ};
-    }
-
-    private static void accumulateSubtreeBounds(Node node, Mat4 parentMat, float[] acc,
-                                                Function<String, WorkbenchMeshData> meshLookup, int depth) {
-        if (node == null || !node.visible() || depth > Node.MAX_DEPTH) return;
-        Mat4 m = parentMat.mul(node.localMatrix());
-        if (!node.group()) {
-            float[] b = ModelWorkbenchEditorState.transformedMeshBounds(node, m, meshLookup);
-            if (b != null) {
-                for (int i = 0; i < 3; i++) {
-                    if (b[i] < acc[i]) acc[i] = b[i];
-                    if (b[i + 3] > acc[i + 3]) acc[i + 3] = b[i + 3];
-                }
-            }
-        }
-        for (Node ch : node.children()) {
-            accumulateSubtreeBounds(ch, m, acc, meshLookup, depth + 1);
-        }
     }
 
     private static void appendFoldingDoorHinges(List<GizmoPrimitive> out, SceneConfig cfg,
@@ -869,9 +817,9 @@ public final class ModelWorkbenchGizmoEngine {
         }
     }
 
-    private static void appendSelectionBounds(List<GizmoPrimitive> out, float[] bounds6) {
-        Vec mn = new Vec(bounds6[0], bounds6[1], bounds6[2]);
-        Vec mx = new Vec(bounds6[3], bounds6[4], bounds6[5]);
+    private static void appendSelectionBounds(List<GizmoPrimitive> out, float[] bounds6, Vec offset) {
+        Vec mn = offset.add(new Vec(bounds6[0], bounds6[1], bounds6[2]));
+        Vec mx = offset.add(new Vec(bounds6[3], bounds6[4], bounds6[5]));
         out.add(GizmoPrimitive.wireframeBox(mn, mx, COLOR_SELECTED_BOUNDS, 1.8f, true));
     }
 

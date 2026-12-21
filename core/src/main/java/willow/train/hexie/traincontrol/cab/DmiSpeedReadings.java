@@ -30,9 +30,7 @@ public record DmiSpeedReadings(Monitor monitor, double permittedKmh, double targ
     public static DmiSpeedReadings fromGuidance(DmiGuidance.Resolved resolved) {
         if (!resolved.guidance().available()) return NONE;
         double permitted = resolved.guidance().speedKmh();
-        boolean targetMonitoring = resolved.hasTargetCurve()
-                && (resolved.data().lineLimitKmh() < 0 || permitted < resolved.data().lineLimitKmh());
-        return new DmiSpeedReadings(targetMonitoring ? Monitor.TSM : Monitor.CSM, permitted,
+        return new DmiSpeedReadings(resolved.targetMonitoring() ? Monitor.TSM : Monitor.CSM, permitted,
                 resolved.target() == null ? -1 : resolved.target().speedKmh(),
                 permitted + SERVICE_MARGIN_KMH, permitted + EMERGENCY_MARGIN_KMH);
     }

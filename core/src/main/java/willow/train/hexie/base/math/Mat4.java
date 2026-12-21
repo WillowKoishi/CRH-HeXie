@@ -276,8 +276,13 @@ public final class Mat4 {
         double nx = sign * (c00 * n.x() + c01 * n.y() + c02 * n.z());
         double ny = sign * (c10 * n.x() + c11 * n.y() + c12 * n.z());
         double nz = sign * (c20 * n.x() + c21 * n.y() + c22 * n.z());
+        return normalizeOrKeep(nx, ny, nz, n);
+    }
+
+    private static Vec normalizeOrKeep(double nx, double ny, double nz, Vec fallback) {
         double len = Math.hypot(Math.hypot(nx, ny), nz);
-        return len > 1e-12 ? new Vec(nx / len, ny / len, nz / len) : n;
+        boolean valid = len > 1e-12;
+        return new Vec(valid ? nx / len : fallback.x(), valid ? ny / len : fallback.y(), valid ? nz / len : fallback.z());
     }
 
     public static final double RIGID_EPSILON = 1e-6;

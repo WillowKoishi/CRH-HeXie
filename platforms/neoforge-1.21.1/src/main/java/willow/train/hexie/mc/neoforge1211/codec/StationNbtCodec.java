@@ -13,7 +13,7 @@ import willow.train.hexie.station.ticketing.TicketSystem;
 
 /**
  * Outer-boundary save-compatible MC 1.21.1 NBT &amp; ItemStack codecs for Z10 Station entities &amp; ticketing items,
- * preserving 100% original {@code H:\hexie} NBT keys and {@code defaultLegacy()} semantics verbatim.
+ * preserving legacy HeXie NBT keys and {@code defaultLegacy()} semantics verbatim.
  */
 public final class StationNbtCodec {
     public static final String KEY_FONT_STYLE = "FontStyle";
@@ -85,7 +85,7 @@ public final class StationNbtCodec {
     }
 
     // ---------------------------------------------------------------------
-    // Single-Trip Ticket & Stored-Value Transit Card (Override #1 verbatim)
+    // Single-trip tickets and stored-value transit cards
     // ---------------------------------------------------------------------
 
     public static TicketSystem.TicketData defaultLegacyTicket() {

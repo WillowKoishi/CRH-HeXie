@@ -6,7 +6,6 @@ import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.Set;
 import willow.train.hexie.base.asset.AssetHash;
-import willow.train.hexie.base.math.MathClamp;
 import willow.train.hexie.base.space.payload.FreePaintPanelCellData.Resolution;
 
 /**
@@ -53,6 +52,7 @@ public record FreePaintRoofCellData(
 
         public enum Zone { WALL, EAVE, CROWN }
 
+        private static final RoofSlot[] ALL = values();
         private final Zone zone;
         private final String nbtKey;
         private final float baseArcPixels;
@@ -75,7 +75,7 @@ public record FreePaintRoofCellData(
 
         public static RoofSlot byName(String name) {
             if (name == null || name.isEmpty()) return null;
-            for (RoofSlot slot : values()) {
+            for (RoofSlot slot : ALL) {
                 if (slot.name().equalsIgnoreCase(name) || slot.nbtKey.equalsIgnoreCase(name)) {
                     return slot;
                 }
@@ -84,10 +84,18 @@ public record FreePaintRoofCellData(
         }
     }
 
+    public static float clampWallHeight(float value) {
+        return FreePaintPanelCellData.dimension(value, MIN_WALL_HEIGHT, MAX_WALL_HEIGHT, DEFAULT_WALL_HEIGHT);
+    }
+
+    public static float clampVerticalOffset(float value) {
+        return FreePaintPanelCellData.dimension(value, MIN_VERTICAL_OFFSET, MAX_VERTICAL_OFFSET, DEFAULT_VERTICAL_OFFSET);
+    }
+
     public FreePaintRoofCellData {
         EnumMap<RoofSlot, String> clean = new EnumMap<>(RoofSlot.class);
         if (slotHashes != null) {
-            for (RoofSlot slot : RoofSlot.values()) {
+            for (RoofSlot slot : RoofSlot.ALL) {
                 String h = slotHashes.get(slot);
                 if (h != null && AssetHash.isValidHex(h)) {
                     clean.put(slot, h);
@@ -96,8 +104,8 @@ public record FreePaintRoofCellData(
         }
         slotHashes = Collections.unmodifiableMap(clean);
         resolution = resolution == null ? Resolution.RES_16 : resolution;
-        wallHeight = FreePaintPanelCellData.quantizeTenth(MathClamp.clamp(wallHeight, MIN_WALL_HEIGHT, MAX_WALL_HEIGHT));
-        verticalOffset = FreePaintPanelCellData.quantizeTenth(MathClamp.clamp(verticalOffset, MIN_VERTICAL_OFFSET, MAX_VERTICAL_OFFSET));
+        wallHeight = clampWallHeight(wallHeight);
+        verticalOffset = clampVerticalOffset(verticalOffset);
         gutterColorRgb = gutterColorRgb & 0xFFFFFF;
         edgeColorRgb = edgeColorRgb & 0xFFFFFF;
         presetId = FreePaintPanelCellData.sanitizePresetId(presetId);
@@ -120,7 +128,7 @@ public record FreePaintRoofCellData(
     public Set<AssetHash> referencedAssets() {
         if (slotHashes.isEmpty()) return Set.of();
         Set<AssetHash> out = new LinkedHashSet<>(slotHashes.size());
-        for (RoofSlot slot : RoofSlot.values()) {
+        for (RoofSlot slot : RoofSlot.ALL) {
             String h = slotHashes.get(slot);
             if (h != null && AssetHash.isValidHex(h)) {
                 out.add(new AssetHash(h));

@@ -1,6 +1,7 @@
 package willow.train.hexie.base.panel;
 
 import willow.train.hexie.base.space.payload.CouplerCellData;
+import willow.train.hexie.base.text.DisplayText;
 
 /**
  * Pure-Java summary of one end coupler on a carriage (left or right in UI order),
@@ -50,7 +51,7 @@ public record ITrainsCouplerEnd(
         if (raw == null || raw.isBlank()) return "";
         String canonical = CouplerCellData.canonicalizeCouplerModel(raw);
         if (canonical.isEmpty()) return "";
-        return canonical.length() > MAX_MODEL_LEN ? canonical.substring(0, MAX_MODEL_LEN) : canonical;
+        return DisplayText.truncateUtf16(canonical, MAX_MODEL_LEN);
     }
 
     /**
@@ -71,7 +72,7 @@ public record ITrainsCouplerEnd(
         return a.effectiveModel.equals(b.effectiveModel) ? null : MateFailure.MODEL_MISMATCH;
     }
 
-    /** Maps a {@link MateFailure} to its exact authentic {@code H:\hexie} localization key. */
+    /** Maps a {@link MateFailure} to its exact legacy localization key. */
     public static String toLangKey(MateFailure failure) {
         if (failure == null) return "";
         return switch (failure) {

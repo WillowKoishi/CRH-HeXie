@@ -65,7 +65,6 @@ public record RouteBinding(String dimensionId, TrackRoute route, List<DirectedEd
         return true;
     }
 
-    /** Maps a route distance onto its exact directed edge and edge-local arc length in metres. */
     /** Visit only segments crossed by the leading wheel, including a stop on a segment joint. */
     public double firstStop(UUID trainId, double before, double after) {
         if (network == null || edges.isEmpty() || !Double.isFinite(before) || !Double.isFinite(after)
@@ -90,6 +89,7 @@ public record RouteBinding(String dimensionId, TrackRoute route, List<DirectedEd
         return Double.NaN;
     }
 
+    /** Maps route distance to the directed edge and distance from its canonical start, in metres. */
     public EdgePosition locateEdge(double routeDistanceM) {
         double clamped = MathClamp.clamp(routeDistanceM, route.minimumDistance(), route.maximumDistance());
         int segIdx = route.segmentIndex(clamped);

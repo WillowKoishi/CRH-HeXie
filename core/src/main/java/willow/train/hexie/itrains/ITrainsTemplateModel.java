@@ -9,7 +9,7 @@ import willow.train.hexie.base.space.payload.CouplerCellData;
 
 /**
  * Pure-Java immutable model of all 11 built-in carriage setting categories managed by iTrains,
- * containing all 12 strong-typed data records mirrored 1:1 from original {@code H:\hexie}
+ * containing all 12 strong-typed data records mirrored 1:1 from legacy HeXie
  * {@code core/itrains/data/*} (zero Minecraft/NBT/SNBT types).
  */
 public record ITrainsTemplateModel(
@@ -451,7 +451,7 @@ public record ITrainsTemplateModel(
         private static String cleanField(String raw) {
             if (raw == null) return "";
             String cleaned = ITrainsPresets.clean(raw, MAX_FIELD_LEN).trim();
-            return cleaned.length() > MAX_FIELD_LEN ? cleaned.substring(0, MAX_FIELD_LEN) : cleaned;
+            return CouplerCellData.EndFace25gMarkingsData.sanitize(cleaned);
         }
 
         private static List<String> normalizeRepairRows(List<String> rows) {

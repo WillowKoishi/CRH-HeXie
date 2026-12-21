@@ -1,17 +1,14 @@
 package willow.train.hexie.builder.bench;
 
-import java.util.ArrayList;
-import java.util.Collections;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.UUID;
 import willow.train.hexie.base.math.Point3;
 import willow.train.hexie.base.space.AttachmentData;
 import willow.train.hexie.base.space.BlockSpace.TouchingAttachment;
 import willow.train.hexie.base.space.BlockSpaceOps;
 import willow.train.hexie.base.space.BlockStateData;
+import willow.train.hexie.base.space.RegionRotation;
 import willow.train.hexie.base.space.payload.BogeyCellData;
 import willow.train.hexie.base.space.payload.CellPayload;
 import willow.train.hexie.base.space.payload.HeadCellData;
@@ -181,14 +178,7 @@ public final class BlockStateRotator {
 
     /** Maps {@code sourceCell} from {@code sourceOrigin}'s frame into {@code targetOrigin}'s frame rotated CW by {@code cwSteps}. */
     public static Cell mapCell(Cell sourceCell, Cell sourceOrigin, Cell targetOrigin, int cwSteps) {
-        Objects.requireNonNull(sourceCell, "sourceCell");
-        Objects.requireNonNull(sourceOrigin, "sourceOrigin");
-        Objects.requireNonNull(targetOrigin, "targetOrigin");
-        Cell relative = new Cell(
-                sourceCell.x() - sourceOrigin.x(),
-                sourceCell.y() - sourceOrigin.y(),
-                sourceCell.z() - sourceOrigin.z());
-        return BlockSpaceOps.toWorldCell(targetOrigin, relative, cwSteps);
+        return new RegionRotation(sourceOrigin, targetOrigin, cwSteps).map(sourceCell);
     }
 
     /** Rotates a 3D vector CW around Y origin {@code (0, 0, 0)}. */
@@ -304,27 +294,7 @@ public final class BlockStateRotator {
      * @throws IllegalArgumentException if either input lies outside {@code [0, 6]}
      */
     public static int[] rotateOwnerPropertyPair(int ownerX0to6, int ownerZ0to6, int cwSteps) {
-        if (ownerX0to6 < 0 || ownerX0to6 > MAX_OWNER_PROPERTY_VALUE
-                || ownerZ0to6 < 0 || ownerZ0to6 > MAX_OWNER_PROPERTY_VALUE) {
-            throw new IllegalArgumentException(
-                    "owner_x/owner_z must lie in [0, " + MAX_OWNER_PROPERTY_VALUE + "], got ("
-                            + ownerX0to6 + ", " + ownerZ0to6 + ")");
-        }
-        int s = normalizeSteps(cwSteps);
-        if (s == 0) {
-            return new int[]{ownerX0to6, ownerZ0to6};
-        }
-        int dx = ownerX0to6 - OWNER_OFFSET_BIAS;
-        int dz = ownerZ0to6 - OWNER_OFFSET_BIAS;
-        int ndx;
-        int ndz;
-        switch (s) {
-            case 1 -> { ndx = -dz; ndz = dx; }
-            case 2 -> { ndx = -dx; ndz = -dz; }
-            case 3 -> { ndx = dz; ndz = -dx; }
-            default -> { ndx = dx; ndz = dz; }
-        }
-        return new int[]{ndx + OWNER_OFFSET_BIAS, ndz + OWNER_OFFSET_BIAS};
+        return BlockStateData.rotateOwnerPropertyPair(ownerX0to6, ownerZ0to6, cwSteps);
     }
 
     // =========================================================================
@@ -359,24 +329,18 @@ public final class BlockStateRotator {
             rotated = external.rotate(state, rotated, s);
         }
 
-        if (state.payload().isPresent()) {
-            CellPayload originalPayload = state.payload().get();
-            if (originalPayload instanceof BogeyCellData bogey) {
-                String axisProp = state.properties().get("axis");
-                boolean sourceAxisIsX;
-                if ("x".equals(axisProp)) {
-                    sourceAxisIsX = true;
-                } else if ("z".equals(axisProp)) {
-                    sourceAxisIsX = false;
-                } else {
-                    sourceAxisIsX = isXAxis(sourceBenchFacing);
-                }
-                rotated = rotated.withPayload(rotateBogeyPayload(bogey, s, sourceAxisIsX));
-            } else if (originalPayload instanceof HeadCellData.Crh2Head crh2) {
-                Face parsedFacing = BlockStateData.parseHorizontalFace(state.properties().get("facing"));
-                Face sourceHeadFacing = parsedFacing != null ? parsedFacing : normalizeHorizontal(sourceBenchFacing);
-                rotated = rotated.withPayload(rotateCrh2HeadPayload(crh2, s, sourceHeadFacing));
-            }
+        CellPayload original = state.payload().orElse(null);
+        if (original instanceof BogeyCellData bogey) {
+            boolean sourceAxisIsX = switch (state.propertyOrDefault("axis", "")) {
+                case "x" -> true;
+                case "z" -> false;
+                default -> isXAxis(sourceBenchFacing);
+            };
+            return rotated.withPayload(rotateBogeyPayload(bogey, s, sourceAxisIsX));
+        }
+        if (original instanceof HeadCellData.Crh2Head crh2) {
+            Face facing = BlockStateData.parseHorizontalFace(state.properties().get("facing"));
+            return rotated.withPayload(rotateCrh2HeadPayload(crh2, s, facing == null ? sourceBenchFacing : facing));
         }
         return rotated;
     }
@@ -494,19 +458,7 @@ public final class BlockStateRotator {
             int cwSteps,
             Face sourceBenchFacing,
             Face targetBenchFacing) {
-        Objects.requireNonNull(blocks, "blocks");
-        if (blocks.isEmpty()) {
-            return Map.of();
-        }
-        int s = normalizeSteps(cwSteps);
-        Map<Cell, BlockStateData> out = new LinkedHashMap<>(blocks.size());
-        for (Map.Entry<Cell, BlockStateData> entry : blocks.entrySet()) {
-            Cell dstCell = rotateCell(entry.getKey(), s);
-            BlockStateData dstState = rotateStateAndPayload(
-                    entry.getValue(), s, sourceBenchFacing, targetBenchFacing);
-            out.put(dstCell, dstState);
-        }
-        return Collections.unmodifiableMap(out);
+        return new RegionRotation(cwSteps).blocks(blocks, benchRotation(sourceBenchFacing, targetBenchFacing));
     }
 
     /** Maps and rotates a world/local block map from {@code sourceOrigin} to {@code targetOrigin}. */
@@ -517,21 +469,8 @@ public final class BlockStateRotator {
             int cwSteps,
             Face sourceBenchFacing,
             Face targetBenchFacing) {
-        Objects.requireNonNull(blocks, "blocks");
-        Objects.requireNonNull(sourceOrigin, "sourceOrigin");
-        Objects.requireNonNull(targetOrigin, "targetOrigin");
-        if (blocks.isEmpty()) {
-            return Map.of();
-        }
-        int s = normalizeSteps(cwSteps);
-        Map<Cell, BlockStateData> out = new LinkedHashMap<>(blocks.size());
-        for (Map.Entry<Cell, BlockStateData> entry : blocks.entrySet()) {
-            Cell dstCell = mapCell(entry.getKey(), sourceOrigin, targetOrigin, s);
-            BlockStateData dstState = rotateStateAndPayload(
-                    entry.getValue(), s, sourceBenchFacing, targetBenchFacing);
-            out.put(dstCell, dstState);
-        }
-        return Collections.unmodifiableMap(out);
+        return new RegionRotation(sourceOrigin, targetOrigin, cwSteps)
+                .blocks(blocks, benchRotation(sourceBenchFacing, targetBenchFacing));
     }
 
     /** Maps and rotates a cell-keyed attachment map from {@code sourceOrigin} to {@code targetOrigin}. */
@@ -541,34 +480,8 @@ public final class BlockStateRotator {
             Cell targetOrigin,
             int cwSteps,
             boolean mintNewAttachmentIds) {
-        Objects.requireNonNull(attachments, "attachments");
-        Objects.requireNonNull(sourceOrigin, "sourceOrigin");
-        Objects.requireNonNull(targetOrigin, "targetOrigin");
-        if (attachments.isEmpty()) {
-            return Map.of();
-        }
-        int s = normalizeSteps(cwSteps);
-        Map<Cell, List<AttachmentData>> out = new LinkedHashMap<>(attachments.size());
-        for (Map.Entry<Cell, List<AttachmentData>> entry : attachments.entrySet()) {
-            List<AttachmentData> list = entry.getValue();
-            if (list == null || list.isEmpty()) {
-                continue;
-            }
-            Cell dstCell = mapCell(entry.getKey(), sourceOrigin, targetOrigin, s);
-            List<AttachmentData> bucket = out.computeIfAbsent(dstCell, k -> new ArrayList<>(list.size()));
-            for (AttachmentData att : list) {
-                AttachmentData rotated = rotateAttachment(att, s, dstCell);
-                if (mintNewAttachmentIds) {
-                    rotated = rotated.withId(UUID.randomUUID());
-                }
-                bucket.add(rotated);
-            }
-        }
-        Map<Cell, List<AttachmentData>> immutable = new LinkedHashMap<>(out.size());
-        for (Map.Entry<Cell, List<AttachmentData>> entry : out.entrySet()) {
-            immutable.put(entry.getKey(), List.copyOf(entry.getValue()));
-        }
-        return Collections.unmodifiableMap(immutable);
+        return new RegionRotation(sourceOrigin, targetOrigin, cwSteps)
+                .attachments(attachments, mintNewAttachmentIds);
     }
 
     /**
@@ -584,36 +497,11 @@ public final class BlockStateRotator {
             Face sourceBenchFacing,
             Face targetBenchFacing,
             boolean mintNewAttachmentIds) {
-        Objects.requireNonNull(source, "source");
-        Objects.requireNonNull(sourceOrigin, "sourceOrigin");
-        Objects.requireNonNull(targetOrigin, "targetOrigin");
-        if (source.isEmpty()) {
-            return BlockSpaceOps.RegionSnapshot.EMPTY;
-        }
-        int s = normalizeSteps(cwSteps);
-        Map<Cell, BlockStateData> outBlocks = rotateBlockMap(
-                source.blocks(), sourceOrigin, targetOrigin, s, sourceBenchFacing, targetBenchFacing);
+        return new RegionRotation(sourceOrigin, targetOrigin, cwSteps)
+                .apply(source, benchRotation(sourceBenchFacing, targetBenchFacing), mintNewAttachmentIds);
+    }
 
-        Map<Cell, List<AttachmentData>> outAtts = new LinkedHashMap<>();
-        for (Map.Entry<Cell, List<AttachmentData>> entry : source.attachments().entrySet()) {
-            Cell dstCell = mapCell(entry.getKey(), sourceOrigin, targetOrigin, s);
-            List<AttachmentData> bucket = outAtts.computeIfAbsent(dstCell, k -> new ArrayList<>());
-            for (AttachmentData att : entry.getValue()) {
-                AttachmentData rotated = rotateAttachment(att, s, dstCell);
-                if (mintNewAttachmentIds) {
-                    rotated = rotated.withId(UUID.randomUUID());
-                }
-                bucket.add(rotated);
-            }
-        }
-        for (TouchingAttachment ta : source.outsideAttachments()) {
-            Cell dstHost = mapCell(ta.hostCell(), sourceOrigin, targetOrigin, s);
-            AttachmentData rotated = rotateAttachment(ta.attachment(), s, dstHost);
-            if (mintNewAttachmentIds) {
-                rotated = rotated.withId(UUID.randomUUID());
-            }
-            outAtts.computeIfAbsent(dstHost, k -> new ArrayList<>()).add(rotated);
-        }
-        return new BlockSpaceOps.RegionSnapshot(outBlocks, outAtts, List.of());
+    private static RegionRotation.StateRotation benchRotation(Face sourceFacing, Face targetFacing) {
+        return (state, turns) -> rotateStateAndPayload(state, turns, sourceFacing, targetFacing);
     }
 }

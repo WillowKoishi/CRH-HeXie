@@ -40,6 +40,15 @@ public record RenderPose(
         return new RenderPose(translation, rotation.normalize(), UNIT_SCALE, false, false, false, null);
     }
 
+    /** Interpolate two rigid tick poses. Both endpoints must use the same coordinate space. */
+    public static RenderPose interpolateRigid(RenderPose from, RenderPose to, double t) {
+        Vec a = from.translation(), b = to.translation();
+        Vec p = new Vec(a.x() + (b.x() - a.x()) * t,
+                a.y() + (b.y() - a.y()) * t,
+                a.z() + (b.z() - a.z()) * t);
+        return rigid(p, from.rotation().slerp(to.rotation(), t));
+    }
+
     public static RenderPose translated(double x, double y, double z) {
         return new RenderPose(new Vec(x, y, z), Quat.IDENTITY, UNIT_SCALE, false, false, false, null);
     }

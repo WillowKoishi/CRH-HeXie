@@ -1,6 +1,5 @@
 package willow.train.hexie.mc.neoforge1211.custom;
 
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import net.minecraft.ChatFormatting;
@@ -18,11 +17,10 @@ import net.minecraft.world.item.context.UseOnContext;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.state.BlockState;
-import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.Vec3;
 import net.minecraft.world.phys.shapes.CollisionContext;
-import net.minecraft.world.phys.shapes.VoxelShape;
+import willow.train.hexie.base.spatial.model.AABB;
 import willow.train.hexie.base.spatial.model.Cell;
 import willow.train.hexie.base.spatial.model.Vec;
 import willow.train.hexie.custom.freeplace.FreePlaceModel;
@@ -161,7 +159,7 @@ public class FreePlaceItem extends BlockItem implements FreePlaceBlockType {
                 .orElse(null);
     }
 
-    private static List<willow.train.hexie.base.spatial.model.AABB> roofCollisionBoxes(
+    private static List<AABB> roofCollisionBoxes(
             Level level, Block roofBlock, CollisionContext ctx, Cell cell) {
         BlockPos pos = NeoForgeLevelBlockSpace.toBlockPos(cell);
         if (!level.isLoaded(pos)) {
@@ -171,16 +169,6 @@ public class FreePlaceItem extends BlockItem implements FreePlaceBlockType {
         if (!state.is(roofBlock)) {
             return List.of();
         }
-        VoxelShape shape = state.getCollisionShape(level, pos, ctx);
-        if (shape.isEmpty()) {
-            return List.of();
-        }
-        List<AABB> mcBoxes = shape.toAabbs();
-        List<willow.train.hexie.base.spatial.model.AABB> out = new ArrayList<>(mcBoxes.size());
-        for (AABB box : mcBoxes) {
-            out.add(new willow.train.hexie.base.spatial.model.AABB(
-                    box.minX, box.minY, box.minZ, box.maxX, box.maxY, box.maxZ));
-        }
-        return out;
+        return NeoForgeLevelBlockSpace.toCoreBoxes(state.getCollisionShape(level, pos, ctx));
     }
 }

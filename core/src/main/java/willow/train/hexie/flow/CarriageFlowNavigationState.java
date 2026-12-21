@@ -45,6 +45,14 @@ public final class CarriageFlowNavigationState {
     public record SavedState(BlockId modelId, long index, long phase, boolean open, double pan, double offset,
                              double velocity, double settlingOffset, double settlingVelocity) {}
 
+    /** A finite blueprint has its own viewport and model alignment. The inventory repeats cyclically. */
+    public interface PreviewProjection {
+        Vec panDirection();
+        double clampPan(double requested);
+        double halfVisible(int model, double centerZ, int direction);
+    }
+
+    private PreviewProjection preview;
     private long selected;
     private double position, targetPosition, lastFrame, lastInput = Double.NEGATIVE_INFINITY;
     private final CarriageFlowMotion motion = new CarriageFlowMotion();
@@ -101,12 +109,43 @@ public final class CarriageFlowNavigationState {
     /** Binds the active layout, model dimensions, and camera framing used by pan bounds and inertia. */
     public void bindScene(CarriageFlowLayout layout, List<ModelDims> dims,
                           double focusDistance, float sceneScale, float trackOriginY) {
+        preview = null;
         this.boundLayout = layout;
         this.boundDims = dims != null ? List.copyOf(dims) : List.of();
-        this.focusDistance = Double.isFinite(focusDistance) ? focusDistance : 0.0;
-        this.customFocusDistance = true;
+        setFocusDistance(focusDistance);
         this.sceneScale = sceneScale;
         this.trackOriginY = trackOriginY;
+    }
+
+    /** Bind a newly baked blueprint. A negative index starts the entry animation. */
+    public void bindPreview(CarriageFlowLayout layout, List<ModelDims> dims, PreviewProjection projection,
+                            long restoreIndex, double nowSec) {
+        Objects.requireNonNull(layout, "layout");
+        Objects.requireNonNull(projection, "projection");
+        if (dims.size() != layout.size()) throw new IllegalArgumentException("Missing preview dimensions");
+        List<ModelDims> snapshot = List.copyOf(dims);
+        boolean entering = restoreIndex < 0;
+        if (entering) reset(nowSec);
+        cancelInteractions();
+        boundLayout = layout;
+        boundDims = snapshot;
+        preview = projection;
+        customFocusDistance = true;
+        selected = previousFocus = Math.max(0L, Math.min(restoreIndex, layout.size() - 1L));
+        targetPosition = layout.center(selected);
+        position = entering ? targetPosition - 1.2 : targetPosition;
+        motion.restore(position, entering ? 6 : 0, targetPosition);
+        focusDistance = previewFocus();
+        focusStarted = Double.NEGATIVE_INFINITY;
+        manualPan = false;
+        if (panZ != 0) panZ = clampPan(panZ);
+        holdPan();
+        neighborVisibility = 1;
+        lastInput = lastFrame = nowSec;
+    }
+
+    private double previewFocus() {
+        return Math.max(0, boundDims.get((int) selected).length() / 2 - 3);
     }
 
     public void setFocusDistance(double focusDistance) {
@@ -125,8 +164,9 @@ public final class CarriageFlowNavigationState {
 
     private void updateBinding(CarriageFlowLayout layout, List<ModelDims> dims,
                                float sceneScale, float trackOriginY) {
-        if (layout != null) {
-            this.boundLayout = layout;
+        if (layout != null) useLayout(layout);
+        if (preview != null && dims != null && dims.size() != boundLayout.size()) {
+            throw new IllegalArgumentException("Missing preview dimensions");
         }
         if (dims != null) {
             this.boundDims = List.copyOf(dims);
@@ -138,20 +178,14 @@ public final class CarriageFlowNavigationState {
         this.trackOriginY = trackOriginY;
     }
 
-    public void animate(double nowSec, boolean stripPressed, boolean draggingStrip) {
-        animateInternal(nowSec, stripPressed, draggingStrip, boundLayout, boundDims, sceneScale, trackOriginY);
-    }
-
     public void animate(double nowSec, boolean stripPressed, boolean draggingStrip,
                         CarriageFlowLayout layout, List<ModelDims> dims,
                         float sceneScale, float trackOriginY) {
         updateBinding(layout, dims, sceneScale, trackOriginY);
-        animateInternal(nowSec, stripPressed, draggingStrip, boundLayout, boundDims, this.sceneScale, this.trackOriginY);
+        animate(nowSec, stripPressed, draggingStrip);
     }
 
-    private void animateInternal(double nowSec, boolean stripPressed, boolean draggingStrip,
-                                 CarriageFlowLayout layout, List<ModelDims> dims,
-                                 float camScale, float camTrackOriginY) {
+    public void animate(double nowSec, boolean stripPressed, boolean draggingStrip) {
         if (!Double.isFinite(nowSec)) {
             return;
         }
@@ -171,6 +205,11 @@ public final class CarriageFlowNavigationState {
         double t = CarriageFlowLayout.ease((nowSec - viewStarted) / VIEW_TRANSITION_SECONDS);
         yaw = fromYaw + (targetYaw - fromYaw) * t;
         shell = (float) (fromShell + (targetShell - fromShell) * t);
+        if (preview != null) {
+            double target = previewFocus();
+            focusDistance += (target - focusDistance) * (1 - Math.exp(-elapsed * 10));
+            if (Math.abs(target - focusDistance) < 0.0005) focusDistance = target;
+        }
         if (settlingPan != null) {
             settlingPan.target(panTarget);
             settlingPan.advance(elapsed);
@@ -185,7 +224,7 @@ public final class CarriageFlowNavigationState {
             if (Math.abs(panVelocity) < PAN_STOP_SPEED) {
                 panVelocity = 0.0;
             }
-            movePan(requested, layout, dims, nowSec, camScale, camTrackOriginY, draggingStrip);
+            movePan(requested, nowSec, draggingStrip);
         } else if (!draggingPan) {
             panVelocity = 0.0;
             panZ += (panTarget - panZ) * (1.0 - Math.exp(-elapsed * 12.0));
@@ -203,6 +242,13 @@ public final class CarriageFlowNavigationState {
         neighborVisibility += (opacity - neighborVisibility) * (float) (1.0 - Math.exp(-elapsed * 12.0));
     }
 
+    private void useLayout(CarriageFlowLayout layout) {
+        if (preview != null && layout != boundLayout) {
+            throw new IllegalArgumentException("Bind the matching projection before changing preview layouts");
+        }
+        boundLayout = layout;
+    }
+
     public void select(long index, CarriageFlowLayout layout, double nowSec) {
         select(index, layout, nowSec, false, false);
     }
@@ -212,10 +258,11 @@ public final class CarriageFlowNavigationState {
         if (layout == null) {
             return;
         }
-        this.boundLayout = layout;
+        useLayout(layout);
         panSnapPending = false;
         animate(nowSec, stripPressed, draggingStrip);
         draggingPan = false;
+        if (preview != null) index = Math.max(0L, Math.min(index, layout.size() - 1L));
         focusCarriage(index, layout, nowSec, draggingStrip);
     }
 
@@ -245,22 +292,16 @@ public final class CarriageFlowNavigationState {
     public void cycle(int delta, double nowSec, boolean stripPressed, boolean draggingStrip) {
         panSnapPending = false;
         animate(nowSec, stripPressed, draggingStrip);
+        panVelocity = 0.0;
+        boolean toggle = delta < 0 ? targetShell > 0.5f : targetShell < 0.5f;
+        changeView(toggle ? 0 : (delta < 0 ? -1 : 1), nowSec);
+    }
+
+    private void changeView(int quarterTurns, double nowSec) {
         fromYaw = yaw;
         fromShell = shell;
-        panVelocity = 0.0;
-        if (delta < 0) {
-            if (targetShell > 0.5f) {
-                targetShell = 0f;
-            } else {
-                phase--;
-            }
-        } else {
-            if (targetShell < 0.5f) {
-                targetShell = 1f;
-            } else {
-                phase++;
-            }
-        }
+        if (quarterTurns == 0) targetShell = targetShell > 0.5f ? 0f : 1f;
+        else phase += quarterTurns;
         targetYaw = FRONT_YAW + phase * 90.0;
         viewStarted = nowSec;
     }
@@ -278,6 +319,7 @@ public final class CarriageFlowNavigationState {
     }
 
     public double clampPan(double requested) {
+        if (preview != null) return preview.clampPan(requested);
         return clampPan(requested, boundLayout, boundDims, sceneScale, trackOriginY);
     }
 
@@ -306,39 +348,38 @@ public final class CarriageFlowNavigationState {
         return CarriageFlowPanBounds.clamp(requested, minX, maxX, minY, maxY, direction.x(), direction.y());
     }
 
-    private double panSnapPosition(int direction, CarriageFlowLayout layout, List<ModelDims> dims,
-                                   float camScale, float camTrackOriginY) {
+    private double panSnapPosition(int direction) {
+        CarriageFlowLayout layout = boundLayout;
         if (panScreenDirection < 0) {
             if (direction < 0 && panDraggedRight
                     && Math.abs(Math.IEEEremainder(yaw - FRONT_YAW, 360.0)) < 1e-4) {
                 // Pull the carriage at the lower left into the front view.
-                return halfVisiblePanPosition(direction, layout, dims, camScale, camTrackOriginY);
+                return halfVisiblePanPosition(direction);
             }
-            double length = dims.get(layout.model(selected)).length();
+            double length = boundDims.get(layout.model(selected)).length();
             return panDragStartPosition + direction * length;
         }
 
         if (panScreenDirection == 0) {
             double center = layout.center(selected);
             double midpoint = center + (layout.center(selected + direction) - center) / 2.0;
-            double bound = position + clampPan(
-                    direction < 0 ? Double.NEGATIVE_INFINITY : Double.POSITIVE_INFINITY,
-                    layout, dims, camScale, camTrackOriginY);
+            double bound = position + clampPan(direction < 0 ? Double.NEGATIVE_INFINITY : Double.POSITIVE_INFINITY);
             if (direction * (bound - midpoint) >= 0.0) {
                 return midpoint;
             }
         }
-        return halfVisiblePanPosition(direction, layout, dims, camScale, camTrackOriginY);
+        return halfVisiblePanPosition(direction);
     }
 
-    private double halfVisiblePanPosition(int direction, CarriageFlowLayout layout, List<ModelDims> dims,
-                                          float camScale, float camTrackOriginY) {
-        double center = layout.center(selected);
-        double neighborCenter = layout.center(selected + direction);
-        ModelDims model = dims.get(layout.model(selected + direction));
-        double pan = CarriageFlowPanBounds.panForHalfVisible(
-                localCamera(0.0, camScale, camTrackOriginY),
-                neighborCenter - position, model.width(), model.height(), model.length(), direction);
+    private double halfVisiblePanPosition(int direction) {
+        double center = boundLayout.center(selected);
+        double neighborCenter = boundLayout.center(selected + direction);
+        int neighbor = boundLayout.model(selected + direction);
+        ModelDims model = boundDims.get(neighbor);
+        double pan = preview == null
+                ? CarriageFlowPanBounds.panForHalfVisible(localCamera(0), neighborCenter - position,
+                        model.width(), model.height(), model.length(), direction)
+                : preview.halfVisible(neighbor, neighborCenter - position, direction);
         if (Double.isFinite(pan)) {
             double visiblePosition = position + pan;
             return direction < 0 ? Math.min(center, visiblePosition) : Math.max(center, visiblePosition);
@@ -346,14 +387,17 @@ public final class CarriageFlowNavigationState {
         return center + direction * Math.min(PAN_RESTRICTED_SNAP_DISTANCE, Math.abs(neighborCenter - center) / 2.0);
     }
 
-    private void movePan(double requested, CarriageFlowLayout layout, List<ModelDims> dims,
-                         double nowSec, float camScale, float camTrackOriginY, boolean draggingStrip) {
-        if (layout == null || dims == null || dims.size() < layout.size()
-                || !Double.isFinite(requested) || requested == panZ) {
+    private void movePan(double requested, double nowSec, boolean draggingStrip) {
+        if (boundLayout == null || boundDims.size() < boundLayout.size()
+                || !Double.isFinite(requested) || requested == panZ) return;
+        int direction = requested < panZ ? -1 : 1;
+        long neighbor = selected + direction;
+        if (preview != null && (neighbor < 0 || neighbor >= boundLayout.size())) {
+            panZ = panTarget = clampPan(requested);
+            if (panZ != requested) panVelocity = 0;
             return;
         }
-        int direction = requested < panZ ? -1 : 1;
-        double threshold = panSnapPosition(direction, layout, dims, camScale, camTrackOriginY) - position;
+        double threshold = panSnapPosition(direction) - position;
         if (direction * (requested - threshold) < 0.0) {
             panZ = panTarget = requested;
             return;
@@ -366,7 +410,7 @@ public final class CarriageFlowNavigationState {
             panSnapCaptured = true;
         }
         panSnapPending = false;
-        focusCarriage(selected + direction, layout, nowSec, draggingStrip);
+        focusCarriage(neighbor, boundLayout, nowSec, draggingStrip);
     }
 
     public void holdPan() {
@@ -393,13 +437,13 @@ public final class CarriageFlowNavigationState {
         draggingPan = true;
     }
 
-    public void updatePanDrag(double x, double y, double nowSec) {
-        updatePanDrag(x, y, boundLayout, boundDims, nowSec, sceneScale, trackOriginY);
-    }
-
     public void updatePanDrag(double x, double y, CarriageFlowLayout layout, List<ModelDims> dims,
                               double nowSec, float sceneScale, float trackOriginY) {
         updateBinding(layout, dims, sceneScale, trackOriginY);
+        updatePanDrag(x, y, nowSec);
+    }
+
+    public void updatePanDrag(double x, double y, double nowSec) {
         animate(nowSec, false, false);
         // Remember the mouse's vertical direction in GUI pixels, including for the subsequent fling.
         double dy = y - panDirectionY;
@@ -408,8 +452,7 @@ public final class CarriageFlowNavigationState {
             panScreenDirection = dy < 0.0 ? -1 : 1;
             panDirectionY = y;
         }
-        Vec direction = localCamera(0.0, this.sceneScale, this.trackOriginY)
-                .transformDirection(new Vec(0.0, 0.0, -1.0));
+        Vec direction = panDirection();
         double lengthSquared = direction.x() * direction.x() + direction.y() * direction.y();
         double delta = lengthSquared > 1e-8
                 ? ((x - panDragStartX) * direction.x() + (y - panDragStartY) * direction.y()) / lengthSquared
@@ -421,7 +464,7 @@ public final class CarriageFlowNavigationState {
             panVelocity += (sampledVelocity - panVelocity) * (1.0 - Math.exp(-elapsed * 18.0));
         }
         lastPanInputTime = nowSec;
-        movePan(requested, boundLayout, boundDims, nowSec, this.sceneScale, this.trackOriginY, false);
+        movePan(requested, nowSec, false);
     }
 
     /** Ends an active pointer pan drag and arms inertia fling settling. */
@@ -437,9 +480,14 @@ public final class CarriageFlowNavigationState {
             return;
         }
         updateBinding(layout, dims, sceneScale, trackOriginY);
+        scrollPan(step);
+    }
+
+    public void scrollPan(int step) {
+        if (boundLayout == null) return;
         panSnapPending = false;
         panVelocity = 0.0;
-        panTarget = clampPan(panTarget + step * 0.5, boundLayout, boundDims, this.sceneScale, this.trackOriginY);
+        panTarget = clampPan(panTarget + step * 0.5);
     }
 
     /** Prepares navigation state when the user begins pressing the top consist strip. */
@@ -477,12 +525,22 @@ public final class CarriageFlowNavigationState {
             return false;
         }
         updateBinding(layout, dims, sceneScale, trackOriginY);
+        return activateControl(control, nowSec);
+    }
+
+    private Vec panDirection() {
+        return preview == null
+                ? localCamera(0.0).transformDirection(new Vec(0.0, 0.0, -1.0))
+                : preview.panDirection();
+    }
+
+    public boolean activateControl(int control, double nowSec) {
+        if (boundLayout == null || control < 0 || control > 4) return false;
         animate(nowSec, false, false);
         if (control >= 3) {
             // Project the camera pan into screen space: arrow direction describes the visible train,
             // not the camera or the model's north/south axis.
-            double screenX = localCamera(0.0, this.sceneScale, this.trackOriginY)
-                    .transformDirection(new Vec(0.0, 0.0, -1.0)).x();
+            double screenX = panDirection().x();
             if (Math.abs(screenX) < 0.0001) {
                 screenX = -Math.sin(Math.toRadians(targetYaw));
             }
@@ -491,17 +549,9 @@ public final class CarriageFlowNavigationState {
             if ((panTarget - panZ) * step < 0.0) {
                 panTarget = panZ;
             }
-            panTarget = clampPan(panTarget + step, boundLayout, boundDims, this.sceneScale, this.trackOriginY);
+            panTarget = clampPan(panTarget + step);
         } else {
-            fromYaw = yaw;
-            fromShell = shell;
-            if (control == 0) {
-                targetShell = targetShell > 0.5f ? 0f : 1f;
-            } else {
-                phase += control == 1 ? -1 : 1;
-            }
-            targetYaw = FRONT_YAW + phase * 90.0;
-            viewStarted = nowSec;
+            changeView(control == 0 ? 0 : (control == 1 ? -1 : 1), nowSec);
         }
         return true;
     }
@@ -527,6 +577,9 @@ public final class CarriageFlowNavigationState {
 
     public void restore(SavedState saved, long resolvedIndex, double targetCenter, double nowSec) {
         Objects.requireNonNull(saved, "saved");
+        if (preview != null && (resolvedIndex < 0 || resolvedIndex >= boundLayout.size())) {
+            throw new IllegalArgumentException("Saved model outside preview");
+        }
         selected = resolvedIndex;
         previousFocus = resolvedIndex;
         targetPosition = targetCenter;

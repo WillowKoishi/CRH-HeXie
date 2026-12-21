@@ -12,10 +12,8 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.context.UseOnContext;
 import net.minecraft.world.level.BlockGetter;
 import net.minecraft.world.level.Level;
-import net.minecraft.world.level.LevelReader;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Mirror;
-import net.minecraft.world.level.block.RenderShape;
 import net.minecraft.world.level.block.Rotation;
 import net.minecraft.world.level.block.state.BlockBehaviour;
 import net.minecraft.world.level.block.state.BlockState;
@@ -31,14 +29,14 @@ import net.minecraft.world.phys.shapes.VoxelShape;
 import willow.train.hexie.mc.neoforge1211.base.HexieWrenchable;
 
 /** Invisible occupied side-plane cell. Its relative owner coordinate (-3..3) survives structure transforms. */
-public class PartMemberBlock extends Block implements HexieWrenchable {
+public class PartMemberBlock extends OwnedPartBlock implements HexieWrenchable {
     private static final int OFFSET_BIAS = 3;
     public static final IntegerProperty X = IntegerProperty.create("owner_x", 0, 6);
     public static final IntegerProperty Y = IntegerProperty.create("owner_y", 0, 6);
     public static final IntegerProperty Z = IntegerProperty.create("owner_z", 0, 6);
 
     public PartMemberBlock(BlockBehaviour.Properties properties) {
-        super(properties.dynamicShape());
+        super(properties);
         registerDefaultState(withOwnerOffset(stateDefinition.any(), BlockPos.ZERO));
     }
 
@@ -78,11 +76,6 @@ public class PartMemberBlock extends Block implements HexieWrenchable {
     }
 
     @Override
-    public RenderShape getRenderShape(BlockState state) {
-        return RenderShape.INVISIBLE;
-    }
-
-    @Override
     public VoxelShape getShape(BlockState state, BlockGetter level, BlockPos pos, CollisionContext context) {
         var owner = PartStructures.resolve(level, pos, state);
         if (owner == null) return Shapes.empty();
@@ -98,32 +91,6 @@ public class PartMemberBlock extends Block implements HexieWrenchable {
         if (origin == null) return List.of();
         var owner = PartStructures.resolve(builder.getLevel(), BlockPos.containing(origin), state);
         return owner == null ? List.of() : owner.state().getDrops(builder);
-    }
-
-    @Override
-    public ItemStack getCloneItemStack(LevelReader level, BlockPos pos, BlockState state) {
-        var owner = PartStructures.resolve(level, pos, state);
-        return owner == null ? ItemStack.EMPTY : owner.state().getBlock().asItem().getDefaultInstance();
-    }
-
-    @Override
-    public BlockState playerWillDestroy(Level level, BlockPos pos, BlockState state, Player player) {
-        var owner = PartStructures.resolve(level, pos, state);
-        if (!level.isClientSide && owner != null) {
-            level.destroyBlock(owner.pos(), !player.isCreative(), player);
-        }
-        return super.playerWillDestroy(level, pos, state, player);
-    }
-
-    @Override
-    protected void onRemove(BlockState state, Level level, BlockPos pos, BlockState next, boolean moving) {
-        if (!moving && !state.is(next.getBlock()) && !PartInstallation.mutating()) {
-            var owner = PartStructures.resolve(level, pos, state);
-            if (owner != null) {
-                PartInstallation.removeOtherCells(level, pos, owner.structure().partCells(level, owner.pos(), owner.state()));
-            }
-        }
-        super.onRemove(state, level, pos, next, moving);
     }
 
     /** An owner outside the build height can never load. Do not reschedule orphan cleanup for it. */

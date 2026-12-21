@@ -26,7 +26,7 @@ import willow.train.hexie.mc.neoforge1211.packs.NeoForgePacksRegistries;
  * {@code CR200jFrontBlock} and {@code CR200jFrontBlockEntity}):
  * <ul>
  *   <li>{@link Cr200jFrontBlock#getStateForPlacement} strictly preserves
- *       {@code context.getHorizontalDirection().getOpposite()} ({@code P1-20});</li>
+ *       {@code context.getHorizontalDirection().getOpposite()};</li>
  *   <li>{@link Cr200jFrontBlockEntity} registers under {@code hexie:cr200j_front_block_entity}
  *       and persists ONLY {@code "fairing"} (default {@code false}) and {@code "wind_shield"}
  *       (default {@code true}) via {@link HeadCellData.Cr200jFront} and
@@ -55,7 +55,7 @@ public final class Cr200jFrontBlocks {
             builder.add(FACING);
         }
 
-        /** P1-20: Keeps verbatim {@code context.getHorizontalDirection().getOpposite()}. */
+        /** Keeps verbatim {@code context.getHorizontalDirection().getOpposite()}. */
         @Override
         public BlockState getStateForPlacement(BlockPlaceContext context) {
             return defaultBlockState().setValue(FACING, context.getHorizontalDirection().getOpposite());

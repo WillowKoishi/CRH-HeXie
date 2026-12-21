@@ -25,6 +25,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.UUID;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
@@ -118,7 +119,7 @@ public final class CreateSchematicConverter implements CreateSchematicBridge.Pro
                 true, false, false, false, false, null, null, Map.of());
     }
 
-    private record DetectedBogey(Cell cell, boolean xAxis, String modelId, boolean upsideDown) {}
+    private record DetectedBogey(boolean xAxis, String modelId, boolean upsideDown) {}
 
     @Override
     public boolean isCreateSchematic(ItemStack stack) {
@@ -163,37 +164,31 @@ public final class CreateSchematicConverter implements CreateSchematicBridge.Pro
             return ConversionResult.fail(ERROR_FILE_NOT_FOUND, file);
         }
 
-        ListTag sizeTag = root.getList("size", Tag.TAG_INT);
-        if (sizeTag.size() != 3 || sizeTag.getInt(0) < 1 || sizeTag.getInt(1) < 1 || sizeTag.getInt(2) < 1) {
-            return ConversionResult.fail(ERROR_EMPTY, null);
+        return new Conversion(assetStore, owner, file).convert(root);
+    }
+
+    /** Decode in source coordinates. Floor selection must see all original neighbors. */
+    private static final class Schematic {
+        private final Map<Cell, BlockStateData> blocks = new LinkedHashMap<>();
+        private final Map<Cell, BlockStateData> floors = new LinkedHashMap<>();
+        private final Map<Cell, DetectedBogey> bogeys = new LinkedHashMap<>();
+
+        void read(CompoundTag root) {
+            List<PaletteEntry> palette = parsePalette(root.getList("palette", Tag.TAG_COMPOUND));
+            for (Tag tag : root.getList("blocks", Tag.TAG_COMPOUND)) {
+                if (tag instanceof CompoundTag block) readBlock(block, palette);
+            }
+            // All bogey locations are now included in the measured block bounds.
+            for (Cell cell : bogeys.keySet()) blocks.put(cell, pickReplacementFloorBlock(cell, floors));
         }
 
-        List<PaletteEntry> palette = parsePalette(root.getList("palette", Tag.TAG_COMPOUND));
-        ListTag blocksTag = root.getList("blocks", Tag.TAG_COMPOUND);
-        if (palette.isEmpty() || blocksTag.isEmpty()) {
-            return ConversionResult.fail(ERROR_EMPTY, null);
-        }
-
-        Map<Cell, BlockStateData> rawBlocks = new LinkedHashMap<>();
-        Map<Cell, BlockStateData> floorCandidates = new LinkedHashMap<>();
-        Map<Cell, DetectedBogey> detectedBogeys = new LinkedHashMap<>();
-
-        for (Tag tag : blocksTag) {
-            if (!(tag instanceof CompoundTag blockTag)) {
-                continue;
-            }
-            int paletteIdx = blockTag.getInt("state");
-            if (paletteIdx < 0 || paletteIdx >= palette.size()) {
-                continue;
-            }
-            PaletteEntry entry = palette.get(paletteIdx);
-            if (entry.skipped()) {
-                continue;
-            }
+        private void readBlock(CompoundTag blockTag, List<PaletteEntry> palette) {
+            int index = blockTag.getInt("state");
+            if (index < 0 || index >= palette.size()) return;
+            PaletteEntry entry = palette.get(index);
+            if (entry.skipped()) return;
             ListTag posTag = blockTag.getList("pos", Tag.TAG_INT);
-            if (posTag.size() != 3) {
-                continue;
-            }
+            if (posTag.size() != 3) return;
             int x = posTag.getInt(0);
             int y = posTag.getInt(1);
             int z = posTag.getInt(2);
@@ -206,8 +201,8 @@ public final class CreateSchematicConverter implements CreateSchematicBridge.Pro
             if (entry.isCreateBogey()) {
                 String modelId = resolveCreateBogeyModelId(beNbt);
                 boolean upsideDown = readBogeyUpsideDown(beNbt, entry.bogeyDefaultUpsideDown());
-                detectedBogeys.put(cell, new DetectedBogey(cell, entry.bogeyXAxis(), modelId, upsideDown));
-                continue;
+                bogeys.put(cell, new DetectedBogey(entry.bogeyXAxis(), modelId, upsideDown));
+                return;
             }
 
             Optional<CellPayload> payload = (beNbt != null && !beNbt.isEmpty())
@@ -217,243 +212,191 @@ public final class CreateSchematicConverter implements CreateSchematicBridge.Pro
             BlockStateData migrated = MissingBlockMigration
                     .migrate(rawState, MissingBlockMigration.BlockCapabilities.DEFAULT)
                     .migrated();
-            if (migrated.isAir()) {
-                continue;
-            }
-            rawBlocks.put(cell, migrated);
+            if (migrated.isAir()) return;
+            blocks.put(cell, migrated);
             if (entry.solidFloorCandidate() && migrated.blockId().equals(entry.blockId())) {
-                floorCandidates.put(cell, new BlockStateData(migrated.blockId(), migrated.properties()));
+                floors.put(cell, new BlockStateData(migrated.blockId(), migrated.properties()));
             }
         }
 
-        if (rawBlocks.isEmpty() && detectedBogeys.isEmpty()) {
-            return ConversionResult.fail(ERROR_EMPTY, null);
+        Map<Cell, BlockStateData> assembledBlocks(Layout layout) {
+            var result = new TreeMap<Cell, BlockStateData>(CELL_ORDER);
+            blocks.forEach((cell, state) -> {
+                var rotated = BlockStateRotator.rotateStateAndPayload(state, layout.turns(), Face.WEST, Face.NORTH);
+                result.put(layout.local(cell), RunningGearScanner.withAssembled(rotated, true));
+            });
+            return result;
         }
 
-        // Replace every detected Create/addon bogey block with a nearby solid floor block.
-        for (DetectedBogey bogey : detectedBogeys.values()) {
-            BlockStateData floor = pickReplacementFloorBlock(bogey.cell(), floorCandidates);
-            rawBlocks.put(bogey.cell(), floor);
+        Map<Cell, List<AttachmentData>> bogeyAttachments(Layout layout) {
+            var result = new LinkedHashMap<Cell, List<AttachmentData>>();
+            bogeys.forEach((cell, bogey) -> {
+                Cell anchor = layout.local(cell);
+                var data = new BogeyCellData(bogey.modelId(), BogeyTuning.DEFAULT_HEIGHT, 0,
+                        false, false, bogey.upsideDown());
+                var payload = new BogeyAttachmentPayload(UUID.randomUUID(), anchor, data, false);
+                result.put(anchor, List.of(AttachmentData.bogey(payload)));
+            });
+            return result;
+        }
+    }
+
+    /** The same centering and quarter turn apply to blocks, running gear and sticker anchors. */
+    private record Layout(Cell min, Cell max, int turns) {
+        static Layout measure(Schematic schematic) {
+            int minX = Integer.MAX_VALUE, minY = Integer.MAX_VALUE, minZ = Integer.MAX_VALUE;
+            int maxX = Integer.MIN_VALUE, maxY = Integer.MIN_VALUE, maxZ = Integer.MIN_VALUE;
+            for (Cell cell : schematic.blocks.keySet()) {
+                minX = Math.min(minX, cell.x());
+                maxX = Math.max(maxX, cell.x());
+                minY = Math.min(minY, cell.y());
+                maxY = Math.max(maxY, cell.y());
+                minZ = Math.min(minZ, cell.z());
+                maxZ = Math.max(maxZ, cell.z());
+            }
+            int axisBalance = 0;
+            for (var bogey : schematic.bogeys.values()) axisBalance += bogey.xAxis() ? 1 : -1;
+            boolean alongX = axisBalance == 0 ? (long) maxX - minX > (long) maxZ - minZ : axisBalance > 0;
+            return new Layout(new Cell(minX, minY, minZ), new Cell(maxX, maxY, maxZ), alongX ? 1 : 0);
         }
 
-        // Determine canonical longitudinal axis (Z): rotate 90 deg CW if bogeys run on X (or longer span is X).
-        boolean rotate90Cw = shouldRotateToCanonicalZ(rawBlocks.keySet(), detectedBogeys);
-        int rotSteps = rotate90Cw ? 1 : 0;
+        // Widen before subtracting. Extremely distant coordinates must not wrap below the bench limits.
+        long spanX() { return (long) max.x() - min.x() + 1; }
+        long spanZ() { return (long) max.z() - min.z() + 1; }
+        long width() { return turns == 0 ? spanX() : spanZ(); }
+        long height() { return (long) max.y() - min.y() + 1; }
+        long length() { return turns == 0 ? spanZ() : spanX(); }
 
-        Map<Cell, BlockStateData> rotatedBlocks = new LinkedHashMap<>(rawBlocks.size());
-        for (Map.Entry<Cell, BlockStateData> e : rawBlocks.entrySet()) {
-            Cell dstCell = rotSteps == 0 ? e.getKey() : BlockStateRotator.rotateCell(e.getKey(), rotSteps);
-            BlockStateData dstState = rotSteps == 0
-                    ? e.getValue()
-                    : BlockStateRotator.rotateStateAndPayload(e.getValue(), rotSteps, Face.WEST, Face.NORTH);
-            rotatedBlocks.put(dstCell, dstState);
+        boolean fits() {
+            return width() <= CarriageAssemblyBench.MAX_WIDTH_X && height() <= CarriageAssemblyBench.MAX_HEIGHT_Y
+                    && length() <= CarriageAssemblyBench.MAX_LENGTH_Z;
         }
 
-        List<DetectedBogey> rotatedBogeys = new ArrayList<>(detectedBogeys.size());
-        for (DetectedBogey bogey : detectedBogeys.values()) {
-            Cell dstCell = rotSteps == 0 ? bogey.cell() : BlockStateRotator.rotateCell(bogey.cell(), rotSteps);
-            rotatedBogeys.add(new DetectedBogey(dstCell, false, bogey.modelId(), bogey.upsideDown()));
+        boolean contains(Cell cell) {
+            return cell.x() >= min.x() && cell.x() <= max.x() && cell.y() >= min.y() && cell.y() <= max.y()
+                    && cell.z() >= min.z() && cell.z() <= max.z();
         }
 
-        // Compute tight bounding box across all remaining non-air blocks & bogey attachments.
-        int minX = Integer.MAX_VALUE, maxX = Integer.MIN_VALUE;
-        int minY = Integer.MAX_VALUE, maxY = Integer.MIN_VALUE;
-        int minZ = Integer.MAX_VALUE, maxZ = Integer.MIN_VALUE;
-        for (Cell c : rotatedBlocks.keySet()) {
-            if (c.x() < minX) minX = c.x();
-            if (c.x() > maxX) maxX = c.x();
-            if (c.y() < minY) minY = c.y();
-            if (c.y() > maxY) maxY = c.y();
-            if (c.z() < minZ) minZ = c.z();
-            if (c.z() > maxZ) maxZ = c.z();
+        Cell local(Cell cell) {
+            int x = turns == 0 ? cell.x() - min.x() : max.z() - cell.z();
+            int z = turns == 0 ? cell.z() - min.z() : cell.x() - min.x();
+            return new Cell(x - (int) (width() / 2), cell.y() - min.y(), z - (int) (length() / 2));
         }
-        for (DetectedBogey b : rotatedBogeys) {
-            Cell c = b.cell();
-            if (c.x() < minX) minX = c.x();
-            if (c.x() > maxX) maxX = c.x();
-            if (c.y() < minY) minY = c.y();
-            if (c.y() > maxY) maxY = c.y();
-            if (c.z() < minZ) minZ = c.z();
-            if (c.z() > maxZ) maxZ = c.z();
+    }
+
+    /** One conversion owns all its asset references until the floppy is handed to the bench. */
+    private static final class Conversion {
+        private final ContentAssetStore assetStore;
+        private final String owner, file;
+        private final List<AssetHash> retainedAssets = new ArrayList<>();
+
+        Conversion(ContentAssetStore assetStore, String owner, String file) {
+            this.assetStore = assetStore;
+            this.owner = owner;
+            this.file = file;
         }
 
-        int spanX = maxX - minX + 1;
-        int spanY = maxY - minY + 1;
-        int spanZ = maxZ - minZ + 1;
-        if (spanX > CarriageAssemblyBench.MAX_WIDTH_X
-                || spanY > CarriageAssemblyBench.MAX_HEIGHT_Y
-                || spanZ > CarriageAssemblyBench.MAX_LENGTH_Z) {
-            return ConversionResult.fail(ERROR_TOO_LARGE, spanX + "x" + spanY + "x" + spanZ);
-        }
-
-        // Exact bench centering formula: localX = (x - minX) - (spanX / 2), localY = y - minY, localZ = (z - minZ) - (spanZ / 2).
-        int shiftX = -minX - (spanX / 2);
-        int shiftY = -minY;
-        int shiftZ = -minZ - (spanZ / 2);
-
-        List<Cell> sortedRotCells = new ArrayList<>(rotatedBlocks.keySet());
-        sortedRotCells.sort(CELL_ORDER);
-        Map<Cell, BlockStateData> canonicalBlocks = new LinkedHashMap<>(sortedRotCells.size());
-        for (Cell rc : sortedRotCells) {
-            Cell local = new Cell(rc.x() + shiftX, rc.y() + shiftY, rc.z() + shiftZ);
-            canonicalBlocks.put(local, RunningGearScanner.withAssembled(rotatedBlocks.get(rc), true));
-        }
-
-        // Build canonical-NORTH BogeyAttachmentPayload entries in BogeyArchiveParticipant.SECTION_ID.
-        Map<Cell, List<AttachmentData>> bogeySectionAttachments = new LinkedHashMap<>();
-        for (DetectedBogey b : rotatedBogeys) {
-            Cell local = new Cell(b.cell().x() + shiftX, b.cell().y() + shiftY, b.cell().z() + shiftZ);
-            BogeyCellData bogeyData = new BogeyCellData(
-                    b.modelId(), BogeyTuning.DEFAULT_HEIGHT, 0, false, false, b.upsideDown());
-            BogeyAttachmentPayload bp = new BogeyAttachmentPayload(UUID.randomUUID(), local, bogeyData, false);
-            bogeySectionAttachments.computeIfAbsent(local, ignored -> new ArrayList<>(1))
-                    .add(AttachmentData.bogey(bp));
-        }
-
-        Map<String, ArchiveParticipant.SectionData> participantSections = new LinkedHashMap<>();
-        if (!bogeySectionAttachments.isEmpty()) {
-            participantSections.put(
-                    BogeyArchiveParticipant.SECTION_ID,
-                    new ArchiveParticipant.SectionData(Map.of(), bogeySectionAttachments, Set.of()));
-        }
-
-        List<AssetHash> retainedAssets = new ArrayList<>();
-        try {
-            // Preserve embedded HexieStickers (and PNG assets) if present in the schematic root tag.
-            TemplateStickers.Captured capturedStickers = TemplateStickers.readFromTag(root);
-            if (!capturedStickers.isEmpty()) {
-                int localMinX = -(spanX / 2);
-                int localMaxX = localMinX + spanX - 1;
-                int localMinZ = -(spanZ / 2);
-                int localMaxZ = localMinZ + spanZ - 1;
-
-                Map<Cell, List<AttachmentData>> stickerSectionAttachments = new LinkedHashMap<>();
-                Set<String> usedStickerImageHashes = new HashSet<>();
-                for (StickerData.StickerEntry entry : capturedStickers.entries()) {
-                    StickerAttachmentPayload payload = entry.toAttachmentPayload();
-                    Cell rotAnchor = rotSteps == 0
-                            ? payload.anchorCell()
-                            : BlockStateRotator.rotateCell(payload.anchorCell(), rotSteps);
-                    Cell localAnchor = new Cell(
-                            rotAnchor.x() + shiftX, rotAnchor.y() + shiftY, rotAnchor.z() + shiftZ);
-                    if (localAnchor.x() < localMinX || localAnchor.x() > localMaxX
-                            || localAnchor.y() < 0 || localAnchor.y() >= spanY
-                            || localAnchor.z() < localMinZ || localAnchor.z() > localMaxZ) {
-                        continue;
-                    }
-                    StickerAttachmentPayload canonicalSticker = payload
-                            .rotateCW(rotSteps, localAnchor)
-                            .withNewId(UUID.randomUUID());
-                    stickerSectionAttachments
-                            .computeIfAbsent(localAnchor, ignored -> new ArrayList<>(2))
-                            .add(AttachmentData.sticker(canonicalSticker));
-                    if (canonicalSticker.kind() == StickerAttachmentPayload.Kind.DECAL
-                            && canonicalSticker.decal().hasImage()) {
-                        usedStickerImageHashes.add(canonicalSticker.decal().imageHash());
-                    }
+        ConversionResult convert(CompoundTag root) {
+            ListTag size = root.getList("size", Tag.TAG_INT);
+            if (size.size() != 3 || size.getInt(0) < 1 || size.getInt(1) < 1 || size.getInt(2) < 1) {
+                return ConversionResult.fail(ERROR_EMPTY, null);
+            }
+            try {
+                var source = new Schematic();
+                source.read(root);
+                if (source.blocks.isEmpty()) return ConversionResult.fail(ERROR_EMPTY, null);
+                Layout layout = Layout.measure(source);
+                if (!layout.fits()) {
+                    String dimensions = layout.width() + "x" + layout.height() + "x" + layout.length();
+                    return ConversionResult.fail(ERROR_TOO_LARGE, dimensions);
                 }
-
-                for (Map.Entry<String, byte[]> img : capturedStickers.images().entrySet()) {
-                    String hex = img.getKey();
-                    byte[] bytes = img.getValue();
-                    if (!usedStickerImageHashes.contains(hex)
-                            || !AssetHash.isValidHex(hex)
-                            || bytes == null
-                            || bytes.length == 0
-                            || bytes.length > AssetKind.STICKER_PNG.maxBytes()) {
-                        continue;
-                    }
+                return save(assemble(source, layout, TemplateStickers.readFromTag(root)));
+            } catch (IOException | RuntimeException ex) {
+                if (!retainedAssets.isEmpty()) {
                     try {
-                        AssetHash hash = new AssetHash(hex);
-                        assetStore.putVerified(AssetKind.STICKER_PNG, hash, bytes);
-                        assetStore.retain(hash);
-                        retainedAssets.add(hash);
-                    } catch (IOException | IllegalArgumentException ex) {
-                        LOGGER.debug("[HeXie-Create-Compat] Skipped invalid sticker image {}", hex, ex);
+                        assetStore.releaseAll(retainedAssets);
+                    } catch (RuntimeException releaseEx) {
+                        ex.addSuppressed(releaseEx);
                     }
                 }
+                LOGGER.warn("[HeXie-Create-Compat] Failed to convert Create schematic '{}'", file, ex);
+                return ConversionResult.fail(ERROR_EMPTY, null);
+            }
+        }
 
-                if (!stickerSectionAttachments.isEmpty()) {
-                    participantSections.put(
-                            CustomArchiveParticipant.SECTION_ID,
-                            new ArchiveParticipant.SectionData(Map.of(), stickerSectionAttachments, Set.of()));
+        private CrhArchive.CarriageEntry assemble(Schematic source, Layout layout, TemplateStickers.Captured stickers) {
+            var blocks = source.assembledBlocks(layout);
+            var bogeys = source.bogeyAttachments(layout);
+            var sections = new LinkedHashMap<String, ArchiveParticipant.SectionData>();
+            if (!bogeys.isEmpty()) {
+                sections.put(BogeyArchiveParticipant.SECTION_ID, new ArchiveParticipant.SectionData(Map.of(), bogeys, Set.of()));
+            }
+            if (!stickers.isEmpty()) addStickers(layout, stickers, sections);
+
+            var gear = RunningGearScanner.fromTemplate(blocks, bogeys, HexieCore.bogeys(), HexieCore.couplers());
+            double halfLength = layout.length() * 0.5;
+            return new CrhArchive.CarriageEntry(
+                    (int) layout.width(), (int) layout.height(), (int) layout.length(),
+                    halfLength, halfLength, false, BogeyTuning.DEFAULT_HEIGHT,
+                    blocks, gear.bogeys(), gear.couplers(), sections);
+        }
+
+        private void addStickers(Layout layout, TemplateStickers.Captured captured,
+                                 Map<String, ArchiveParticipant.SectionData> sections) {
+            var attachments = new LinkedHashMap<Cell, List<AttachmentData>>();
+            var usedImages = new HashSet<String>();
+            for (StickerData.StickerEntry entry : captured.entries()) {
+                var payload = entry.toAttachmentPayload();
+                if (!layout.contains(payload.anchorCell())) continue;
+                Cell anchor = layout.local(payload.anchorCell());
+                var sticker = payload.rotateCW(layout.turns(), anchor).withNewId(UUID.randomUUID());
+                attachments.computeIfAbsent(anchor, ignored -> new ArrayList<>(2)).add(AttachmentData.sticker(sticker));
+                if (sticker.kind() == StickerAttachmentPayload.Kind.DECAL && sticker.decal().hasImage()) {
+                    usedImages.add(sticker.decal().imageHash());
                 }
             }
+            if (attachments.isEmpty()) return;
+            captured.images().forEach((hex, bytes) -> {
+                if (usedImages.contains(hex)) importImage(hex, bytes);
+            });
+            sections.put(CustomArchiveParticipant.SECTION_ID,
+                    new ArchiveParticipant.SectionData(Map.of(), attachments, Set.of()));
+        }
 
-            // Collect embedded assets referenced by blocks & participant sections that are available in assetStore.
-            Set<AssetHash> referencedHashes = new LinkedHashSet<>();
-            for (BlockStateData state : canonicalBlocks.values()) {
-                referencedHashes.addAll(state.referencedAssets());
+        private void importImage(String hex, byte[] bytes) {
+            if (!AssetHash.isValidHex(hex) || bytes == null || bytes.length == 0
+                    || bytes.length > AssetKind.STICKER_PNG.maxBytes()) return;
+            try {
+                AssetHash hash = new AssetHash(hex);
+                assetStore.putVerified(AssetKind.STICKER_PNG, hash, bytes);
+                retain(hash);
+            } catch (IOException | IllegalArgumentException ex) {
+                LOGGER.debug("[HeXie-Create-Compat] Skipped invalid sticker image {}", hex, ex);
             }
-            for (ArchiveParticipant.SectionData sec : participantSections.values()) {
-                referencedHashes.addAll(sec.referencedAssets());
+        }
+
+        private void retain(AssetHash hash) {
+            assetStore.retain(hash);
+            retainedAssets.add(hash);
+        }
+
+        private ConversionResult save(CrhArchive.CarriageEntry carriage) throws IOException {
+            var available = new LinkedHashSet<AssetHash>();
+            for (AssetHash hash : carriage.referencedAssets()) {
+                if (assetStore.meta(hash).isPresent() && assetStore.get(hash).isPresent()) available.add(hash);
             }
-            Set<AssetHash> availableHashes = new LinkedHashSet<>();
-            for (AssetHash h : referencedHashes) {
-                if (assetStore.meta(h).isPresent() && assetStore.get(h).isPresent()) {
-                    availableHashes.add(h);
-                }
-            }
-            Map<AssetHash, CrhArchive.EmbeddedAsset> embeddedAssets = availableHashes.isEmpty()
-                    ? Map.of()
-                    : CrhArchiveCodec.collectEmbeddedAssets(availableHashes, assetStore);
-
-            // Build bogey & coupler snapshots for the archive summary.
-            var gear = RunningGearScanner.fromTemplate(
-                    canonicalBlocks, bogeySectionAttachments, HexieCore.bogeys(), HexieCore.couplers());
-
-            String title = stripNbtExtension(file);
-            double halfLength = spanZ * 0.5;
-            CrhArchive.CarriageEntry carriageEntry = new CrhArchive.CarriageEntry(
-                    spanX,
-                    spanY,
-                    spanZ,
-                    halfLength,
-                    halfLength,
-                    false,
-                    BogeyTuning.DEFAULT_HEIGHT,
-                    canonicalBlocks,
-                    gear.bogeys(),
-                    gear.couplers(),
-                    participantSections);
-
-            CrhArchive archive = new CrhArchive(
-                    CrhArchive.Kind.CARRIAGE,
-                    title,
-                    owner,
-                    System.currentTimeMillis(),
-                    PrefabCarriageArchiveBuilder.DEFAULT_MOD_VERSION,
-                    BogeyTuning.DEFAULT_HEIGHT,
-                    List.of(carriageEntry),
-                    List.of(),
-                    embeddedAssets);
-
-            byte[] encoded = CrhArchiveCodec.encode(archive);
-            AssetHash archiveHash = assetStore.put(AssetKind.CRH_ARCHIVE, encoded);
-            assetStore.retain(archiveHash);
-            retainedAssets.add(archiveHash);
-
-            StorageMediaRef floppyRef = StorageMediaRef.fromArchive(
-                    StorageMediaRef.MediaKind.FLOPPY, archiveHash, archive);
-            return new ConversionResult(
-                    true,
-                    null,
-                    null,
-                    floppyRef,
-                    Math.max(CarriageAssemblyBench.MIN_WIDTH_X, spanX),
-                    Math.max(CarriageAssemblyBench.MIN_HEIGHT_Y, spanY),
-                    Math.max(CarriageAssemblyBench.MIN_LENGTH_Z, spanZ),
+            var archive = new CrhArchive(CrhArchive.Kind.CARRIAGE, stripNbtExtension(file), owner,
+                    System.currentTimeMillis(), PrefabCarriageArchiveBuilder.DEFAULT_MOD_VERSION,
+                    BogeyTuning.DEFAULT_HEIGHT, List.of(carriage), List.of(),
+                    CrhArchiveCodec.collectEmbeddedAssets(available, assetStore));
+            AssetHash archiveHash = assetStore.put(AssetKind.CRH_ARCHIVE, CrhArchiveCodec.encode(archive));
+            retain(archiveHash);
+            var ref = StorageMediaRef.fromArchive(StorageMediaRef.MediaKind.FLOPPY, archiveHash, archive);
+            return new ConversionResult(true, null, null, ref,
+                    Math.max(CarriageAssemblyBench.MIN_WIDTH_X, carriage.sizeX()),
+                    Math.max(CarriageAssemblyBench.MIN_HEIGHT_Y, carriage.sizeY()),
+                    Math.max(CarriageAssemblyBench.MIN_LENGTH_Z, carriage.sizeZ()),
                     retainedAssets);
-        } catch (IOException | RuntimeException ex) {
-            if (!retainedAssets.isEmpty()) {
-                try {
-                    assetStore.releaseAll(retainedAssets);
-                } catch (RuntimeException releaseEx) {
-                    ex.addSuppressed(releaseEx);
-                }
-            }
-            LOGGER.warn("[HeXie-Create-Compat] Failed to convert Create schematic '{}'", file, ex);
-            return ConversionResult.fail(ERROR_EMPTY, null);
         }
     }
 
@@ -679,37 +622,8 @@ public final class CreateSchematicConverter implements CreateSchematicBridge.Pro
     }
 
     // =========================================================================
-    // Canonical Orientation & Bogey Style Mapping
+    // Bogey Style Mapping
     // =========================================================================
-
-    private static boolean shouldRotateToCanonicalZ(
-            Set<Cell> blockCells, Map<Cell, DetectedBogey> detectedBogeys) {
-        if (!detectedBogeys.isEmpty()) {
-            int xCount = 0;
-            int zCount = 0;
-            for (DetectedBogey bogey : detectedBogeys.values()) {
-                if (bogey.xAxis()) {
-                    xCount++;
-                } else {
-                    zCount++;
-                }
-            }
-            if (xCount != zCount) {
-                return xCount > zCount;
-            }
-        }
-        int minX = Integer.MAX_VALUE, maxX = Integer.MIN_VALUE;
-        int minZ = Integer.MAX_VALUE, maxZ = Integer.MIN_VALUE;
-        for (Cell c : blockCells) {
-            if (c.x() < minX) minX = c.x();
-            if (c.x() > maxX) maxX = c.x();
-            if (c.z() < minZ) minZ = c.z();
-            if (c.z() > maxZ) maxZ = c.z();
-        }
-        int spanX = maxX >= minX ? (maxX - minX + 1) : 0;
-        int spanZ = maxZ >= minZ ? (maxZ - minZ + 1) : 0;
-        return spanX > spanZ;
-    }
 
     private static String resolveCreateBogeyModelId(@Nullable CompoundTag beNbt) {
         if (beNbt == null || beNbt.isEmpty()) {

@@ -23,8 +23,8 @@ import willow.train.hexie.mc.neoforge1211.signage.UpperPanelTypes;
  *
  * <p>1:1 aligned to original {@code BlockInit} and {@code CustomRenderedDoorBlockInit}:
  * <ul>
- *   <li>All 143 blocks retain tool-required {@code metalProps()} (P0-4);</li>
- *   <li>{@code isolation_door_25bg} registers block-only via {@code regBlockOnly} (no BlockItem, Batch 4 Dir #8);</li>
+ *   <li>All 143 blocks retain tool-required {@code metalProps()};</li>
+ *   <li>{@code isolation_door_25bg} registers block-only via {@code regBlockOnly} (no BlockItem);</li>
  *   <li>5 boarding ladders use {@link WindowAndLadderBlocks.Train25LadderBlock} and never declare climbability;</li>
  *   <li>6 bogey holders alias {@link NeoForgeRunningRegistries} to avoid duplicate block/item registration;</li>
  *   <li>41 bottom/upper/slab conversion mappings wire into Z8 {@code PanelConversionRegistry}.</li>

@@ -9,8 +9,8 @@ import willow.train.hexie.base.spatial.model.Face;
 import willow.train.hexie.base.spatial.model.Vec;
 
 /**
- * Pure-Java multi-block head layout offsets, P1-22 horizontal mirror mappings, and
- * block-local rotation math ported verbatim from original {@code H:\hexie}:
+ * Multi-block head layout, horizontal mirror mappings and
+ * block-local rotation for legacy head models.
  * <ul>
  *   <li>6-part heads (CRH1A &amp; SS7D): {@code HEAD6_PARTS = 6}, {@code HEAD6_ROOT_PART = 4},
  *       {@code x = part % 3 - 1}, {@code z = part / 3 - 1}.</li>
@@ -81,7 +81,7 @@ public final class HeadLayoutMath {
     }
 
     /**
-     * P1-22: Horizontal mirror of a 6-part head floor index ({@code 0<->2, 1->1, 3<->5, 4->4}),
+     * Horizontal mirror of a 6-part head floor index ({@code 0<->2, 1->1, 3<->5, 4->4}),
      * verbatim from {@code CRH1HeadFloorBlock.mirror} and {@code SS7DHeadFloorBlock.mirror}.
      */
     public static int mirrorPart6(int part) {
@@ -92,7 +92,7 @@ public final class HeadLayoutMath {
     }
 
     /**
-     * P1-22: Conditional horizontal mirror of a 6-part head floor index.
+     * Conditional horizontal mirror of a 6-part head floor index.
      * When {@code mirrorX} is {@code false} (e.g. {@code Mirror.NONE}), returns {@code part} unchanged.
      */
     public static int mirrorPart6(int part, boolean mirrorX) {
@@ -103,7 +103,7 @@ public final class HeadLayoutMath {
     }
 
     /**
-     * P1-22: Horizontal mirror of a 45-part CRH2A head floor index ({@code col c <-> 4 - c}),
+     * Horizontal mirror of a 45-part CRH2A head floor index ({@code col c <-> 4 - c}),
      * verbatim from {@code HeadFloorBlock.mirror}.
      */
     public static int mirrorPart45(int part) {
@@ -114,7 +114,7 @@ public final class HeadLayoutMath {
     }
 
     /**
-     * P1-22: Conditional horizontal mirror of a 45-part CRH2A head floor index.
+     * Conditional horizontal mirror of a 45-part CRH2A head floor index.
      * When {@code mirrorX} is {@code false} (e.g. {@code Mirror.NONE}), returns {@code part} unchanged.
      */
     public static int mirrorPart45(int part, boolean mirrorX) {

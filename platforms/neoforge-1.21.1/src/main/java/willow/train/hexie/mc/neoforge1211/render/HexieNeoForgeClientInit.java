@@ -121,7 +121,7 @@ public final class HexieNeoForgeClientInit {
         consumer.attachToRenderer();
         HexieCore.renderer().register(consumer);
 
-        // Override #3: release ONLY temporary session/surface/preview VRAM on explicit disconnect/logout (NEVER ChunkEvent.Unload).
+        // Release temporary session and preview resources at logout, independent of chunk events.
         NeoForge.EVENT_BUS.addListener(HexieNeoForgeClientInit::onLoggingOut);
 
         worldRenderBridge = new NeoForgeWorldRenderBridge();

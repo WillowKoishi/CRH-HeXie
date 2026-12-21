@@ -7,11 +7,9 @@ import java.util.Optional;
 /**
  * Channel C — One action group or subgroup derived from carriage/attachment ownership.
  *
- * <p><strong>Hard V3 invariant:</strong> The renderer ONLY interpolates train-motion values
- * ({@link GroupKind#CARRIAGE_BODY} and {@link GroupKind#BOGEY}). All non-motion animations
- * (doors, coupler covers, wipers, pantographs, workbench doors, custom attachments) MUST pass
- * {@link Optional#empty()} for {@code previousMotionPose}; passing a previous pose for any
- * non-motion group is rejected immediately.
+ * <p>Tick snapshots can interpolate motion for the kinds identified by
+ * {@link GroupKind#allowsMotionInterpolation()}. Already evaluated parts, attachments
+ * and world geometry supply {@link Optional#empty()} to avoid a second interpolation.
  */
 public record ActionGroupFrame(
         long groupId,
@@ -63,8 +61,7 @@ public record ActionGroupFrame(
         }
         if (previousMotionPose.isPresent() && !kind.allowsMotionInterpolation()) {
             throw new IllegalArgumentException(
-                    "Renderer only interpolates train-motion groups (CARRIAGE_BODY, BOGEY); "
-                            + kind + " group " + groupId + " must not supply previousMotionPose");
+                    kind + " group " + groupId + " must not supply previousMotionPose");
         }
         parts = parts == null ? List.of() : List.copyOf(parts);
     }

@@ -38,7 +38,7 @@ import willow.train.hexie.mc.neoforge1211.signage.UpperPanelTypes;
 import willow.train.hexie.running.bogey.BuiltinBogeyModel;
 
 /**
- * Shared MC 1.21.1 DeferredRegister containers, exact P0-4 block property factories,
+ * Shared MC 1.21.1 DeferredRegister containers, exact block property factories,
  * and layered pack registration helpers used by all 9 per-pack registrars.
  */
 public final class PackRegistrationHelper {
@@ -49,7 +49,7 @@ public final class PackRegistrationHelper {
 
     private PackRegistrationHelper() {}
 
-    // ---- Exact H:\hexie BlockBehaviour.Properties Factories ----
+    // ---- Legacy HeXie BlockBehaviour.Properties Factories ----
 
     /** Tool-required non-occluding metal properties (series25 / df11g / cr200j / hxd3d). */
     public static BlockBehaviour.Properties metalProps() {
@@ -71,7 +71,7 @@ public final class PackRegistrationHelper {
     }
 
     /**
-     * P0-4 no-tool non-occluding metal properties (NO {@code requiresCorrectToolForDrops()}):
+     * no-tool non-occluding metal properties (NO {@code requiresCorrectToolForDrops()}):
      * used ONLY on the exact original no-tool pack list ({@code carriage25} 8 non-AC, {@code crh1a} 11+2,
      * {@code crh2a} 16+1, {@code ss7d} 7+1).
      */
@@ -84,7 +84,7 @@ public final class PackRegistrationHelper {
     }
 
     /**
-     * P0-4 no-tool solid metal properties (NO {@code requiresCorrectToolForDrops()}, NO {@code noOcclusion()}):
+     * no-tool solid metal properties (NO {@code requiresCorrectToolForDrops()}, NO {@code noOcclusion()}):
      * verbatim {@code Carriage25Blocks} properties for {@code carriage25g_ac_kld29} &amp; {@code carriage25g_ac_kld40}.
      */
     public static BlockBehaviour.Properties metalPropsNoToolSolid() {
@@ -217,7 +217,7 @@ public final class PackRegistrationHelper {
         return b;
     }
 
-    /** Registers a FreePlace AC block using P0-4 {@link #metalPropsNoToolSolid()} and {@code :core} {@link FreePlaceModel}. */
+    /** Registers a FreePlace AC block using {@link #metalPropsNoToolSolid()} and {@code :core} {@link FreePlaceModel}. */
     public static DeferredBlock<FreePlaceBlock> regFreePlaceAc(String name, FreePlaceModel model) {
         return regFreePlace(name, () -> new FreePlaceBlock(metalPropsNoToolSolid(), model.id()), model);
     }

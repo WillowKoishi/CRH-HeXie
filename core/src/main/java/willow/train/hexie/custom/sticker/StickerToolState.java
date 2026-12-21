@@ -32,7 +32,7 @@ import willow.train.hexie.custom.sticker.StickerData.WindowParams;
  * Pure-Java client-side state for the Free Sticker (随心贴) tools ({@code window_sticker} and
  * {@code custom_sticker}) and active Free-Camera window edit session.
  *
- * <p>Migrated verbatim from {@code H:\hexie}'s {@code StickerToolState} (replacing platform
+ * <p>Migrated verbatim from the legacy implementation of {@code StickerToolState} (replacing platform
  * {@code StickerToolClientState}) with zero Minecraft, NeoForge, JOML, or LWJGL dependencies:
  * <ul>
  *   <li>Image import caps: {@link #MAX_DIMENSION} ({@code 1024}), {@link #MAX_BYTES} ({@code 768 KiB}),
@@ -78,7 +78,7 @@ public final class StickerToolState {
     /** Maximum allowed Free-Camera pitch angle in degrees ({@code +89°}). */
     public static final float FREE_CAM_MAX_PITCH = 89.0f;
 
-    // Exact localization keys preserved verbatim from H:\hexie
+    // Localization keys shared by the editor and tooltips.
     public static final String KEY_CHOOSE_PATH = "gui.hexie.sticker.choose_path";
     public static final String KEY_FILE_NOT_FOUND = "gui.hexie.sticker.file_not_found";
     public static final String KEY_INVALID_IMAGE_FORMAT = "gui.hexie.sticker.invalid_image_format";
@@ -264,24 +264,19 @@ public final class StickerToolState {
         return localImageBytes != null && localImageBytes.length > 0 && !localImageHash.isEmpty();
     }
 
-    /**
-     * Atomically snapshots {@code (decalParams, pngBytes, hash, alreadyUploadedInSession)} under this state's
-     * monitor so concurrent {@link #clearLocalImage()} or image reloads can never cause a torn read or NPE.
-     */
+    /** Preview only needs the immutable geometry and hash, even for a large PNG. */
+    synchronized DecalParams localDecalParams() {
+        if (!hasLocalImage()) return null;
+        if (localImageHash.equals(decalParams.imageHash())) return decalParams;
+        return new DecalParams(localImageHash, decalParams.width(), decalParams.height(),
+                decalParams.rotationDegrees(), decalParams.offsetU(), decalParams.offsetV());
+    }
+
+    /** Take the image and the matching parameters under one lock when placement is confirmed. */
     public synchronized Optional<LocalDecalSnapshot> snapshotLocalDecal() {
-        if (localImageBytes == null || localImageBytes.length == 0
-                || localImageHash == null || localImageHash.isEmpty()) {
-            return Optional.empty();
-        }
-        DecalParams params = decalParams;
-        if (!localImageHash.equals(params.imageHash())) {
-            params = new DecalParams(localImageHash, params.width(), params.height(),
-                    params.rotationDegrees(), params.offsetU(), params.offsetV());
-        }
-        return Optional.of(new LocalDecalSnapshot(
-                params,
-                localImageBytes,
-                localImageHash,
+        DecalParams params = localDecalParams();
+        if (params == null) return Optional.empty();
+        return Optional.of(new LocalDecalSnapshot(params, localImageBytes, localImageHash,
                 sessionUploadedHashes.contains(localImageHash)));
     }
 
@@ -416,7 +411,7 @@ public final class StickerToolState {
 
     /**
      * Pure-Java ARGB PNG normalization and iterative downscale routine verbatim to
-     * {@code H:\hexie}'s {@code StickerToolState.loadLocalImage}.
+     * the legacy implementation of {@code StickerToolState.loadLocalImage}.
      */
     public static ImageLoadResult encodeAndFit(BufferedImage src, String fileName, int[] caps, int maxBytes) {
         if (src == null) {

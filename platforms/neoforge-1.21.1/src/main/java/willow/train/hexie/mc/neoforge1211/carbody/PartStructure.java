@@ -22,7 +22,13 @@ public interface PartStructure {
 
     Map<BlockPos, BlockState> partCells(BlockGetter level, BlockPos root, BlockState rootState);
 
+    /** The supplied state may be the old cell from a removal callback. */
+    default boolean matchesCell(BlockPos root, BlockState rootState, BlockPos pos,
+                                BlockState expected, BlockState actual) {
+        return actual.equals(expected);
+    }
+
     default boolean ownsCell(BlockGetter level, BlockPos root, BlockState rootState, BlockPos pos, BlockState expected) {
-        return level.getBlockState(pos).equals(expected);
+        return matchesCell(root, rootState, pos, expected, level.getBlockState(pos));
     }
 }

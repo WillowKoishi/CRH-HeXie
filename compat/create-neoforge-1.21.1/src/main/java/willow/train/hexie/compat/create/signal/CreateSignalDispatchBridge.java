@@ -18,15 +18,16 @@ import willow.train.hexie.compat.create.shadow.CreateWaypointSupport;
 import willow.train.hexie.compat.create.shadow.HexieShadowTrain;
 import java.util.ArrayList;
 import java.util.Comparator;
-import java.util.HashSet;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
+import net.createmod.catnip.data.Couple;
+import net.createmod.catnip.data.Pair;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.resources.ResourceLocation;
@@ -50,7 +51,6 @@ import willow.train.hexie.track.engine.Direction;
 import willow.train.hexie.track.engine.Id;
 import willow.train.hexie.track.engine.SignalAnchor;
 import willow.train.hexie.track.graph.TrackNetwork;
-import willow.train.hexie.track.graph.TrackRoute;
 import willow.train.hexie.track.graph.TrackDirectorySync;
 import willow.train.hexie.track.spi.SignalAnchorFeed;
 import willow.train.hexie.track.spi.StationDirectoryFeed;
@@ -86,22 +86,6 @@ public final class CreateSignalDispatchBridge implements ExternalDispatchFeed {
 
     private static final Map<String, TrackDirectorySync> DIRECTORIES = new ConcurrentHashMap<>();
 
-    private record DirectedLookaheadKey(
-            UUID trainId, long tailEdgeId, Direction tailDir, int lookaheadSteer, long trackGen, long netTopoRev) {}
-    private record CachedLookaheadEdge(
-            DirectedEdge edge, double lengthM, double startOffsetFromTailM, boolean hasPoints) {}
-    private record CachedLookaheadChain(
-            DirectedLookaheadKey key,
-            List<CachedLookaheadEdge> edges,
-            List<CachedLookaheadEdge> pointEdges,
-            double totalLengthM) {}
-    private static final Map<UUID, CachedLookaheadChain> MANUAL_LOOKAHEAD_CACHE =
-            new ConcurrentHashMap<>();
-
-    private record WaypointPreviewKey(
-            int scheduleIdentity, int currentEntry, UUID destId, long trackGen) {}
-    private static final Map<UUID, Map.Entry<WaypointPreviewKey, CreateWaypointSupport.Preview>> WAYPOINT_PREVIEW_CACHE =
-            new ConcurrentHashMap<>();
     private static final Map<UUID, Long> LAST_WAYSIDE_PUBLISH_SIG = new ConcurrentHashMap<>();
 
     private static int tickCounter = 0;
@@ -114,9 +98,26 @@ public final class CreateSignalDispatchBridge implements ExternalDispatchFeed {
             UUID boundaryId,
             boolean primary,
             double aheadM,
-            double sOnRoute,
             boolean blocked,
-            boolean linked) {}
+            boolean linked) {
+        CtcsControl.Section section(boolean occupied) {
+            return new CtcsControl.Section(id, aheadM,
+                    occupied ? CtcsControl.Occupancy.BLOCKED : CtcsControl.Occupancy.CLEAR, linked);
+        }
+    }
+
+    private static AheadSignal readSignal(GlobalRailwayManager railways, UUID trainId, TrackEdgePoint point,
+                                          TrackNode entering, TrackNode leaving, double aheadM) {
+        if (RailwaysCompat.buffer(point)) return buffer(point, aheadM);
+        if (!(point instanceof SignalBoundary signal) || !signal.canNavigateVia(entering)) return null;
+        boolean primary = signal.isPrimary(entering);
+        if (signal.blockEntities.get(primary).isEmpty()) return null;
+        boolean blocked = isSignalBlocked(railways, signal, entering, leaving, trainId);
+        boolean linked = signal.types.get(primary) == SignalBlock.SignalType.CROSS_SIGNAL;
+        UUID group = signal.getGroup(entering);
+        String id = (group == null ? signal.id : group).toString();
+        return new AheadSignal(id, signal.id, primary, aheadM, blocked, linked);
+    }
 
     private CreateSignalDispatchBridge() {}
 
@@ -145,7 +146,7 @@ public final class CreateSignalDispatchBridge implements ExternalDispatchFeed {
     }
 
     private static AheadSignal buffer(TrackEdgePoint point, double distance) {
-        return new AheadSignal("railways:buffer/" + point.id, point.id, false, distance, Double.NaN, true, false);
+        return new AheadSignal("railways:buffer/" + point.id, point.id, false, distance, true, false);
     }
 
     /** Registers Create signal/station periodic sync and installs this {@link ExternalDispatchFeed} (idempotent). */
@@ -176,8 +177,7 @@ public final class CreateSignalDispatchBridge implements ExternalDispatchFeed {
         }
         if (digest != lastPointsDigest) {
             // The sparse lookahead skips edges that had no points when the chain was built.
-            MANUAL_LOOKAHEAD_CACHE.clear();
-            WAYPOINT_PREVIEW_CACHE.clear();
+            CreateLookahead.clear();
         }
         lastTrackSyncGen = trackGen;
         lastRailwaysVersion = railwaysVer;
@@ -224,10 +224,20 @@ public final class CreateSignalDispatchBridge implements ExternalDispatchFeed {
         return h;
     }
 
+    /** Drop per-train lookahead and lamp observations as soon as a consist disappears. */
+    public static void forgetTrain(UUID trainId) {
+        if (trainId == null) return;
+        CreateLookahead.forget(trainId);
+        if (LAST_WAYSIDE_PUBLISH_SIG.remove(trainId) == null) return;
+        var server = ServerLifecycleHooks.getCurrentServer();
+        if (server != null && server.overworld() != null) {
+            CreateSignalAspects.publish(server.overworld(), trainId, List.of());
+        }
+    }
+
     private static void onServerStopping(ServerStoppingEvent event) {
         DIRECTORIES.clear();
-        MANUAL_LOOKAHEAD_CACHE.clear();
-        WAYPOINT_PREVIEW_CACHE.clear();
+        CreateLookahead.clear();
         LAST_WAYSIDE_PUBLISH_SIG.clear();
         tickCounter = 0;
         lastTrackSyncGen = Long.MIN_VALUE;
@@ -314,25 +324,105 @@ public final class CreateSignalDispatchBridge implements ExternalDispatchFeed {
 
     /** The bound route and its extension share one ordering and stopping rule. */
     private static final class RouteScan {
+        private static final double JOINT_EPSILON = 1e-6;
         private static final Comparator<AheadSignal> BY_DISTANCE = Comparator.comparingDouble(AheadSignal::aheadM);
         private final String dimension;
         private final GlobalRailwayManager railways;
         private final UUID trainId;
-        private final double headM;
-        private final boolean forward;
-        private final Set<Long> occupiedEdges;
+        private final List<Double> wheelDistances = new ArrayList<>();
         private final List<AheadSignal> signals = new ArrayList<>();
         private GlobalStation nearest;
         private double stationDistanceM = Double.POSITIVE_INFINITY;
 
-        RouteScan(String dimension, GlobalRailwayManager railways, UUID trainId,
-                  double headM, boolean forward, Set<Long> occupiedEdges) {
+        RouteScan(String dimension, GlobalRailwayManager railways, UUID trainId) {
             this.dimension = dimension;
             this.railways = railways;
             this.trainId = trainId;
-            this.headM = headM;
-            this.forward = forward;
-            this.occupiedEdges = occupiedEdges;
+        }
+
+        /** Distances on the bound route and the preview share the leading bogey as their origin. */
+        void collect(TrainSimulationWorld.ConsistState state, RouteBinding.Section section,
+                     double head, int step, Map<Long, List<Double>> traffic) {
+            var binding = state.routeBinding();
+            var route = binding.route();
+            var edges = binding.edges();
+            boolean forward = step > 0;
+            int tail = forward ? section.last() : section.first();
+            for (int i = section.head(); i != tail + step; i += step) {
+                DirectedEdge edge = forward ? edges.get(i) : edges.get(i).reverse();
+                double length = route.segmentLength(i);
+                double start = forward ? route.segmentStart(i) - head : head - route.segmentStart(i) - length;
+                if (start > MAX_LOOKAHEAD_METERS) return;
+                boolean stop = visit(edge, length, start, true);
+                occupy(edge, length, start, traffic.get(edge.edgeId()));
+                if (stop) return;
+            }
+
+            // A hybrid route with a known change of backend must end its Create preview here.
+            if (binding.network() == null || tail != (forward ? edges.size() - 1 : 0)) return;
+            double end = route.segmentStart(tail) + (forward ? route.segmentLength(tail) : 0);
+            double distance = Math.abs(end - head);
+            if (distance >= MAX_LOOKAHEAD_METERS) return;
+            DirectedEdge exit = forward ? edges.get(tail) : edges.get(tail).reverse();
+            var preview = CreateLookahead.from(trainId, dimension, binding.network(),
+                    exit, step * state.manualSteer(), MAX_LOOKAHEAD_METERS - distance);
+            extend(preview, distance, edges, section, traffic);
+        }
+
+        private void extend(CreateLookahead preview, double distance, List<DirectedEdge> edges,
+                            RouteBinding.Section section, Map<Long, List<Double>> traffic) {
+            // Stop on the first return to the bound route, including edges without points.
+            double limit = MAX_LOOKAHEAD_METERS - distance;
+            for (int i = section.first(); i <= section.last(); i++) {
+                var overlap = preview.leg(edges.get(i).edgeId());
+                if (overlap != null) limit = Math.min(limit, overlap.start());
+            }
+            for (var leg : preview.pointLegs()) {
+                if (leg.start() >= limit || visit(leg.edge(), leg.length(), distance + leg.start(), false)) break;
+            }
+            for (var entry : traffic.entrySet()) {
+                var leg = preview.leg(entry.getKey());
+                if (leg != null && leg.start() < limit) {
+                    occupy(leg.edge(), leg.length(), distance + leg.start(), entry.getValue());
+                }
+            }
+        }
+
+        private void occupy(DirectedEdge edge, double length, double start, List<Double> wheels) {
+            if (wheels == null) return;
+            for (double wheel : wheels) {
+                double arc = Math.clamp(wheel, 0.0, length);
+                double distance = start + (edge.direction() == Direction.FORWARD ? arc : length - arc);
+                if (distance >= -JOINT_EPSILON && distance <= MAX_LOOKAHEAD_METERS) {
+                    wheelDistances.add(distance);
+                }
+            }
+        }
+
+        // The same joint can be the end of one train's edge and the start of another's.
+        // Resolve occupancy only after the first signal on the next edge has been collected.
+        private double firstOccupied() {
+            double first = signals.getFirst().aheadM() - JOINT_EPSILON;
+            double nearest = Double.POSITIVE_INFINITY;
+            for (double distance : wheelDistances) {
+                if (distance >= first) nearest = Math.min(nearest, distance);
+            }
+            return nearest;
+        }
+
+        List<CtcsControl.Section> sections() {
+            if (signals.isEmpty()) return List.of();
+            double firstOccupiedM = firstOccupied();
+            List<CtcsControl.Section> sections = new ArrayList<>(signals.size());
+            for (int i = 0; i < signals.size(); i++) {
+                AheadSignal signal = signals.get(i);
+                // The next signal owns its exact joint. A bogey before the first signal is outside the preview.
+                double end = i + 1 < signals.size() ? signals.get(i + 1).aheadM() : Double.POSITIVE_INFINITY;
+                boolean blocked = signal.blocked() || firstOccupiedM < end - JOINT_EPSILON;
+                sections.add(signal.section(blocked));
+                if (blocked) break;
+            }
+            return sections;
         }
 
         boolean visit(DirectedEdge edge, double lengthM, double startM, boolean onRoute) {
@@ -343,8 +433,6 @@ public final class CreateSignalDispatchBridge implements ExternalDispatchFeed {
             boolean along = edge.direction() == Direction.FORWARD;
             TrackNode entering = along ? ref.to() : ref.from();
             TrackNode leaving = along ? ref.from() : ref.to();
-            // Outside the route, only whole-edge occupancy is available, without a route coordinate.
-            boolean edgeBlocked = !onRoute && occupiedEdges.contains(edge.edgeId());
             int first = signals.size();
             for (TrackEdgePoint point : data.getPoints()) {
                 double s = pointArcLengthOnHexieEdge(ref, lengthM, point);
@@ -357,18 +445,8 @@ public final class CreateSignalDispatchBridge implements ExternalDispatchFeed {
                     stationDistanceM = aheadM;
                 }
                 if (!(aheadM >= 0.0 && aheadM <= MAX_LOOKAHEAD_METERS)) continue;
-                if (RailwaysCompat.buffer(point)) {
-                    signals.add(buffer(point, aheadM));
-                } else if (point instanceof SignalBoundary signal && signal.canNavigateVia(entering)) {
-                    boolean primary = signal.isPrimary(entering);
-                    if (signal.blockEntities.get(primary).isEmpty()) continue;
-                    boolean blocked = edgeBlocked || isSignalBlocked(railways, signal, entering, leaving, trainId);
-                    boolean linked = signal.types.get(primary) == SignalBlock.SignalType.CROSS_SIGNAL;
-                    UUID group = signal.getGroup(entering);
-                    String id = (group == null ? signal.id : group).toString();
-                    double routeM = onRoute ? headM + (forward ? aheadM : -aheadM) : Double.NaN;
-                    signals.add(new AheadSignal(id, signal.id, primary, aheadM, routeM, blocked, linked));
-                }
+                var signal = readSignal(railways, trainId, point, entering, leaving, aheadM);
+                if (signal != null) signals.add(signal);
             }
 
             // Create's point order may be opposite to the train's direction.
@@ -382,157 +460,65 @@ public final class CreateSignalDispatchBridge implements ExternalDispatchFeed {
         }
 
         StationStopControl.StationObservation stationObservation() {
-            if (nearest == null || nearest.id == null) return null;
-            return new StationStopControl.StationObservation(
-                    nearest.id.toString(), nearest.name == null ? "" : nearest.name, stationDistanceM);
+            return CreateSignalDispatchBridge.stationObservation(nearest, stationDistanceM);
         }
     }
 
     @Override
     public RouteObservation observe(UUID trainId, int cabDirection) {
         TrainSimulationWorld sim = NeoForgeHexieServerState.simulationWorld();
-        if (sim == null || trainId == null) {
-            return null;
-        }
-        Optional<TrainSimulationWorld.ConsistState> stateOpt = sim.runtimeState(trainId);
-        if (stateOpt.isEmpty()) {
-            return null;
-        }
-        TrainSimulationWorld.ConsistState state = stateOpt.get();
-        RouteBinding binding = state.routeBinding();
-        if (binding == null || binding.edges().isEmpty()) {
-            return null;
-        }
-        List<DirectedEdge> routeEdges = binding.edges();
-        double headM = state.headDistanceM(cabDirection);
-        RouteBinding.Section section = binding.sectionAt(headM, cabDirection, CreateTrackGraphBridge::isCreateEdge);
+        if (sim == null || trainId == null) return null;
+        var state = sim.runtimeState(trainId).orElse(null);
+        if (state == null || state.routeBinding() == null) return null;
+        double head = state.headDistanceM(cabDirection);
+        var section = state.routeBinding().sectionAt(head, cabDirection, CreateTrackGraphBridge::isCreateEdge);
         if (section == null) return null;
 
-        GlobalRailwayManager railways = Create.RAILWAYS;
-        TrackRoute route = binding.route();
         String dim = CreateTrackGraphBridge.normalizeDimension(state.dimensionId());
-        Direction travel = cabDirection < 0 ? Direction.BACKWARD : Direction.FORWARD;
-
-        // If this consist has an active passive HexieShadowTrain with a Create schedule or station
-        // approach navigation, observe along Create's live Navigation / Waypoint preview so
-        // AutomaticTrainControl, DMI, wayside CTCS2 lamps, and Steam 'n' Rails waypoints stay 100% aligned.
-        Optional<HexieShadowTrain> shadowOpt = CreateShadowTrainManager.shadowTrain(trainId);
-        if (shadowOpt.isPresent()) {
-            HexieShadowTrain shadow = shadowOpt.get();
-            boolean hasActiveAutoOrApproach = !shadow.cabConflict
-                    && !shadow.timetableConflict
-                    && (!shadow.hasEnabledHexieCab || shadow.detailedCabMode || shadow.approachingStation)
-                    && (shadow.navigation.destination != null
-                            || shadow.runtime.getSchedule() != null
-                            || shadow.waypointTransitionActive
-                            || shadow.stationStop.state().waitingForDeparture());
-            if (hasActiveAutoOrApproach && shadow.graph != null && !shadow.carriages.isEmpty()) {
-                RouteObservation shadowObs = observeShadowNavigation(sim, dim, trainId, shadow, cabDirection);
-                if (shadowObs != null) {
-                    return shadowObs;
-                }
-            }
+        HexieShadowTrain shadow = CreateShadowTrainManager.shadowTrain(trainId).orElse(null);
+        if (hasNavigation(shadow)) {
+            RouteObservation active = observeShadowNavigation(sim, dim, trainId, shadow, cabDirection);
+            if (active != null) return active;
         }
 
-        // Single-pass collection of other HeXie consists' edge occupancy & route coordinates (eliminates 2x O(T*B) scan).
-        OtherTrainOccupancy otherOcc = collectOtherTrainOccupancy(sim, state, route, routeEdges);
-        List<Double> otherHexieCoords = otherOcc.routeCoords();
+        RouteScan scan = new RouteScan(dim, Create.RAILWAYS, trainId);
+        scan.collect(state, section, head, cabDirection < 0 ? -1 : 1, traffic(sim, state));
+        var sections = scan.sections();
+        publishWaysideAspects(dim, trainId, scan.signals, sections);
 
-        // Never extend a Create preview past a known change of railway backend.
-        boolean forward = travel == Direction.FORWARD;
-        int step = forward ? 1 : -1;
-        int tailIndex = forward ? section.last() : section.first();
-        double sectionEndM = route.segmentStart(tailIndex) + (forward ? route.segmentLength(tailIndex) : 0.0);
-        double boundAheadDistM = Math.abs(sectionEndM - headM);
-        TrackNetwork net = binding.network();
-        int lookaheadSteer = step * state.manualSteer();
-        boolean canExtend = forward ? tailIndex == routeEdges.size() - 1 : tailIndex == 0;
-        DirectedEdge lookaheadTail = forward ? routeEdges.get(tailIndex) : routeEdges.get(tailIndex).reverse();
-
-        RouteScan scan = new RouteScan(dim, railways, trainId, headM, forward, otherOcc.occupiedEdgeIds());
-        boolean hitBlocked = false;
-        for (int i = section.head(); i != tailIndex + step && !hitBlocked; i += step) {
-            DirectedEdge de = forward ? routeEdges.get(i) : routeEdges.get(i).reverse();
-            double edgeLen = route.segmentLength(i);
-            double baseAheadM = forward ? route.segmentStart(i) - headM : headM - route.segmentStart(i) - edgeLen;
-            if (baseAheadM > MAX_LOOKAHEAD_METERS) break;
-            hitBlocked = scan.visit(de, edgeLen, baseAheadM, true);
+        double limit = TrainControl.LINE_SPEED_LIMIT_KMH;
+        if (shadow != null && shadow.runtime.getSchedule() != null && shadow.effectiveThrottle < 0.999) {
+            limit = CreateShadowTrainManager.cachedSpeedLimitKmh(trainId, shadow, sim);
         }
+        boolean conflict = shadow != null && shadow.timetableConflict;
+        boolean blocked = !sections.isEmpty() && sections.getLast().occupancy() == CtcsControl.Occupancy.BLOCKED;
+        String status = conflict ? "Create / 多时刻表冲突" : blocked ? "Create / 前方待信号" : "Create";
+        return new RouteObservation(null, "", status, "", "", "", sections, List.of(),
+                false, false, !conflict, scan.stationObservation(), true, limit);
+    }
 
-        // The extension tracks only edges with points. Occupancy must still be sampled live.
-        if (!hitBlocked && net != null && canExtend && boundAheadDistM < MAX_LOOKAHEAD_METERS) {
-            Set<Long> visitedEdgeIds = new HashSet<>();
-            for (int i = section.first(); i <= section.last(); i++) visitedEdgeIds.add(routeEdges.get(i).edgeId());
-            long trackGen = CreateTrackGraphBridge.syncGeneration();
-            long netTopoRev = net.topologyRevision();
-            DirectedLookaheadKey laKey = new DirectedLookaheadKey(
-                    trainId, lookaheadTail.edgeId(), lookaheadTail.direction(),
-                    lookaheadSteer, trackGen, netTopoRev);
-            double neededWalkM = Math.max(0.0, MAX_LOOKAHEAD_METERS - boundAheadDistM);
-            CachedLookaheadChain chainObj = resolveOrExtendLookaheadChain(
-                    dim, net, trainId, lookaheadTail, lookaheadSteer, trackGen, netTopoRev, laKey, neededWalkM);
+    private static boolean hasNavigation(HexieShadowTrain train) {
+        return train != null && !train.cabConflict && !train.timetableConflict
+                && train.graph != null && !train.carriages.isEmpty()
+                && (!train.hasEnabledHexieCab || train.detailedCabMode || train.approachingStation)
+                && (train.navigation.destination != null || train.runtime.getSchedule() != null
+                    || train.waypointTransitionActive || train.stationStop.state().waitingForDeparture());
+    }
 
-            List<CachedLookaheadEdge> pointEdges = chainObj.pointEdges();
-            for (int ci = 0, csz = pointEdges.size(); ci < csz && !hitBlocked; ci++) {
-                CachedLookaheadEdge item = pointEdges.get(ci);
-                double baseAheadM = boundAheadDistM + item.startOffsetFromTailM();
-                if (baseAheadM >= MAX_LOOKAHEAD_METERS) break;
-                DirectedEdge de = item.edge();
-                if (visitedEdgeIds.contains(de.edgeId())) break;
-                hitBlocked = scan.visit(de, item.lengthM(), baseAheadM, false);
+    /** Group other wheels by canonical edge coordinate, independent of each train's travel direction. */
+    private static Map<Long, List<Double>> traffic(
+            TrainSimulationWorld sim, TrainSimulationWorld.ConsistState self) {
+        Map<Long, List<Double>> byEdge = new HashMap<>();
+        for (var other : sim.allRuntimeStates()) {
+            if (other == self || !other.dimensionId().equals(self.dimensionId())) continue;
+            var binding = other.routeBinding();
+            if (binding == null) continue;
+            for (var bogey : other.runtime().placement().bogeyPositions().values()) {
+                var position = binding.locateEdge(bogey.distance());
+                byEdge.computeIfAbsent(position.edgeId(), k -> new ArrayList<>(4)).add(position.edgeArcLengthM());
             }
         }
-
-        List<AheadSignal> aheadSignals = scan.signals;
-        List<CtcsControl.Section> sections = new ArrayList<>(aheadSignals.size());
-        for (int k = 0; k < aheadSignals.size(); k++) {
-            AheadSignal sig = aheadSignals.get(k);
-            boolean blocked = sig.blocked();
-            if (!blocked && !otherHexieCoords.isEmpty() && Double.isFinite(sig.sOnRoute())) {
-                double blockStart = sig.sOnRoute();
-                double blockEnd = (k + 1 < aheadSignals.size() && Double.isFinite(aheadSignals.get(k + 1).sOnRoute()))
-                        ? aheadSignals.get(k + 1).sOnRoute()
-                        : sectionEndM;
-                blocked = isIntervalOccupied(otherHexieCoords, travel, blockStart, blockEnd, k + 1 < aheadSignals.size());
-            }
-            sections.add(new CtcsControl.Section(
-                    sig.id(),
-                    sig.aheadM(),
-                    blocked ? CtcsControl.Occupancy.BLOCKED : CtcsControl.Occupancy.CLEAR,
-                    sig.linked()));
-            if (blocked) {
-                hitBlocked = true;
-                break;
-            }
-        }
-
-        publishWaysideAspects(dim, trainId, aheadSignals, sections);
-        StationStopControl.StationObservation stationObs = scan.stationObservation();
-
-        double ctcsLineLimitKmh = TrainControl.LINE_SPEED_LIMIT_KMH;
-        if (shadowOpt.isPresent()) {
-            HexieShadowTrain shadow = shadowOpt.get();
-            if (shadow.runtime.getSchedule() != null && shadow.effectiveThrottle < 0.999) {
-                ctcsLineLimitKmh = CreateShadowTrainManager.cachedSpeedLimitKmh(trainId, shadow, sim);
-            }
-        }
-
-        boolean timetableConflict = shadowOpt.map(s -> s.timetableConflict).orElse(false);
-        return new RouteObservation(
-                null,
-                "",
-                timetableConflict ? "Create / 多时刻表冲突" : (hitBlocked ? "Create / 前方待信号" : "Create"),
-                "",
-                "",
-                "",
-                sections,
-                List.of(),
-                false,
-                false,
-                !timetableConflict,
-                stationObs,
-                true, // CEE adjusts per-carriage wheel power. Base traction stays available.
-                ctcsLineLimitKmh);
+        return byEdge;
     }
 
     /**
@@ -542,176 +528,96 @@ public final class CreateSignalDispatchBridge implements ExternalDispatchFeed {
      */
     private static RouteObservation observeShadowNavigation(
             TrainSimulationWorld sim, String dim, UUID trainId, HexieShadowTrain shadow, int cabDirection) {
-        GlobalRailwayManager railways = Create.RAILWAYS;
         Schedule schedule = shadow.runtime.getSchedule();
-        GlobalStation destination = shadow.navigation.destination;
-        boolean waypoint = schedule != null && CreateWaypointSupport.currentInstruction(shadow);
-        CreateWaypointSupport.Preview wpPreview = null;
-        if (waypoint) {
-            WaypointPreviewKey wpKey = new WaypointPreviewKey(
-                    System.identityHashCode(schedule),
-                    shadow.runtime.currentEntry,
-                    destination != null ? destination.id : null,
-                    CreateTrackGraphBridge.syncGeneration());
-            var cachedWp = WAYPOINT_PREVIEW_CACHE.get(trainId);
-            if (cachedWp != null && cachedWp.getKey().equals(wpKey)) {
-                wpPreview = cachedWp.getValue();
-            } else {
-                wpPreview = CreateWaypointSupport.preview(shadow);
-                if (wpPreview != null) {
-                    WAYPOINT_PREVIEW_CACHE.put(trainId, Map.entry(wpKey, wpPreview));
-                } else {
-                    WAYPOINT_PREVIEW_CACHE.remove(trainId);
-                }
-            }
+        var nav = shadow.navigation;
+        GlobalStation destination = nav.destination;
+        boolean waypoint = CreateWaypointSupport.currentInstruction(shadow);
+        var preview = shadow.waypointPreview(CreateTrackGraphBridge.syncGeneration(), lastPointsDigest);
+        GlobalStation stop = waypoint ? (preview == null ? null : preview.station()) : destination;
+        int direction = destination != null ? (nav.destinationBehindTrain ? -1 : 1) : 0;
+        boolean forward = direction == 0 ? cabDirection >= 0 : direction > 0;
+        var start = forward ? shadow.carriages.getFirst().getLeadingPoint() : shadow.carriages.getLast().getTrailingPoint();
+        if (start == null || start.edge == null) return null;
+
+        var scan = new NavigationScan(trainId, stop);
+        if (preview != null && forward == (preview.direction() > 0)) {
+            preview.traverse(MAX_LOOKAHEAD_METERS, scan);
+        } else if (destination != null) {
+            var scout = CreateWaypointSupport.copyPoint(start);
+            double range = Math.min(MAX_LOOKAHEAD_METERS, Math.max(0.0, nav.distanceToDestination) + 50.0);
+            scout.travel(RailxCompat.connected(shadow.graph), range * direction, nav.controlSignalScout(),
+                    scan, scout.ignoreTurns());
         } else {
-            WAYPOINT_PREVIEW_CACHE.remove(trainId);
-        }
-
-        String stationLabel = "";
-        if (schedule != null && shadow.runtime.currentEntry >= 0 && shadow.runtime.currentEntry < schedule.entries.size()
-                && schedule.entries.get(shadow.runtime.currentEntry).instruction instanceof DestinationInstruction di) {
-            stationLabel = di.getFilter();
-        }
-        if (waypoint) {
-            stationLabel = (wpPreview != null && wpPreview.station() != null)
-                    ? wpPreview.station().name
-                    : CreateWaypointSupport.nextStationLabel(shadow);
-        } else if (destination != null && destination.name != null) {
-            stationLabel = destination.name;
-        }
-
-        boolean forward = destination != null
-                ? !shadow.navigation.destinationBehindTrain
-                : (cabDirection >= 0);
-        TravellingPoint startPoint = forward
-                ? shadow.carriages.getFirst().getLeadingPoint()
-                : shadow.carriages.getLast().getTrailingPoint();
-        if (startPoint == null || startPoint.edge == null) {
             return null;
         }
+        publishWaysideAspects(dim, trainId, scan.signals, scan.sections);
+        // The live destination distance belongs to the waypoint, never to the scheduled stop beyond it.
+        var arrival = waypoint ? null : stationObservation(stop, nav.distanceToDestination);
+        double limit = CreateShadowTrainManager.cachedSpeedLimitKmh(trainId, shadow, sim);
+        return new RouteObservation(
+                scan.target(waypoint, nav.distanceToDestination),
+                stationLabel(shadow, schedule, stop, waypoint),
+                scan.blocked ? "Create / 前方待信号" : "Create",
+                shadow.displayTrainTitle != null ? shadow.displayTrainTitle : "",
+                "", "", scan.sections, List.of(), destination != null && !shadow.cabConflict,
+                shadow.waypointTransitionActive, shadow.departurePermitted(), arrival, true, limit, direction);
+    }
 
-        List<AheadSignal> aheadSignals = new ArrayList<>();
-        DmiState.Target[] stationTarget = {null};
-        boolean[] hitBlocked = {false};
-        GlobalStation stopMatch = waypoint
-                ? (wpPreview != null ? wpPreview.station() : null)
-                : destination;
+    private static String stationLabel(HexieShadowTrain train, Schedule schedule, GlobalStation stop, boolean waypoint) {
+        if (stop != null && stop.name != null) return stop.name;
+        if (waypoint) return CreateWaypointSupport.nextStationLabel(train);
+        int entry = train.runtime.currentEntry;
+        return schedule != null && entry >= 0 && entry < schedule.entries.size()
+                && schedule.entries.get(entry).instruction instanceof DestinationInstruction di ? di.getFilter() : "";
+    }
 
-        TravellingPoint.IEdgePointListener listener = (distance, event) -> {
+    private static StationStopControl.StationObservation stationObservation(GlobalStation stop, double distance) {
+        if (stop == null || stop.id == null || !Double.isFinite(distance)
+                || Math.abs(distance) > StationStopControl.ARRIVAL_DISTANCE_M) return null;
+        return new StationStopControl.StationObservation(
+                stop.id.toString(), stop.name != null ? stop.name : "", distance);
+    }
+
+    private static final class NavigationScan implements TravellingPoint.IEdgePointListener {
+        private final UUID trainId;
+        private final GlobalStation stop;
+        private final List<AheadSignal> signals = new ArrayList<>();
+        private final List<CtcsControl.Section> sections = new ArrayList<>();
+        private boolean blocked;
+        private double stationDistance = Double.NaN;
+
+        NavigationScan(UUID trainId, GlobalStation stop) {
+            this.trainId = trainId;
+            this.stop = stop;
+        }
+
+        @Override
+        public boolean test(Double distance, Pair<TrackEdgePoint, Couple<TrackNode>> event) {
             if (distance > MAX_LOOKAHEAD_METERS) return true;
-            TrackEdgePoint edgePoint = event.getFirst();
-            TrackNode entering = event.getSecond().getSecond();
-            TrackNode leaving = event.getSecond().getFirst();
-            if (edgePoint instanceof GlobalStation st && stationTarget[0] == null
-                    && st.canApproachFrom(entering)
-                    && stopMatch != null && st == stopMatch) {
-                stationTarget[0] = new DmiState.Target(
-                        DmiState.TargetKind.STATION,
-                        st.name != null ? st.name : "",
-                        distance,
-                        0.0);
-            }
-            if (RailwaysCompat.buffer(edgePoint)) {
-                aheadSignals.add(buffer(edgePoint, distance));
-                hitBlocked[0] = true;
+            var entering = event.getSecond().getSecond();
+            var point = event.getFirst();
+            if (stop != null && point == stop && stop.canApproachFrom(entering)) {
+                stationDistance = distance;
                 return true;
             }
-            if (edgePoint instanceof SignalBoundary sig && !hitBlocked[0] && sig.canNavigateVia(entering)) {
-                boolean primary = sig.isPrimary(entering);
-                if (!sig.blockEntities.get(primary).isEmpty()) {
-                    boolean blocked = isSignalBlocked(railways, sig, entering, leaving, trainId);
-                    boolean linked = sig.types.get(primary) == SignalBlock.SignalType.CROSS_SIGNAL;
-                    UUID groupId = sig.getGroup(entering);
-                    String secId = groupId != null ? groupId.toString() : sig.id.toString();
-                    aheadSignals.add(new AheadSignal(secId, sig.id, primary, distance, Double.NaN, blocked, linked));
-                    if (blocked) {
-                        hitBlocked[0] = true;
-                    }
-                }
+            var signal = readSignal(Create.RAILWAYS, trainId, point, entering, event.getSecond().getFirst(), distance);
+            if (signal == null) return false;
+            signals.add(signal);
+            sections.add(signal.section(signal.blocked()));
+            blocked = signal.blocked();
+            return blocked;
+        }
+
+        DmiState.Target target(boolean waypoint, double nativeDistance) {
+            if (stop == null) return null;
+            double distance = stationDistance;
+            if (!Double.isFinite(distance)) {
+                if (waypoint || !Double.isFinite(nativeDistance) || nativeDistance < -StationStopControl.ARRIVAL_DISTANCE_M
+                        || nativeDistance > MAX_LOOKAHEAD_METERS) return null;
+                distance = Math.max(0.0, nativeDistance);
             }
-            return stationTarget[0] != null || hitBlocked[0];
-        };
-
-        if (wpPreview != null && forward == (wpPreview.direction() > 0)) {
-            wpPreview.traverse(MAX_LOOKAHEAD_METERS, listener);
-        } else if (destination != null && forward == !shadow.navigation.destinationBehindTrain) {
-            TravellingPoint scout = CreateWaypointSupport.copyPoint(startPoint);
-            double range = Math.min(MAX_LOOKAHEAD_METERS, Math.max(0.0, shadow.navigation.distanceToDestination) + 50.0);
-            TrackGraph scoutGraph = RailxCompat.connected(shadow.graph);
-            scout.travel(
-                    scoutGraph,
-                    range * (forward ? 1.0 : -1.0),
-                    shadow.navigation.controlSignalScout(),
-                    listener,
-                    scout.ignoreTurns());
-        } else {
-            return null;
+            return new DmiState.Target(DmiState.TargetKind.STATION, stop.name != null ? stop.name : "", distance, 0.0);
         }
-
-        // Fallback if destination is within final few meters and scout started past its exact point.
-        if (stationTarget[0] == null && stopMatch != null && !waypoint
-                && Double.isFinite(shadow.navigation.distanceToDestination)
-                && shadow.navigation.distanceToDestination >= -StationStopControl.ARRIVAL_DISTANCE_M
-                && shadow.navigation.distanceToDestination <= MAX_LOOKAHEAD_METERS) {
-            stationTarget[0] = new DmiState.Target(
-                    DmiState.TargetKind.STATION,
-                    stopMatch.name != null ? stopMatch.name : "",
-                    Math.max(0.0, shadow.navigation.distanceToDestination),
-                    0.0);
-        }
-
-        List<CtcsControl.Section> sections = new ArrayList<>(aheadSignals.size());
-        for (AheadSignal sig : aheadSignals) {
-            sections.add(new CtcsControl.Section(
-                    sig.id(),
-                    sig.aheadM(),
-                    sig.blocked() ? CtcsControl.Occupancy.BLOCKED : CtcsControl.Occupancy.CLEAR,
-                    sig.linked()));
-        }
-        publishWaysideAspects(dim, trainId, aheadSignals, sections);
-
-        StationStopControl.StationObservation stationObs = null;
-        if (stopMatch != null && stopMatch.id != null
-                && Double.isFinite(shadow.navigation.distanceToDestination)
-                && Math.abs(shadow.navigation.distanceToDestination) <= StationStopControl.ARRIVAL_DISTANCE_M) {
-            stationObs = new StationStopControl.StationObservation(
-                    stopMatch.id.toString(),
-                    stopMatch.name != null ? stopMatch.name : "",
-                    shadow.navigation.distanceToDestination);
-        }
-
-        boolean navigating = destination != null && !shadow.cabConflict;
-        boolean departurePermitted = !shadow.psiStalled
-                && (!shadow.stationStop.state().waitingForDeparture()
-                        || destination != null
-                        || schedule == null
-                        || shadow.runtime.paused
-                        || shadow.runtime.completed);
-        String trainNumber = shadow.displayTrainTitle != null ? shadow.displayTrainTitle : "";
-
-        double ctcsLineLimitKmh = TrainControl.LINE_SPEED_LIMIT_KMH;
-        if (shadow.effectiveThrottle < 0.999) {
-            ctcsLineLimitKmh = CreateShadowTrainManager.cachedSpeedLimitKmh(trainId, shadow, sim);
-        }
-
-        int navDir = destination != null ? (shadow.navigation.destinationBehindTrain ? -1 : 1) : 0;
-        return new RouteObservation(
-                stationTarget[0],
-                stationLabel,
-                hitBlocked[0] ? "Create / 前方待信号" : "Create",
-                trainNumber,
-                "",
-                "",
-                sections,
-                List.of(),
-                navigating,
-                shadow.waypointTransitionActive,
-                departurePermitted,
-                stationObs,
-                true, // Scheduled trains use the same per-carriage CEE boost as manual driving.
-                ctcsLineLimitKmh,
-                navDir);
     }
 
     private static void publishWaysideAspects(
@@ -727,7 +633,7 @@ public final class CreateSignalDispatchBridge implements ExternalDispatchFeed {
             CreateSignalAspects.publish(level, trainId, List.of());
             return;
         }
-        List<willow.train.hexie.traincontrol.cab.CtcsProfile.Code> codes = CtcsControl.codesAtSignals(sections);
+        List<CtcsProfile.Code> codes = CtcsControl.codesAtSignals(sections);
         int count = Math.min(codes.size(), signals.size());
         long sig = 17L * count;
         for (int i = 0; i < count; i++) {
@@ -749,121 +655,6 @@ public final class CreateSignalDispatchBridge implements ExternalDispatchFeed {
             lamps.add(new CreateSignalAspects.Lamp(s.boundaryId(), s.primary(), s.aheadM(), codes.get(i)));
         }
         CreateSignalAspects.publish(level, trainId, lamps);
-    }
-
-    private record OtherTrainOccupancy(List<Double> routeCoords, Set<Long> occupiedEdgeIds) {}
-
-    private static CachedLookaheadChain resolveOrExtendLookaheadChain(
-            String dim,
-            TrackNetwork net,
-            UUID trainId,
-            DirectedEdge lookaheadTail,
-            int lookaheadSteer,
-            long trackGen,
-            long netTopoRev,
-            DirectedLookaheadKey laKey,
-            double neededWalkM) {
-        CachedLookaheadChain cached = MANUAL_LOOKAHEAD_CACHE.get(trainId);
-        if (cached != null && cached.key().equals(laKey) && cached.totalLengthM() >= neededWalkM - 1.0) {
-            return cached;
-        }
-        List<CachedLookaheadEdge> built = new ArrayList<>(64);
-        List<CachedLookaheadEdge> pointEdges = new ArrayList<>(16);
-        Set<DirectedEdge> walked = new HashSet<>(64);
-        DirectedEdge cursor = lookaheadTail;
-        walked.add(cursor);
-        double walkedDist = 0.0;
-
-        // Incremental rolling shift: if the train advanced along the previously cached chain with matching
-        // steer & track revisions, reuse the unconsumed suffix and only walk the new tail edges!
-        if (cached != null
-                && cached.key().lookaheadSteer() == lookaheadSteer
-                && cached.key().trackGen() == trackGen
-                && cached.key().netTopoRev() == netTopoRev) {
-            List<CachedLookaheadEdge> oldEdges = cached.edges();
-            int matchIdx = -1;
-            int searchLimit = Math.min(oldEdges.size(), 16);
-            for (int i = 0; i < searchLimit; i++) {
-                if (oldEdges.get(i).edge().equals(lookaheadTail)) {
-                    matchIdx = i;
-                    break;
-                }
-            }
-            if (matchIdx >= 0) {
-                for (int i = matchIdx + 1, n = oldEdges.size(); i < n; i++) {
-                    CachedLookaheadEdge old = oldEdges.get(i);
-                    if (!walked.add(old.edge())) break;
-                    CachedLookaheadEdge shifted = new CachedLookaheadEdge(
-                            old.edge(), old.lengthM(), walkedDist, old.hasPoints());
-                    built.add(shifted);
-                    if (shifted.hasPoints()) pointEdges.add(shifted);
-                    walkedDist += old.lengthM();
-                    cursor = old.edge();
-                }
-            }
-        }
-
-        while (walkedDist < neededWalkM) {
-            Optional<DirectedEdge> nextOpt = net.nextContinuation(cursor, lookaheadSteer);
-            if (nextOpt.isEmpty()) break;
-            DirectedEdge de = nextOpt.get();
-            if (!CreateTrackGraphBridge.isCreateEdge(de.edgeId()) || !walked.add(de)) break;
-            double edgeLen = net.arcLength(de.edgeId()).length();
-            boolean hasPts = false;
-            Optional<CreateEdgeRef> refOpt = CreateTrackGraphBridge.lookupEdge(dim, de.edgeId());
-            if (refOpt.isPresent()) {
-                var ed = refOpt.get().edge().getEdgeData();
-                hasPts = ed != null && !ed.getPoints().isEmpty();
-            }
-            CachedLookaheadEdge entry = new CachedLookaheadEdge(de, edgeLen, walkedDist, hasPts);
-            built.add(entry);
-            if (hasPts) pointEdges.add(entry);
-            walkedDist += edgeLen;
-            cursor = de;
-        }
-        CachedLookaheadChain next = new CachedLookaheadChain(laKey, built, pointEdges, walkedDist);
-        MANUAL_LOOKAHEAD_CACHE.put(trainId, next);
-        return next;
-    }
-
-    private static OtherTrainOccupancy collectOtherTrainOccupancy(
-            TrainSimulationWorld sim,
-            TrainSimulationWorld.ConsistState self,
-            TrackRoute route,
-            List<DirectedEdge> routeEdges) {
-        Map<Long, List<Double>> occByEdge = null;
-        for (TrainSimulationWorld.ConsistState other : sim.allRuntimeStates()) {
-            if (other.trainId().equals(self.trainId())) continue;
-            if (!other.dimensionId().equals(self.dimensionId()) || other.routeBinding() == null) continue;
-            if (occByEdge == null) occByEdge = new java.util.HashMap<>();
-            RouteBinding otherBinding = other.routeBinding();
-            for (var bp : other.runtime().placement().bogeyPositions().values()) {
-                var ep = otherBinding.locateEdge(bp.distance());
-                occByEdge.computeIfAbsent(ep.edgeId(), k -> new ArrayList<>(4)).add(ep.edgeArcLengthM());
-            }
-        }
-        if (occByEdge == null || occByEdge.isEmpty()) {
-            return new OtherTrainOccupancy(List.of(), Set.of());
-        }
-        List<Double> routeCoords = null;
-        double edgeStartM = 0.0;
-        for (int i = 0; i < routeEdges.size(); i++) {
-            DirectedEdge de = routeEdges.get(i);
-            double edgeLen = route.segmentLength(i);
-            List<Double> edgeOffsets = occByEdge.get(de.edgeId());
-            if (edgeOffsets != null) {
-                if (routeCoords == null) routeCoords = new ArrayList<>(edgeOffsets.size() * 2);
-                for (double sM : edgeOffsets) {
-                    double clamped = Math.clamp(sM, 0.0, edgeLen);
-                    double onRoute = edgeStartM + (de.direction() == Direction.FORWARD ? clamped : (edgeLen - clamped));
-                    routeCoords.add(onRoute);
-                }
-            }
-            edgeStartM += edgeLen;
-        }
-        return new OtherTrainOccupancy(
-                routeCoords == null ? List.of() : routeCoords,
-                occByEdge.keySet());
     }
 
     private static boolean isSignalBlocked(
@@ -888,24 +679,7 @@ public final class CreateSignalDispatchBridge implements ExternalDispatchFeed {
         if (group == null) {
             return true;
         }
-        return CreateShadowTrainManager.isGroupOccupiedByOther(group, selfTrainId)
-                && CreateOccupancyBridge.isGroupOccupiedByOther(group, selfTrainId);
-    }
-
-    private static boolean isIntervalOccupied(
-            List<Double> coords, Direction travel, double start, double end, boolean exclusiveEnd) {
-        for (double c : coords) {
-            if (travel == Direction.FORWARD) {
-                if (c >= start - 1e-6 && (exclusiveEnd ? c < end - 1e-6 : c <= end + 1e-6)) {
-                    return true;
-                }
-            } else {
-                if (c <= start + 1e-6 && (exclusiveEnd ? c > end + 1e-6 : c >= end - 1e-6)) {
-                    return true;
-                }
-            }
-        }
-        return false;
+        return CreateOccupancyBridge.isGroupOccupiedByOther(group, selfTrainId);
     }
 
     private static double pointArcLengthOnHexieEdge(

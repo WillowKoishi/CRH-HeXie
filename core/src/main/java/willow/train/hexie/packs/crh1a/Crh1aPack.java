@@ -24,7 +24,7 @@ import willow.train.hexie.traincontrol.cab.TrainControl;
  * Built-in Z11 {@code crh1a} pack (CRH1A EMU), preserving verbatim:
  * <ul>
  *   <li>6-part head layout ({@link HeadLayoutMath#HEAD6_PARTS}, {@link HeadLayoutMath#HEAD6_ROOT_PART}).</li>
- *   <li>Exact Batch 4 Dir #5 coupler policy flags verbatim to {@code CRH1HeadBlock}, {@code CRH1EndFaceBlock},
+ *   <li>Coupler policies shared with {@code CRH1HeadBlock}, {@code CRH1EndFaceBlock},
  *       and {@code ScharfenbergCouplerBlock}.</li>
  *   <li>Thin compatibility facades delegating directly to canonical {@link HeadCellData.Crh1Head},
  *       {@link Crh1CabHandle}, and {@link Crh1CabControls}.</li>
@@ -40,7 +40,7 @@ public final class Crh1aPack implements RollingStockPack {
     public static final BlockId SCHARFENBERG_COUPLER_ID = BlockId.hexie("scharfenberg_coupler");
     public static final BlockId ENDFACE_ID = BlockId.hexie("crh1a_endface");
 
-    /** Pure-Java coupler behavior descriptor verbatim to {@code CouplerBlock} overrides (Batch 4 Dir #5). */
+    /** Pure-Java coupler behavior descriptor verbatim to {@code CouplerBlock} overrides. */
     public record CouplerPolicy(
             BlockId blockId,
             String model,

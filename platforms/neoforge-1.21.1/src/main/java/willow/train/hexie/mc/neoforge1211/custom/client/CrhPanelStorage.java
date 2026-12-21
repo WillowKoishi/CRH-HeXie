@@ -83,17 +83,27 @@ public final class CrhPanelStorage {
     public record SaveOutcome(Path file, int byteSize, List<PanelTexturePacker.Codec> chosenCodecs) {}
 
     private static final CrhPanelLibraryService LIBRARY = new CrhPanelLibraryService();
-    private record CreativeCache(String signature, List<ItemStack> stacks) {
-        static final CreativeCache EMPTY = new CreativeCache("", List.of());
+    private static final long LIBRARY_POLL_MS = 500;
+    private static long nextLibraryCheck;
+    private static CreativeStacks creativeCache = CreativeStacks.EMPTY;
 
-        List<ItemStack> copies() {
-            List<ItemStack> copies = new ArrayList<>(stacks.size());
-            for (ItemStack stack : stacks) copies.add(stack.copy());
-            return copies;
+    /** Stable identity until the local files change. Mutable stacks never escape the cache. */
+    public static final class CreativeStacks {
+        private static final CreativeStacks EMPTY = new CreativeStacks("", List.of());
+        private final String signature;
+        private final List<ItemStack> stacks;
+
+        private CreativeStacks(String signature, List<ItemStack> stacks) {
+            this.signature = signature;
+            this.stacks = List.copyOf(stacks);
+        }
+
+        public List<ItemStack> copies() {
+            List<ItemStack> out = new ArrayList<>(stacks.size());
+            for (ItemStack stack : stacks) out.add(stack.copy());
+            return out;
         }
     }
-
-    private static volatile CreativeCache creativeCache = CreativeCache.EMPTY;
 
     private CrhPanelStorage() {}
 
@@ -217,7 +227,9 @@ public final class CrhPanelStorage {
     }
 
     public static boolean deleteFile(Path file) {
-        return LIBRARY.deleteFile(panelDirectory(), file);
+        if (!LIBRARY.deleteFile(panelDirectory(), file)) return false;
+        invalidateCreativeStacks();
+        return true;
     }
 
     public static void openExternalPanelPickerAsync(Consumer<Path> onPicked, Consumer<String> onError) {
@@ -308,7 +320,12 @@ public final class CrhPanelStorage {
      * receives any referenced blobs cleanly.
      */
     public static void clearSessionUploads() {
-        creativeCache = CreativeCache.EMPTY;
+        invalidateCreativeStacks();
+    }
+
+    private static synchronized void invalidateCreativeStacks() {
+        creativeCache = CreativeStacks.EMPTY;
+        nextLibraryCheck = 0;
     }
 
     private static void uploadOncePerSession(String hash, byte[] png) {
@@ -323,14 +340,21 @@ public final class CrhPanelStorage {
      * mtime/size signature) and builds ready-to-place painted panel, roof and omni stacks for the Creative tab.
      */
     public static List<ItemStack> buildSavedCreativeStacks() {
+        return creativeStacks(true).copies();
+    }
+
+    /** Saves and deletes invalidate immediately. Check for external edits on tab entry and at most twice per second. */
+    public static synchronized CreativeStacks creativeStacks(boolean enteringTab) {
+        long now = Util.getMillis();
+        if (!enteringTab && now < nextLibraryCheck) return creativeCache;
+        nextLibraryCheck = now + LIBRARY_POLL_MS;
         Path dir = panelDirectory();
         if (!Files.isDirectory(dir)) {
-            clearSessionUploads();
-            return List.of();
+            creativeCache = CreativeStacks.EMPTY;
+            return creativeCache;
         }
         var snapshot = LIBRARY.scanLibrarySnapshot(dir);
-        CreativeCache previous = creativeCache;
-        if (snapshot.signature().equals(previous.signature())) return previous.copies();
+        if (snapshot.signature().equals(creativeCache.signature)) return creativeCache;
 
         List<ItemStack> out = new ArrayList<>(
                 snapshot.panels().size() + snapshot.roofs().size() + snapshot.omnis().size());
@@ -352,9 +376,8 @@ public final class CrhPanelStorage {
                     NeoForgeCustomRegistries.FREE_PAINT_OMNI_ITEM.get(), encoded.config());
             addStack(out, stack, encoded.config().presetName(), encoded.pngBlobs());
         }
-        CreativeCache updated = new CreativeCache(snapshot.signature(), List.copyOf(out));
-        creativeCache = updated;
-        return updated.copies();
+        creativeCache = new CreativeStacks(snapshot.signature(), out);
+        return creativeCache;
     }
 
     private static void addStack(List<ItemStack> out, ItemStack stack, String name, Map<String, byte[]> pngBlobs) {
@@ -376,6 +399,7 @@ public final class CrhPanelStorage {
     }
 
     private static SaveOutcome toSaveOutcome(CrhPanelLibraryService.SaveOutcome o) {
+        invalidateCreativeStacks();
         return new SaveOutcome(o.file(), o.byteSize(), o.chosenCodecs());
     }
 }

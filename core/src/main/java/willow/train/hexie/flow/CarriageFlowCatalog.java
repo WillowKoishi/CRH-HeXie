@@ -21,6 +21,7 @@ import willow.train.hexie.base.spatial.model.AABB;
 import willow.train.hexie.base.spatial.model.Cell;
 import willow.train.hexie.base.spatial.model.Face;
 import willow.train.hexie.base.util.MiniJson;
+import willow.train.hexie.signage.PreviewSignage;
 
 /**
  * Pure-Java CarriageFlow catalog data model, {@link MiniJson} pack parser, structure validator,
@@ -28,7 +29,7 @@ import willow.train.hexie.base.util.MiniJson;
  * {@code CarriageFlowPages}, and {@code CarriageFlowAssets} domain logic).
  *
  * <p>All pack paths, bounds, gap checks, group/variant mappings, and track-block predicates match
- * original {@code H:\hexie} 1:1 while storing strong-typed Z0 {@link CellPayload} payloads and
+ * legacy HeXie 1:1 while storing strong-typed Z0 {@link CellPayload} payloads and
  * real {@link VehicleMarkingGeo} exterior surface descriptors (zero raw SNBT or MC dependencies).
  */
 public final class CarriageFlowCatalog {
@@ -142,7 +143,7 @@ public final class CarriageFlowCatalog {
             double depth,
             double harmonyOffsetY,
             Face facing
-    ) {
+    ) implements PreviewSignage.PanelGeometry {
         public static final AABB DEFAULT_BOUNDS = new AABB(0.0, 0.0, 0.0, 1.0, 1.0, 1.0);
         public static final double DEFAULT_DEPTH = 1.0 / 16.0;
 
@@ -255,7 +256,7 @@ public final class CarriageFlowCatalog {
     }
 
     // =========================================================================
-    // Pure MiniJson Parsers (1:1 H:\hexie Schema & Validation Parity)
+    // Parse and validate the legacy CarriageFlow JSON format.
     // =========================================================================
 
     /**

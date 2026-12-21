@@ -105,8 +105,12 @@ public final class LegacyTrainInbox {
             target = dir.resolve(owner + "-" + UUID.randomUUID() + ".dat");
         }
         Path temp = Files.createTempFile(dir, owner.toString(), ".tmp");
-        NbtIo.writeCompressed(original, temp);
-        Files.move(temp, target);
+        try {
+            NbtIo.writeCompressed(original, temp);
+            Files.move(temp, target);
+        } finally {
+            Files.deleteIfExists(temp);
+        }
     }
 
     public CompoundTag palette() {

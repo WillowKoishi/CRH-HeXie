@@ -1,6 +1,7 @@
 package willow.train.hexie.compat.mtr.signal;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -41,7 +42,6 @@ import willow.train.hexie.mc.neoforge1211.traincontrol.NeoForgeCabBridge.Passeng
 import willow.train.hexie.mc.neoforge1211.world.NeoForgeHexieServerState;
 import willow.train.hexie.running.dynamics.RouteBinding;
 import willow.train.hexie.running.runtime.TrainSimulationWorld;
-import willow.train.hexie.track.engine.DirectedEdge;
 import willow.train.hexie.track.engine.Direction;
 import willow.train.hexie.track.engine.SignalAnchor;
 import willow.train.hexie.track.graph.TrackRoute;
@@ -202,168 +202,188 @@ public final class MtrSignalDispatchBridge implements ExternalDispatchFeed, Exte
 
     @Override
     public RouteObservation observe(UUID trainId, int cabDirection) {
-        TrainSimulationWorld sim = NeoForgeHexieServerState.simulationWorld();
-        if (sim == null || trainId == null) return null;
-        Optional<TrainSimulationWorld.ConsistState> stateOpt = sim.runtimeState(trainId);
-        if (stateOpt.isEmpty()) return null;
-        TrainSimulationWorld.ConsistState state = stateOpt.get();
-        RouteBinding binding = state.routeBinding();
-        if (binding == null || binding.edges().isEmpty()) return null;
-
-        List<DirectedEdge> edges = binding.edges();
-        double headM = state.headDistanceM(cabDirection);
-        RouteBinding.Section section = binding.sectionAt(headM, cabDirection, MtrTrackGraphBridge::isMtrEdge);
-        if (section == null) return null;
-
-        String dim = MtrSimulatorAccess.normalizeMcDimension(state.dimensionId());
-        Optional<SimulatorSnapshot> snapOpt = MtrTrackGraphBridge.latestSnapshot(dim);
-        if (snapOpt.isEmpty()) {
-            return null;
-        }
-        SimulatorSnapshot snap = snapOpt.get();
-        TrackRoute route = binding.route();
-        long selfMtrVid = MtrOccupancyBridge.mtrVehicleId(trainId);
-        boolean forward = cabDirection >= 0;
-
-        List<CtcsControl.Section> sections = new ArrayList<>();
-        List<CtcsProfile.SpeedTarget> speedRestrictions = new ArrayList<>();
-        double currentLineLimitKmh = -1.0;
-        DmiState.Target nextStationTarget = null;
-        String stationLabel = "";
-        StationStopControl.StationObservation stationObs = null;
-        double bestProxAbs = Double.POSITIVE_INFINITY;
-        String lastSeenColorBlockKey = "";
-        String currentPlatformRailHex = null;
-
-        Map<String, PlatformSnapshot> railToPf = RAIL_HEX_TO_PLATFORM_BY_DIM.getOrDefault(dim, Map.of());
-
-        int startIdx = forward ? section.first() : section.last();
-        int endIdx = forward ? section.last() + 1 : section.first() - 1;
-        int step = forward ? 1 : -1;
-        for (int i = startIdx; i != endIdx; i += step) {
-            DirectedEdge de = edges.get(i);
-            double segStart = route.segmentStart(i);
-            double segEnd = segStart + route.segmentLength(i);
-            double entryDistM;
-            double midDistM;
-            boolean containsHead = i == section.head();
-            if (forward) {
-                if (segEnd < headM - StationStopControl.ARRIVAL_DISTANCE_M) continue;
-                entryDistM = Math.max(0.0, segStart - headM);
-                midDistM = 0.5 * (segStart + segEnd) - headM;
-            } else {
-                if (segStart > headM + StationStopControl.ARRIVAL_DISTANCE_M) continue;
-                entryDistM = Math.max(0.0, headM - segEnd);
-                midDistM = headM - 0.5 * (segStart + segEnd);
-            }
-            if (entryDistM > MAX_LOOKAHEAD_M) break;
-
-            Optional<MtrEdgeRef> refOpt = MtrTrackGraphBridge.lookupEdge(dim, de.edgeId());
-            if (refOpt.isEmpty()) continue;
-            MtrEdgeRef ref = refOpt.get();
-            RailSnapshot rs = snap.railsByHexId().get(ref.railHexId());
-            if (rs == null) continue;
-
-            // Speed limit in actual direction of travel.
-            boolean travelAlongCanonicalFwd = (de.direction() == Direction.FORWARD) == forward;
-            double edgeLimitMps = ref.speedLimitMps(travelAlongCanonicalFwd);
-            if (!Double.isFinite(edgeLimitMps) || edgeLimitMps <= 0.0) {
-                edgeLimitMps = Math.max(ref.speedLimitFwdMps(), ref.speedLimitBwdMps());
-            }
-            if (Double.isFinite(edgeLimitMps) && edgeLimitMps > 0.0) {
-                double edgeLimitKmh = edgeLimitMps * 3.6;
-                if (containsHead && currentLineLimitKmh < 0.0) {
-                    currentLineLimitKmh = edgeLimitKmh;
-                } else if (entryDistM > 0.0 && (currentLineLimitKmh < 0.0 || edgeLimitKmh < currentLineLimitKmh - 1.0)) {
-                    speedRestrictions.add(new CtcsProfile.SpeedTarget(entryDistM, edgeLimitKmh));
-                }
-            }
-
-            // Color signal block observation (excluding self mtrVehicleId).
-            if (rs.hasSignals() && entryDistM > 0.0) {
-                String blockKey = colorBlockKey(rs.signalColors());
-                if (!blockKey.equals(lastSeenColorBlockKey)) {
-                    lastSeenColorBlockKey = blockKey;
-                    boolean blocked = MtrOccupancyBridge.isRailBlockedByOther(rs, selfMtrVid);
-                    sections.add(new CtcsControl.Section(
-                            "mtr:" + blockKey,
-                            entryDistM,
-                            blocked ? CtcsControl.Occupancy.BLOCKED : CtcsControl.Occupancy.CLEAR,
-                            false));
-                    if (blocked) {
-                        break;
-                    }
-                }
-            }
-
-            // Station / Platform observation.
-            PlatformSnapshot pf = railToPf.get(ref.railHexId());
-            if (pf != null) {
-                if (containsHead) {
-                    currentPlatformRailHex = ref.railHexId();
-                }
-                String displayName = formatStationDisplayName(pf.stationName(), pf.platformName());
-                if (Math.abs(midDistM) <= StationStopControl.ARRIVAL_DISTANCE_M && Math.abs(midDistM) < bestProxAbs) {
-                    bestProxAbs = Math.abs(midDistM);
-                    stationObs = new StationStopControl.StationObservation(
-                            "mtr:platform:" + pf.platformId(), displayName, midDistM);
-                    stationLabel = displayName;
-                }
-                if (nextStationTarget == null && midDistM > 1.0) {
-                    nextStationTarget = new DmiState.Target(DmiState.TargetKind.STATION, displayName, midDistM, 0.0);
-                    if (stationLabel.isEmpty()) {
-                        stationLabel = displayName;
-                    }
-                }
-            }
-        }
-
-        // Resolve matching MTR Route train number / label for DMI.
-        String trainNumber = "";
-        Optional<PassengerDisplayEndpoints> pisOpt = resolveRouteEndpoints(
-                dim, snap, currentPlatformRailHex, edges, section, cabDirection);
-        if (pisOpt.isPresent()) {
-            trainNumber = pisOpt.get().trainNumber();
-            if (stationLabel.isEmpty() && !pisOpt.get().destination().isEmpty()) {
-                stationLabel = pisOpt.get().destination();
-            }
-        }
-
-        return new RouteObservation(
-                nextStationTarget,
-                stationLabel,
-                "MTR",
-                trainNumber,
-                "",
-                "",
-                sections,
-                speedRestrictions,
-                nextStationTarget != null,
-                false,
-                true,
-                stationObs,
-                true,
-                currentLineLimitKmh,
-                cabDirection);
+        var state = trainState(trainId);
+        if (state == null) return null;
+        var view = RouteView.find(state, cabDirection);
+        if (view == null) return null;
+        return new Lookahead(view, MtrOccupancyBridge.mtrVehicleId(trainId)).observe();
     }
 
     @Override
     public Optional<PassengerDisplayEndpoints> read(UUID trainId) {
-        TrainSimulationWorld sim = NeoForgeHexieServerState.simulationWorld();
-        if (sim == null || trainId == null) return Optional.empty();
-        Optional<TrainSimulationWorld.ConsistState> stateOpt = sim.runtimeState(trainId);
-        if (stateOpt.isEmpty()) return Optional.empty();
-        RouteBinding binding = stateOpt.get().routeBinding();
-        if (binding == null || binding.edges().isEmpty()) return Optional.empty();
+        var state = trainState(trainId);
+        if (state == null) return Optional.empty();
+        var view = RouteView.find(state, state.lastSpeedMps() < 0 ? -1 : 1);
+        return view == null ? Optional.empty() : view.endpoints();
+    }
 
-        TrainSimulationWorld.ConsistState state = stateOpt.get();
-        int direction = state.lastSpeedMps() < 0.0 ? -1 : 1;
-        RouteBinding.Section section = binding.sectionAt(state.headDistanceM(direction), direction, MtrTrackGraphBridge::isMtrEdge);
-        if (section == null) return Optional.empty();
-        String dim = MtrSimulatorAccess.normalizeMcDimension(state.dimensionId());
-        Optional<SimulatorSnapshot> snapOpt = MtrTrackGraphBridge.latestSnapshot(dim);
-        if (snapOpt.isEmpty()) return Optional.empty();
-        return resolveRouteEndpoints(dim, snapOpt.get(), null, binding.edges(), section, direction);
+    private static TrainSimulationWorld.ConsistState trainState(UUID id) {
+        var sim = NeoForgeHexieServerState.simulationWorld();
+        return sim == null || id == null ? null : sim.runtimeState(id).orElse(null);
+    }
+
+    /** Both cab and passenger displays use the contiguous MTR track under the leading bogey. */
+    private record RouteView(String dimension, SimulatorSnapshot snapshot, RouteBinding binding,
+                             RouteBinding.Section section, Map<String, PlatformSnapshot> platforms,
+                             double head, int direction) {
+        static RouteView find(TrainSimulationWorld.ConsistState state, int direction) {
+            var binding = state.routeBinding();
+            if (binding == null || binding.edges().isEmpty()) return null;
+            double head = state.headDistanceM(direction);
+            var section = binding.sectionAt(head, direction, MtrTrackGraphBridge::isMtrEdge);
+            if (section == null) return null;
+            String dim = MtrSimulatorAccess.normalizeMcDimension(state.dimensionId());
+            var snapshot = MtrTrackGraphBridge.latestSnapshot(dim).orElse(null);
+            if (snapshot == null) return null;
+            return new RouteView(dim, snapshot, binding, section,
+                    RAIL_HEX_TO_PLATFORM_BY_DIM.getOrDefault(dim, Map.of()), head, direction);
+        }
+
+        int step() { return direction < 0 ? -1 : 1; }
+        int last() { return direction < 0 ? section.first() : section.last(); }
+
+        MtrEdgeRef edge(int index) {
+            return MtrTrackGraphBridge.lookupEdge(dimension, binding.edges().get(index).edgeId()).orElse(null);
+        }
+
+        Optional<PassengerDisplayEndpoints> endpoints() {
+            if (platforms.isEmpty()) return Optional.empty();
+            int step = step();
+            for (int i = section.head(); i != last() + step; i += step) {
+                var ref = edge(i);
+                if (ref == null) continue;
+                var platform = platforms.get(ref.railHexId());
+                if (platform == null) continue;
+                var service = serviceAt(platform);
+                if (service == null) continue;
+                String number = service.routeNumber().isBlank() ? cleanMtrName(service.name()) : service.routeNumber();
+                return Optional.of(new PassengerDisplayEndpoints(number, station(service.stops().getFirst()),
+                        station(service.stops().getLast())));
+            }
+            return Optional.empty();
+        }
+
+        private RouteSnapshot serviceAt(PlatformSnapshot platform) {
+            // Set.copyOf does not preserve simulator order. Use a stable tie-break for a shared platform.
+            RouteSnapshot selected = null;
+            for (Long id : platform.routeIds()) {
+                var route = snapshot.routesById().get(id);
+                if (route == null || route.hidden() || route.stops().isEmpty()) continue;
+                if (selected == null || Long.compareUnsigned(id, selected.routeId()) < 0) selected = route;
+            }
+            return selected;
+        }
+
+        private String station(RouteStopSnapshot stop) {
+            var platform = snapshot.platformsById().get(stop.platformId());
+            return platform == null ? "" : cleanMtrName(platform.stationName());
+        }
+    }
+
+    private static final class Lookahead {
+        private final RouteView view;
+        private final long self;
+        private final List<CtcsControl.Section> sections = new ArrayList<>();
+        private final List<CtcsProfile.SpeedTarget> restrictions = new ArrayList<>();
+        private double lineLimit = -1;
+        private BlockEntry block;
+        private DmiState.Target next;
+        private StationStopControl.StationObservation nearby;
+
+        private record BlockEntry(int[] colors, int speedCount, DmiState.Target next,
+                                  StationStopControl.StationObservation nearby) {}
+
+        Lookahead(RouteView view, long self) {
+            this.view = view;
+            this.self = self;
+        }
+
+        RouteObservation observe() {
+            scan();
+            var display = view.endpoints().orElse(null);
+            String label = nearby != null ? nearby.stationName() : next != null ? next.name() : "";
+            if (label.isEmpty() && display != null) label = display.destination();
+            return new RouteObservation(next, label, "MTR", display == null ? "" : display.trainNumber(),
+                    "", "", sections, restrictions, next != null, false, true, nearby, true, lineLimit, view.direction);
+        }
+
+        private void scan() {
+            TrackRoute route = view.binding.route();
+            int step = view.step();
+            // Include the nearest platform behind the head within the stop tolerance.
+            int first = view.section.head();
+            while (first != (step > 0 ? view.section.first() : view.section.last())) {
+                double joint = route.segmentStart(first) + (step > 0 ? 0 : route.segmentLength(first));
+                if (step * (view.head - joint) > StationStopControl.ARRIVAL_DISTANCE_M) break;
+                first -= step;
+            }
+            for (int i = first; i != view.last() + step; i += step) {
+                double start = route.segmentStart(i);
+                double end = start + route.segmentLength(i);
+                double entry = Math.max(0, step > 0 ? start - view.head : view.head - end);
+                if (entry > MAX_LOOKAHEAD_M) break;
+                MtrEdgeRef ref = view.edge(i);
+                var rail = ref == null ? null : view.snapshot.railsByHexId().get(ref.railHexId());
+                if (rail == null) {
+                    block = null;
+                    continue;
+                }
+                boolean canonical = (view.binding.edges().get(i).direction() == Direction.FORWARD) == (step > 0);
+                speed(ref, canonical, entry, i == view.section.head());
+                if (entry > 0 && blocked(rail, entry)) break;
+                var platform = view.platforms.get(ref.railHexId());
+                if (platform != null) {
+                    double mid = 0.5 * (start + end);
+                    station(platform, step > 0 ? mid - view.head : view.head - mid);
+                }
+            }
+        }
+
+        private void speed(MtrEdgeRef ref, boolean canonical, double distance, boolean atHead) {
+            double mps = ref.speedLimitMps(canonical);
+            if (!Double.isFinite(mps) || mps <= 0) mps = ref.speedLimitMps(!canonical);
+            if (!Double.isFinite(mps) || mps <= 0) return;
+            double kmh = mps * 3.6;
+            if (atHead) lineLimit = kmh;
+            else if (distance > 0 && (lineLimit < 0 || kmh < lineLimit - 1)) {
+                restrictions.add(new CtcsProfile.SpeedTarget(distance, kmh));
+            }
+        }
+
+        private boolean blocked(RailSnapshot rail, double distance) {
+            if (!rail.hasSignals()) {
+                block = null;
+                return false;
+            }
+            int[] colors = rail.signalColors();
+            boolean occupied = MtrOccupancyBridge.isRailBlockedByOther(rail, self);
+            if (block != null && Arrays.equals(colors, block.colors)) {
+                if (!occupied) return false;
+                // One continuous color block has one entry, even when only a later rail is reserved.
+                // Keep the limit at the entrance, but never announce a stop inside a closed block.
+                while (restrictions.size() > block.speedCount) restrictions.removeLast();
+                next = block.next;
+                nearby = block.nearby;
+                var first = sections.getLast();
+                sections.set(sections.size() - 1, new CtcsControl.Section(first.id(), first.distanceM(),
+                        CtcsControl.Occupancy.BLOCKED, false));
+            } else {
+                block = new BlockEntry(colors, restrictions.size(), next, nearby);
+                sections.add(new CtcsControl.Section("mtr:" + colorBlockKey(colors), distance,
+                        occupied ? CtcsControl.Occupancy.BLOCKED : CtcsControl.Occupancy.CLEAR, false));
+            }
+            return occupied;
+        }
+
+        private void station(PlatformSnapshot platform, double distance) {
+            boolean closest = Math.abs(distance) <= StationStopControl.ARRIVAL_DISTANCE_M
+                    && (nearby == null || Math.abs(distance) < Math.abs(nearby.distanceM()));
+            boolean ahead = next == null && distance > 1;
+            if (!closest && !ahead) return;
+            String name = formatStationDisplayName(platform.stationName(), platform.platformName());
+            if (closest) nearby = new StationStopControl.StationObservation("mtr:platform:" + platform.platformId(), name, distance);
+            if (ahead) next = new DmiState.Target(DmiState.TargetKind.STATION, name, distance, 0);
+        }
     }
 
     /**
@@ -446,10 +466,8 @@ public final class MtrSignalDispatchBridge implements ExternalDispatchFeed, Exte
 
         if (additions.isEmpty()) return;
         additions.sort(Comparator.comparingLong(ArrivalResponse::getArrival));
-        int remaining = maxCountTotal > 0
-                ? (int) Math.max(0L, maxCountTotal - response.getArrivals().size())
-                : additions.size();
-        for (int i = 0; i < Math.min(additions.size(), remaining); i++) {
+        long remaining = maxCountTotal > 0 ? maxCountTotal - response.getArrivals().size() : additions.size();
+        for (int i = 0; i < additions.size() && i < remaining; i++) {
             response.add(additions.get(i));
         }
     }
@@ -486,42 +504,6 @@ public final class MtrSignalDispatchBridge implements ExternalDispatchFeed, Exte
             }
         }
         return route.getName() != null ? route.getName() : "";
-    }
-
-    private static Optional<PassengerDisplayEndpoints> resolveRouteEndpoints(
-            String dim, SimulatorSnapshot snap, String preferredRailHex,
-            List<DirectedEdge> edges, RouteBinding.Section section, int direction) {
-        Map<String, PlatformSnapshot> railToPf = RAIL_HEX_TO_PLATFORM_BY_DIM.getOrDefault(dim, Map.of());
-        if (railToPf.isEmpty()) return Optional.empty();
-
-        PlatformSnapshot matchedPf = preferredRailHex != null ? railToPf.get(preferredRailHex) : null;
-        if (matchedPf == null) {
-            int step = direction < 0 ? -1 : 1;
-            int limit = step > 0 ? section.last() : section.first();
-            for (int i = section.head(); i != limit + step; i += step) {
-                DirectedEdge de = edges.get(i);
-                Optional<MtrEdgeRef> refOpt = MtrTrackGraphBridge.lookupEdge(dim, de.edgeId());
-                if (refOpt.isEmpty()) continue;
-                PlatformSnapshot candidate = railToPf.get(refOpt.get().railHexId());
-                if (candidate != null && !candidate.routeIds().isEmpty()) {
-                    matchedPf = candidate;
-                    break;
-                }
-            }
-        }
-        if (matchedPf == null || matchedPf.routeIds().isEmpty()) return Optional.empty();
-
-        for (Long routeId : matchedPf.routeIds()) {
-            RouteSnapshot route = snap.routesById().get(routeId);
-            if (route == null || route.hidden() || route.stops().isEmpty()) continue;
-            String trainNo = !route.routeNumber().isBlank() ? route.routeNumber() : cleanMtrName(route.name());
-            PlatformSnapshot firstPf = snap.platformsById().get(route.stops().get(0).platformId());
-            PlatformSnapshot lastPf = snap.platformsById().get(route.stops().get(route.stops().size() - 1).platformId());
-            String origin = firstPf != null ? cleanMtrName(firstPf.stationName()) : "";
-            String dest = lastPf != null ? cleanMtrName(lastPf.stationName()) : "";
-            return Optional.of(new PassengerDisplayEndpoints(trainNo, origin, dest));
-        }
-        return Optional.empty();
     }
 
     private static long packSignalId(String dim, String railHexId, Direction dir) {

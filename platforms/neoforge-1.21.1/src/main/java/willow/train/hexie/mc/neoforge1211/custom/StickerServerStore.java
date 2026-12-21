@@ -190,7 +190,7 @@ public final class StickerServerStore {
         List<StickerEntry> entries = (data == null || data.isEmpty()) ? List.of() : data.allEntries();
         long revision = data == null ? 0L : data.revision();
 
-        // Match H:\hexie StickerSyncEvents: skip empty-chunk packet flood on ChunkWatchEvent.Sent!
+        // A newly watched chunk needs a sticker packet only if it has stickers.
         if (entries.isEmpty()) {
             return;
         }

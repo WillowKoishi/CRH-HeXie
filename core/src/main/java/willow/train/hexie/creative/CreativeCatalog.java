@@ -3,9 +3,11 @@ package willow.train.hexie.creative;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -13,6 +15,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Predicate;
 import willow.train.hexie.base.space.BlockId;
@@ -21,10 +24,10 @@ import willow.train.hexie.base.util.MiniJson;
 /**
  * Pure-Java 17 creative catalog loader and resolver backed by {@link MiniJson} (zero Gson/MC).
  *
- * <p>Enforces the exact 6 retired/Simurail/phantom {@link #BANNED_ITEMS}, preserves
+ * <p>Filters retired and compatibility-specific items using {@link #BANNED_ITEMS}, preserves
  * {@code when_mod_loaded} predicate filtering, exposes all 5 canonical HeXie creative tabs
  * (including empty {@code hexie:hexie_diet}), provides cross-tab duplicate-free tab resolution
- * with clean V3 bogey/builder extras, and exposes all 8 legacy carriage palette lookups.
+ * with clean V3 bogey/builder extras, and exposes legacy carriage palette lookups.
  */
 public final class CreativeCatalog {
     public static final String RESOURCE_PATH = "/data/hexie/creative_catalog.json";
@@ -215,6 +218,7 @@ public final class CreativeCatalog {
     private final Map<BlockId, BannerSpec> banners;
     private final Map<BlockId, CategorySpec> categories;
     private final Map<BlockId, TabSpec> tabs;
+    private final Set<BlockId> directCategories = new HashSet<>();
     private final Map<BlockId, ItemBackgroundSpec> itemBackgrounds;
     private final Map<String, List<BlockId>> legacyPalettes;
     private final List<String> legacyCreativeNames;
@@ -237,6 +241,7 @@ public final class CreativeCatalog {
 
         Map<BlockId, ItemBackgroundSpec> backgrounds = new LinkedHashMap<>();
         for (CategorySpec category : this.categories.values()) {
+            if (isDirect(category)) directCategories.add(category.id());
             for (ItemEntry entry : category.items()) {
                 if (isBanned(entry.itemId()) || entry.guiBackground() == null
                         || !isModRequirementMet(entry.whenModLoaded())) {
@@ -469,20 +474,47 @@ public final class CreativeCatalog {
      */
     public List<ItemEntry> resolveCategoryItems(BlockId categoryId) {
         CategorySpec root = category(categoryId);
-        if (root == null) {
-            return List.of();
-        }
-        Set<BlockId> excluded = new LinkedHashSet<>();
-        for (BlockId excId : root.excludeCategories()) {
-            collectItemIds(excId, excluded, new LinkedHashSet<>());
-        }
+        if (root == null) return List.of();
+        if (directCategories.contains(categoryId)) return root.items();
 
+        Set<BlockId> excluded = new HashSet<>();
+        for (BlockId id : root.excludeCategories()) visitItems(id, entry -> excluded.add(entry.itemId()));
         Map<BlockId, ItemEntry> resolved = new LinkedHashMap<>();
-        collectEntries(categoryId, resolved, new LinkedHashSet<>());
-        for (BlockId exc : excluded) {
-            resolved.remove(exc);
-        }
+        visitItems(categoryId, entry -> {
+            BlockId id = entry.itemId();
+            if (!excluded.contains(id) && !isBanned(id) && isModRequirementMet(entry.whenModLoaded())) {
+                resolved.putIfAbsent(id, entry);
+            }
+        });
         return List.copyOf(resolved.values());
+    }
+
+    /** Only lists that need no merging, deduplication or runtime checks can be used directly. */
+    private static boolean isDirect(CategorySpec category) {
+        if (!category.includeCategories().isEmpty() || !category.excludeCategories().isEmpty()) return false;
+        Set<BlockId> ids = new HashSet<>();
+        for (ItemEntry entry : category.items()) {
+            if (entry.whenModLoaded() != null || BANNED_ITEMS.contains(entry.itemId()) || !ids.add(entry.itemId())) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** Depth-first inclusion in declaration order, even for deep or cyclic pack definitions. */
+    private void visitItems(BlockId root, Consumer<ItemEntry> consumer) {
+        Set<BlockId> visited = new HashSet<>();
+        ArrayDeque<BlockId> pending = new ArrayDeque<>();
+        pending.push(root);
+        while (!pending.isEmpty()) {
+            BlockId id = pending.pop();
+            if (!visited.add(id)) continue;
+            CategorySpec spec = category(id);
+            if (spec == null) continue;
+            spec.items().forEach(consumer);
+            List<BlockId> children = spec.includeCategories();
+            for (int i = children.size() - 1; i >= 0; i--) pending.push(children.get(i));
+        }
     }
 
     /**
@@ -544,22 +576,26 @@ public final class CreativeCatalog {
         if (sections == null || sections.isEmpty()) {
             return SectionedGridPlanner.PlannedGrid.empty();
         }
+        return SectionedGridPlanner.build(layoutInputs(sections, itemResolver, emptySlot), emptySlot, dedupKey);
+    }
+
+    private <T> List<SectionedGridPlanner.SectionInput<T>> layoutInputs(
+            List<SectionRef> sections, Function<BlockId, T> itemResolver, T emptySlot) {
         List<SectionedGridPlanner.SectionInput<T>> inputs = new ArrayList<>(sections.size());
         for (SectionRef ref : sections) {
-            BannerSpec banner = resolveBanner(ref);
-            BlockId iconId = resolveIcon(ref.categoryId());
-            BlockId iconTexture = resolveIconTexture(ref.categoryId());
+            CategorySpec spec = category(ref.categoryId());
             List<ItemEntry> entries = resolveCategoryItems(ref.categoryId());
+            BlockId icon = spec == null ? null : spec.iconItemId();
+            if (icon == null && !entries.isEmpty()) icon = entries.get(0).itemId();
             List<T> items = new ArrayList<>(entries.size());
             for (ItemEntry entry : entries) {
                 T resolved = itemResolver.apply(entry.itemId());
-                if (resolved != null && resolved != emptySlot) {
-                    items.add(resolved);
-                }
+                if (resolved != null && resolved != emptySlot) items.add(resolved);
             }
-            inputs.add(new SectionedGridPlanner.SectionInput<>(banner, iconId, iconTexture, items));
+            inputs.add(new SectionedGridPlanner.SectionInput<>(resolveBanner(ref), icon,
+                    spec == null ? null : spec.iconTexture(), items));
         }
-        return SectionedGridPlanner.build(inputs, emptySlot, dedupKey);
+        return inputs;
     }
 
     /**
@@ -578,21 +614,7 @@ public final class CreativeCatalog {
         }
         List<SectionedGridPlanner.GroupInput<T>> groups = new ArrayList<>(subTabs.size());
         for (SubTabSpec sub : subTabs) {
-            List<SectionedGridPlanner.SectionInput<T>> inputs = new ArrayList<>(sub.sections().size());
-            for (SectionRef ref : sub.sections()) {
-                BannerSpec banner = resolveBanner(ref);
-                BlockId iconId = resolveIcon(ref.categoryId());
-                BlockId iconTexture = resolveIconTexture(ref.categoryId());
-                List<ItemEntry> entries = resolveCategoryItems(ref.categoryId());
-                List<T> items = new ArrayList<>(entries.size());
-                for (ItemEntry entry : entries) {
-                    T resolved = itemResolver.apply(entry.itemId());
-                    if (resolved != null && resolved != emptySlot) {
-                        items.add(resolved);
-                    }
-                }
-                inputs.add(new SectionedGridPlanner.SectionInput<>(banner, iconId, iconTexture, items));
-            }
+            var inputs = layoutInputs(sub.sections(), itemResolver, emptySlot);
             groups.add(new SectionedGridPlanner.GroupInput<>(
                     sub.labelKey(), sub.iconItemId(), sub.iconTexture(), inputs));
         }
@@ -673,201 +695,106 @@ public final class CreativeCatalog {
     }
 
     private ResolvedTabs computeResolvedTabs(boolean includeV3Extras) {
-        // Claim specialized tabs before hexie_main so pack-specific items stay in their pack tab
-        // without creating cross-tab duplicates in hexie_main.
-        List<TabSpec> claimOrder = new ArrayList<>(this.tabs.size());
-        TabSpec mainTab = null;
-        for (TabSpec tab : this.tabs.values()) {
-            if (TAB_MAIN_ID.equals(tab.id())) {
-                mainTab = tab;
-            } else {
-                claimOrder.add(tab);
-            }
-        }
-        if (mainTab != null) {
-            claimOrder.add(mainTab);
+        // The main tab claims items last, while presentation order always follows the pack.
+        List<TabSpec> claimOrder = new ArrayList<>(tabs.values());
+        TabSpec main = tabs.get(TAB_MAIN_ID);
+        if (main != null) {
+            claimOrder.remove(main);
+            claimOrder.add(main);
         }
 
-        Set<BlockId> claimedAcrossTabs = new LinkedHashSet<>();
-        Map<BlockId, List<ItemEntry>> rawItemsByTab = new LinkedHashMap<>();
-        Map<BlockId, Map<BlockId, List<ItemEntry>>> rawSectionsByTab = new LinkedHashMap<>();
-
+        Map<BlockId, List<ItemEntry>> items = new LinkedHashMap<>();
+        Map<BlockId, Map<BlockId, List<ItemEntry>>> sections = new LinkedHashMap<>();
+        for (BlockId id : tabs.keySet()) {
+            items.put(id, List.of());
+            sections.put(id, Map.of());
+        }
+        Set<BlockId> claimed = new HashSet<>();
         for (TabSpec tab : claimOrder) {
-            BlockId tabId = tab.id();
-            List<ItemEntry> tabList = new ArrayList<>();
-            Map<BlockId, List<ItemEntry>> secMap = new LinkedHashMap<>();
-
-            if (!tab.sections().isEmpty()) {
-                for (SectionRef ref : tab.sections()) {
-                    BlockId catId = ref.categoryId();
-                    List<ItemEntry> secList = new ArrayList<>();
-                    List<BlockId> extras = includeV3Extras ? v3SectionExtras(catId) : List.of();
-                    if (CATEGORY_UTILITY.equals(catId)) {
-                        // Utility section preserves items explicitly declared in hexie:utility (such as
-                        // KLD29/KLD40 AC stickers also listed in carriage_25g_scale), deduplicates within
-                        // the section, and stably sorts by slot background rarity: Gold -> Purple -> Blue -> Gray.
-                        Set<BlockId> claimedInUtility = new LinkedHashSet<>();
-                        for (ItemEntry entry : resolveCategoryItems(catId)) {
-                            if (!isBanned(entry.itemId()) && claimedInUtility.add(entry.itemId())) {
-                                claimedAcrossTabs.add(entry.itemId());
-                                secList.add(entry);
-                            }
-                        }
-                        for (BlockId id : extras) {
-                            if (!isBanned(id) && claimedInUtility.add(id)) {
-                                claimedAcrossTabs.add(id);
-                                secList.add(new ItemEntry(id, Integer.MAX_VALUE, null,
-                                        TabVisibility.PARENT_AND_SEARCH, itemBackground(id)));
-                            }
-                        }
-                        secList.sort(Comparator.comparingInt(e -> backgroundRarityRank(
-                                e.guiBackground() != null ? e.guiBackground() : itemBackground(e.itemId()))));
-                        tabList.addAll(secList);
-                    } else {
-                        appendCategoryEntries(catId, claimedAcrossTabs, secList, tabList);
-                        appendExtraEntries(extras, claimedAcrossTabs, secList, tabList);
-                    }
-                    secMap.put(catId, List.copyOf(secList));
-                }
-            } else if (tab.hasSubTabs() || (TAB_NORMAL_SPEED_ID.equals(tabId) && !this.legacyCreativeNames.isEmpty())) {
-                Set<BlockId> declaredIds = new LinkedHashSet<>();
-                Map<BlockId, ItemEntry> activeById = new LinkedHashMap<>();
-                for (SubTabSpec sub : tab.subTabs()) {
-                    for (SectionRef ref : sub.sections()) {
-                        collectItemIds(ref.categoryId(), declaredIds, new LinkedHashSet<>());
-                        for (ItemEntry entry : resolveCategoryItems(ref.categoryId())) {
-                            activeById.putIfAbsent(entry.itemId(), entry);
-                        }
-                    }
-                }
-                for (BlockId extraCatId : tab.extraCreativeCategories()) {
-                    collectItemIds(extraCatId, declaredIds, new LinkedHashSet<>());
-                    for (ItemEntry entry : resolveCategoryItems(extraCatId)) {
-                        activeById.putIfAbsent(entry.itemId(), entry);
-                    }
-                }
-
-                if (TAB_NORMAL_SPEED_ID.equals(tabId) && !this.legacyCreativeNames.isEmpty()) {
-                    for (String name : this.legacyCreativeNames) {
-                        BlockId id = name.indexOf(':') >= 0 ? parseBlockId(name) : BlockId.hexie(name);
-                        if (isBanned(id)) {
-                            continue;
-                        }
-                        if (declaredIds.contains(id) && !activeById.containsKey(id)) {
-                            continue;
-                        }
-                        if (claimedAcrossTabs.add(id)) {
-                            ItemEntry entry = activeById.get(id);
-                            if (entry == null) {
-                                entry = new ItemEntry(id, tabList.size(), null, TabVisibility.PARENT_AND_SEARCH, itemBackground(id));
-                            }
-                            tabList.add(entry);
-                        }
-                    }
-                }
-
-                for (ItemEntry entry : activeById.values()) {
-                    if (!isBanned(entry.itemId()) && claimedAcrossTabs.add(entry.itemId())) {
-                        tabList.add(entry);
-                    }
-                }
-
-                if (includeV3Extras) {
-                    appendExtraEntries(v3SectionExtras(tabId), claimedAcrossTabs, null, tabList);
-                }
-            }
-
-            rawItemsByTab.put(tabId, List.copyOf(tabList));
-            rawSectionsByTab.put(tabId, Collections.unmodifiableMap(secMap));
-        }
-
-        // Preserve declared/canonical tab ordering in public views.
-        Map<BlockId, List<ItemEntry>> orderedItems = new LinkedHashMap<>();
-        Map<BlockId, Map<BlockId, List<ItemEntry>>> orderedSections = new LinkedHashMap<>();
-        for (BlockId tabId : this.tabs.keySet()) {
-            orderedItems.put(tabId, rawItemsByTab.getOrDefault(tabId, List.of()));
-            orderedSections.put(tabId, rawSectionsByTab.getOrDefault(tabId, Map.of()));
-        }
-        return new ResolvedTabs(
-                Collections.unmodifiableMap(orderedItems),
-                Collections.unmodifiableMap(orderedSections)
-        );
-    }
-
-    private void appendCategoryEntries(
-            BlockId categoryId,
-            Set<BlockId> claimedAcrossTabs,
-            List<ItemEntry> sectionOut,
-            List<ItemEntry> tabOut
-    ) {
-        for (ItemEntry entry : resolveCategoryItems(categoryId)) {
-            if (!isBanned(entry.itemId()) && claimedAcrossTabs.add(entry.itemId())) {
-                if (sectionOut != null) {
-                    sectionOut.add(entry);
-                }
-                tabOut.add(entry);
-            }
-        }
-    }
-
-    private void appendExtraEntries(
-            List<BlockId> extraIds,
-            Set<BlockId> claimedAcrossTabs,
-            List<ItemEntry> sectionOut,
-            List<ItemEntry> tabOut
-    ) {
-        for (BlockId id : extraIds) {
-            if (isBanned(id) || !claimedAcrossTabs.add(id)) {
+            if (tab.sections().isEmpty()) {
+                items.put(tab.id(), flatTab(tab, claimed, includeV3Extras));
                 continue;
             }
-            ItemEntry entry = new ItemEntry(id, tabOut.size(), null, TabVisibility.PARENT_AND_SEARCH, itemBackground(id));
-            if (sectionOut != null) {
-                sectionOut.add(entry);
+            List<ItemEntry> all = new ArrayList<>();
+            Map<BlockId, List<ItemEntry>> byCategory = new LinkedHashMap<>();
+            for (SectionRef ref : tab.sections()) {
+                BlockId id = ref.categoryId();
+                var entries = resolveSection(id, claimed, all.size(), includeV3Extras);
+                byCategory.put(id, entries);
+                all.addAll(entries);
             }
-            tabOut.add(entry);
+            items.put(tab.id(), List.copyOf(all));
+            sections.put(tab.id(), Collections.unmodifiableMap(byCategory));
+        }
+        return new ResolvedTabs(Collections.unmodifiableMap(items), Collections.unmodifiableMap(sections));
+    }
+
+    private List<ItemEntry> resolveSection(BlockId category, Set<BlockId> claimed, int start, boolean extras) {
+        // Utility keeps its own stickers even when a carriage tab already claimed them.
+        boolean utility = CATEGORY_UTILITY.equals(category);
+        Set<BlockId> seen = utility ? new HashSet<>() : claimed;
+        List<ItemEntry> section = new ArrayList<>();
+        for (ItemEntry entry : resolveCategoryItems(category)) {
+            if (seen.add(entry.itemId())) section.add(entry);
+        }
+        if (extras) {
+            for (BlockId id : v3SectionExtras(category)) {
+                if (!isBanned(id) && seen.add(id)) {
+                    section.add(defaultEntry(id, utility ? Integer.MAX_VALUE : start + section.size()));
+                }
+            }
+        }
+        if (utility) {
+            claimed.addAll(seen);
+            section.sort(Comparator.comparingInt(e -> backgroundRarityRank(
+                    e.guiBackground() != null ? e.guiBackground() : itemBackground(e.itemId()))));
+        }
+        return List.copyOf(section);
+    }
+
+    private List<ItemEntry> flatTab(TabSpec tab, Set<BlockId> claimed, boolean extras) {
+        boolean legacy = TAB_NORMAL_SPEED_ID.equals(tab.id()) && !legacyCreativeNames.isEmpty();
+        if (!tab.hasSubTabs() && !legacy) return List.of();
+
+        Set<BlockId> categories = new LinkedHashSet<>();
+        for (SubTabSpec sub : tab.subTabs()) {
+            for (SectionRef ref : sub.sections()) categories.add(ref.categoryId());
+        }
+        categories.addAll(tab.extraCreativeCategories());
+
+        Set<BlockId> declared = new HashSet<>();
+        Map<BlockId, ItemEntry> active = new LinkedHashMap<>();
+        for (BlockId id : categories) {
+            if (legacy) visitItems(id, item -> declared.add(item.itemId()));
+            for (ItemEntry item : resolveCategoryItems(id)) active.putIfAbsent(item.itemId(), item);
+        }
+
+        List<ItemEntry> items = new ArrayList<>();
+        if (legacy) appendLegacy(items, claimed, declared, active);
+        for (ItemEntry entry : active.values()) {
+            if (claimed.add(entry.itemId())) items.add(entry);
+        }
+        if (extras) {
+            for (BlockId id : v3SectionExtras(tab.id())) {
+                if (!isBanned(id) && claimed.add(id)) items.add(defaultEntry(id, items.size()));
+            }
+        }
+        return List.copyOf(items);
+    }
+
+    private void appendLegacy(List<ItemEntry> items, Set<BlockId> claimed, Set<BlockId> declared,
+                              Map<BlockId, ItemEntry> active) {
+        for (String name : legacyCreativeNames) {
+            BlockId id = name.indexOf(':') >= 0 ? parseBlockId(name) : BlockId.hexie(name);
+            ItemEntry entry = active.get(id);
+            // A legacy alias must never reactivate an item filtered out by its mod requirement.
+            if (isBanned(id) || (entry == null && declared.contains(id)) || !claimed.add(id)) continue;
+            items.add(entry != null ? entry : defaultEntry(id, items.size()));
         }
     }
 
-    private void collectEntries(
-            BlockId categoryId,
-            Map<BlockId, ItemEntry> out,
-            Set<BlockId> visited
-    ) {
-        if (!visited.add(categoryId)) {
-            return;
-        }
-        CategorySpec spec = category(categoryId);
-        if (spec == null) {
-            return;
-        }
-        for (ItemEntry entry : spec.items()) {
-            if (!isBanned(entry.itemId()) && isModRequirementMet(entry.whenModLoaded())) {
-                out.putIfAbsent(entry.itemId(), entry);
-            }
-        }
-        for (BlockId includeId : spec.includeCategories()) {
-            collectEntries(includeId, out, visited);
-        }
-    }
-
-    private void collectItemIds(
-            BlockId categoryId,
-            Set<BlockId> out,
-            Set<BlockId> visited
-    ) {
-        if (!visited.add(categoryId)) {
-            return;
-        }
-        CategorySpec spec = category(categoryId);
-        if (spec == null) {
-            return;
-        }
-        for (ItemEntry entry : spec.items()) {
-            out.add(entry.itemId());
-        }
-        for (BlockId includeId : spec.includeCategories()) {
-            collectItemIds(includeId, out, visited);
-        }
+    private ItemEntry defaultEntry(BlockId id, int order) {
+        return new ItemEntry(id, order, null, TabVisibility.PARENT_AND_SEARCH, itemBackground(id));
     }
 
     private boolean isModRequirementMet(String modId) {
@@ -981,9 +908,11 @@ public final class CreativeCatalog {
             return List.of();
         }
         List<SectionRef> out = new ArrayList<>(arr.size());
+        Set<BlockId> seen = new HashSet<>();
         for (MiniJson.Value el : arr.items()) {
             MiniJson.Obj so = el.asObj();
             BlockId catId = parseBlockId(requireString(so, "category"));
+            if (!seen.add(catId)) continue;
             boolean hasBannerField = so.has("banner");
             MiniJson.Value bannerVal = so.get("banner");
             boolean clearBanner = hasBannerField && (bannerVal == null || bannerVal.isNull());

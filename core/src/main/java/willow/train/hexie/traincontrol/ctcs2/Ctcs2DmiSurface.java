@@ -1,7 +1,10 @@
 package willow.train.hexie.traincontrol.ctcs2;
 
 import java.util.ArrayList;
+import java.util.EnumMap;
 import java.util.List;
+import java.util.Map;
+import java.util.function.Consumer;
 import java.util.Objects;
 import willow.train.hexie.base.math.MathClamp;
 import willow.train.hexie.base.spatial.model.Vec;
@@ -52,6 +55,37 @@ public final class Ctcs2DmiSurface {
     private static final String ICON_PREFIX = "hexie:textures/component/dmi/display/";
     private static final String FONT_ID = "hexie:dmi";
     private static final float BASE_FONT_PX = 8.0f;
+    private static final float DIAL_X = 240f, DIAL_Y = 184f, DIAL_RADIUS = 155f;
+
+    // Only immutable primitives are shared. Their insertion order within each channel controls overlap.
+    private static final Layer DIAL = layer(Ctcs2DmiSurface::dialTicks);
+    private static final Layer STATUS = layer(Ctcs2DmiSurface::statusFrame);
+    private static final Layer GRID_8KM = layer(d -> planningGrid(d, RANGE_8KM));
+    private static final Layer GRID_16KM = layer(d -> planningGrid(d, RANGE_16KM));
+    private static final Layer SOFT_KEYS = layer(Ctcs2DmiSurface::softKeys);
+    private static final Map<CtcsProfile.Code, Layer> SIGNALS = signalLayers();
+    private static final Map<Integer, Layer> HUBS = Map.of(
+            GREY, hub(GREY), YELLOW, hub(YELLOW), ORANGE, hub(ORANGE), RED, hub(RED));
+
+    private record Layer(List<RectPrimitive> rects, List<LinePrimitive> lines, List<TextRun> runs,
+                         List<ImagePrimitive> images, List<QuadPrimitive> quads) {}
+
+    private static Layer layer(Consumer<Builder> render) {
+        Builder b = new Builder();
+        render.accept(b);
+        return new Layer(List.copyOf(b.rects), List.copyOf(b.lines), List.copyOf(b.runs),
+                List.copyOf(b.images), List.copyOf(b.quads));
+    }
+
+    private static Map<CtcsProfile.Code, Layer> signalLayers() {
+        var layers = new EnumMap<CtcsProfile.Code, Layer>(CtcsProfile.Code.class);
+        for (var code : CtcsProfile.Code.values()) layers.put(code, layer(d -> renderSignal(d, code)));
+        return layers;
+    }
+
+    private static Layer hub(int color) {
+        return layer(d -> circle(d, DIAL_X, DIAL_Y, 30f, color));
+    }
 
     private Ctcs2DmiSurface() {}
 
@@ -100,44 +134,49 @@ public final class Ctcs2DmiSurface {
     private static void renderLayout(CabDisplayState state, int range, Builder d) {
         DmiState data = state.dmi();
         DmiGuidance.Resolved resolved = DmiGuidance.resolve(state);
-        DmiState.Target target = resolved.target();
-        DmiGuidance guide = resolved.guidance();
-        boolean curve = resolved.hasTargetCurve();
-        boolean tsm = curve && (data.lineLimitKmh() < 0 || guide.speedKmh() < data.lineLimitKmh());
         DmiSpeedReadings speeds = data.speedReadings() == null
                 ? DmiSpeedReadings.fromGuidance(resolved) : data.speedReadings();
         int pointer = pointerColor(speeds, state.speedKmh());
 
-        // Area A: A1 braking countdown square & A2 logarithmic target distance bar
-        if (tsm || (curve && guide.secondsToBrake() <= 8.0)) {
+        renderBraking(d, resolved, pointer);
+        renderSpeedometer(d, state.speedKmh(), speeds, pointer);
+        renderStatus(d, data, resolved.target());
+        renderPlanning(d, resolved, range);
+        renderTrainInfo(d, data, resolved.target(), range);
+        d.add(SOFT_KEYS);
+    }
+
+    private static boolean isStation(DmiState.Target target) {
+        return target != null && target.kind() == DmiState.TargetKind.STATION;
+    }
+
+    /** Area A, countdown square and logarithmic distance bar. */
+    private static void renderBraking(Builder d, DmiGuidance.Resolved resolved, int pointer) {
+        if (!resolved.hasTargetCurve()) return;
+        var guide = resolved.guidance();
+        boolean tsm = resolved.targetMonitoring();
+        if (tsm || guide.secondsToBrake() <= 8.0) {
             float size = guide.secondsToBrake() >= 8.0 ? 4f
                     : guide.secondsToBrake() > 4.0 ? 20f
                     : guide.secondsToBrake() > 0.0 ? 30f : 40f;
             d.rect(32f - size * 0.5f, 30f - size * 0.5f, size, size, pointer);
         }
-        if (tsm) {
-            long distance = Math.round(target.distanceM() >= 1000.0
-                    ? Math.ceil(target.distanceM() / 10.0) * 10.0
-                    : Math.ceil(target.distanceM()));
-            d.center(Long.toString(distance), 32f, 77f, 1.8f, WHITE);
-            for (int m = 0; m <= 1000; m += (m < 100 ? 10 : 100)) {
-                float y = 321f - distanceBar(m) * 220f;
-                d.line(m % 100 == 0 ? 9f : 20f, y, 37f, y, 2f, WHITE);
-            }
-            float h = distanceBar(target.distanceM()) * 220f;
-            d.rect(45f, 321f - h, 12f, h, WHITE);
+        if (!tsm) return;
+        var target = resolved.target();
+        long distance = Math.round(target.distanceM() >= 1000.0
+                ? Math.ceil(target.distanceM() / 10.0) * 10.0
+                : Math.ceil(target.distanceM()));
+        d.center(Long.toString(distance), 32f, 77f, 1.8f, WHITE);
+        for (int m = 0; m <= 1000; m += (m < 100 ? 10 : 100)) {
+            float y = 321f - distanceBar(m) * 220f;
+            d.line(m % 100 == 0 ? 9f : 20f, y, 37f, y, 2f, WHITE);
         }
+        float h = distanceBar(target.distanceM()) * 220f;
+        d.rect(45f, 321f - h, 12f, h, WHITE);
+    }
 
-        // Area B: Speedometer dial, supervision rings, needle, hub
-        renderSpeedometer(d, state.speedKmh(), speeds);
-
-        // B3/B4/B5 command slots
-        for (int x : new int[]{176, 220, 264}) outline(d, x, 324f, 44f, 44f, BORDER);
-        if (target != null && target.kind() == DmiState.TargetKind.STATION) {
-            d.icon("station", 181f, 329f, 34f, 34f);
-        }
-
-        // Area C: C8/C9 status cells
+    private static void statusFrame(Builder d) {
+        for (int x = 176; x <= 264; x += 44) outline(d, x, 324f, 44f, 44f, BORDER);
         d.line(0f, 368f, 416f, 368f, 1f, BORDER);
         d.line(0f, 430f, 720f, 430f, 1f, BORDER);
         d.line(0f, 399f, 64f, 399f, 1f, BORDER);
@@ -145,36 +184,58 @@ public final class Ctcs2DmiSurface {
             d.line(x, 368f, x, 430f, 1f, BORDER);
         }
         d.center("CTCS 2", 32f, 377f, 1.2f, WHITE);
+    }
+
+    private static void renderStatus(Builder d, DmiState data, DmiState.Target target) {
+        d.add(STATUS);
+        if (isStation(target)) d.icon("station", 181f, 329f, 34f, 34f);
         if (data.brake() >= 1.0) {
             d.icon("brake_emergency", 5f, 401f, 54f, 27f);
         } else if (data.brake() > 0.0) {
             d.icon(serviceBrakeIcon(data.brake()), 5f, 401f, 54f, 27f);
         }
+    }
 
-        // Area D: Cab signal aspect disc + planning curve plot (8k / 16k)
-        renderSignal(d, data.ctcs().code());
+    private static void renderPlanning(Builder d, DmiGuidance.Resolved resolved, int range) {
+        d.add(SIGNALS.get(resolved.data().ctcs().code()));
         d.quadRect(416f, 64f, 304f, 182f, PLOT);
-        if (guide.available()) {
-            List<DmiGuidance.CurvePoint> points = resolved.plotPoints(range);
-            float px = distanceX(0.0, range);
-            float py = speedY(guide.speedKmh());
-            for (int i = 1; i < points.size(); i++) {
-                DmiGuidance.CurvePoint pt = points.get(i);
-                float x = distanceX(pt.distanceM(), range);
-                float y = speedY(pt.speedKmh());
-                d.quad(px, py, x, y, x, 246f, px, 246f, BLUE);
-                px = x;
-                py = y;
-            }
-            double start = curve ? resolved.descentStartDistance() : range;
-            boolean multiple = data.ctcs().targets().size() > 1
-                    || (!data.ctcs().targets().isEmpty()
-                    && data.target() != null && data.target().kind() == DmiState.TargetKind.STATION);
-            if (!multiple && curve && start <= range) {
-                float sx = distanceX(start, range);
-                d.line(sx, 58f, sx, 246f, 2f, YELLOW);
+        if (resolved.guidance().available()) plotCurve(d, resolved, range);
+        d.add(range == RANGE_8KM ? GRID_8KM : GRID_16KM);
+        var target = resolved.target();
+        if (target != null && target.distanceM() <= range) {
+            float x = Math.min(696f, distanceX(target.distanceM(), range));
+            d.icon(target.speedKmh() == 0.0 ? "decrease_zero" : "decrease", x, 248f, 20f, 20f);
+            if (isStation(target)) {
+                d.icon("station_small", x, 312f, 20f, 20f);
             }
         }
+    }
+
+    private static void plotCurve(Builder d, DmiGuidance.Resolved resolved, int range) {
+        List<DmiGuidance.CurvePoint> points = resolved.plotPoints(range);
+        float px = distanceX(0.0, range);
+        float py = speedY(resolved.guidance().speedKmh());
+        for (int i = 1; i < points.size(); i++) {
+            DmiGuidance.CurvePoint pt = points.get(i);
+            float x = distanceX(pt.distanceM(), range);
+            float y = speedY(pt.speedKmh());
+            d.quad(px, py, x, y, x, 246f, px, 246f, BLUE);
+            px = x;
+            py = y;
+        }
+
+        // The yellow descent marker is meaningful only for a single braking constraint.
+        var data = resolved.data();
+        int count = data.ctcs().targets().size();
+        if (count > 1 || (count == 1 && isStation(data.target()))) return;
+        double start = resolved.descentStartDistance();
+        if (resolved.hasTargetCurve() && start <= range) {
+            float sx = distanceX(start, range);
+            d.line(sx, 58f, sx, 246f, 2f, YELLOW);
+        }
+    }
+
+    private static void planningGrid(Builder d, int range) {
         for (int v = 0; v <= 300; v += 50) {
             float y = speedY(v);
             d.line(416f, y, 720f, y, 1f, DARK);
@@ -190,17 +251,10 @@ public final class Ctcs2DmiSurface {
         for (int y : new int[]{246, 270, 286, 310, 334, 368}) {
             d.line(416f, y, 720f, y, 1f, BORDER);
         }
-        if (target != null && target.distanceM() <= range) {
-            float x = Math.min(696f, distanceX(target.distanceM(), range));
-            d.icon(target.speedKmh() == 0.0 ? "decrease_zero" : "decrease", x, 248f, 20f, 20f);
-            if (target.kind() == DmiState.TargetKind.STATION) {
-                d.icon("station_small", x, 312f, 20f, 20f);
-            }
-        }
+    }
 
-        // Areas E & F: station name, control mode, kilometer marker, train number, clock, zoom controls
-        String stationLabel = (target != null && target.kind() == DmiState.TargetKind.STATION)
-                ? target.name() : data.stationName();
+    private static void renderTrainInfo(Builder d, DmiState data, DmiState.Target target, int range) {
+        String stationLabel = isStation(target) ? target.name() : data.stationName();
         d.fitted(stationLabel, 425f, 387f, 282f, 2.2f, WHITE);
         for (int y : new int[]{460, 490, 520, 550, 580}) {
             d.line(64f, y, 358f, y, 1f, BORDER);
@@ -230,8 +284,9 @@ public final class Ctcs2DmiSurface {
         arrow(d, 385f, 552f, true, WHITE);
         d.icon(range == RANGE_16KM ? "zoom_in" : "zoom_in_disabled", 502f, 548f, 58f, 36f);
         d.icon(range == RANGE_8KM ? "zoom_out" : "zoom_out_disabled", 574f, 548f, 58f, 36f);
+    }
 
-        // Right column: 8 LCD soft keys (720..800, 75px each)
+    private static void softKeys(Builder d) {
         List<String> keys = Ctcs2Panel.SOFT_KEY_LABELS;
         for (int i = 0; i < keys.size(); i++) {
             outline(d, 720f, i * 75f, 80f, 75f, BORDER);
@@ -239,9 +294,8 @@ public final class Ctcs2DmiSurface {
         }
     }
 
-    private static void renderSpeedometer(Builder d, double speed, DmiSpeedReadings data) {
-        float cx = 240f, cy = 184f, r = 155f, outer = 164f, band = 9f;
-        // Draw dial ticks as quads BEFORE needle so needle cleanly overlaps dial ticks
+    private static void dialTicks(Builder d) {
+        float cx = DIAL_X, cy = DIAL_Y, r = DIAL_RADIUS;
         for (int v = 0; v <= 400; v += 10) {
             double a = speedAngle(v);
             radialQuad(d, cx, cy, r - (v % 50 == 0 ? 22f : 13f), r - 3f, a, v % 50 == 0 ? 2f : 1f, WHITE);
@@ -251,6 +305,11 @@ public final class Ctcs2DmiSurface {
                         cy + (float) Math.sin(a) * (r - 43f) - 7f, 1.8f, WHITE);
             }
         }
+    }
+
+    private static void renderSpeedometer(Builder d, double speed, DmiSpeedReadings data, int pointer) {
+        float cx = DIAL_X, cy = DIAL_Y, r = DIAL_RADIUS, outer = 164f, band = 9f;
+        d.add(DIAL);
         DmiSpeedReadings.Status status = data.status(speed);
         if (data.hasPermittedSpeed()) {
             double permitted = data.permittedKmh();
@@ -276,7 +335,6 @@ public final class Ctcs2DmiSurface {
             }
         }
 
-        int pointer = pointerColor(data, speed);
         double a = speedAngle(speed);
         float dx = (float) Math.cos(a), dy = (float) Math.sin(a);
         float shoulder = r - 42f, tip = r - 12f;
@@ -288,7 +346,7 @@ public final class Ctcs2DmiSurface {
                 cx + dx * tip, cy + dy * tip,
                 cx + dx * shoulder + dy * 4f, cy + dy * shoulder - dx * 4f,
                 cx + dx * shoulder, cy + dy * shoulder, pointer);
-        circle(d, cx, cy, 30f, pointer);
+        d.add(HUBS.get(pointer));
         d.center(Integer.toString((int) Math.round(speed)), cx, cy - 10f, 2.5f,
                 pointer == RED ? WHITE : BLACK);
     }
@@ -402,11 +460,19 @@ public final class Ctcs2DmiSurface {
     }
 
     private static final class Builder {
-        final List<RectPrimitive> rects = new ArrayList<>();
-        final List<LinePrimitive> lines = new ArrayList<>();
-        final List<TextRun> runs = new ArrayList<>();
-        final List<ImagePrimitive> images = new ArrayList<>();
-        final List<QuadPrimitive> quads = new ArrayList<>();
+        final List<RectPrimitive> rects = new ArrayList<>(2);
+        final List<LinePrimitive> lines = new ArrayList<>(112);
+        final List<TextRun> runs = new ArrayList<>(48);
+        final List<ImagePrimitive> images = new ArrayList<>(6);
+        final List<QuadPrimitive> quads = new ArrayList<>(512);
+
+        void add(Layer layer) {
+            rects.addAll(layer.rects);
+            lines.addAll(layer.lines);
+            runs.addAll(layer.runs);
+            images.addAll(layer.images);
+            quads.addAll(layer.quads);
+        }
 
         void rect(float x, float y, float w, float h, int color) {
             if (w <= 0f || h <= 0f) return;

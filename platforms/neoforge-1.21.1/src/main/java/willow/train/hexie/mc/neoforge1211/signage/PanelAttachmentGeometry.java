@@ -12,6 +12,7 @@ import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.Property;
+import willow.train.hexie.mc.neoforge1211.codec.BlockStateCodec;
 import willow.train.hexie.signage.PanelAttachmentPicker;
 
 /**
@@ -53,13 +54,9 @@ final class PanelAttachmentGeometry {
             String[] pair = term.split("=", 2);
             if (pair.length != 2) return false;
             Property<?> property = state.getBlock().getStateDefinition().getProperty(pair[0]);
-            if (property == null || !name(state, property).equals(pair[1])) return false;
+            if (property == null || !BlockStateCodec.valueName(state, property).equals(pair[1])) return false;
         }
         return true;
-    }
-
-    private static <T extends Comparable<T>> String name(BlockState state, Property<T> property) {
-        return property.getName(state.getValue(property));
     }
 
     private static double modelTop(ResourceLocation id, int depth) {

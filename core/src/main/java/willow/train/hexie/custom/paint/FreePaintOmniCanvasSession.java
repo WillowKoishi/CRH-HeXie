@@ -303,13 +303,7 @@ public final class FreePaintOmniCanvasSession extends FacePaintCanvas<OmniConfig
         EnumMap<PaintFace, String> hashes = new EnumMap<>(PaintFace.class);
 
         for (PaintFace f : ALL_FACES) {
-            boolean shouldEncode = switch (faceMode) {
-                case INDEPENDENT_6 -> customizedFaces.contains(f);
-                case ALL_SAME -> f == PaintFace.FRONT && customizedFaces.contains(PaintFace.FRONT);
-                case TOP_BOTTOM_SIDES -> (f == PaintFace.FRONT || f == PaintFace.TOP || f == PaintFace.BOTTOM)
-                        && customizedFaces.contains(f);
-            };
-            if (shouldEncode) {
+            if (faceMode.storageFace(f) == f && customizedFaces.contains(f)) {
                 hashes.put(f, encodeFaceBlob(sz, facePixels.get(f), allEncoded, localBlobSink));
             }
         }

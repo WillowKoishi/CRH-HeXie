@@ -1,5 +1,6 @@
 package willow.train.hexie.custom.protocol;
 
+import static willow.train.hexie.base.network.PacketIO.readEnumUnchecked;
 import static willow.train.hexie.base.network.PacketIO.readUuid;
 import static willow.train.hexie.base.network.PacketIO.writeUuid;
 
@@ -19,7 +20,6 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.BiConsumer;
@@ -100,7 +100,7 @@ import willow.train.hexie.custom.workbench.WorkbenchModels.SceneConfig;
  * <ul>
  *   <li>Explicit recursion depth guard ({@code depth >= Node.MAX_DEPTH && childCount > 0} and
  *       {@code depth > Node.MAX_DEPTH}) throws {@link IllegalArgumentException} immediately before
- *       allocating child lists or recursing (fixes {@code [P1-33]}).</li>
+ *       allocating child lists or recursing.</li>
  *   <li>Strict pre-allocation bounds on every variable list, map, string, and byte array (capped
  *       initial capacities and chunked reads above 64 KiB) prevent OOM from forged length headers.</li>
  *   <li>Header peek helpers ({@link #peekCell}, {@link #peekCarriageCell}, {@link #peekStickerHeader},
@@ -679,7 +679,7 @@ public final class CustomBinaryCodec {
     }
 
     /**
-     * Reads a single {@link Node} tree with strict recursion guard ({@code [P1-33]}):
+     * Reads a single {@link Node} tree with strict recursion guard:
      * immediately throws {@link IllegalArgumentException} if {@code depth > Node.MAX_DEPTH}
      * or {@code depth >= Node.MAX_DEPTH && childCount > 0} before allocating or recursing.
      */
@@ -1024,7 +1024,7 @@ public final class CustomBinaryCodec {
     }
 
     public static StickerRemoveMsg decodeStickerRemove(byte[] data) {
-        return decodeWith(data, in -> new StickerRemoveMsg(readCell(in), readEnum(in, Face.values(), "Face")));
+        return decodeWith(data, in -> new StickerRemoveMsg(readCell(in), readEnumUnchecked(in, Face.class, "Face")));
     }
 
     public static byte[] encodeStickerChunkSync(StickerChunkSyncMsg msg) {
@@ -1257,7 +1257,7 @@ public final class CustomBinaryCodec {
 
     public static AssetChunkUploadMsg decodeAssetChunkUpload(byte[] data) {
         return decodeWith(data, in -> {
-            AssetKind kind = readEnum(in, AssetKind.values(), "AssetKind");
+            AssetKind kind = readEnumUnchecked(in, AssetKind.class, "AssetKind");
             String hash = readUtf(in, UTF_SHORT_TEXT_BYTES, CustomNetOps.MAX_ASSET_HASH_LENGTH, "assetHash");
             int idx = in.readInt();
             int total = in.readInt();
@@ -1314,7 +1314,7 @@ public final class CustomBinaryCodec {
 
     public static CustomNetOps.AssetStoredMsg decodeAssetStored(byte[] data) {
         return decodeWith(data, in -> new CustomNetOps.AssetStoredMsg(
-                readEnum(in, AssetKind.values(), "AssetKind"),
+                readEnumUnchecked(in, AssetKind.class, "AssetKind"),
                 readUtf(in, UTF_SHORT_TEXT_BYTES, CustomNetOps.MAX_ASSET_HASH_LENGTH, "assetHash")));
     }
 
@@ -1329,7 +1329,7 @@ public final class CustomBinaryCodec {
     }
 
     // -------------------------------------------------------------------------
-    // Typed Packet Message Codecs — Group 5: Moving-Carriage Custom Ops (Dir #6)
+    // Typed Packet Message Codecs — Group 5: Moving-Carriage Custom Ops
     // -------------------------------------------------------------------------
 
     public static byte[] encodeCarriagePaintApply(CarriagePaintApplyMsg msg) {
@@ -1521,7 +1521,7 @@ public final class CustomBinaryCodec {
 
     public static CarriageStickerRemoveMsg decodeCarriageStickerRemove(byte[] data) {
         return decodeWith(data, in -> new CarriageStickerRemoveMsg(
-                readUuid(in), readCell(in), readEnum(in, Face.values(), "Face")));
+                readUuid(in), readCell(in), readEnumUnchecked(in, Face.class, "Face")));
     }
 
     public static byte[] encodeCarriageWorkbenchApply(CarriageWorkbenchApplyMsg msg) {
@@ -1543,8 +1543,8 @@ public final class CustomBinaryCodec {
         CellPayloadBinaryCodec.expectTag(in, AttachmentPayload.TAG_STICKER, "StickerAttachmentPayload");
         UUID id = readUuid(in);
         StickerAttachmentPayload.Kind kind =
-                readEnum(in, StickerAttachmentPayload.Kind.values(), "StickerAttachmentPayload.Kind");
-        Face faceDir = readEnum(in, Face.values(), "Face");
+                readEnumUnchecked(in, StickerAttachmentPayload.Kind.class, "StickerAttachmentPayload.Kind");
+        Face faceDir = readEnumUnchecked(in, Face.class, "Face");
         Cell anchorCell = readCell(in);
         StickerMode mode = kind == StickerAttachmentPayload.Kind.DECAL ? StickerMode.DECAL : StickerMode.WINDOW;
         return new StickerHeader(id, anchorCell, faceDir, mode);
@@ -1725,14 +1725,6 @@ public final class CustomBinaryCodec {
             throw new IllegalArgumentException(label + " count out of bounds (max=" + max + "): " + count);
         }
         return count;
-    }
-
-    private static <E extends Enum<E>> E readEnum(DataInput in, E[] values, String label) throws IOException {
-        int ord = in.readUnsignedByte();
-        if (ord < 0 || ord >= values.length) {
-            throw new IllegalArgumentException("Invalid " + label + " ordinal: " + ord);
-        }
-        return values[ord];
     }
 
     // -------------------------------------------------------------------------

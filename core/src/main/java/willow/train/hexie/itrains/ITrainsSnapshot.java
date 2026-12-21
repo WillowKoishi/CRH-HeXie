@@ -9,6 +9,7 @@ import java.util.Optional;
 import java.util.UUID;
 import willow.train.hexie.base.panel.ITrainsCouplerEnd;
 import willow.train.hexie.base.panel.ITrainsPresets;
+import willow.train.hexie.base.panel.PanelFacet;
 import willow.train.hexie.base.spatial.model.Cell;
 
 /**
@@ -204,25 +205,13 @@ public final class ITrainsSnapshot {
             Map<String, String> values
     ) {
         public ExtraFacetSnapshot {
-            facetId = ITrainsPresets.clean(facetId, 128).trim();
-            displayKey = ITrainsPresets.clean(displayKey, 128).trim();
+            facetId = ITrainsPresets.clean(facetId, PanelFacet.MAX_FACET_ID_LEN).trim();
+            displayKey = ITrainsPresets.clean(displayKey, PanelFacet.MAX_FACET_ID_LEN).trim();
             if (displayKey.isEmpty()) {
                 displayKey = facetId;
             }
             hitCount = Math.max(0, hitCount);
-            if (values == null || values.isEmpty()) {
-                values = Map.of();
-            } else {
-                Map<String, String> copy = new LinkedHashMap<>(values.size());
-                for (Map.Entry<String, String> e : values.entrySet()) {
-                    if (e.getKey() == null) continue;
-                    String k = ITrainsPresets.clean(e.getKey(), 128).trim();
-                    if (k.isEmpty()) continue;
-                    String v = e.getValue() == null ? "" : ITrainsPresets.clean(e.getValue(), ITrainsPresets.MAX_SIGN_TEXT);
-                    copy.put(k, v);
-                }
-                values = Collections.unmodifiableMap(copy);
-            }
+            values = PanelFacet.FacetScan.sanitizeValues(values);
         }
     }
 

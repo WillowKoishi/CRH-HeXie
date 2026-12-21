@@ -1,24 +1,18 @@
 package willow.train.hexie.mc.neoforge1211.base;
 
 import java.util.Locale;
-import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 import net.minecraft.core.BlockPos;
-import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.RegistryFriendlyByteBuf;
-import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.inventory.AbstractContainerMenu;
 import net.minecraft.world.inventory.MenuType;
 import net.minecraft.world.item.ItemStack;
-import net.minecraft.world.level.block.Block;
-import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
-import net.minecraft.world.level.block.state.properties.Property;
 import net.minecraft.world.phys.Vec3;
 import willow.train.hexie.base.space.BlockStateData;
 import willow.train.hexie.base.spatial.model.AABB;
@@ -29,6 +23,7 @@ import willow.train.hexie.base.spatial.model.Quat;
 import willow.train.hexie.base.spatial.model.Vec;
 import willow.train.hexie.consist.model.ConsistTopology;
 import willow.train.hexie.consist.sync.CarriageBlockSpace;
+import willow.train.hexie.mc.neoforge1211.codec.BlockStateCodec;
 import willow.train.hexie.mc.neoforge1211.world.NeoForgeHexieServerState;
 import willow.train.hexie.running.runtime.TrainSimulationWorld;
 import willow.train.hexie.signage.SignageProtocol;
@@ -243,22 +238,7 @@ public abstract class BlockEntityEditMenu<T> extends AbstractContainerMenu {
 
     /** Reconstructs an MC {@link BlockState} purely from {@link BlockStateData} properties (zero SNBT). */
     public static BlockState resolveBlockState(BlockStateData data) {
-        if (data == null || data.isAir()) {
-            return Blocks.AIR.defaultBlockState();
-        }
-        ResourceLocation rl = ResourceLocation.tryBuild(data.blockId().namespace(), data.blockId().path());
-        if (rl == null || !BuiltInRegistries.BLOCK.containsKey(rl)) {
-            return Blocks.AIR.defaultBlockState();
-        }
-        Block block = BuiltInRegistries.BLOCK.get(rl);
-        BlockState state = block.defaultBlockState();
-        for (Map.Entry<String, String> entry : data.properties().entrySet()) {
-            Property<?> prop = block.getStateDefinition().getProperty(entry.getKey());
-            if (prop != null) {
-                state = applyProperty(state, prop, entry.getValue());
-            }
-        }
-        return state;
+        return BlockStateCodec.resolveOrAir(data);
     }
 
     public static Face resolveHorizontalFace(BlockStateData state) {
@@ -269,10 +249,6 @@ public abstract class BlockEntityEditMenu<T> extends AbstractContainerMenu {
             case "west" -> Face.WEST;
             default -> Face.NORTH;
         };
-    }
-
-    private static <P extends Comparable<P>> BlockState applyProperty(BlockState state, Property<P> prop, String raw) {
-        return prop.getValue(raw).map(v -> state.setValue(prop, v)).orElse(state);
     }
 
     /** Hook for subclasses to verify block identity and payload invariants on a live moving carriage cell. */

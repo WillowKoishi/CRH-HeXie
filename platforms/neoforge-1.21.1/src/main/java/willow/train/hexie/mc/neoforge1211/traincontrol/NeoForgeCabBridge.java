@@ -57,7 +57,6 @@ import willow.train.hexie.mc.neoforge1211.world.NeoForgeHexieServerState;
 import willow.train.hexie.mc.neoforge1211.world.NeoForgeLevelBlockSpace;
 import willow.train.hexie.running.dynamics.RouteBinding;
 import willow.train.hexie.running.runtime.TrainSimulationWorld;
-import willow.train.hexie.signage.PanelDisplayLayout;
 import willow.train.hexie.traincontrol.cab.CabCaptureController;
 import willow.train.hexie.traincontrol.cab.CabDisplayState;
 import willow.train.hexie.traincontrol.cab.CabInteractionProtocol;
@@ -74,7 +73,6 @@ import willow.train.hexie.traincontrol.cab.CabServerSessionManager.ConsoleTarget
 import willow.train.hexie.traincontrol.cab.CabServerSessionManager.PlayerAuthContext;
 import willow.train.hexie.traincontrol.cab.CabServerSessionManager.ReleaseEffect;
 import willow.train.hexie.traincontrol.cab.CabServerSessionManager.SessionTickCheck;
-import willow.train.hexie.traincontrol.cab.ControlSurface;
 import willow.train.hexie.traincontrol.cab.Crh1CabControls;
 import willow.train.hexie.traincontrol.cab.DmiState;
 import willow.train.hexie.traincontrol.cab.DrivingConsoleVisualEmitter.ConsoleKind;
@@ -92,7 +90,7 @@ import willow.train.hexie.traincontrol.spi.TrainControlSystem;
  * input normalization, mounted-module ownership dispatch ({@code CabControlHost}/{@code ControlSurface}),
  * spring-return releases, and multi-cab arbitration to {@link CabServerSessionManager}:
  * <ul>
- *   <li>Strict P0-6 chunk guard ({@code hasChunkAt} + {@code getChunkNow}) BEFORE any static bench block/BE read;</li>
+ *   <li>Strict chunk guard ({@code hasChunkAt} + {@code getChunkNow}) BEFORE any static bench block/BE read;</li>
  *   <li>Authoritative server auth ({@code alive}, {@code !spectator}, {@code mayBuild}, {@code mayInteract},
  *       exact dimension, and seated {@link HexieSeatEntity} verification);</li>
  *   <li>Static bench consoles strictly {@code speed = 0} (ZERO fake bench physics) with spring-return release;</li>
@@ -106,11 +104,9 @@ public final class NeoForgeCabBridge {
     private static final double TRAIN_CAB_AOI_RADIUS_SQ = 128.0 * 128.0;
     private static final int HANDLE_KEEPALIVE_TICKS = 20;
 
-    private record SeedStamp(UUID trainId, long topoRevision, long spaceRevision, boolean passengerSign) {}
-
     private static final CabServerSessionManager SESSIONS = new CabServerSessionManager();
     private static final Map<ConsoleKey, HandleStateMsg> LAST_BROADCAST_HANDLES = new ConcurrentHashMap<>();
-    private static final Map<UUID, SeedStamp> LAST_SEEDED_CARRIAGES = new ConcurrentHashMap<>();
+    private static final Map<UUID, ConsistCabLayout> CAB_LAYOUTS = new ConcurrentHashMap<>();
     private static final Map<UUID, DmiSnapshotMsg> LAST_BROADCAST_DMI = new ConcurrentHashMap<>();
     private static final List<ExternalDispatchFeed> EXTERNAL_DISPATCH_FEEDS =
             new java.util.concurrent.CopyOnWriteArrayList<>();
@@ -145,7 +141,7 @@ public final class NeoForgeCabBridge {
                 || SESSIONS.activeSession(input.driver()).isPresent()
                 || MANUAL_INPUTS.values().stream().anyMatch(active -> active.driver().equals(input.driver()))) return false;
         seedConsistDesks(sim, topo);
-        if (!ManualCabInput.available(SESSIONS.deskInputsForTrain(topo.trainId()))) return false;
+        if (SESSIONS.deskActivity(topo.trainId()).selection().hasEnabledCab()) return false;
         MANUAL_INPUTS.put(topo.trainId(), input);
         return true;
     }
@@ -294,7 +290,7 @@ public final class NeoForgeCabBridge {
         SESSIONS.clearAll();
         MANUAL_INPUTS.clear();
         LAST_BROADCAST_HANDLES.clear();
-        LAST_SEEDED_CARRIAGES.clear();
+        CAB_LAYOUTS.clear();
         LAST_BROADCAST_DMI.clear();
         telemetryTickCounter = 0;
     }
@@ -333,7 +329,7 @@ public final class NeoForgeCabBridge {
             releaseManualInput(NeoForgeHexieServerState.simulationWorld(), entry.getKey(), entry.getValue());
         }
         LAST_BROADCAST_HANDLES.clear();
-        LAST_SEEDED_CARRIAGES.clear();
+        CAB_LAYOUTS.clear();
         LAST_BROADCAST_DMI.clear();
         telemetryTickCounter = 0;
     }
@@ -363,8 +359,7 @@ public final class NeoForgeCabBridge {
                 toggleCrh1aCabDoors(player, sim, resolved.topology(), resolved.target(), doorButton);
             }
         }
-        applyActionResult(ctx, player, server, sim, resolved.topology(), resolved.target(), result,
-                phase != ActionPhase.BEGIN);
+        applyActionResult(ctx, player, sim, resolved, result, phase != ActionPhase.BEGIN);
     }
 
     private static void onKeyboardState(PacketContext ctx, byte[] payload) {
@@ -384,8 +379,7 @@ public final class NeoForgeCabBridge {
             seedConsistDesks(sim, resolved.topology());
         }
         ActionResult result = SESSIONS.handleKeyboardState(resolved.auth(), resolved.target(), msg, nowTick);
-        applyActionResult(ctx, player, server, sim, resolved.topology(), resolved.target(), result,
-                msg.toggleSimple());
+        applyActionResult(ctx, player, sim, resolved, result, msg.toggleSimple());
     }
 
     /**
@@ -399,89 +393,70 @@ public final class NeoForgeCabBridge {
         MinecraftServer server = ServerLifecycleHooks.getCurrentServer();
         long nowTick = currentServerTick(server);
 
-        // 1. Validate active capture sessions (alive/spectator/dimension/chunk/seat/permissions) & expire idle timeouts.
-        List<ReleaseEffect> tickEffects = SESSIONS.tick(nowTick,
-                view -> validateActiveSession(server, sim, view));
-        applyReleaseEffects(sim, server, tickEffects);
+        // Reconcile edits before expiring captures. A removed desk must never write into its successor.
+        if (sim != null) refreshConsists(sim, server);
+        applyReleaseEffects(sim, server, SESSIONS.tick(nowTick, view -> validateActiveSession(server, sim, view)));
 
-        // 2. Prune disassembled consists from session registry, then evaluate/broadcast all live consists.
         if (sim != null) {
-            if (!MANUAL_INPUTS.isEmpty()) {
-                MANUAL_INPUTS.keySet().removeIf(id -> sim.consists().consist(id).isEmpty());
-            }
-            for (UUID trainId : SESSIONS.activeTrainIds()) {
-                if (sim.consists().consist(trainId).isEmpty()) {
-                    List<ReleaseEffect> removedEffects = SESSIONS.onConsistRemoved(trainId);
-                    pruneTrainHandleCache(trainId);
-                    applyReleaseEffects(sim, server, removedEffects);
-                }
-            }
-            for (ConsistTopology topo : sim.consists().allConsists()) {
-                seedConsistDesks(sim, topo);
-            }
-            Map<UUID, Double> couplingResets = sim.drainPendingCouplingCabResets();
-            if (!couplingResets.isEmpty()) {
-                for (Map.Entry<UUID, Double> resetEntry : couplingResets.entrySet()) {
-                    UUID coupledTrainId = resetEntry.getKey();
-                    MANUAL_INPUTS.remove(coupledTrainId);
-                    double minBrake = resetEntry.getValue();
-                    sim.consists().consist(coupledTrainId).ifPresent(coupledTopo -> {
-                        seedConsistDesks(sim, coupledTopo);
-                        List<HandleStateMsg> synced = SESSIONS.applyCouplingControlReset(coupledTrainId, minBrake);
-                        if (!synced.isEmpty()) {
-                            List<ServerPlayer> recipients = recipientsForTrain(server, sim, coupledTopo);
-                            String dim = coupledTopo.dimensionId();
-                            for (HandleStateMsg hs : synced) {
-                                if (!hs.hasCabKey()) continue;
-                                ConsoleKey key = ConsoleKey.carriage(dim, hs.carriageId(), hs.cell());
-                                SESSIONS.currentCellData(key).ifPresent(cellData ->
-                                        persistCarriageCellData(sim, hs.carriageId(), hs.cell(), cellData));
-                                sendHandleStateToRecipients(key, hs, recipients);
-                            }
-                        }
-                        evaluateAndBroadcast(server, sim, coupledTopo, true);
-                    });
-                }
-            }
+            resetCoupledConsists(sim, server);
             for (ConsistTopology topo : sim.consists().allConsists()) {
                 if (shouldTickConsistThisTick(topo)) {
                     evaluateAndBroadcast(server, sim, topo, broadcast10Hz);
                 }
             }
         }
+        if (server != null) tickStaticBenches(sim, server, broadcast10Hz);
+    }
 
-        // 3. Clean up removed/unloaded static world bench consoles & broadcast 10 Hz speed=0 DMI (ZERO fake physics).
-        if (server != null) {
-            for (ConsoleKey benchKey : SESSIONS.activeBenchKeys()) {
-                ServerLevel lvl = levelForExactDimension(server, benchKey.dimensionId());
-                BlockPos pos = NeoForgeLevelBlockSpace.toBlockPos(benchKey.cell());
-                // P0-6: strictly verify chunk is loaded BEFORE any block/BE read!
-                LevelChunk chunk = loadedChunk(lvl, pos);
-                if (chunk == null) {
-                    List<ReleaseEffect> removed = SESSIONS.onBenchRemoved(benchKey);
-                    LAST_BROADCAST_HANDLES.remove(benchKey);
-                    applyReleaseEffects(sim, server, removed);
-                    continue;
-                }
-                BlockEntity be = chunk.getBlockEntity(pos, LevelChunk.EntityCreationType.CHECK);
-                if (be != null && be.isRemoved()) {
-                    List<ReleaseEffect> removed = SESSIONS.onBenchRemoved(benchKey);
-                    LAST_BROADCAST_HANDLES.remove(benchKey);
-                    applyReleaseEffects(sim, server, removed);
-                    continue;
-                }
-                BlockStateData stateData = new NeoForgeLevelBlockSpace(lvl).getBlock(benchKey.cell());
-                if (!CabServerSessionManager.isDrivingConsoleBlock(stateData)) {
-                    List<ReleaseEffect> removed = SESSIONS.onBenchRemoved(benchKey);
-                    LAST_BROADCAST_HANDLES.remove(benchKey);
-                    applyReleaseEffects(sim, server, removed);
-                    continue;
-                }
-                if (broadcast10Hz) {
-                    broadcastStaticBenchDmi(lvl, benchKey);
+    private static void refreshConsists(TrainSimulationWorld sim, MinecraftServer server) {
+        MANUAL_INPUTS.keySet().removeIf(id -> sim.consists().consist(id).isEmpty());
+        for (UUID trainId : SESSIONS.activeTrainIds()) {
+            if (sim.consists().consist(trainId).isPresent()) continue;
+            applyReleaseEffects(sim, server, SESSIONS.onConsistRemoved(trainId));
+            pruneTrainHandleCache(trainId);
+        }
+        for (var topo : sim.consists().allConsists()) seedConsistDesks(sim, topo);
+    }
+
+    private static void resetCoupledConsists(TrainSimulationWorld sim, MinecraftServer server) {
+        for (var reset : sim.drainPendingCouplingCabResets().entrySet()) {
+            UUID trainId = reset.getKey();
+            MANUAL_INPUTS.remove(trainId);
+            var topo = sim.consists().consist(trainId).orElse(null);
+            if (topo == null) continue;
+            var handles = SESSIONS.applyCouplingControlReset(trainId, reset.getValue());
+            if (!handles.isEmpty()) {
+                var recipients = recipientsForTrain(server, sim, topo);
+                for (var handle : handles) {
+                    if (!handle.hasCabKey()) continue;
+                    var key = ConsoleKey.carriage(topo.dimensionId(), handle.carriageId(), handle.cell());
+                    persistSibling(sim, key);
+                    sendHandleStateToRecipients(key, handle, recipients);
                 }
             }
+            evaluateAndBroadcast(server, sim, topo, true);
         }
+    }
+
+    private static void tickStaticBenches(TrainSimulationWorld sim, MinecraftServer server, boolean broadcast) {
+        for (ConsoleKey key : SESSIONS.activeBenchKeys()) {
+            ServerLevel level = levelForExactDimension(server, key.dimensionId());
+            if (!hasLoadedBench(level, key.cell())) {
+                applyReleaseEffects(sim, server, SESSIONS.onBenchRemoved(key));
+                LAST_BROADCAST_HANDLES.remove(key);
+            } else if (broadcast) {
+                broadcastStaticBenchDmi(level, key);
+            }
+        }
+    }
+
+    private static boolean hasLoadedBench(ServerLevel level, Cell cell) {
+        BlockPos pos = NeoForgeLevelBlockSpace.toBlockPos(cell);
+        LevelChunk chunk = loadedChunk(level, pos);
+        if (chunk == null) return false;
+        BlockEntity be = chunk.getBlockEntity(pos, LevelChunk.EntityCreationType.CHECK);
+        return (be == null || !be.isRemoved())
+                && CabServerSessionManager.isDrivingConsoleBlock(new NeoForgeLevelBlockSpace(level).getBlock(cell));
     }
 
     private static SessionTickCheck validateActiveSession(
@@ -594,7 +569,7 @@ public final class NeoForgeCabBridge {
         String playerDim = level.dimension().location().toString();
         BlockPos pos = NeoForgeLevelBlockSpace.toBlockPos(cell);
 
-        // P0-6: validate chunk is loaded BEFORE any block state or block entity read!
+        // validate chunk is loaded BEFORE any block state or block entity read!
         LevelChunk chunk = loadedChunk(level, pos);
         boolean chunkLoaded = chunk != null;
 
@@ -655,171 +630,123 @@ public final class NeoForgeCabBridge {
         return new ResolvedContext(null, target, auth);
     }
 
-    private static void applyActionResult(
-            PacketContext ctx,
-            ServerPlayer player,
-            MinecraftServer server,
-            TrainSimulationWorld sim,
-            ConsistTopology topology,
-            ConsoleTarget target,
-            ActionResult result,
-            boolean broadcastDmiNow) {
-        if (result == null) return;
-
-        // 1. Apply any side-effect releases (skipping packets already carried directly on result to prevent duplicates).
-        Set<UUID> trainsToReevaluate = new HashSet<>();
-        for (ReleaseEffect effect : result.releaseEffects()) {
-            persistEffectCellData(sim, server, effect);
-            if (effect.revocationPacket() != null && !effect.revocationPacket().equals(result.captureResult())) {
-                HexieCore.network().sendToPlayer(effect.playerId(), CabInteractionProtocol.CAPTURE_RESULT_S2C,
-                        CabInteractionProtocol.CAPTURE_RESULT_CODEC.encode(effect.revocationPacket()));
-            }
-            if (effect.handleStatePacket() != null && !result.handleStateBroadcasts().contains(effect.handleStatePacket())) {
-                sendHandleStateToAoi(server, sim, effect.key(), effect.trainId(), effect.handleStatePacket());
-            }
-            propagateReleaseSiblingHandles(server, sim, effect);
-            if (effect.shouldDismount() && !effect.playerId().equals(player.getUUID())) {
-                dismountIfInCabSeat(server, effect.playerId());
-            }
-            if (effect.key().inCarriage()) {
-                trainsToReevaluate.add(effect.trainId());
-            }
-        }
-
-        // 2. Reply CaptureResultMsg (always non-null for OPEN, carrying authoritative server simple flag).
+    private static void applyActionResult(PacketContext ctx, ServerPlayer player, TrainSimulationWorld sim,
+                                          ResolvedContext resolved, ActionResult result, boolean broadcastDmi) {
+        MinecraftServer server = player.server;
+        ConsoleTarget target = resolved.target();
+        ConsistTopology topology = resolved.topology();
+        var affected = applyReleases(sim, server, result.releaseEffects(), result, player.getUUID());
         if (result.captureResult() != null) {
             ctx.reply(CabInteractionProtocol.CAPTURE_RESULT_S2C,
                     CabInteractionProtocol.CAPTURE_RESULT_CODEC.encode(result.captureResult()));
         }
-
-        // 3. Deliver localized mode-switch or shunting-blocked action-bar notice.
         if (result.actionBarNotice() != null) {
             player.displayClientMessage(toComponent(result.actionBarNotice()), true);
         }
-
-        // 4. Persist updated ConsoleCellData on operated target.
         if (target != null && result.updatedCellData() != null) {
-            if (target.key().inCarriage()) {
-                persistCarriageCellData(sim, target.key().targetId(), target.key().cell(), result.updatedCellData());
-            } else {
-                persistBenchCellData(server, target.key().dimensionId(), target.key().cell(), result.updatedCellData());
-            }
+            persistConsole(sim, server, target.key(), result.updatedCellData());
         }
-
-        // 5. Broadcast authoritative HandleStateMsg (carrying authoritative server simple flag) & persist sibling cabs.
-        if (!result.handleStateBroadcasts().isEmpty()) {
-            List<ServerPlayer> cachedRecipients = null;
-            boolean hasCachedRecipients = false;
-            if (target != null) {
-                if (target.key().inCarriage() && topology != null) {
-                    cachedRecipients = recipientsForTrain(server, sim, topology);
-                    hasCachedRecipients = true;
-                } else if (!target.key().inCarriage()) {
-                    cachedRecipients = recipientsForBench(
-                            levelForExactDimension(server, target.key().dimensionId()), target.key());
-                    hasCachedRecipients = true;
-                }
-            }
-            for (HandleStateMsg hs : result.handleStateBroadcasts()) {
-                if (hasCachedRecipients) {
-                    ConsoleKey hsKey = (target.key().inCarriage() && hs.hasCabKey())
-                            ? ConsoleKey.carriage(target.key().dimensionId(), hs.carriageId(), hs.cell())
-                            : target.key();
-                    sendHandleStateToRecipients(hsKey, hs, cachedRecipients);
-                } else {
-                    ConsoleKey fallbackKey = target != null
-                            ? ((target.key().inCarriage() && hs.hasCabKey())
-                                    ? ConsoleKey.carriage(target.key().dimensionId(), hs.carriageId(), hs.cell())
-                                    : target.key())
-                            : findEffectKeyForHandleState(result.releaseEffects(), hs);
-                    if (fallbackKey != null) {
-                        sendHandleStateToAoi(server, sim, fallbackKey, hs.trainId(), hs);
-                    }
-                }
-                if (target != null && target.key().inCarriage() && hs.hasCabKey()
-                        && (!hs.carriageId().equals(target.key().targetId()) || !hs.cell().equals(target.key().cell()))) {
-                    ConsoleKey siblingKey = ConsoleKey.carriage(target.key().dimensionId(), hs.carriageId(), hs.cell());
-                    SESSIONS.currentCellData(siblingKey).ifPresent(cellData ->
-                            persistCarriageCellData(sim, hs.carriageId(), hs.cell(), cellData));
-                }
-            }
-        }
-
-        // 6. Explicit EXIT dismount (verbatim CabBlockInteract.endCapture).
-        if (result.shouldDismount() && player.getVehicle() instanceof HexieSeatEntity) {
+        broadcastHandles(server, sim, resolved, result);
+        if (result.shouldDismount() && player.getVehicle() instanceof HexieSeatEntity seat && seat.isCabSeat()) {
             player.stopRiding();
         }
 
-        // 7. Re-evaluate affected moving consists or send speed=0 static bench DMI.
         if (target != null && target.key().inCarriage() && sim != null && topology != null) {
+            boolean released = !affected.isEmpty() && affected.remove(topology.trainId());
             if (result.accepted()) {
                 seedConsistDesks(sim, topology);
-                trainsToReevaluate.remove(topology.trainId());
-                evaluateAndBroadcast(server, sim, topology, broadcastDmiNow);
-            } else if (trainsToReevaluate.remove(topology.trainId())) {
+                evaluateAndBroadcast(server, sim, topology, broadcastDmi);
+            } else if (released) {
                 evaluateAndBroadcast(server, sim, topology, true);
             }
         } else if (target != null && !target.key().inCarriage() && result.accepted()) {
             sendStaticBenchDmi(player.getUUID(), target.trainId(), target.key());
         }
+        refreshReleasedTrains(sim, server, affected);
+    }
 
-        if (sim != null && !trainsToReevaluate.isEmpty()) {
-            for (UUID trainId : trainsToReevaluate) {
-                sim.consists().consist(trainId).ifPresent(topo -> evaluateAndBroadcast(server, sim, topo, true));
+    private static void broadcastHandles(MinecraftServer server, TrainSimulationWorld sim,
+                                         ResolvedContext resolved, ActionResult result) {
+        if (result.handleStateBroadcasts().isEmpty()) return;
+        ConsoleKey operated = resolved.target() == null ? null : resolved.target().key();
+        List<ServerPlayer> recipients = null;
+        if (operated != null && !operated.inCarriage()) {
+            recipients = recipientsForBench(levelForExactDimension(server, operated.dimensionId()), operated);
+        } else if (operated != null && resolved.topology() != null) {
+            recipients = recipientsForTrain(server, sim, resolved.topology());
+        }
+        for (var handle : result.handleStateBroadcasts()) {
+            ConsoleKey key = operated;
+            if (key == null) {
+                key = findEffectKeyForHandleState(result.releaseEffects(), handle);
+            } else if (key.inCarriage() && handle.hasCabKey()) {
+                key = ConsoleKey.carriage(key.dimensionId(), handle.carriageId(), handle.cell());
             }
+            if (key == null) continue;
+            if (recipients == null) sendHandleStateToAoi(server, sim, key, handle.trainId(), handle);
+            else sendHandleStateToRecipients(key, handle, recipients);
+            if (operated != null && !key.equals(operated)) persistSibling(sim, key);
         }
     }
 
     private static void applyReleaseEffects(
             TrainSimulationWorld sim, MinecraftServer server, List<ReleaseEffect> effects) {
-        if (effects == null || effects.isEmpty()) return;
-        Set<UUID> affectedTrains = new HashSet<>();
-        for (ReleaseEffect effect : effects) {
-            persistEffectCellData(sim, server, effect);
-            if (effect.revocationPacket() != null) {
-                HexieCore.network().sendToPlayer(effect.playerId(), CabInteractionProtocol.CAPTURE_RESULT_S2C,
-                        CabInteractionProtocol.CAPTURE_RESULT_CODEC.encode(effect.revocationPacket()));
+        if (effects.isEmpty()) return;
+        refreshReleasedTrains(sim, server, applyReleases(sim, server, effects, null, null));
+    }
+
+    /** An explicit close can carry the same release both as a direct reply and as a side effect. */
+    private static Set<UUID> applyReleases(TrainSimulationWorld sim, MinecraftServer server,
+                                           List<ReleaseEffect> effects, ActionResult direct, UUID caller) {
+        if (effects.isEmpty()) return Set.of();
+        Set<UUID> affected = new HashSet<>();
+        for (var effect : effects) {
+            if (effect.updatedCellData() != null) {
+                persistConsole(sim, server, effect.key(), effect.updatedCellData());
             }
-            if (effect.handleStatePacket() != null) {
-                sendHandleStateToAoi(server, sim, effect.key(), effect.trainId(), effect.handleStatePacket());
+            if (direct == null || !java.util.Objects.equals(effect.revocationPacket(), direct.captureResult())) {
+                sendRevocation(effect);
             }
-            propagateReleaseSiblingHandles(server, sim, effect);
-            if (effect.shouldDismount()) {
+            var handle = effect.handleStatePacket();
+            if (handle != null && (direct == null || !direct.handleStateBroadcasts().contains(handle))) {
+                sendHandleStateToAoi(server, sim, effect.key(), effect.trainId(), handle);
+            }
+            if (effect.shouldDismount() && !effect.playerId().equals(caller)) {
                 dismountIfInCabSeat(server, effect.playerId());
             }
-            if (effect.key().inCarriage()) {
-                affectedTrains.add(effect.trainId());
+            if (!effect.key().inCarriage()) continue;
+            for (var sibling : effect.siblingHandleStates()) {
+                if (!sibling.hasCabKey()) continue;
+                var key = ConsoleKey.carriage(effect.key().dimensionId(), sibling.carriageId(), sibling.cell());
+                persistSibling(sim, key);
+                sendHandleStateToAoi(server, sim, key, sibling.trainId(), sibling);
             }
+            affected.add(effect.trainId());
         }
-        if (sim != null && !affectedTrains.isEmpty()) {
-            for (UUID trainId : affectedTrains) {
-                sim.consists().consist(trainId).ifPresent(topo -> evaluateAndBroadcast(server, sim, topo, true));
-            }
+        return affected;
+    }
+
+    private static void sendRevocation(ReleaseEffect effect) {
+        if (effect.revocationPacket() == null) return;
+        HexieCore.network().sendToPlayer(effect.playerId(), CabInteractionProtocol.CAPTURE_RESULT_S2C,
+                CabInteractionProtocol.CAPTURE_RESULT_CODEC.encode(effect.revocationPacket()));
+    }
+
+    private static void refreshReleasedTrains(TrainSimulationWorld sim, MinecraftServer server, Set<UUID> affected) {
+        if (sim == null) return;
+        for (UUID trainId : affected) {
+            sim.consists().consist(trainId).ifPresent(topo -> evaluateAndBroadcast(server, sim, topo, true));
         }
     }
 
-    private static void propagateReleaseSiblingHandles(
-            MinecraftServer server, TrainSimulationWorld sim, ReleaseEffect effect) {
-        if (effect == null || !effect.key().inCarriage() || effect.siblingHandleStates().isEmpty()) {
-            return;
-        }
-        String dim = effect.key().dimensionId();
-        for (HandleStateMsg siblingHs : effect.siblingHandleStates()) {
-            if (!siblingHs.hasCabKey()) continue;
-            ConsoleKey siblingKey = ConsoleKey.carriage(dim, siblingHs.carriageId(), siblingHs.cell());
-            SESSIONS.currentCellData(siblingKey).ifPresent(cellData ->
-                    persistCarriageCellData(sim, siblingHs.carriageId(), siblingHs.cell(), cellData));
-            sendHandleStateToAoi(server, sim, siblingKey, siblingHs.trainId(), siblingHs);
-        }
+    private static void persistSibling(TrainSimulationWorld sim, ConsoleKey key) {
+        SESSIONS.currentCellData(key).ifPresent(data -> persistCarriageCellData(sim, key.targetId(), key.cell(), data));
     }
 
-    private static void persistEffectCellData(TrainSimulationWorld sim, MinecraftServer server, ReleaseEffect effect) {
-        if (effect.updatedCellData() == null) return;
-        if (effect.key().inCarriage()) {
-            persistCarriageCellData(sim, effect.key().targetId(), effect.key().cell(), effect.updatedCellData());
-        } else {
-            persistBenchCellData(server, effect.key().dimensionId(), effect.key().cell(), effect.updatedCellData());
-        }
+    private static void persistConsole(TrainSimulationWorld sim, MinecraftServer server,
+                                       ConsoleKey key, ConsoleCellData data) {
+        if (key.inCarriage()) persistCarriageCellData(sim, key.targetId(), key.cell(), data);
+        else persistBenchCellData(server, key.dimensionId(), key.cell(), data);
     }
 
     private static void persistCarriageCellData(
@@ -840,7 +767,7 @@ public final class NeoForgeCabBridge {
         if (server == null || dimensionId == null || cell == null || cellData == null) return;
         ServerLevel level = levelForExactDimension(server, dimensionId);
         BlockPos pos = NeoForgeLevelBlockSpace.toBlockPos(cell);
-        // P0-6: strictly verify chunk is loaded BEFORE any block/BE read or write!
+        // strictly verify chunk is loaded BEFORE any block/BE read or write!
         LevelChunk chunk = loadedChunk(level, pos);
         if (chunk == null) return;
         BlockEntity be = chunk.getBlockEntity(pos, LevelChunk.EntityCreationType.CHECK);
@@ -869,63 +796,35 @@ public final class NeoForgeCabBridge {
                 : (auth.mayBuild() && auth.interactionPermitted());
     }
 
+    /** Stationary unattended trains still poll external dispatch twice per second. */
     private static boolean shouldTickConsistThisTick(ConsistTopology topo) {
-        if (MANUAL_INPUTS.containsKey(topo.trainId())) return true;
-        if (Math.abs(topo.speedMps()) > 1e-5) {
-            return true;
-        }
-        if (SESSIONS.stationStopState(topo.trainId()).waitingForDeparture()) {
-            return true;
-        }
-        for (TrainControlInput.DeskInput di : SESSIONS.deskInputsForTrain(topo.trainId())) {
-            if (di.state().enabled()) {
-                return true;
-            }
-        }
-        // Stationary, non-departing consist with no enabled driving desk: poll external dispatch at 2 Hz
-        // (still wakes immediately on any player cab action via applyActionResult).
-        return (telemetryTickCounter % 10) == 0;
+        UUID id = topo.trainId();
+        return telemetryTickCounter % 10 == 0 || MANUAL_INPUTS.containsKey(id)
+                || Math.abs(topo.speedMps()) > 1e-5
+                || SESSIONS.stationStopState(id).waitingForDeparture()
+                || SESSIONS.deskActivity(id).selection().hasEnabledCab();
     }
 
     private static void seedConsistDesks(TrainSimulationWorld sim, ConsistTopology topo) {
         if (sim == null || topo == null) return;
         UUID trainId = topo.trainId();
-        long topoRev = topo.revision();
-        for (UUID carriageId : topo.orderedCarriages()) {
-            CarriageBlockSpace space = sim.consists().blockSpace(carriageId).orElse(null);
-            if (space == null) continue;
-            long spaceRev = space.revision();
-            SeedStamp prev = LAST_SEEDED_CARRIAGES.get(carriageId);
-            if (prev != null && prev.topoRevision() == topoRev && prev.spaceRevision() == spaceRev && prev.trainId().equals(trainId)) {
-                continue;
-            }
-            boolean passengerSign = false;
-            long token = carriageInstanceToken(space);
-            for (var entry : space.cells().entrySet()) {
-                if (!passengerSign) passengerSign = isPassengerSign(entry.getValue());
-                if (CabServerSessionManager.isDrivingConsoleBlock(entry.getValue())) {
-                    ConsoleTarget.fromCarriage(topo, space, carriageId, entry.getKey(), token)
-                            .ifPresent(t -> SESSIONS.seedCarriageDesk(t, null));
-                }
-            }
-            LAST_SEEDED_CARRIAGES.put(carriageId, new SeedStamp(trainId, topoRev, spaceRev, passengerSign));
+        var layout = CAB_LAYOUTS.computeIfAbsent(trainId, id -> new ConsistCabLayout());
+        if (!layout.refresh(sim.consists(), topo)) return;
+        var update = SESSIONS.refreshCarriageDesks(trainId, layout.targets(topo));
+        update.invalidated().forEach(LAST_BROADCAST_HANDLES::remove);
+        if (update.lostLastDesk() && !MANUAL_INPUTS.containsKey(trainId)) {
+            sim.setManualSteer(trainId, 0);
+            sim.consists().setCommand(trainId, TrainCommand.NEUTRAL);
         }
-    }
-
-    private static boolean isPassengerSign(BlockStateData block) {
-        if (block.blockId().path().contains("electronic_signage")) return true;
-        String mount = block.properties().get("displays");
-        return mount != null && ("both".equals(mount) || "destination".equals(mount)
-                || PanelDisplayLayout.fromName(mount).hasSign());
+        // Invalidated sessions only revoke capture. Never write their saved controls into a replacement.
+        for (var effect : update.releases()) sendRevocation(effect);
     }
 
     private static boolean hasPassengerSign(ConsistTopology topo) {
-        for (UUID carriage : topo.orderedCarriages()) {
-            SeedStamp stamp = LAST_SEEDED_CARRIAGES.get(carriage);
-            if (stamp != null && stamp.passengerSign()) return true;
-        }
-        return false;
+        var layout = CAB_LAYOUTS.get(topo.trainId());
+        return layout != null && layout.hasPassengerSign();
     }
+
 
     private static void evaluateAndBroadcast(
             MinecraftServer server, TrainSimulationWorld sim, ConsistTopology topo, boolean broadcastDmi) {
@@ -944,11 +843,12 @@ public final class NeoForgeCabBridge {
         }
         StationStopControl.State stop = SESSIONS.stationStopState(topo.trainId());
         double liveSpeed = topo.speedMps();
+        var desk = SESSIONS.deskActivity(topo.trainId());
         int activeDir = Math.abs(liveSpeed) > 1e-5
                 ? (liveSpeed > 0.0 ? 1 : -1)
-                : manual != null ? manual.travelDirection() : SESSIONS.activeTravelDirectionForTrain(topo.trainId());
+                : manual != null ? manual.travelDirection() : desk.travelDirection();
         sim.setManualSteer(topo.trainId(), manual != null
-                ? manual.steering() : SESSIONS.activeManualSteerForTrain(topo.trainId()));
+                ? manual.steering() : desk.manualSteer());
 
         ExternalDispatchFeed.RouteObservation routeObs = observeRoute(sim, topo, activeDir);
         if (deskInputs.isEmpty()) {
@@ -1163,7 +1063,7 @@ public final class NeoForgeCabBridge {
         if (trainId == null) return;
         LAST_BROADCAST_HANDLES.entrySet().removeIf(
                 e -> e.getKey().inCarriage() && trainId.equals(e.getValue().trainId()));
-        LAST_SEEDED_CARRIAGES.entrySet().removeIf(e -> trainId.equals(e.getValue().trainId()));
+        CAB_LAYOUTS.remove(trainId);
         LAST_BROADCAST_DMI.remove(trainId);
     }
 
@@ -1211,7 +1111,7 @@ public final class NeoForgeCabBridge {
             }
         }
 
-        // Verbatim H:\hexie TrainDisplayReadings / Ctcs2DmiLayout: unsupplied trainNo & clock remain empty.
+        // The display leaves an unavailable train number or clock blank.
         return Z1SignalRouteObserver.observePrecise(
                 binding.network(), binding.route(), binding.edges(),
                 headM, st.lastSpeedMps(), cabDir, occupied, "", "");
@@ -1220,7 +1120,7 @@ public final class NeoForgeCabBridge {
     private static void dismountIfInCabSeat(MinecraftServer server, UUID playerId) {
         if (server == null || playerId == null) return;
         ServerPlayer sp = server.getPlayerList().getPlayer(playerId);
-        if (sp != null && sp.getVehicle() instanceof HexieSeatEntity) {
+        if (sp != null && sp.getVehicle() instanceof HexieSeatEntity seat && seat.isCabSeat()) {
             sp.stopRiding();
         }
     }
@@ -1297,7 +1197,7 @@ public final class NeoForgeCabBridge {
         return token == 0L ? 1L : token;
     }
 
-    private static long carriageInstanceToken(CarriageBlockSpace space) {
+    static long carriageInstanceToken(CarriageBlockSpace space) {
         long token = (long) System.identityHashCode(space) & 0xFFFFFFFFL;
         return token == 0L ? 1L : token;
     }

@@ -16,7 +16,7 @@ import willow.train.hexie.mc.neoforge1211.signage.NeoForgeSignageRegistries;
 import willow.train.hexie.traincontrol.cab.DrivingConsoleVisualEmitter.ConsoleKind;
 
 /**
- * Pack 3: {@code crh1a} (11 player-breakable + 2 internal P0-4 no-tool blocks — CRH1A Harmony EMU,
+ * Pack 3: {@code crh1a} (11 player-breakable + 2 internal no-tool blocks — CRH1A Harmony EMU,
  * plus aliases to CRH1A bogeys owned by {@link NeoForgeRunningRegistries}).
  */
 public final class Crh1aPackRegistries {

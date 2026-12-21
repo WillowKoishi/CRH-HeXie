@@ -26,6 +26,9 @@ import willow.train.hexie.base.space.payload.FreePlaceCellData;
 import willow.train.hexie.base.space.payload.HeadCellData;
 import willow.train.hexie.base.space.payload.SignageCellData;
 import willow.train.hexie.base.space.payload.StickerAttachmentPayload;
+import willow.train.hexie.base.spatial.BoxRay;
+import willow.train.hexie.base.spatial.SpatialPicker;
+import willow.train.hexie.base.spatial.SurfaceIndex;
 import willow.train.hexie.base.spatial.model.AABB;
 import willow.train.hexie.base.spatial.model.Cell;
 import willow.train.hexie.base.spatial.model.Face;
@@ -42,14 +45,9 @@ import willow.train.hexie.render.GizmoOverlaySubmission.GizmoPrimitive;
 import willow.train.hexie.render.RenderPose;
 import willow.train.hexie.render.VectorTextSurface;
 import willow.train.hexie.running.bogey.BogeyTuning;
-import willow.train.hexie.signage.HeadPlateSurfaceEmitter;
-import willow.train.hexie.signage.PanelDisplayGeometry;
 import willow.train.hexie.signage.PanelDisplayLayout;
 import willow.train.hexie.signage.PanelMarkingProfile;
-import willow.train.hexie.signage.PanelMarkingStyle;
-import willow.train.hexie.signage.SignDataModels;
-import willow.train.hexie.signage.SignagePanelEnums;
-import willow.train.hexie.signage.SignageSurfaceEmitter;
+import willow.train.hexie.signage.PreviewSignage;
 
 /** Camera, picking, editing and layer placement for the iTrains carriage preview. */
 public final class ITrains3DStageState {
@@ -114,7 +112,7 @@ public final class ITrains3DStageState {
             double harmonyOffsetY,
             Face facing,
             PanelMarkingProfile profile
-    ) {
+    ) implements PreviewSignage.PanelGeometry {
         public static final AABB DEFAULT_BOUNDS = new AABB(0.0, 0.0, 0.0, 1.0, 1.0, 1.0);
 
         public VehicleMarkingGeometry(AABB bounds, int slots, double depth, double harmonyOffsetY, Face facing) {
@@ -127,6 +125,17 @@ public final class ITrains3DStageState {
             depth = Double.isFinite(depth) ? depth : (1.0 / 16.0);
             harmonyOffsetY = Double.isFinite(harmonyOffsetY) ? harmonyOffsetY : 0.0;
             facing = facing == null ? Face.NORTH : facing;
+        }
+
+        @Override
+        public PreviewSignage.MarkingSurface markings(PanelMarkingProfile inferred) {
+            if (profile != null) return PreviewSignage.MarkingSurface.of(profile);
+            // An editor-supplied plane can override the stock curvature of the underlying model.
+            if (inferred.isCurved() && Math.abs(depth - inferred.markingDepth()) < 1e-4
+                    && Math.abs(harmonyOffsetY - inferred.harmonyOffsetY()) < 1e-4) {
+                return PreviewSignage.MarkingSurface.of(inferred);
+            }
+            return new PreviewSignage.MarkingSurface(null, depth, harmonyOffsetY);
         }
     }
 
@@ -232,10 +241,10 @@ public final class ITrains3DStageState {
             stickers = stickers == null || stickers.isEmpty() ? List.of() : List.copyOf(stickers);
             attachedBogeys = attachedBogeys == null || attachedBogeys.isEmpty() ? List.of() : List.copyOf(attachedBogeys);
             if (!Double.isFinite(centerX) || !Double.isFinite(centerY) || !Double.isFinite(centerZ)) {
-                double[] computed = computeUnifiedCenter(cells);
-                if (!Double.isFinite(centerX)) centerX = computed[0];
-                if (!Double.isFinite(centerY)) centerY = computed[1];
-                if (!Double.isFinite(centerZ)) centerZ = computed[2];
+                SceneBounds bounds = SceneBounds.of(cells, stickers, attachedBogeys);
+                if (!Double.isFinite(centerX)) centerX = bounds.centerX();
+                if (!Double.isFinite(centerY)) centerY = bounds.centerY();
+                if (!Double.isFinite(centerZ)) centerZ = bounds.centerZ();
             }
         }
 
@@ -284,13 +293,14 @@ public final class ITrains3DStageState {
             List<StageSticker> safeStickers = stickers == null || stickers.isEmpty() ? List.of() : List.copyOf(stickers);
             List<BogeyAttachmentPayload> safeAttached = attachedBogeys == null || attachedBogeys.isEmpty()
                     ? List.of() : List.copyOf(attachedBogeys);
-            double[] center = computeUnifiedCenter(safeCells);
-            boolean axisX = explicitAlongX != null ? explicitAlongX : inferAlongX(safeCells, safeAttached, safeSnap);
-            return new StageScene(safeSnap, center[0], center[1], center[2], axisX, reversed, safeCells, safeStickers, safeAttached);
+            SceneBounds bounds = SceneBounds.of(safeCells, safeStickers, safeAttached);
+            boolean axisX = explicitAlongX != null ? explicitAlongX : bounds.alongX(safeSnap.alongX());
+            return new StageScene(safeSnap, bounds.centerX(), bounds.centerY(), bounds.centerZ(), axisX, reversed,
+                    safeCells, safeStickers, safeAttached);
         }
 
         public boolean isEmpty() {
-            return cells.isEmpty() && stickers.isEmpty();
+            return cells.isEmpty() && stickers.isEmpty() && attachedBogeys.isEmpty();
         }
 
         public StageScene withUpdatedSticker(UUID stickerId, float nextU, float nextV) {
@@ -416,11 +426,10 @@ public final class ITrains3DStageState {
     // ---- Internal Precomputed Scene Metrics & Active Drag State ----
 
     private record SceneMetrics(
-            int minX, int maxX, int minY, int maxY, int minZ, int maxZ,
             int spanX, int spanY, int spanZ,
             boolean hasShell,
             boolean hasBogeys,
-            double bogeyRailTopY,
+            double railTopYInSceneSpace,
             double railCenterX,
             double railCenterZ,
             Map<Cell, StageCell> cellsByPos,
@@ -429,24 +438,18 @@ public final class ITrains3DStageState {
             Map<UUID, Double> stickerSurfaceOutById
     ) {
         static final SceneMetrics EMPTY = new SceneMetrics(
-                0, 0, 0, 0, 0, 0, 1, 1, 1,
+                1, 1, 1,
                 false, false, -RAIL_DEPTH_BELOW_BOGEY_CELL, 0.5, 0.5,
                 Map.of(), Map.of(), Map.of(), Map.of());
 
         int longSpan(boolean alongX) {
             return alongX ? spanX : spanZ;
         }
-
-        double railTopYInSceneSpace() {
-            return hasBogeys ? bogeyRailTopY : (minY - RAIL_DEPTH_BELOW_BOGEY_CELL);
-        }
     }
 
     private static final class ActiveDrag {
         final int targetIndex;
         final DragTarget target;
-        final boolean shell;
-        final double surfaceOut;
         final double startHitU;
         final double startHitV;
         final float origU;
@@ -462,22 +465,17 @@ public final class ITrains3DStageState {
         float lastDeltaU;
         float lastDeltaV;
         boolean fineMode;
-        boolean moved;
 
-        ActiveDrag(int targetIndex, DragTarget target, boolean shell, double surfaceOut,
-                   double startHitU, double startHitV,
-                   float origU, float origV, float origOx, float origOy, float origOz) {
+        ActiveDrag(int targetIndex, DragTarget target, StickerPlaneMath.UV hit) {
             this.targetIndex = targetIndex;
             this.target = target;
-            this.shell = shell;
-            this.surfaceOut = surfaceOut;
-            this.startHitU = startHitU;
-            this.startHitV = startHitV;
-            this.origU = this.curU = origU;
-            this.origV = this.curV = origV;
-            this.origOx = this.curOx = origOx;
-            this.origOy = this.curOy = origOy;
-            this.origOz = this.curOz = origOz;
+            startHitU = hit.u();
+            startHitV = hit.v();
+            origU = curU = target.isSticker() ? offsetU(target.sticker()) : 0;
+            origV = curV = target.isSticker() ? offsetV(target.sticker()) : 0;
+            origOx = curOx = target.isSticker() ? 0 : target.freePlace().offsetX();
+            origOy = curOy = target.isSticker() ? 0 : target.freePlace().offsetY();
+            origOz = curOz = target.isSticker() ? 0 : target.freePlace().offsetZ();
         }
 
         boolean changed() {
@@ -498,10 +496,9 @@ public final class ITrains3DStageState {
     private SceneMetrics exitingMetrics = SceneMetrics.EMPTY;
 
     private List<DragTarget> dragTargets = List.of();
-    private List<Boolean> dragTargetShell = List.of();
-    private List<Double> dragTargetSurfaceOut = List.of();
-    private final Map<UUID, float[]> stickerOverrides = new HashMap<>();
-    private final Map<Cell, float[]> freePlaceOverrides = new HashMap<>();
+    private List<StickerShape> stickerShapes = List.of();
+    private List<PickBox> pickBoxes = List.of();
+    private SurfaceIndex.PartBounds pickBounds;
 
     private long sceneRevision = 1L;
     private long dynamicRevision = 1L;
@@ -550,6 +547,7 @@ public final class ITrains3DStageState {
     // ---- Configuration & Lifecycle ----
     /** Updates the active category bitmask used to filter editable block picking. */
     public void setVisibleCategoryMask(int mask) {
+        if (this.visibleCategoryMask != mask) clearHover();
         this.visibleCategoryMask = mask;
     }
 
@@ -571,24 +569,23 @@ public final class ITrains3DStageState {
             this.exitingMetrics = this.currentMetrics;
             this.exitingShellVisibility = this.shellVisibility;
             this.switchStepDir = Integer.compare(switchDir, 0);
-            if (this.switchStepDir == 0) this.switchStepDir = 1;
             int oldSpan = exitingMetrics.longSpan(exitingScene.alongX());
             int newSpan = nextMetrics.longSpan(next.alongX());
-            this.switchSlideDist = Math.max(8.0, (oldSpan + newSpan) * 0.5 + 3.0);
-            this.switchFromBaseScale = lastComputedBaseScale > 0.0f ? lastComputedBaseScale : 0.0f;
+            this.switchSlideDist = Math.max(8.0, ((double) oldSpan + newSpan) * 0.5 + 3.0);
+            this.switchFromBaseScale = lastComputedBaseScale;
             this.switchStartedAt = Double.isFinite(nowSec) ? nowSec : 0.0;
             this.switchProgress = 0.0;
             this.panTrack = 0.0;
             this.resettingView = false;
-            if (exitingScene.alongX() != next.alongX()) {
-                this.yaw += 90.0;
-            }
+            // Preserve the user's orbit relative to the track, including the return trip.
+            this.yaw += axisTurn(exitingScene.alongX(), next.alongX());
         } else {
             this.exitingScene = null;
             this.exitingMetrics = SceneMetrics.EMPTY;
             this.switchStartedAt = Double.NEGATIVE_INFINITY;
             this.switchProgress = 1.0;
             this.switchStepDir = 0;
+            this.lastComputedBaseScale = 0.0f;
         }
 
         this.currentScene = next;
@@ -596,13 +593,11 @@ public final class ITrains3DStageState {
         int snapMask = next.snapshot().visibleCategoryMask();
         this.visibleCategoryMask = snapMask != 0 ? snapMask : ITrainsCategory.ALL_MASK;
 
-        this.stickerOverrides.clear();
-        this.freePlaceOverrides.clear();
         this.activeDrag = null;
         this.hoveredPick = PickResult.NONE;
         this.sceneRevision++;
         this.dynamicRevision++;
-        rebuildDragTargets();
+        rebuildTargets(true);
 
         if (!isCarriageSwitch && !cameraInitialized) {
             resetCameraImmediate();
@@ -617,10 +612,9 @@ public final class ITrains3DStageState {
         this.exitingScene = null;
         this.exitingMetrics = SceneMetrics.EMPTY;
         this.dragTargets = List.of();
-        this.dragTargetShell = List.of();
-        this.dragTargetSurfaceOut = List.of();
-        this.stickerOverrides.clear();
-        this.freePlaceOverrides.clear();
+        this.stickerShapes = List.of();
+        this.pickBoxes = List.of();
+        this.pickBounds = null;
         this.switchStartedAt = Double.NEGATIVE_INFINITY;
         this.switchProgress = 1.0;
         this.switchStepDir = 0;
@@ -628,6 +622,10 @@ public final class ITrains3DStageState {
         this.hoveredPick = PickResult.NONE;
         this.resettingView = false;
         this.cameraInitialized = false;
+        this.shellStartedAt = Double.NEGATIVE_INFINITY;
+        this.fromShell = this.shellVisibility = this.targetShell = 1.0f;
+        this.lastAnimatedNowSec = Double.NaN;
+        this.lastComputedBaseScale = 0.0f;
     }
 
     // ---- Camera & Cutaway Controls ----
@@ -710,6 +708,7 @@ public final class ITrains3DStageState {
         this.resettingView = false;
         double factor = scrollY > 0.0 ? 1.12 : (1.0 / 1.12);
         this.zoom = MathClamp.clamp(this.zoom * factor, MIN_ZOOM, MAX_ZOOM);
+        clearHover();
     }
 
     /** Inverts the orthographic transform used by the native carriage preview. */
@@ -758,6 +757,7 @@ public final class ITrains3DStageState {
 
     /** Begins planar dragging if the ray hits a Sticker ({@code WINDOW} or {@code DECAL}) or FreePlace handle. */
     public boolean beginDrag(Vec rayOrigin, Vec rayDir) {
+        if (activeDrag != null) return false;
         if (currentScene == null || isSwitching() || !isShellSettled()) {
             return false;
         }
@@ -777,19 +777,7 @@ public final class ITrains3DStageState {
             return false;
         }
 
-        boolean shell = dragTargetShell.get(idx);
-        double surfOut = dragTargetSurfaceOut.get(idx);
-        if (target.isSticker()) {
-            float[] off = effectiveStickerOffset(target.sticker());
-            this.activeDrag = new ActiveDrag(
-                    idx, target, shell, surfOut, startUv.u(), startUv.v(),
-                    off[0], off[1], 0.0f, 0.0f, 0.0f);
-        } else {
-            float[] off = effectiveFreePlaceOffset(target.cell(), target.freePlace());
-            this.activeDrag = new ActiveDrag(
-                    idx, target, shell, 0.0, startUv.u(), startUv.v(),
-                    0.0f, 0.0f, off[0], off[1], off[2]);
-        }
+        activeDrag = new ActiveDrag(idx, target, startUv);
         this.hoveredPick = PickResult.NONE;
         return true;
     }
@@ -830,8 +818,6 @@ public final class ITrains3DStageState {
             if (Math.abs(nextU - activeDrag.curU) > 1e-4f || Math.abs(nextV - activeDrag.curV) > 1e-4f) {
                 activeDrag.curU = nextU;
                 activeDrag.curV = nextV;
-                activeDrag.moved = true;
-                stickerOverrides.put(target.stickerId(), new float[]{nextU, nextV});
                 dynamicRevision++;
             }
         } else {
@@ -851,8 +837,6 @@ public final class ITrains3DStageState {
                 activeDrag.curOx = nextOx;
                 activeDrag.curOy = nextOy;
                 activeDrag.curOz = nextOz;
-                activeDrag.moved = true;
-                freePlaceOverrides.put(target.cell(), new float[]{nextOx, nextOy, nextOz});
                 dynamicRevision++;
             }
         }
@@ -871,11 +855,6 @@ public final class ITrains3DStageState {
         ActiveDrag finished = activeDrag;
         activeDrag = null;
         if (!finished.changed() || currentScene == null) {
-            if (finished.target.isSticker()) {
-                this.stickerOverrides.remove(finished.target.stickerId());
-            } else {
-                this.freePlaceOverrides.remove(finished.target.cell());
-            }
             return Optional.empty();
         }
 
@@ -884,7 +863,6 @@ public final class ITrains3DStageState {
         if (finished.target.isSticker()) {
             UUID sid = finished.target.stickerId();
             this.currentScene = currentScene.withUpdatedSticker(sid, finished.curU, finished.curV);
-            this.stickerOverrides.remove(sid);
             op = snap.running()
                     ? ITrainsDragOp.MoveSticker.forRunning(snap.carriageId(), sid, finished.curU, finished.curV).clamped()
                     : ITrainsDragOp.MoveSticker.forStatic(snap.staticOrigin(), sid, finished.curU, finished.curV).clamped();
@@ -892,7 +870,6 @@ public final class ITrains3DStageState {
             Cell targetCell = finished.target.cell();
             this.currentScene = currentScene.withUpdatedFreePlace(
                     targetCell, finished.curOx, finished.curOy, finished.curOz);
-            this.freePlaceOverrides.remove(targetCell);
             op = snap.running()
                     ? ITrainsDragOp.MoveFreePlace.forRunning(
                             snap.carriageId(), targetCell, finished.curOx, finished.curOy, finished.curOz).clamped()
@@ -903,7 +880,7 @@ public final class ITrains3DStageState {
         this.currentMetrics = analyzeScene(this.currentScene);
         this.sceneRevision++;
         this.dynamicRevision++;
-        rebuildDragTargets();
+        rebuildTargets(!finished.target.isSticker());
         return Optional.of(new DragCommit(op));
     }
 
@@ -912,13 +889,7 @@ public final class ITrains3DStageState {
         if (activeDrag == null) {
             return false;
         }
-        ActiveDrag cancelled = activeDrag;
         activeDrag = null;
-        if (cancelled.target.isSticker()) {
-            stickerOverrides.remove(cancelled.target.stickerId());
-        } else {
-            freePlaceOverrides.remove(cancelled.target.cell());
-        }
         dynamicRevision++;
         return true;
     }
@@ -935,14 +906,9 @@ public final class ITrains3DStageState {
 
         if (currentScene == null) throw new IllegalStateException("No carriage preview loaded");
 
-        float targetBaseScale = computeBaseScale(currentScene, currentMetrics, safeW, safeH);
         boolean switching = isSwitching();
-        float effectiveBaseScale = (switching && switchFromBaseScale > 0.0f)
-                ? lerp(switchFromBaseScale, targetBaseScale, (float) switchProgress)
-                : targetBaseScale;
-        this.lastComputedBaseScale = effectiveBaseScale;
-
-        double scale = Math.max(0.5, effectiveBaseScale * zoom);
+        this.lastComputedBaseScale = baseScale(safeW, safeH);
+        double scale = Math.max(0.5, lastComputedBaseScale * zoom);
         CarriagePose current;
         CarriagePose exiting = null;
         if (switching && exitingScene != null) {
@@ -1094,8 +1060,7 @@ public final class ITrains3DStageState {
             cats.add(ITrainsCategory.ENDFACE_25G);
         }
 
-        PanelDisplayLayout mount = resolveDisplayMount(props);
-        if (passengerDisplay && mount.hasNumber()) {
+        if (passengerDisplay && PanelDisplayLayout.numberLayout(blockId, props).hasNumber()) {
             cats.add(ITrainsCategory.ELECTRONIC_NUMBER);
         }
 
@@ -1131,7 +1096,7 @@ public final class ITrains3DStageState {
                 if (ny > maxBogeyY) maxBogeyY = ny;
                 continue;
             }
-            String path = c.blockId().path().toLowerCase(Locale.ROOT);
+            String path = c.blockId().path();
             if (floorPanel.test(c) || path.contains("floor") || path.contains("slab_")) {
                 floorVotes.merge(ny, 1, Integer::sum);
             }
@@ -1153,9 +1118,27 @@ public final class ITrains3DStageState {
         return Math.min(spanY - 1, 1);
     }
 
-    /**
-     * Pure-Java shell (wall + roof) cutaway classifier verbatim to {@code CreateiTrainsCarriageFlowExtractor.classifyShell}.
-     */
+    // Legacy and third-party blocks without panel extension metadata use path fragments.
+    private static final String[] INTERIOR_PARTS = {
+            "bogey", "coupler", "floor", "skirt", "seat", "bed", "berth", "table", "toilet", "boiler",
+            "boiling_water", "controls", "chair", "bench", "sink", "counter", "cabinet", "battery",
+            "underframe", "chassis"
+    };
+    private static final String[] SHELL_PARTS = {
+            "carport", "roof", "ceiling", "air_condition", "ventiduct", "pantograph", "insulator",
+            "lacquered_board", "carriage_type", "carriage_no", "train_speed", "display_panel",
+            "side_display", "end_face", "endface"
+    };
+    private static final String[] WALL_PARTS = {"panel", "window", "glass", "pane", "door", "wall"};
+
+    private static boolean containsAny(String path, String[] names) {
+        for (String name : names) {
+            if (path.contains(name)) return true;
+        }
+        return false;
+    }
+
+    /** Members inherit the root's cutaway layer. Known panel extensions override path and position. */
     public static boolean classifyShell(
             BlockId blockId,
             Cell localCell,
@@ -1170,51 +1153,21 @@ public final class ITrains3DStageState {
         if (extension == PartCatalog.Extension.ROOF || extension == PartCatalog.Extension.SIDE) return true;
         if (extension == PartCatalog.Extension.FLOOR || extension == PartCatalog.Extension.SKIRT) return false;
 
-        String path = blockId == null ? "" : blockId.path().toLowerCase(Locale.ROOT);
-        if (path.contains("bogey") || path.contains("coupler")
-                || path.contains("floor") || path.contains("skirt")
-                || path.contains("seat") || path.contains("bed") || path.contains("berth")
-                || path.contains("table") || path.contains("toilet") || path.contains("boiler")
-                || path.contains("boiling_water") || path.contains("controls")
-                || path.contains("chair") || path.contains("bench") || path.contains("sink")
-                || path.contains("counter") || path.contains("cabinet") || path.contains("battery")
-                || path.contains("underframe") || path.contains("chassis")) {
-            return false;
-        }
-        if (path.contains("carport") || path.contains("roof") || path.contains("ceiling")
-                || path.contains("air_condition") || path.contains("ventiduct")
-                || path.contains("pantograph") || path.contains("insulator")) {
-            return true;
-        }
-        if (path.contains("lacquered_board") || path.contains("carriage_type")
-                || path.contains("carriage_no") || path.contains("train_speed")
-                || path.contains("display_panel") || path.contains("side_display")
-                || path.contains("end_face") || path.contains("endface")) {
-            return true;
-        }
+        String path = blockId == null ? "" : blockId.path();
+        if (containsAny(path, INTERIOR_PARTS)) return false;
+        if (containsAny(path, SHELL_PARTS)) return true;
 
-        int nx = localCell.x() - minX;
-        int ny = localCell.y() - minY;
-        int nz = localCell.z() - minZ;
-        int latMax = (alongX ? spanZ : spanX) - 1;
-        int lat = alongX ? nz : nx;
-        boolean outerLat = latMax >= 2 && (lat == 0 || lat == latMax);
-        boolean outerLong = alongX
-                ? (spanX >= 3 && (nx == 0 || nx == spanX - 1))
-                : (spanZ >= 3 && (nz == 0 || nz == spanZ - 1));
-
-        if (ny > floorY && (path.contains("panel") || path.contains("window")
-                || path.contains("glass") || path.contains("pane")
-                || path.contains("door") || path.contains("wall"))) {
-            return outerLat || outerLong || ny >= spanY - 1;
-        }
-        if (spanY >= 3 && ny >= spanY - 1 && ny > floorY) {
-            return true;
-        }
-        return ny > floorY && outerLat;
+        int y = localCell.y() - minY;
+        if (y <= floorY) return false;
+        boolean top = y >= spanY - 1;
+        boolean edgeX = spanX >= 3 && (localCell.x() == minX || localCell.x() - minX == spanX - 1);
+        boolean edgeZ = spanZ >= 3 && (localCell.z() == minZ || localCell.z() - minZ == spanZ - 1);
+        boolean outerSide = alongX ? edgeZ : edgeX;
+        boolean end = alongX ? edgeX : edgeZ;
+        return outerSide || (top && spanY >= 3) || ((end || top) && containsAny(path, WALL_PARTS));
     }
 
-    /** Infers the FreePlace planar-drag support plane normal verbatim to {@code CreateiTrainsCarriageFlowExtractor}. */
+    /** Prefer the floor for seats, then adjacent support in the direction of the offset. */
     public static Face inferFreePlacePlaneNormal(Cell pos, FreePlaceConfig cfg, Map<Cell, StageCell> cellsByPos) {
         if (cfg != null && cfg.model().seat()) {
             return Face.UP;
@@ -1350,12 +1303,19 @@ public final class ITrains3DStageState {
         return Math.max(3.0, currentMetrics.longSpan(currentScene.alongX()) * 0.6);
     }
 
+    private static double axisTurn(boolean fromX, boolean toX) {
+        if (fromX == toX) return 0.0;
+        return toX ? 90.0 : -90.0;
+    }
+
+    private float baseScale(int width, int height) {
+        float target = computeBaseScale(currentMetrics, width, height);
+        return isSwitching() && switchFromBaseScale > 0.0f
+                ? lerp(switchFromBaseScale, target, (float) switchProgress) : target;
+    }
+
     private double effectiveScale(int vpW, int vpH) {
-        if (currentScene == null) return Math.max(0.5, 8.0 * zoom);
-        float base = lastComputedBaseScale > 0.0f
-                ? lastComputedBaseScale
-                : computeBaseScale(currentScene, currentMetrics, vpW, vpH);
-        return Math.max(0.5, base * zoom);
+        return Math.max(0.5, (currentScene == null ? 8.0 : baseScale(vpW, vpH)) * zoom);
     }
 
     private Vec currentLookAt() {
@@ -1371,7 +1331,7 @@ public final class ITrains3DStageState {
         return Mat4.rotationX(Math.toRadians(pitch)).mul(Mat4.rotationY(Math.toRadians(yaw)));
     }
 
-    private static float computeBaseScale(StageScene scene, SceneMetrics m, int w, int h) {
+    private static float computeBaseScale(SceneMetrics m, int w, int h) {
         float diagHoriz = (float) Math.hypot(m.spanX(), m.spanZ());
         float fitW = (w - 18.0f) / Math.max(4.0f, diagHoriz * 0.88f);
         float fitH = (h - 18.0f) / Math.max(3.5f, (m.spanY() + (m.hasBogeys() ? 0.8f : 0.0f)) * 1.12f + diagHoriz * 0.36f);
@@ -1412,7 +1372,8 @@ public final class ITrains3DStageState {
         double tz = refAlongX ? refLat : trackOffset;
 
         Mat4 m = Mat4.translation(tx, 0.0, tz);
-        double rotY = (exitAlongX != refAlongX ? Math.PI * 0.5 : 0.0)
+        // Cancel the camera turn on the outgoing carriage to avoid a half-turn at the transition.
+        double rotY = Math.toRadians(axisTurn(refAlongX, exitAlongX))
                 + (exitingScene.reversed() ? Math.PI : 0.0);
         if (rotY != 0.0) {
             m = m.mul(Mat4.rotationY(rotY));
@@ -1426,160 +1387,16 @@ public final class ITrains3DStageState {
     /** Sign artwork is baked once into each native layer alongside the block models. */
     public List<VectorTextSurface> signageSurfaces(boolean shell) {
         List<VectorTextSurface> surfaces = new ArrayList<>();
+        long group = shell ? GROUP_CUR_SHELL : GROUP_CUR_INTERIOR;
         for (StageCell cell : currentScene.cells()) {
-            if (cell.shell() == shell) {
-                emitCellSignageSurfaces(cell, shell ? GROUP_CUR_SHELL : GROUP_CUR_INTERIOR, sceneRevision, surfaces);
-            }
+            if (cell.shell() != shell || !PreviewSignage.hasArtwork(cell.blockId(), cell.payload())) continue;
+            Cell pos = cell.localCell();
+            Face facing = parseFacing(cell.properties().get("facing"), Face.NORTH);
+            String id = "itrains_" + pos.x() + "_" + pos.y() + "_" + pos.z();
+            new PreviewSignage(id, group, sceneRevision, pos, facing)
+                    .emit(cell.blockId(), cell.properties(), cell.payload(), cell.markingGeo(), surfaces);
         }
         return surfaces;
-    }
-
-    private static void emitCellSignageSurfaces(
-            StageCell cell, long ownerGroupId, long rev, List<VectorTextSurface> outSurfaces) {
-        Cell pos = cell.localCell();
-        CellPayload payload = cell.payload();
-        Face facing = parseFacing(cell.properties().get("facing"), Face.NORTH);
-        String idBase = "itrains_" + pos.x() + "_" + pos.y() + "_" + pos.z();
-
-        if (payload instanceof SignageCellData.CarriageTypeSign ct) {
-            boolean reversed = "true".equals(cell.properties().get("open"));
-            addSurface(outSurfaces,
-                    SignageSurfaceEmitter.buildCarriageTypeSignSurface(
-                            idBase + "_ct", ownerGroupId, rev, pos, facing, reversed, ct));
-        } else if (payload instanceof SignageCellData.LacqueredBoard lb) {
-            addSurface(outSurfaces,
-                    SignageSurfaceEmitter.buildLacqueredBoardSurface(
-                            idBase + "_lb", ownerGroupId, rev, pos, facing, lb));
-        } else if (payload instanceof SignageCellData.CarriageNoSign cn) {
-            // Authoritative BE leftSide boolean (NEVER blockstate "open"!)
-            addSurface(outSurfaces,
-                    SignageSurfaceEmitter.buildCarriageNoSignSurface(
-                            idBase + "_cn", ownerGroupId, rev, pos, facing, cn));
-        } else if (payload instanceof SignageCellData.TrainSpeedSign ts) {
-            String slabRaw = cell.properties().getOrDefault("slab_type", cell.properties().get("type"));
-            SignagePanelEnums.SlabTypes slabType = SignagePanelEnums.SlabTypes.fromName(slabRaw, SignagePanelEnums.SlabTypes.S25B);
-            addSurface(outSurfaces,
-                    SignageSurfaceEmitter.buildTrainSpeedSignSurface(
-                            idBase + "_ts", ownerGroupId, rev, pos, facing, slabType.usesUpperSpeedSignHeight(), ts));
-        } else if (payload instanceof SignageCellData.VehicleMarkingPanel vmp) {
-            VehicleMarkingGeometry geo = cell.markingGeo();
-            Face geoFacing = geo != null ? geo.facing() : facing;
-            AABB bounds = geo != null ? geo.bounds() : VehicleMarkingGeometry.DEFAULT_BOUNDS;
-            int slots = geo != null ? geo.slots() : 1;
-            RenderPose panelRootPose = SignageSurfaceEmitter.blockFacingPose(pos, geoFacing);
-            if (vmp.hasMarkings()) {
-                PanelMarkingProfile profile = geo != null && geo.profile() != null
-                        ? geo.profile()
-                        : PanelMarkingProfile.inferFromModelName(cell.blockId().path());
-                boolean useCustomFlatGeo = geo != null && geo.profile() == null
-                        && !(profile.isCurved()
-                                && Math.abs(geo.depth() - profile.markingDepth()) < 1e-4
-                                && Math.abs(geo.harmonyOffsetY() - profile.harmonyOffsetY()) < 1e-4);
-                if (useCustomFlatGeo) {
-                    SignageSurfaceEmitter.PanelLabelData[] labels = {
-                            toPanelLabelData(vmp.label0()),
-                            toPanelLabelData(vmp.label1())
-                    };
-                    int[] harmony = {vmp.harmony0(), vmp.harmony1()};
-                    PanelMarkingStyle style =
-                            vmp.markingStyle() == SignageCellData.MarkingStyle.SERIES_25
-                                    ? PanelMarkingStyle.SERIES_25
-                                    : PanelMarkingStyle.EMU_3;
-                    addSurface(outSurfaces,
-                            SignageSurfaceEmitter.buildVehicleMarkingSurface(
-                                    idBase + "_vm", ownerGroupId, rev, panelRootPose,
-                                    bounds, slots, geo.depth(), geo.harmonyOffsetY(),
-                                    labels, harmony, vmp.hasAnyMarkingText(), vmp.markingSlot(),
-                                    style, vmp.markingColor(), vmp.descriptionLeft(),
-                                    vmp.fields().toArray(new String[0]),
-                                    vmp.series25Fields().toArray(new String[0])));
-                } else {
-                    addSurface(outSurfaces,
-                            SignageSurfaceEmitter.buildVehicleMarkingSurface(
-                                    idBase + "_vm", ownerGroupId, rev, panelRootPose,
-                                    bounds, slots, profile, vmp));
-                }
-            }
-            if (!vmp.carriageNumber().isBlank()) {
-                PanelDisplayLayout mount = resolveDisplayMount(cell.properties());
-                if (mount.hasNumber()) {
-                    emitElectronicNumberSurface(
-                            idBase + "_en", ownerGroupId, rev, pos, geoFacing, bounds,
-                            geo != null ? geo.depth() : (1.0 / 16.0),
-                            mount, cell.properties(), vmp.carriageNumber(), outSurfaces);
-                }
-            }
-        } else if (payload instanceof SignageCellData.PassengerPanel pp) {
-            PanelDisplayLayout mount = resolveDisplayMount(cell.properties());
-            if (mount.hasNumber() && !pp.carriageNumber().isBlank()) {
-                VehicleMarkingGeometry geo = cell.markingGeo();
-                AABB bounds = geo != null ? geo.bounds() : VehicleMarkingGeometry.DEFAULT_BOUNDS;
-                double depth = geo != null ? geo.depth() : (1.0 / 16.0);
-                emitElectronicNumberSurface(
-                        idBase + "_en", ownerGroupId, rev, pos, facing, bounds, depth,
-                        mount, cell.properties(), pp.carriageNumber(), outSurfaces);
-            }
-        } else if (payload instanceof HeadCellData.Crh2Head crh2) {
-            if (!crh2.number().isBlank()) {
-                for (VectorTextSurface s : HeadPlateSurfaceEmitter.buildCrh2aHeadNumberSurfaces(
-                        idBase + "_crh2", ownerGroupId, rev, pos, facing, crh2.number())) {
-                    addSurface(outSurfaces, s);
-                }
-            }
-        } else if (payload instanceof HeadCellData.Ss7dHead ss7d) {
-            for (VectorTextSurface s : HeadPlateSurfaceEmitter.buildSs7dNumberPlateSurfaces(
-                    idBase + "_ss7d", ownerGroupId, rev, pos, facing,
-                    ss7d.digits(), ss7d.depotLabel(), ss7d.endLabel(),
-                    ss7d.depotVisible(), ss7d.hasSidePlates())) {
-                addSurface(outSurfaces, s);
-            }
-        } else if (payload instanceof CouplerCellData coupler && coupler.endFace25g().isPresent()) {
-            CouplerCellData.EndFace25gMarkingsData m = coupler.endFace25g().get();
-            SignDataModels.EndFace25gMarkings converted = new SignDataModels.EndFace25gMarkings(
-                    m.depot(), m.capacity(), m.tareWeight(), m.loadWeight(),
-                    m.totalLength(), m.conversionLength(), m.endNumber(),
-                    m.repairDates(), m.repairUnits(), m.emblemColor());
-            for (VectorTextSurface s : HeadPlateSurfaceEmitter.buildCarriage25gEndFaceSurfaces(
-                    idBase + "_ef25g", ownerGroupId, rev, pos, facing, converted)) {
-                addSurface(outSurfaces, s);
-            }
-        } else if (ITrainsPresets.ENDFACE_25G_ID.equals(cell.blockId())) {
-            for (VectorTextSurface s : HeadPlateSurfaceEmitter.buildCarriage25gEndFaceSurfaces(
-                    idBase + "_ef25g", ownerGroupId, rev, pos, facing, SignDataModels.EndFace25gMarkings.DEFAULT)) {
-                addSurface(outSurfaces, s);
-            }
-        }
-    }
-
-    private static void emitElectronicNumberSurface(
-            String surfaceId,
-            long ownerGroupId,
-            long rev,
-            Cell pos,
-            Face facing,
-            AABB bounds,
-            double depth,
-            PanelDisplayLayout mount,
-            Map<String, String> properties,
-            String carriageNumber,
-            List<VectorTextSurface> outSurfaces) {
-        SignagePanelEnums.PanelDisplayColumnKind col =
-                SignagePanelEnums.PanelDisplayColumnKind.fromName(properties.get("display_column"));
-        double handed = mount.numberLeft() ? 1.0 : -1.0;
-        double localX = 0.5 + col.offset() - handed * PanelDisplayGeometry.NUMBER_OFFSET_X;
-        double localY = bounds.maxY() - PanelDisplayGeometry.DISPLAY_TOP_INSET;
-        double localZ = depth + PanelDisplayGeometry.SURFACE_THICKNESS + 0.002;
-        RenderPose surfPose = SignageSurfaceEmitter.blockFacingPose(pos, facing)
-                .compose(RenderPose.translated(localX, localY, localZ));
-        SignDataModels.PassengerDisplayInfo info =
-                new SignDataModels.PassengerDisplayInfo("", "", "", "", carriageNumber);
-        addSurface(outSurfaces,
-                SignageSurfaceEmitter.buildPassengerDisplaySurface(
-                        surfaceId, ownerGroupId, rev, surfPose, info, true, 0.0));
-    }
-
-    private static void addSurface(List<VectorTextSurface> out, VectorTextSurface surface) {
-        if (surface != null) out.add(surface);
     }
 
     private List<GizmoPrimitive> buildGizmos(boolean switching) {
@@ -1592,12 +1409,11 @@ public final class ITrains3DStageState {
             DragTarget target = activeDrag.target;
             Vec center;
             if (target.isSticker()) {
-                List<Vec> loop = buildStickerOutlineLoopCentered(
-                        target.sticker(), activeDrag.curU, activeDrag.curV, activeDrag.surfaceOut);
-                appendLineLoop(prims, loop, COLOR_DRAG_ACTIVE);
+                var shape = stickerShapes.get(activeDrag.targetIndex);
+                appendLineLoop(prims, shape.outline(activeDrag.curU, activeDrag.curV), COLOR_DRAG_ACTIVE);
                 Vec sceneCenter = StickerPlaneMath.unproject(
                         target.sticker().anchorCell(), target.sticker().facing(),
-                        activeDrag.curU, activeDrag.curV, activeDrag.surfaceOut + 0.008);
+                        activeDrag.curU, activeDrag.curV, shape.surfaceOut + 0.008);
                 center = toCentered(sceneCenter);
             } else {
                 AABB box = freePlaceCenteredBox(
@@ -1622,13 +1438,12 @@ public final class ITrains3DStageState {
                 if (idx >= 0 && idx < dragTargets.size()) {
                     DragTarget target = dragTargets.get(idx);
                     if (target.isSticker()) {
-                        float[] off = effectiveStickerOffset(target.sticker());
-                        List<Vec> loop = buildStickerOutlineLoopCentered(
-                                target.sticker(), off[0], off[1], dragTargetSurfaceOut.get(idx));
-                        appendLineLoop(prims, loop, COLOR_DRAG_OUTLINE);
+                        var shape = stickerShapes.get(idx);
+                        appendLineLoop(prims, shape.outline(offsetU(target.sticker()), offsetV(target.sticker())),
+                                COLOR_DRAG_OUTLINE);
                     } else {
-                        float[] off = effectiveFreePlaceOffset(target.cell(), target.freePlace());
-                        AABB box = freePlaceCenteredBox(target.cell(), target.freePlace(), off[0], off[1], off[2]);
+                        FreePlaceConfig cfg = target.freePlace();
+                        AABB box = freePlaceCenteredBox(target.cell(), cfg, cfg.offsetX(), cfg.offsetY(), cfg.offsetZ());
                         prims.add(GizmoPrimitive.wireframeBox(box.min(), box.max(), COLOR_DRAG_OUTLINE, GIZMO_LINE_WIDTH, false));
                     }
                 }
@@ -1677,38 +1492,55 @@ public final class ITrains3DStageState {
         }
     }
 
-    private List<Vec> buildStickerOutlineLoopCentered(StickerEntry entry, float offU, float offV, double surfOut) {
-        Face facing = entry.facing();
-        Vec uAxis = toCenteredDir(StickerPlaneMath.axisU(facing));
-        Vec vAxis = toCenteredDir(StickerPlaneMath.axisV(facing));
-        double hw;
-        double hh;
-        double rotDeg;
-        if (entry.mode() == StickerMode.WINDOW) {
-            hw = entry.window().width() * 0.5;
-            hh = entry.window().height() * 0.5;
-            rotDeg = 0.0;
-        } else {
-            hw = entry.decal().width() * 0.5;
-            hh = entry.decal().height() * 0.5;
-            rotDeg = entry.decal().rotationDegrees();
+    /** The guide and hit test must agree about the decal's rotation and window dimensions. */
+    private final class StickerShape {
+        final DragTarget target;
+        final boolean shell;
+        final double surfaceOut, halfWidth, halfHeight, cos, sin;
+
+        StickerShape(DragTarget target, double surfaceOut) {
+            this.target = target;
+            this.surfaceOut = surfaceOut;
+            this.shell = isStickerShell(target.stickerId());
+            StickerEntry entry = target.sticker();
+            boolean window = target.isWindowSticker();
+            halfWidth = (window ? entry.window().width() : entry.decal().width()) * 0.5;
+            halfHeight = (window ? entry.window().height() : entry.decal().height()) * 0.5;
+            double radians = window ? 0.0 : Math.toRadians(entry.decal().rotationDegrees());
+            cos = Math.cos(radians);
+            sin = Math.sin(radians);
         }
-        double rad = Math.toRadians(rotDeg);
-        double cos = Math.cos(rad);
-        double sin = Math.sin(rad);
-        Vec center = toCentered(StickerPlaneMath.unproject(
-                entry.anchorCell(), facing, offU, offV, surfOut + 0.004));
-        double[][] corners = {{-hw, -hh}, {hw, -hh}, {hw, hh}, {-hw, hh}};
-        List<Vec> loop = new ArrayList<>(4);
-        for (double[] c : corners) {
-            double rx = c[0] * cos - c[1] * sin;
-            double ry = c[0] * sin + c[1] * cos;
-            loop.add(center.add(uAxis.scale(rx)).add(vAxis.scale(ry)));
+
+        List<Vec> outline(float offU, float offV) {
+            StickerEntry entry = target.sticker();
+            Vec center = toCentered(StickerPlaneMath.unproject(
+                    entry.anchorCell(), entry.facing(), offU, offV, surfaceOut + 0.004));
+            return List.of(corner(center, -halfWidth, -halfHeight), corner(center, halfWidth, -halfHeight),
+                    corner(center, halfWidth, halfHeight), corner(center, -halfWidth, halfHeight));
         }
-        return loop;
+
+        private Vec corner(Vec center, double u, double v) {
+            return center.add(target.axisU().scale(u * cos - v * sin))
+                    .add(target.axisV().scale(u * sin + v * cos));
+        }
+
+        double distance(BoxRay ray, double limit) {
+            Vec normal = target.planeNormal();
+            double denom = ray.direction().dot(normal);
+            if (Math.abs(denom) < 1e-6) return Double.POSITIVE_INFINITY;
+            double t = target.planeOrigin().subtract(ray.origin()).dot(normal) / denom;
+            if (!Double.isFinite(t) || t < 0.0 || t >= limit) return Double.POSITIVE_INFINITY;
+            Vec rel = ray.point(t).subtract(target.planeOrigin());
+            double du = rel.dot(target.axisU()) - offsetU(target.sticker());
+            double dv = rel.dot(target.axisV()) - offsetV(target.sticker());
+            double u = du * cos + dv * sin;
+            double v = -du * sin + dv * cos;
+            return Math.abs(u) <= halfWidth + STICKER_HIT_MARGIN && Math.abs(v) <= halfHeight + STICKER_HIT_MARGIN
+                    ? t : Double.POSITIVE_INFINITY;
+        }
     }
 
-    // ---- Internal Exact Ray Picking ----
+    private record PickBox(StageCell cell, AABB box, int dragIndex) {}
 
     private PickResult pickInternal(Vec rayOrigin, Vec rayDir, int categoryMask) {
         if (currentScene == null || currentScene.isEmpty() || isSwitching() || !isShellSettled()) {
@@ -1722,111 +1554,36 @@ public final class ITrains3DStageState {
             return PickResult.NONE;
         }
         boolean includeShell = shellVisibility > 0.5f;
+        BoxRay ray = new BoxRay(rayOrigin, rayUnit);
+        var hit = SpatialPicker.pickParts(pickBounds, ray, Double.POSITIVE_INFINITY, (index, limit) -> {
+            PickBox candidate = pickBoxes.get(index);
+            if (!includeShell && candidate.cell().shell()) return Double.POSITIVE_INFINITY;
+            return ray.entry(candidate.box(), limit);
+        }).orElse(null);
 
-        // Pass 1: Non-FreePlace cells using exact localShapeBoxes (with occlusion by non-editable solids)
-        StageCell nearestCell = null;
-        double nearestDist = Double.POSITIVE_INFINITY;
-        for (StageCell cell : currentScene.cells()) {
-            if (cell.shell() && !includeShell) continue;
-            if (cell.isFreePlace()) continue;
-            List<AABB> boxes = cell.localShapeBoxes();
-            if (boxes.isEmpty()) {
-                if (!cell.editable()) continue;
-                boxes = List.of(FALLBACK_PICK_BOX);
-            }
-            for (AABB local : boxes) {
-                AABB worldBox = shiftBoxToCentered(local, cell.localCell());
-                double t = intersectRayAabb(rayOrigin, rayUnit, worldBox);
-                if (t >= 0.0 && t < nearestDist) {
-                    nearestDist = t;
-                    nearestCell = cell;
-                }
+        // Decals may sit slightly behind their support surface. Occlusion by other parts still applies.
+        double limit = hit == null ? Double.POSITIVE_INFINITY : hit.distance() + STICKER_PRIORITY_EPS;
+        int sticker = -1;
+        for (int i = 0; i < stickerShapes.size(); i++) {
+            StickerShape shape = stickerShapes.get(i);
+            if (shape.shell && !includeShell) continue;
+            double t = shape.distance(ray, limit);
+            if (t < limit) {
+                sticker = i;
+                limit = t;
             }
         }
-
-        // Pass 2: FreePlace drag targets
-        int nearestFpIdx = -1;
-        double fpDist = nearestDist;
-        for (int i = 0; i < dragTargets.size(); i++) {
-            DragTarget target = dragTargets.get(i);
-            if (target.isSticker()) continue;
-            if (dragTargetShell.get(i) && !includeShell) continue;
-            float[] off = effectiveFreePlaceOffset(target.cell(), target.freePlace());
-            AABB box = freePlaceCenteredBox(target.cell(), target.freePlace(), off[0], off[1], off[2]);
-            double t = intersectRayAabb(rayOrigin, rayUnit, box);
-            if (t >= 0.0 && t < fpDist) {
-                fpDist = t;
-                nearestFpIdx = i;
-            }
-        }
-
-        // Pass 3: Sticker drag targets (BOTH WINDOW and DECAL) with +0.08m coplanar priority
-        int nearestStickerIdx = -1;
-        double stickerDist = Double.isFinite(fpDist) ? (fpDist + STICKER_PRIORITY_EPS) : Double.POSITIVE_INFINITY;
-        for (int i = 0; i < dragTargets.size(); i++) {
-            DragTarget target = dragTargets.get(i);
-            if (!target.isSticker()) continue;
-            if (dragTargetShell.get(i) && !includeShell) continue;
-            StickerEntry entry = target.sticker();
-            Vec n = target.planeNormal();
-            double denom = rayUnit.dot(n);
-            if (Math.abs(denom) < 1e-6) continue;
-            double t = target.planeOrigin().subtract(rayOrigin).dot(n) / denom;
-            if (!Double.isFinite(t) || t < 0.0 || t >= stickerDist) continue;
-            Vec hit = rayOrigin.add(rayUnit.scale(t));
-            Vec rel = hit.subtract(target.planeOrigin());
-            float[] off = effectiveStickerOffset(entry);
-            double du = rel.dot(target.axisU()) - off[0];
-            double dv = rel.dot(target.axisV()) - off[1];
-            double hw;
-            double hh;
-            double rotDeg;
-            if (entry.mode() == StickerMode.WINDOW) {
-                hw = entry.window().width() * 0.5;
-                hh = entry.window().height() * 0.5;
-                rotDeg = 0.0;
-            } else {
-                hw = entry.decal().width() * 0.5;
-                hh = entry.decal().height() * 0.5;
-                rotDeg = entry.decal().rotationDegrees();
-            }
-            double rad = Math.toRadians(rotDeg);
-            double cos = Math.cos(rad);
-            double sin = Math.sin(rad);
-            double lu = du * cos + dv * sin;
-            double lv = -du * sin + dv * cos;
-            if (Math.abs(lu) <= hw + STICKER_HIT_MARGIN && Math.abs(lv) <= hh + STICKER_HIT_MARGIN) {
-                stickerDist = t;
-                nearestStickerIdx = i;
-            }
-        }
-
-        if (nearestStickerIdx >= 0) {
-            return new PickResult(nearestStickerIdx, null);
-        }
-        if (nearestFpIdx >= 0) {
-            return new PickResult(nearestFpIdx, null);
-        }
-        if (nearestCell != null && hasCategoryInMask(nearestCell, categoryMask)) {
-            return new PickResult(-1, nearestCell);
-        }
-        return PickResult.NONE;
+        if (sticker >= 0) return new PickResult(sticker, null);
+        if (hit == null) return PickResult.NONE;
+        PickBox box = pickBoxes.get(hit.part());
+        if (box.dragIndex() >= 0) return new PickResult(box.dragIndex(), null);
+        // A closer uneditable block must occlude editable cells behind it.
+        return hasCategoryInMask(box.cell(), categoryMask) ? new PickResult(-1, box.cell()) : PickResult.NONE;
     }
 
-    // ---- Drag Target Construction ----
-
-    private void rebuildDragTargets() {
-        if (currentScene == null) {
-            this.dragTargets = List.of();
-            this.dragTargetShell = List.of();
-            this.dragTargetSurfaceOut = List.of();
-            return;
-        }
+    private void rebuildTargets(boolean cellsChanged) {
         List<DragTarget> targets = new ArrayList<>();
-        List<Boolean> shells = new ArrayList<>();
-        List<Double> surfOuts = new ArrayList<>();
-
-        // 1. All Stickers — BOTH WINDOW and DECAL
+        List<StickerShape> stickers = new ArrayList<>(currentScene.stickers().size());
         for (StageSticker st : currentScene.stickers()) {
             StickerEntry entry = st.entry();
             Face facing = entry.facing();
@@ -1836,19 +1593,37 @@ public final class ITrains3DStageState {
             Vec axisV = toCenteredDir(StickerPlaneMath.axisV(facing));
             double surfOut = currentMetrics.stickerSurfaceOutById().getOrDefault(entry.id(), STICKER_DEFAULT_OUTWARD);
             Vec planeOrigin = toCentered(StickerPlaneMath.faceCenter(entry.anchorCell(), facing).add(localNormal.scale(surfOut)));
-            float[] off = effectiveStickerOffset(entry);
-            Vec currentCenter = toCentered(StickerPlaneMath.unproject(entry.anchorCell(), facing, off[0], off[1], surfOut));
+            Vec currentCenter = toCentered(StickerPlaneMath.unproject(entry.anchorCell(), facing,
+                    offsetU(entry), offsetV(entry), surfOut));
             String labelKey = entry.mode() == StickerMode.WINDOW ? HINT_STICKER_WINDOW : HINT_STICKER_DECAL;
-
-            targets.add(new DragTarget(
-                    true, entry.id(), entry.anchorCell(), labelKey,
-                    planeOrigin, normal, axisU, axisV, currentCenter,
-                    entry, null));
-            shells.add(currentMetrics.stickerShellById().getOrDefault(entry.id(), Boolean.FALSE));
-            surfOuts.add(surfOut);
+            var target = new DragTarget(true, entry.id(), entry.anchorCell(), labelKey,
+                    planeOrigin, normal, axisU, axisV, currentCenter, entry, null);
+            targets.add(target);
+            stickers.add(new StickerShape(target, surfOut));
         }
 
-        // 2. All FreePlace cells
+        if (cellsChanged) {
+            rebuildBoxes(targets);
+        } else {
+            // Moving a sticker cannot change the body or the free-place handles that follow the stickers.
+            targets.addAll(dragTargets.subList(stickerShapes.size(), dragTargets.size()));
+        }
+        dragTargets = List.copyOf(targets);
+        stickerShapes = List.copyOf(stickers);
+    }
+
+    private void rebuildBoxes(List<DragTarget> targets) {
+        // Keep declaration order on equal distances, with solid cells ahead of free-place handles.
+        List<PickBox> boxes = new ArrayList<>(currentScene.cells().size());
+        for (StageCell cell : currentScene.cells()) {
+            if (cell.isFreePlace()) continue;
+            if (cell.localShapeBoxes().isEmpty() && cell.editable()) {
+                boxes.add(new PickBox(cell, shiftBoxToCentered(FALLBACK_PICK_BOX, cell.localCell()), -1));
+            }
+            for (AABB local : cell.localShapeBoxes()) {
+                boxes.add(new PickBox(cell, shiftBoxToCentered(local, cell.localCell()), -1));
+            }
+        }
         for (StageCell cell : currentScene.cells()) {
             if (!(cell.payload() instanceof FreePlaceCellData fpData)) continue;
             FreePlaceConfig cfg = FreePlaceConfig.fromCellData(fpData);
@@ -1856,22 +1631,19 @@ public final class ITrains3DStageState {
             Vec normal = toCenteredDir(StickerPlaneMath.outward(planeNormalDir));
             Vec axisU = toCenteredDir(StickerPlaneMath.axisU(planeNormalDir));
             Vec axisV = toCenteredDir(StickerPlaneMath.axisV(planeNormalDir));
-            float[] off = effectiveFreePlaceOffset(cell.localCell(), cfg);
             Vec center = toCentered(new Vec(
-                    cell.localCell().x() + 0.5 + off[0],
-                    cell.localCell().y() + 0.5 + off[1],
-                    cell.localCell().z() + 0.5 + off[2]));
+                    cell.localCell().x() + 0.5 + cfg.offsetX(),
+                    cell.localCell().y() + 0.5 + cfg.offsetY(),
+                    cell.localCell().z() + 0.5 + cfg.offsetZ()));
+            AABB box = freePlaceCenteredBox(cell.localCell(), cfg, cfg.offsetX(), cfg.offsetY(), cfg.offsetZ());
+            boxes.add(new PickBox(cell, box, targets.size()));
             targets.add(new DragTarget(
                     false, null, cell.localCell(), cell.displayName(),
                     center, normal, axisU, axisV, center,
                     null, cfg));
-            shells.add(cell.shell());
-            surfOuts.add(0.0);
         }
-
-        this.dragTargets = targets.isEmpty() ? List.of() : List.copyOf(targets);
-        this.dragTargetShell = shells.isEmpty() ? List.of() : List.copyOf(shells);
-        this.dragTargetSurfaceOut = surfOuts.isEmpty() ? List.of() : List.copyOf(surfOuts);
+        pickBoxes = List.copyOf(boxes);
+        pickBounds = new SurfaceIndex.PartBounds(boxes.stream().map(PickBox::box).toList());
     }
 
     // ---- Scene Metrics & Coordinate Helpers ----
@@ -1880,11 +1652,8 @@ public final class ITrains3DStageState {
         if (scene == null || scene.isEmpty()) {
             return SceneMetrics.EMPTY;
         }
-        int minX = Integer.MAX_VALUE, maxX = Integer.MIN_VALUE;
-        int minY = Integer.MAX_VALUE, maxY = Integer.MIN_VALUE;
-        int minZ = Integer.MAX_VALUE, maxZ = Integer.MIN_VALUE;
+        SceneBounds bounds = SceneBounds.of(scene.cells(), scene.stickers(), scene.attachedBogeys());
         boolean hasShell = false;
-        boolean hasBogeys = false;
         double minBogeyRailTopY = Double.POSITIVE_INFINITY;
         int bogeyCount = 0;
         double bogeySumX = 0.0;
@@ -1897,18 +1666,12 @@ public final class ITrains3DStageState {
 
         for (StageCell cell : scene.cells()) {
             Cell p = cell.localCell();
-            if (p.x() < minX) minX = p.x();
-            if (p.x() > maxX) maxX = p.x();
-            if (p.y() < minY) minY = p.y();
-            if (p.y() > maxY) maxY = p.y();
-            if (p.z() < minZ) minZ = p.z();
-            if (p.z() > maxZ) maxZ = p.z();
             if (cell.shell()) hasShell = true;
             cellsByPos.put(p, cell);
-            cellsByRoot.computeIfAbsent(cell.rootCell(), k -> new ArrayList<>()).add(cell);
+            // Only multi-block roots need a sibling list for the outline.
+            if (!cell.rootCell().equals(p)) cellsByRoot.computeIfAbsent(cell.rootCell(), k -> new ArrayList<>());
 
             if (cell.isBogey()) {
-                hasBogeys = true;
                 double mountX = p.x();
                 double mountY = p.y();
                 double mountZ = p.z();
@@ -1930,36 +1693,20 @@ public final class ITrains3DStageState {
                 bogeyCount++;
             }
         }
+        if (!cellsByRoot.isEmpty()) {
+            for (StageCell cell : scene.cells()) {
+                var siblings = cellsByRoot.get(cell.rootCell());
+                if (siblings != null) siblings.add(cell);
+            }
+        }
         for (BogeyAttachmentPayload bp : scene.attachedBogeys()) {
-            if (bp == null) continue;
             Cell p = bp.anchorCell();
-            hasBogeys = true;
             double railY = p.y() + 0.5 + railContactFromBogeyOrigin - bp.bogey().floorHeightOffset();
             if (railY < minBogeyRailTopY) minBogeyRailTopY = railY;
             bogeySumX += p.x() + 0.5;
             bogeySumZ += p.z() + 0.5;
             bogeyCount++;
         }
-
-        if (minX == Integer.MAX_VALUE) {
-            // Sticker-only scene fallback
-            for (StageSticker st : scene.stickers()) {
-                Cell p = st.entry().anchorCell();
-                if (p.x() < minX) minX = p.x();
-                if (p.x() > maxX) maxX = p.x();
-                if (p.y() < minY) minY = p.y();
-                if (p.y() > maxY) maxY = p.y();
-                if (p.z() < minZ) minZ = p.z();
-                if (p.z() > maxZ) maxZ = p.z();
-            }
-            if (minX == Integer.MAX_VALUE) {
-                return SceneMetrics.EMPTY;
-            }
-        }
-
-        int spanX = Math.max(1, maxX - minX + 1);
-        int spanY = Math.max(1, maxY - minY + 1);
-        int spanZ = Math.max(1, maxZ - minZ + 1);
 
         Map<UUID, Boolean> stickerShell = new HashMap<>(scene.stickers().size() * 2);
         Map<UUID, Double> stickerSurfOut = new HashMap<>(scene.stickers().size() * 2);
@@ -1971,84 +1718,66 @@ public final class ITrains3DStageState {
             stickerSurfOut.put(e.id(), computeStickerSurfaceOutward(e, cellsByPos));
         }
 
-        double railCenterX = bogeyCount > 0 ? (bogeySumX / bogeyCount) : ((minX + maxX + 1) * 0.5);
-        double railCenterZ = bogeyCount > 0 ? (bogeySumZ / bogeyCount) : ((minZ + maxZ + 1) * 0.5);
-
-        return new SceneMetrics(
-                minX, maxX, minY, maxY, minZ, maxZ,
-                spanX, spanY, spanZ,
-                hasShell, hasBogeys, hasBogeys ? minBogeyRailTopY : (minY - RAIL_DEPTH_BELOW_BOGEY_CELL),
-                railCenterX, railCenterZ,
+        return new SceneMetrics(bounds.spanX(), bounds.spanY(), bounds.spanZ(),
+                hasShell, bogeyCount > 0, bogeyCount > 0 ? minBogeyRailTopY : bounds.minY - RAIL_DEPTH_BELOW_BOGEY_CELL,
+                bogeyCount > 0 ? bogeySumX / bogeyCount : bounds.centerX(),
+                bogeyCount > 0 ? bogeySumZ / bogeyCount : bounds.centerZ(),
                 Collections.unmodifiableMap(cellsByPos),
                 Collections.unmodifiableMap(cellsByRoot),
                 Collections.unmodifiableMap(stickerShell),
                 Collections.unmodifiableMap(stickerSurfOut));
     }
 
-    private static double[] computeUnifiedCenter(List<StageCell> cells) {
-        if (cells == null || cells.isEmpty()) {
-            return new double[]{0.0, 0.0, 0.0};
-        }
+    /** Use the same bounds for centering, axis detection, camera fit and rail placement. */
+    private static final class SceneBounds {
         int minX = Integer.MAX_VALUE, maxX = Integer.MIN_VALUE;
         int minY = Integer.MAX_VALUE, maxY = Integer.MIN_VALUE;
         int minZ = Integer.MAX_VALUE, maxZ = Integer.MIN_VALUE;
-        for (StageCell c : cells) {
-            if (c == null) continue;
-            Cell p = c.localCell();
-            if (p.x() < minX) minX = p.x();
-            if (p.x() > maxX) maxX = p.x();
-            if (p.y() < minY) minY = p.y();
-            if (p.y() > maxY) maxY = p.y();
-            if (p.z() < minZ) minZ = p.z();
-            if (p.z() > maxZ) maxZ = p.z();
-        }
-        if (minX == Integer.MAX_VALUE) {
-            return new double[]{0.0, 0.0, 0.0};
-        }
-        return new double[]{
-                (minX + maxX + 1) * 0.5,
-                (minY + maxY + 1) * 0.5,
-                (minZ + maxZ + 1) * 0.5
-        };
-    }
+        int axisVotes;
 
-    private static boolean inferAlongX(List<StageCell> cells, List<BogeyAttachmentPayload> attached,
-                                       ITrainsSnapshot.CarriageSnapshot snapshot) {
-        int bogeyX = 0;
-        int bogeyZ = 0;
-        for (BogeyAttachmentPayload bogey : attached) {
-            if (bogey.xAxis()) bogeyX++;
-            else bogeyZ++;
-        }
-        int minX = Integer.MAX_VALUE, maxX = Integer.MIN_VALUE;
-        int minZ = Integer.MAX_VALUE, maxZ = Integer.MIN_VALUE;
-        for (StageCell c : cells) {
-            if (c == null) continue;
-            Cell p = c.localCell();
-            if (p.x() < minX) minX = p.x();
-            if (p.x() > maxX) maxX = p.x();
-            if (p.z() < minZ) minZ = p.z();
-            if (p.z() > maxZ) maxZ = p.z();
-            if (c.isBogey()) {
-                String axis = c.properties().get("axis");
-                if ("x".equals(axis)) {
-                    bogeyX++;
-                } else if ("z".equals(axis)) {
-                    bogeyZ++;
-                }
+        static SceneBounds of(List<StageCell> cells, List<StageSticker> stickers, List<BogeyAttachmentPayload> attached) {
+            SceneBounds bounds = new SceneBounds();
+            for (StageCell cell : cells) {
+                bounds.include(cell.localCell());
+                if (!cell.isBogey()) continue;
+                String axis = cell.properties().get("axis");
+                if ("x".equals(axis)) bounds.axisVotes++;
+                if ("z".equals(axis)) bounds.axisVotes--;
             }
-        }
-        if (bogeyX != bogeyZ) {
-            return bogeyX > bogeyZ;
-        }
-        if (minX != Integer.MAX_VALUE) {
-            int spanX = maxX - minX + 1;
-            int spanZ = maxZ - minZ + 1;
-            if (spanX != spanZ) {
-                return spanX > spanZ;
+            if (cells.isEmpty()) {
+                for (StageSticker sticker : stickers) bounds.include(sticker.entry().anchorCell());
             }
+            for (BogeyAttachmentPayload bogey : attached) {
+                if (cells.isEmpty()) bounds.include(bogey.anchorCell());
+                bounds.axisVotes += bogey.xAxis() ? 1 : -1;
+            }
+            return bounds;
         }
-        return snapshot != null && snapshot.alongX();
+
+        private void include(Cell p) {
+            minX = Math.min(minX, p.x());
+            maxX = Math.max(maxX, p.x());
+            minY = Math.min(minY, p.y());
+            maxY = Math.max(maxY, p.y());
+            minZ = Math.min(minZ, p.z());
+            maxZ = Math.max(maxZ, p.z());
+        }
+
+        boolean alongX(boolean fallback) {
+            if (axisVotes != 0) return axisVotes > 0;
+            return spanX() == spanZ() ? fallback : spanX() > spanZ();
+        }
+
+        private static int span(int low, int high) {
+            return (int) Math.min(Integer.MAX_VALUE, Math.max(1L, (long) high - low + 1));
+        }
+
+        int spanX() { return span(minX, maxX); }
+        int spanY() { return span(minY, maxY); }
+        int spanZ() { return span(minZ, maxZ); }
+        double centerX() { return ((double) minX + maxX + 1) * 0.5; }
+        double centerY() { return ((double) minY + maxY + 1) * 0.5; }
+        double centerZ() { return ((double) minZ + maxZ + 1) * 0.5; }
     }
 
     private static boolean inferStickerShell(StickerEntry entry, Map<Cell, StageCell> cellsByPos) {
@@ -2056,7 +1785,7 @@ public final class ITrains3DStageState {
         if (anchor != null) {
             return anchor.shell();
         }
-        for (Cell aff : entry.affectedCells()) {
+        for (Cell aff : entry.footprint()) {
             StageCell c = cellsByPos.get(aff);
             if (c != null) {
                 return c.shell();
@@ -2116,18 +1845,25 @@ public final class ITrains3DStageState {
         return shiftBoxToCentered(localBox, cell);
     }
 
+    private static float offsetU(StickerEntry entry) {
+        return entry.mode() == StickerMode.WINDOW ? entry.window().offsetU() : entry.decal().offsetU();
+    }
+
+    private static float offsetV(StickerEntry entry) {
+        return entry.mode() == StickerMode.WINDOW ? entry.window().offsetV() : entry.decal().offsetV();
+    }
+
     public float[] effectiveStickerOffset(StickerEntry entry) {
-        float[] ov = stickerOverrides.get(entry.id());
-        if (ov != null) return new float[]{ov[0], ov[1]};
-        if (entry.mode() == StickerMode.WINDOW) {
-            return new float[]{entry.window().offsetU(), entry.window().offsetV()};
+        if (activeDrag != null && entry.id().equals(activeDrag.target.stickerId())) {
+            return new float[]{activeDrag.curU, activeDrag.curV};
         }
-        return new float[]{entry.decal().offsetU(), entry.decal().offsetV()};
+        return new float[]{offsetU(entry), offsetV(entry)};
     }
 
     public float[] effectiveFreePlaceOffset(Cell cell, FreePlaceConfig cfg) {
-        float[] ov = freePlaceOverrides.get(cell);
-        if (ov != null) return new float[]{ov[0], ov[1], ov[2]};
+        if (activeDrag != null && !activeDrag.target.isSticker() && activeDrag.target.cell().equals(cell)) {
+            return new float[]{activeDrag.curOx, activeDrag.curOy, activeDrag.curOz};
+        }
         return new float[]{cfg.offsetX(), cfg.offsetY(), cfg.offsetZ()};
     }
 
@@ -2141,7 +1877,7 @@ public final class ITrains3DStageState {
             return null;
         }
         double t = planeOrigin.subtract(rayOrigin).dot(planeNormal) / denom;
-        if (!Double.isFinite(t)) {
+        if (!Double.isFinite(t) || t < 0.0) {
             return null;
         }
         Vec hit = rayOrigin.add(rayDir.scale(t));
@@ -2149,40 +1885,6 @@ public final class ITrains3DStageState {
         double u = rel.dot(axisU);
         double v = rel.dot(axisV);
         return (Double.isFinite(u) && Double.isFinite(v)) ? new StickerPlaneMath.UV(u, v) : null;
-    }
-
-    /** Exact IEEE-safe slab ray-AABB intersection; returns entry distance {@code t >= 0} or {@code -1} on miss. */
-    private static double intersectRayAabb(Vec origin, Vec dir, AABB box) {
-        double tMin = 0.0;
-        double tMax = Double.POSITIVE_INFINITY;
-
-        double[] o = {origin.x(), origin.y(), origin.z()};
-        double[] d = {dir.x(), dir.y(), dir.z()};
-        double[] bMin = {box.minX(), box.minY(), box.minZ()};
-        double[] bMax = {box.maxX(), box.maxY(), box.maxZ()};
-
-        for (int axis = 0; axis < 3; axis++) {
-            if (Math.abs(d[axis]) < 1e-12) {
-                if (o[axis] < bMin[axis] || o[axis] > bMax[axis]) {
-                    return -1.0;
-                }
-            } else {
-                double inv = 1.0 / d[axis];
-                double t1 = (bMin[axis] - o[axis]) * inv;
-                double t2 = (bMax[axis] - o[axis]) * inv;
-                if (t1 > t2) {
-                    double tmp = t1;
-                    t1 = t2;
-                    t2 = tmp;
-                }
-                if (t1 > tMin) tMin = t1;
-                if (t2 < tMax) tMax = t2;
-                if (tMin > tMax) {
-                    return -1.0;
-                }
-            }
-        }
-        return tMax >= 0.0 ? Math.max(0.0, tMin) : -1.0;
     }
 
     // ---- Validation, Filtering & Misc Utilities ----
@@ -2227,32 +1929,11 @@ public final class ITrains3DStageState {
     }
 
     private static boolean isFreePlaceBlockPath(String path) {
-        if (path == null) return false;
-        String lower = path.toLowerCase(Locale.ROOT);
-        return lower.equals("free_place") || lower.startsWith("free_place_");
+        return path.equals("free_place") || path.startsWith("free_place_");
     }
 
     private static boolean isStandaloneBogeyPath(String path) {
-        if (path == null) return false;
-        String lower = path.toLowerCase(Locale.ROOT);
-        return lower.endsWith("_bogey") || lower.contains("bogey");
-    }
-
-    private static PanelDisplayLayout resolveDisplayMount(Map<String, String> props) {
-        if (props == null || props.isEmpty()) return PanelDisplayLayout.NONE;
-        String raw = props.get("displays");
-        if (raw == null) raw = props.get("display_mount");
-        if (raw == null) raw = props.get("mount");
-        return PanelDisplayLayout.fromName(raw);
-    }
-
-    private static SignageSurfaceEmitter.PanelLabelData toPanelLabelData(SignageCellData.PanelTextRecord rec) {
-        if (rec == null || rec.text().isEmpty()) {
-            return new SignageSurfaceEmitter.PanelLabelData(
-                    "", 2.0f, 0, 0, SignageCellData.PanelTextRecord.DEFAULT_FONT, 0);
-        }
-        return new SignageSurfaceEmitter.PanelLabelData(
-                rec.text(), rec.size(), rec.x(), rec.y(), rec.font(), rec.spacing());
+        return path.contains("bogey");
     }
 
     private static boolean hasSupportCell(Map<Cell, StageCell> cellsByPos, Cell pos) {

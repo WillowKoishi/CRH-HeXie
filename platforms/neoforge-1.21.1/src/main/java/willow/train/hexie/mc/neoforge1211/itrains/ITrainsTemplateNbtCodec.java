@@ -26,11 +26,12 @@ import willow.train.hexie.itrains.ITrainsTemplateModel.ModernMarkingData;
 import willow.train.hexie.itrains.ITrainsTemplateModel.PanelTextData;
 import willow.train.hexie.itrains.ITrainsTemplateModel.TrainSpeedData;
 import willow.train.hexie.mc.neoforge1211.base.ItemData;
+import willow.train.hexie.mc.neoforge1211.network.PacketBuffers;
 
 /**
  * Thin MC 1.21.1 NeoForge boundary codec for {@link ITrainsTemplateModel}:
  * <ul>
- *   <li>1:1 original {@code H:\hexie} nested {@code HexieiTrainsTemplate} NBT schema across all 11
+ *   <li>1:1 legacy HeXie nested {@code HexieiTrainsTemplate} NBT schema across all 11
  *       built-in categories and 12 data records (preserving exact legacy tag keys and defaults);</li>
  *   <li>Handheld {@link ItemStack} template storage backed by {@link ItemData}
  *       ({@code DataComponents.CUSTOM_DATA}) with read fallback to {@value #LEGACY_ITEM_TEMPLATE_KEY};</li>
@@ -187,11 +188,11 @@ public final class ITrainsTemplateNbtCodec {
     public static void writeCarriageTypeBuf(FriendlyByteBuf buf, @Nullable CarriageTypeData data) {
         Objects.requireNonNull(buf, "buf");
         CarriageTypeData clean = (data == null ? CarriageTypeData.DEFAULT : data).sanitized();
-        buf.writeUtf(clean.typeChs(), ITrainsPresets.MAX_SIGN_TEXT);
-        buf.writeUtf(clean.typePinyin(), ITrainsPresets.MAX_SIGN_TEXT);
-        buf.writeUtf(clean.typeAbbr(), ITrainsPresets.MAX_SIGN_TEXT);
-        buf.writeUtf(clean.subType(), ITrainsPresets.MAX_SIGN_TEXT);
-        buf.writeUtf(clean.number(), ITrainsPresets.MAX_SIGN_TEXT);
+        ITrainsText.SIGN.write(buf, clean.typeChs());
+        ITrainsText.SIGN.write(buf, clean.typePinyin());
+        ITrainsText.SIGN.write(buf, clean.typeAbbr());
+        ITrainsText.SIGN.write(buf, clean.subType());
+        ITrainsText.SIGN.write(buf, clean.number());
         buf.writeInt(clean.color());
         buf.writeBoolean(clean.applyMirror());
         buf.writeBoolean(clean.mirror());
@@ -200,11 +201,11 @@ public final class ITrainsTemplateNbtCodec {
     public static CarriageTypeData readCarriageTypeBuf(FriendlyByteBuf buf) {
         Objects.requireNonNull(buf, "buf");
         return new CarriageTypeData(
-                buf.readUtf(ITrainsPresets.MAX_SIGN_TEXT),
-                buf.readUtf(ITrainsPresets.MAX_SIGN_TEXT),
-                buf.readUtf(ITrainsPresets.MAX_SIGN_TEXT),
-                buf.readUtf(ITrainsPresets.MAX_SIGN_TEXT),
-                buf.readUtf(ITrainsPresets.MAX_SIGN_TEXT),
+                ITrainsText.SIGN.read(buf),
+                ITrainsText.SIGN.read(buf),
+                ITrainsText.SIGN.read(buf),
+                ITrainsText.SIGN.read(buf),
+                ITrainsText.SIGN.read(buf),
                 buf.readInt(),
                 buf.readBoolean(),
                 buf.readBoolean()
@@ -252,12 +253,12 @@ public final class ITrainsTemplateNbtCodec {
     public static void writeLacqueredBoardBuf(FriendlyByteBuf buf, @Nullable LacqueredBoardData data) {
         Objects.requireNonNull(buf, "buf");
         LacqueredBoardData clean = (data == null ? LacqueredBoardData.DEFAULT : data).sanitized();
-        buf.writeUtf(clean.leftChs(), ITrainsPresets.MAX_SIGN_TEXT);
-        buf.writeUtf(clean.rightChs(), ITrainsPresets.MAX_SIGN_TEXT);
-        buf.writeUtf(clean.leftPinyin(), ITrainsPresets.MAX_SIGN_TEXT);
-        buf.writeUtf(clean.rightPinyin(), ITrainsPresets.MAX_SIGN_TEXT);
-        buf.writeUtf(clean.trainType(), ITrainsPresets.MAX_SIGN_TEXT);
-        buf.writeUtf(clean.trainNo(), ITrainsPresets.MAX_SIGN_TEXT);
+        ITrainsText.SIGN.write(buf, clean.leftChs());
+        ITrainsText.SIGN.write(buf, clean.rightChs());
+        ITrainsText.SIGN.write(buf, clean.leftPinyin());
+        ITrainsText.SIGN.write(buf, clean.rightPinyin());
+        ITrainsText.SIGN.write(buf, clean.trainType());
+        ITrainsText.SIGN.write(buf, clean.trainNo());
         buf.writeInt(clean.beltColor());
         buf.writeInt(clean.textColor());
         buf.writeInt(clean.pinyinColor());
@@ -268,12 +269,12 @@ public final class ITrainsTemplateNbtCodec {
     public static LacqueredBoardData readLacqueredBoardBuf(FriendlyByteBuf buf) {
         Objects.requireNonNull(buf, "buf");
         return new LacqueredBoardData(
-                buf.readUtf(ITrainsPresets.MAX_SIGN_TEXT),
-                buf.readUtf(ITrainsPresets.MAX_SIGN_TEXT),
-                buf.readUtf(ITrainsPresets.MAX_SIGN_TEXT),
-                buf.readUtf(ITrainsPresets.MAX_SIGN_TEXT),
-                buf.readUtf(ITrainsPresets.MAX_SIGN_TEXT),
-                buf.readUtf(ITrainsPresets.MAX_SIGN_TEXT),
+                ITrainsText.SIGN.read(buf),
+                ITrainsText.SIGN.read(buf),
+                ITrainsText.SIGN.read(buf),
+                ITrainsText.SIGN.read(buf),
+                ITrainsText.SIGN.read(buf),
+                ITrainsText.SIGN.read(buf),
                 buf.readInt(),
                 buf.readInt(),
                 buf.readInt(),
@@ -309,7 +310,7 @@ public final class ITrainsTemplateNbtCodec {
     public static void writeCarriageNoBuf(FriendlyByteBuf buf, @Nullable CarriageNoData data) {
         Objects.requireNonNull(buf, "buf");
         CarriageNoData clean = (data == null ? CarriageNoData.DEFAULT : data).sanitized();
-        buf.writeUtf(clean.message(), ITrainsPresets.MAX_SIGN_TEXT);
+        ITrainsText.SIGN.write(buf, clean.message());
         buf.writeInt(clean.color());
         buf.writeBoolean(clean.applySide());
         buf.writeBoolean(clean.leftSide());
@@ -318,7 +319,7 @@ public final class ITrainsTemplateNbtCodec {
     public static CarriageNoData readCarriageNoBuf(FriendlyByteBuf buf) {
         Objects.requireNonNull(buf, "buf");
         return new CarriageNoData(
-                buf.readUtf(ITrainsPresets.MAX_SIGN_TEXT),
+                ITrainsText.SIGN.read(buf),
                 buf.readInt(),
                 buf.readBoolean(),
                 buf.readBoolean()
@@ -358,7 +359,7 @@ public final class ITrainsTemplateNbtCodec {
     public static void writeTrainSpeedBuf(FriendlyByteBuf buf, @Nullable TrainSpeedData data) {
         Objects.requireNonNull(buf, "buf");
         TrainSpeedData clean = (data == null ? TrainSpeedData.DEFAULT : data).sanitized();
-        buf.writeUtf(clean.content(), ITrainsPresets.MAX_SIGN_TEXT);
+        ITrainsText.SIGN.write(buf, clean.content());
         buf.writeInt(clean.color());
         buf.writeBoolean(clean.applyLayout());
         buf.writeFloat(clean.xOffset());
@@ -370,7 +371,7 @@ public final class ITrainsTemplateNbtCodec {
     public static TrainSpeedData readTrainSpeedBuf(FriendlyByteBuf buf) {
         Objects.requireNonNull(buf, "buf");
         return new TrainSpeedData(
-                buf.readUtf(ITrainsPresets.MAX_SIGN_TEXT),
+                ITrainsText.SIGN.read(buf),
                 buf.readInt(),
                 buf.readBoolean(),
                 buf.readFloat(),
@@ -422,14 +423,14 @@ public final class ITrainsTemplateNbtCodec {
         Objects.requireNonNull(buf, "buf");
         ModernMarkingData clean = (data == null ? ModernMarkingData.DEFAULT : data).sanitized();
         buf.writeBoolean(clean.type25zMode());
-        buf.writeUtf(clean.typeChs(), ITrainsPresets.MAX_MARKING_TEXT);
-        buf.writeUtf(clean.typePinyin(), ITrainsPresets.MAX_MARKING_TEXT);
-        buf.writeUtf(clean.typeAbbr(), ITrainsPresets.MAX_MARKING_TEXT);
-        buf.writeUtf(clean.subType(), ITrainsPresets.MAX_MARKING_TEXT);
-        buf.writeUtf(clean.number(), ITrainsPresets.MAX_MARKING_TEXT);
-        buf.writeUtf(clean.legacyNumber(), ITrainsPresets.MAX_MARKING_TEXT);
-        buf.writeUtf(clean.legacyChinese(), ITrainsPresets.MAX_MARKING_TEXT);
-        buf.writeUtf(clean.legacyEnglish(), ITrainsPresets.MAX_MARKING_TEXT);
+        ITrainsText.MARKING.write(buf, clean.typeChs());
+        ITrainsText.MARKING.write(buf, clean.typePinyin());
+        ITrainsText.MARKING.write(buf, clean.typeAbbr());
+        ITrainsText.MARKING.write(buf, clean.subType());
+        ITrainsText.MARKING.write(buf, clean.number());
+        ITrainsText.MARKING.write(buf, clean.legacyNumber());
+        ITrainsText.MARKING.write(buf, clean.legacyChinese());
+        ITrainsText.MARKING.write(buf, clean.legacyEnglish());
         buf.writeInt(clean.color());
         buf.writeBoolean(clean.descriptionLeft());
     }
@@ -438,14 +439,14 @@ public final class ITrainsTemplateNbtCodec {
         Objects.requireNonNull(buf, "buf");
         return new ModernMarkingData(
                 buf.readBoolean(),
-                buf.readUtf(ITrainsPresets.MAX_MARKING_TEXT),
-                buf.readUtf(ITrainsPresets.MAX_MARKING_TEXT),
-                buf.readUtf(ITrainsPresets.MAX_MARKING_TEXT),
-                buf.readUtf(ITrainsPresets.MAX_MARKING_TEXT),
-                buf.readUtf(ITrainsPresets.MAX_MARKING_TEXT),
-                buf.readUtf(ITrainsPresets.MAX_MARKING_TEXT),
-                buf.readUtf(ITrainsPresets.MAX_MARKING_TEXT),
-                buf.readUtf(ITrainsPresets.MAX_MARKING_TEXT),
+                ITrainsText.MARKING.read(buf),
+                ITrainsText.MARKING.read(buf),
+                ITrainsText.MARKING.read(buf),
+                ITrainsText.MARKING.read(buf),
+                ITrainsText.MARKING.read(buf),
+                ITrainsText.MARKING.read(buf),
+                ITrainsText.MARKING.read(buf),
+                ITrainsText.MARKING.read(buf),
                 buf.readInt(),
                 buf.readBoolean()
         );
@@ -478,7 +479,7 @@ public final class ITrainsTemplateNbtCodec {
     public static void writePanelTextBuf(FriendlyByteBuf buf, @Nullable PanelTextData data) {
         Objects.requireNonNull(buf, "buf");
         PanelTextData clean = (data == null ? PanelTextData.DEFAULT : data).sanitized();
-        buf.writeUtf(clean.text(), ITrainsPresets.MAX_PANEL_TEXT);
+        ITrainsText.PANEL.write(buf, clean.text());
         buf.writeFloat(clean.fontSize());
         buf.writeUtf(clean.font(), ITrainsPresets.MAX_FONT_ID);
         buf.writeVarInt(clean.spacing());
@@ -487,7 +488,7 @@ public final class ITrainsTemplateNbtCodec {
     public static PanelTextData readPanelTextBuf(FriendlyByteBuf buf) {
         Objects.requireNonNull(buf, "buf");
         return new PanelTextData(
-                buf.readUtf(ITrainsPresets.MAX_PANEL_TEXT),
+                ITrainsText.PANEL.read(buf),
                 buf.readFloat(),
                 buf.readUtf(ITrainsPresets.MAX_FONT_ID),
                 buf.readVarInt()
@@ -558,11 +559,11 @@ public final class ITrainsTemplateNbtCodec {
         Objects.requireNonNull(buf, "buf");
         HeadNumberData clean = (data == null ? HeadNumberData.DEFAULT : data).sanitized();
         buf.writeBoolean(clean.applyCrh2());
-        buf.writeUtf(clean.crh2Number(), ITrainsPresets.MAX_HEAD_NUMBER);
+        ITrainsText.HEAD.write(buf, clean.crh2Number());
         buf.writeBoolean(clean.applySs7d());
         buf.writeUtf(clean.ss7dDigits(), 4);
-        buf.writeUtf(clean.ss7dBureau(), ITrainsPresets.MAX_SS7D_UNIT);
-        buf.writeUtf(clean.ss7dDepot(), ITrainsPresets.MAX_SS7D_UNIT);
+        ITrainsText.UNIT.write(buf, clean.ss7dBureau());
+        ITrainsText.UNIT.write(buf, clean.ss7dDepot());
         buf.writeBoolean(clean.ss7dDepotVisible());
         buf.writeBoolean(clean.ss7dSecondEnd());
     }
@@ -571,11 +572,11 @@ public final class ITrainsTemplateNbtCodec {
         Objects.requireNonNull(buf, "buf");
         return new HeadNumberData(
                 buf.readBoolean(),
-                buf.readUtf(ITrainsPresets.MAX_HEAD_NUMBER),
+                ITrainsText.HEAD.read(buf),
                 buf.readBoolean(),
                 buf.readUtf(4),
-                buf.readUtf(ITrainsPresets.MAX_SS7D_UNIT),
-                buf.readUtf(ITrainsPresets.MAX_SS7D_UNIT),
+                ITrainsText.UNIT.read(buf),
+                ITrainsText.UNIT.read(buf),
                 buf.readBoolean(),
                 buf.readBoolean()
         ).sanitized();
@@ -681,7 +682,7 @@ public final class ITrainsTemplateNbtCodec {
             units[i] = buf.readUtf(EndFace25gData.MAX_FIELD_LEN);
         }
         int color = buf.readInt();
-        int endCount = Math.max(0, Math.min(EndFace25gData.MAX_END_FACES, buf.readVarInt()));
+        int endCount = PacketBuffers.readCount(buf, 0, EndFace25gData.MAX_END_FACES);
         List<String> ends = new ArrayList<>(endCount);
         for (int i = 0; i < endCount; i++) {
             ends.add(buf.readUtf(EndFace25gData.MAX_FIELD_LEN));
@@ -826,7 +827,7 @@ public final class ITrainsTemplateNbtCodec {
     public static BogeyData readBogeyBuf(FriendlyByteBuf buf) {
         Objects.requireNonNull(buf, "buf");
         int height = buf.readVarInt();
-        int count = Math.max(0, Math.min(BogeyData.MAX_BOGEYS, buf.readVarInt()));
+        int count = PacketBuffers.readCount(buf, 0, BogeyData.MAX_BOGEYS);
         List<BogeyEntryData> list = new ArrayList<>(count);
         for (int i = 0; i < count; i++) {
             list.add(readBogeyEntryBuf(buf));

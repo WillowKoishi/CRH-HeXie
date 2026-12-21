@@ -99,6 +99,7 @@ public final class ITrainsConsistBar {
 
     public void onConsistResult(ITrainsConsistOp.Result result) {
         if (result == null) return;
+        host.flushActiveTab();
         this.opInFlight = false;
         cancelDrag();
         host.setTrainStopped(result.trainStopped());
@@ -111,7 +112,6 @@ public final class ITrainsConsistBar {
                     && result.fromIndex() >= 0 && result.fromIndex() < states.length
                     && result.toIndex() >= 0 && result.toIndex() < states.length
                     && result.fromIndex() != result.toIndex()) {
-                host.flushActiveTab();
                 int from = result.fromIndex();
                 int to = result.toIndex();
                 ITrainsDraftState moved = states[from];
@@ -136,17 +136,12 @@ public final class ITrainsConsistBar {
                     && result.fromIndex() >= 0 && result.fromIndex() < states.length) {
                 states[result.fromIndex()].flippedLocally = !states[result.fromIndex()].flippedLocally;
             }
-            applyUpdatedCouplerEnds(result);
-            Component msg = NeoForgeITrainsBridge.formatConsistResultMessage(result);
-            if (!msg.getString().isEmpty()) {
-                host.showStatusFeedback(msg, AquaTheme.AQUA_GREEN, 2500L);
-            }
-        } else {
-            applyUpdatedCouplerEnds(result);
-            Component msg = NeoForgeITrainsBridge.formatConsistResultMessage(result);
-            if (!msg.getString().isEmpty()) {
-                host.showStatusFeedback(msg, AquaTheme.AQUA_RED, 3500L);
-            }
+        }
+        applyUpdatedCouplerEnds(result);
+        Component msg = NeoForgeITrainsBridge.formatConsistResultMessage(result);
+        if (!msg.getString().isEmpty()) {
+            host.showStatusFeedback(msg, result.success() ? AquaTheme.AQUA_GREEN : AquaTheme.AQUA_RED,
+                    result.success() ? 2500L : 3500L);
         }
         host.requestRebuild();
     }

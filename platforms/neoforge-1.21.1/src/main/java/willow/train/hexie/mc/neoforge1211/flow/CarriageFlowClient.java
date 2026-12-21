@@ -63,7 +63,7 @@ public final class CarriageFlowClient {
     public static void toggleMode(CreativeModeInventoryScreen screen) {
         if (!canSwitchMode(screen)) return;
         boolean preview = previewMode(screen);
-        removed(screen);
+        captureAndClosePreview(screen);
         MODES.put(tabId(screen), !preview);
         OBSERVED.remove(screen);
         CreativeModeTab tab = CreativeModeInventoryScreenAccessor.hexie$getSelectedTab();
@@ -74,7 +74,12 @@ public final class CarriageFlowClient {
 
     private static void initScreen(ScreenEvent.Init.Post event) {
         if (!(event.getScreen() instanceof CreativeModeInventoryScreen screen) || screen instanceof CarriageFlowPaletteScreen) return;
-        var button = net.minecraft.client.gui.components.Button.builder(net.minecraft.network.chat.Component.literal("↔"), b -> toggleMode(screen))
+        // A WeakHashMap value must not strongly capture its own key through the click callback.
+        var owner = new java.lang.ref.WeakReference<>(screen);
+        var button = net.minecraft.client.gui.components.Button.builder(net.minecraft.network.chat.Component.literal("↔"), b -> {
+                    var current = owner.get();
+                    if (current != null) toggleMode(current);
+                })
                 .bounds(screen.getGuiLeft() - 22, screen.getGuiTop() + 14, 20, 20)
                 .tooltip(net.minecraft.client.gui.components.Tooltip.create(net.minecraft.network.chat.Component.translatable("container.hexie.inventory.button.switch_mode"))).build();
         button.visible = !hexieTab(screen) && canSwitchMode(screen);
@@ -140,13 +145,22 @@ public final class CarriageFlowClient {
     }
 
     public static void render(CreativeModeInventoryScreen screen, GuiGraphics gui, int x, int y) {
-        if (!active(screen)) { removed(screen); return; }
         var previous = VIEWS.get(screen);
-        if (previous != null && !Objects.equals(previous.tab, tabId(screen))) removed(screen);
+        boolean enabled = active(screen);
+        if (previous != null && (!enabled || !Objects.equals(previous.tab, tabId(screen)))) {
+            captureAndClosePreview(screen);
+        }
+        if (!enabled) return;
         VIEWS.computeIfAbsent(screen, CarriageFlowView::new).render(gui, x, y);
     }
 
     public static void removed(CreativeModeInventoryScreen screen) {
+        SWITCHES.remove(screen);
+        captureAndClosePreview(screen);
+        OBSERVED.remove(screen);
+    }
+
+    private static void captureAndClosePreview(CreativeModeInventoryScreen screen) {
         captureOriginal(screen);
         HXInventoryEvents.captureLegacyScroll(screen);
         CarriageFlowView view = VIEWS.get(screen);

@@ -5,7 +5,7 @@ import net.minecraft.world.level.block.state.BlockState;
 import willow.train.hexie.custom.paint.FreePaintConfigs.OmniConfig;
 
 public class FreePaintOmniBlockEntity extends FreePaintBlockEntity<OmniConfig> {
-    private static final Format<OmniConfig> FORMAT = new Format<>(
+    static final Format<OmniConfig> FORMAT = new Format<>(
             FreePaintNbtCodec.OMNI_NBT_KEY, OmniConfig.DEFAULT,
             FreePaintNbtCodec::readOmni, FreePaintNbtCodec::writeOmni);
 

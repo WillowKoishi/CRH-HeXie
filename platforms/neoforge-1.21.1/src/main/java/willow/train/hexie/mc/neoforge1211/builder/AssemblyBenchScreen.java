@@ -2,10 +2,10 @@ package willow.train.hexie.mc.neoforge1211.builder;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 import java.util.function.IntConsumer;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.Button;
-import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.renderer.RenderType;
 import net.minecraft.client.resources.sounds.SimpleSoundInstance;
 import net.minecraft.core.BlockPos;
@@ -22,6 +22,8 @@ import willow.train.hexie.builder.blueprint.BlueprintTableService.BlueprintEntry
 import willow.train.hexie.builder.carrier.StorageMediaRef;
 import willow.train.hexie.consist.model.TrainName;
 import willow.train.hexie.mc.neoforge1211.base.TextInputScreen;
+import willow.train.hexie.mc.neoforge1211.builder.BuilderMessages.Offset;
+import willow.train.hexie.mc.neoforge1211.builder.BuilderMessages.Settings;
 
 /** Classic Mac construction panel with a mechanical floppy drive. */
 public final class AssemblyBenchScreen extends TextInputScreen<AssemblyBenchMenu> {
@@ -67,80 +69,39 @@ public final class AssemblyBenchScreen extends TextInputScreen<AssemblyBenchMenu
     private final CreateToFloppyMorphAnimator createMorphAnim = new CreateToFloppyMorphAnimator();
     private final List<StepperHitbox> stepperHitboxes = new ArrayList<>();
 
-    private EditBox titleBox;
-    private EditBox trainNameBox;
+    private MediaEditBox titleBox;
+    private MediaEditBox trainNameBox;
     private Button ejectBtn;
     private Button clearConflictBtn;
     private Button axisBtn;
     private Button resetOffsetBtn;
 
-    private String draftTitle;
-    private String draftTrainName;
-    private int floorHeight;
-    private int widthX;
-    private int heightY;
-    private int lengthZ;
-    private int offsetX;
-    private int offsetY;
-    private int offsetZ;
-    private boolean xAxis;
-
-    private String syncedTitle;
-    private String syncedTrainName;
-    private int syncedFloorHeight;
-    private int syncedWidthX;
-    private int syncedHeightY;
-    private int syncedLengthZ;
-    private int syncedOffsetX;
-    private int syncedOffsetY;
-    private int syncedOffsetZ;
-    private int lastBeOffsetX;
-    private int lastBeOffsetY;
-    private int lastBeOffsetZ;
-    private boolean syncedXAxis;
+    private final BenchDraft draft;
+    private final BuilderNetworkHandlers.ClientSink sink = new BenchEvents();
 
     private CarriageAssemblyBench.SlotState slotState;
     private int conflictCount;
     private Component statusComponent = Component.empty();
     private boolean statusOk = true;
     private long statusExpiresAtMs = 0L;
-    private BuilderNetworkHandlers.ClientSink sink;
 
     public AssemblyBenchScreen(AssemblyBenchMenu menu, Inventory playerInventory, Component title) {
         super(menu, playerInventory, title);
+        draft = new BenchDraft(menu);
         menu.observeMedia(slot -> {
-            ItemStack stack = slot.getItem(0);
+            var stack = slot.getItem(0);
+            var summary = stack.getItem() instanceof HarmonyMediaItem media ? media.readRef(stack) : null;
+            boolean nextPrefab = HarmonyMediaItem.hasPrefabSchematic(stack);
+            if (driveAnim.present() && !stack.isEmpty()
+                    && (nextPrefab != prefab || !Objects.equals(mediaSummary, summary))) draft.replacedMedia();
             driveAnim.observe(stack);
-            prefab = HarmonyMediaItem.hasPrefabSchematic(stack);
-            mediaSummary = stack.getItem() instanceof HarmonyMediaItem media ? media.readRef(stack) : null;
+            prefab = nextPrefab;
+            mediaSummary = summary;
         });
         this.imageWidth = AssemblyBenchMenu.GUI_WIDTH;
         this.imageHeight = AssemblyBenchMenu.GUI_HEIGHT;
         this.inventoryLabelX = AssemblyBenchMenu.INV_START_X;
         this.inventoryLabelY = MacClassicUi.INV_WIN_Y + 1;
-        this.draftTitle = menu.initialTitle();
-        this.draftTrainName = menu.initialTrainName();
-        this.floorHeight = menu.initialFloorHeight();
-        this.widthX = menu.initialWidthX();
-        this.heightY = menu.initialHeightY();
-        this.lengthZ = menu.initialLengthZ();
-        this.offsetX = menu.initialOffsetX();
-        this.offsetY = menu.initialOffsetY();
-        this.offsetZ = menu.initialOffsetZ();
-        this.xAxis = menu.initialXAxis();
-        this.syncedTitle = this.draftTitle;
-        this.syncedTrainName = this.draftTrainName;
-        this.syncedFloorHeight = this.floorHeight;
-        this.syncedWidthX = this.widthX;
-        this.syncedHeightY = this.heightY;
-        this.syncedLengthZ = this.lengthZ;
-        this.syncedOffsetX = this.offsetX;
-        this.syncedOffsetY = this.offsetY;
-        this.syncedOffsetZ = this.offsetZ;
-        this.lastBeOffsetX = this.offsetX;
-        this.lastBeOffsetY = this.offsetY;
-        this.lastBeOffsetZ = this.offsetZ;
-        this.syncedXAxis = this.xAxis;
         this.slotState = menu.initialSlotState();
         this.conflictCount = menu.initialConflictCount();
     }
@@ -149,70 +110,60 @@ public final class AssemblyBenchScreen extends TextInputScreen<AssemblyBenchMenu
     protected void init() {
         super.init();
         stepperHitboxes.clear();
-        int x = leftPos;
-        int y = topPos;
+        addNamesAndAxis(leftPos, topPos);
+        addDimensions(leftPos, topPos);
+        addOffsets(leftPos, topPos);
+        addActions(leftPos, topPos);
+        refreshActionButtons();
+        BuilderNetworkHandlers.setClientSink(sink);
+    }
 
-        // Row 1: Carriage Title | Train Name | Axis
+    private void addNamesAndAxis(int x, int y) {
         int titleX = Math.min(74, 30 + font.width(Component.translatable("gui.hexie.assembly_bench.label_title")));
-        titleBox = new EditBox(font, x + titleX, y + ROW1_Y, 143 - titleX, 14,
+        titleBox = new MediaEditBox(font, x + titleX, y + ROW1_Y, 143 - titleX, 14,
                 Component.translatable("gui.hexie.assembly_bench.carriage_title"));
-        titleBox.setMaxLength(AssemblyBenchMenu.MAX_TITLE_LENGTH);
-        titleBox.setFilter(value -> value.getBytes(java.nio.charset.StandardCharsets.UTF_8).length <= AssemblyBenchMenu.MAX_TITLE_LENGTH);
-        titleBox.setValue(draftTitle == null ? "" : draftTitle);
-        titleBox.setResponder(val -> draftTitle = val);
+        titleBox.limitText(AssemblyBenchMenu.MAX_TITLE_LENGTH, AssemblyBenchMenu.MAX_TITLE_LENGTH);
+        titleBox.setValue(draft.title);
+        titleBox.setResponder(val -> draft.title = val);
         addRenderableWidget(titleBox);
 
         Component trainLabel = Component.translatable("gui.hexie.media.train_name");
         int trainX = Math.min(206, 154 + font.width(trainLabel));
-        trainNameBox = new EditBox(font, x + trainX, y + ROW1_Y, 270 - trainX, 14, trainLabel);
-        trainNameBox.setMaxLength(TrainName.MAX_LENGTH);
+        trainNameBox = new MediaEditBox(font, x + trainX, y + ROW1_Y, 270 - trainX, 14, trainLabel);
+        trainNameBox.limitText(TrainName.MAX_UTF8_BYTES, TrainName.MAX_LENGTH);
         trainNameBox.setHint(Component.translatable("gui.hexie.media.untitled"));
-        trainNameBox.setValue(draftTrainName);
-        trainNameBox.setResponder(val -> draftTrainName = val);
+        trainNameBox.setValue(draft.trainName);
+        trainNameBox.setResponder(val -> draft.trainName = val);
         addRenderableWidget(trainNameBox);
 
         axisBtn = addRenderableWidget(new MacClassicUi.MacButton(
                 x + 275, y + ROW1_Y, 45, 14,
                 axisButtonLabel(),
                 b -> {
-                    xAxis = !xAxis;
+                    draft.xAxis = !draft.xAxis;
                     b.setMessage(axisButtonLabel());
-                    sendBenchConfigNow();
+                    sendBenchConfig(false);
                 },
                 false));
+    }
 
-        // Row 2: Floor Height (10..30) + Default 24 | Capture Width X (3..9)
-        addStepper(LEFT_STEP_X, ROW2_Y,
-                () -> floorHeight = Math.max(CarriageAssemblyBench.MIN_FLOOR_HEIGHT, floorHeight - 1),
-                () -> floorHeight = Math.min(CarriageAssemblyBench.MAX_FLOOR_HEIGHT, floorHeight + 1),
-                dir -> floorHeight = Math.max(CarriageAssemblyBench.MIN_FLOOR_HEIGHT,
-                        Math.min(CarriageAssemblyBench.MAX_FLOOR_HEIGHT, floorHeight + dir)));
+    private void addDimensions(int x, int y) {
+        addStepper(LEFT_STEP_X, ROW2_Y, dir -> draft.floor = Math.clamp(draft.floor + dir,
+                CarriageAssemblyBench.MIN_FLOOR_HEIGHT, CarriageAssemblyBench.MAX_FLOOR_HEIGHT));
         addRenderableWidget(new MacClassicUi.MacButton(
                 x + 114, y + ROW2_Y, 38, STEP_H,
                 Component.translatable("gui.hexie.assembly_bench.default_24"),
-                b -> floorHeight = CarriageAssemblyBench.DEFAULT_FLOOR_HEIGHT,
+                b -> draft.floor = CarriageAssemblyBench.DEFAULT_FLOOR_HEIGHT,
                 false));
+        addStepper(RIGHT_STEP_X, ROW2_Y, dir -> draft.width = Math.clamp(draft.width + dir,
+                CarriageAssemblyBench.MIN_WIDTH_X, CarriageAssemblyBench.MAX_WIDTH_X));
+        addStepper(LEFT_STEP_X, ROW3_Y, dir -> draft.height = Math.clamp(draft.height + dir,
+                CarriageAssemblyBench.MIN_HEIGHT_Y, CarriageAssemblyBench.MAX_HEIGHT_Y));
+        addStepper(RIGHT_STEP_X, ROW3_Y, dir -> draft.length = Math.clamp(draft.length + dir * 2,
+                CarriageAssemblyBench.MIN_LENGTH_Z, CarriageAssemblyBench.MAX_LENGTH_Z));
+    }
 
-        addStepper(RIGHT_STEP_X, ROW2_Y,
-                () -> widthX = Math.max(CarriageAssemblyBench.MIN_WIDTH_X, widthX - 1),
-                () -> widthX = Math.min(CarriageAssemblyBench.MAX_WIDTH_X, widthX + 1),
-                dir -> widthX = Math.max(CarriageAssemblyBench.MIN_WIDTH_X,
-                        Math.min(CarriageAssemblyBench.MAX_WIDTH_X, widthX + dir)));
-
-        // Row 3: Capture Height Y (3..12) | Capture Length Z (4..48)
-        addStepper(LEFT_STEP_X, ROW3_Y,
-                () -> heightY = Math.max(CarriageAssemblyBench.MIN_HEIGHT_Y, heightY - 1),
-                () -> heightY = Math.min(CarriageAssemblyBench.MAX_HEIGHT_Y, heightY + 1),
-                dir -> heightY = Math.max(CarriageAssemblyBench.MIN_HEIGHT_Y,
-                        Math.min(CarriageAssemblyBench.MAX_HEIGHT_Y, heightY + dir)));
-
-        addStepper(RIGHT_STEP_X, ROW3_Y,
-                () -> lengthZ = Math.max(CarriageAssemblyBench.MIN_LENGTH_Z, lengthZ - 2),
-                () -> lengthZ = Math.min(CarriageAssemblyBench.MAX_LENGTH_Z, lengthZ + 2),
-                dir -> lengthZ = Math.max(CarriageAssemblyBench.MIN_LENGTH_Z,
-                        Math.min(CarriageAssemblyBench.MAX_LENGTH_Z, lengthZ + dir * 2)));
-
-        // Row 4: Bench-local Capture Offsets X / Y / Z (-16..+16, live immediate updates) + Reset
+    private void addOffsets(int x, int y) {
         addOffsetStepper(OFF_X_STEP, ROW4_Y, dir -> nudgeOffset(dir, 0, 0));
         addOffsetStepper(OFF_Y_STEP, ROW4_Y, dir -> nudgeOffset(0, dir, 0));
         addOffsetStepper(OFF_Z_STEP, ROW4_Y, dir -> nudgeOffset(0, 0, dir));
@@ -220,10 +171,11 @@ public final class AssemblyBenchScreen extends TextInputScreen<AssemblyBenchMenu
         resetOffsetBtn = addRenderableWidget(new MacClassicUi.MacButton(
                 x + 275, y + ROW4_Y, 45, STEP_H,
                 Component.translatable("gui.hexie.assembly_bench.reset_offset"),
-                b -> resetOffsetNow(),
+                b -> setOffset(Offset.ZERO),
                 false));
+    }
 
-        // Row 5: Classic Action buttons (Clear Conflicts, Pack & Eject, pulsing Classic Blue Save)
+    private void addActions(int x, int y) {
         clearConflictBtn = addRenderableWidget(new MacClassicUi.MacButton(
                 x + 158, y + ROW5_Y, 42, 15,
                 Component.translatable("gui.hexie.assembly_bench.clear_conflicts"),
@@ -242,108 +194,70 @@ public final class AssemblyBenchScreen extends TextInputScreen<AssemblyBenchMenu
         addRenderableWidget(new MacClassicUi.MacButton(
                 x + 272, y + ROW5_Y, 48, 15,
                 Component.translatable("gui.hexie.assembly_bench.save"),
-                b -> sendBenchConfigNow(),
+                b -> sendBenchConfig(false),
                 true));
+    }
 
-        refreshActionButtons();
+    private final class BenchEvents implements BuilderNetworkHandlers.ClientSink {
+        @Override public void onBlueprintList(List<BlueprintEntry> entries) {}
 
-        sink = new BuilderNetworkHandlers.ClientSink() {
-            @Override public void onBlueprintList(List<BlueprintEntry> entries) {}
-
-            @Override
-            public void onStatusMessage(boolean success, Component message) {
-                statusOk = success;
-                statusComponent = message == null ? Component.empty() : message;
-                statusExpiresAtMs = System.currentTimeMillis() + 6000L;
-                if (!success) {
-                    driveAnim.triggerErrorSadMac(statusComponent, "0F0001");
-                }
+        @Override
+        public void onStatusMessage(boolean success, Component message) {
+            statusOk = success;
+            statusComponent = message == null ? Component.empty() : message;
+            statusExpiresAtMs = System.currentTimeMillis() + 6000L;
+            if (!success) {
+                driveAnim.triggerErrorSadMac(statusComponent, "0F0001");
             }
+        }
 
-            @Override
-            public void onBenchState(CarriageAssemblyBench.SlotState nextState, int nextConflicts,
-                                     String nextTitle, int nextFloorH, int nextW, int nextH, int nextL,
-                                     boolean nextXAxis, String nextTrainName,
-                                     int nextOffX, int nextOffY, int nextOffZ) {
-                slotState = nextState != null ? nextState : CarriageAssemblyBench.SlotState.EMPTY;
-                conflictCount = Math.max(0, nextConflicts);
-                floorHeight = Math.max(CarriageAssemblyBench.MIN_FLOOR_HEIGHT,
-                        Math.min(CarriageAssemblyBench.MAX_FLOOR_HEIGHT, nextFloorH));
-                widthX = Math.max(CarriageAssemblyBench.MIN_WIDTH_X,
-                        Math.min(CarriageAssemblyBench.MAX_WIDTH_X, nextW));
-                heightY = Math.max(CarriageAssemblyBench.MIN_HEIGHT_Y,
-                        Math.min(CarriageAssemblyBench.MAX_HEIGHT_Y, nextH));
-                lengthZ = Math.max(CarriageAssemblyBench.MIN_LENGTH_Z,
-                        Math.min(CarriageAssemblyBench.MAX_LENGTH_Z, nextL));
-                offsetX = clampOffset(nextOffX);
-                offsetY = clampOffset(nextOffY);
-                offsetZ = clampOffset(nextOffZ);
-                xAxis = nextXAxis;
-                syncedFloorHeight = floorHeight;
-                syncedWidthX = widthX;
-                syncedHeightY = heightY;
-                syncedLengthZ = lengthZ;
-                syncedOffsetX = offsetX;
-                syncedOffsetY = offsetY;
-                syncedOffsetZ = offsetZ;
-                lastBeOffsetX = offsetX;
-                lastBeOffsetY = offsetY;
-                lastBeOffsetZ = offsetZ;
-                syncedXAxis = xAxis;
-                if (axisBtn != null) {
-                    axisBtn.setMessage(axisButtonLabel());
-                }
-                if (nextTitle != null) {
-                    syncedTitle = nextTitle;
-                    if (titleBox != null && !titleBox.isFocused()) {
-                        draftTitle = nextTitle;
-                        titleBox.setValue(nextTitle);
-                    }
-                }
-                syncedTrainName = nextTrainName;
-                if (trainNameBox != null && !trainNameBox.isFocused()) {
-                    draftTrainName = nextTrainName;
-                    trainNameBox.setValue(nextTrainName);
-                }
-                refreshActionButtons();
-            }
+        @Override
+        public void onBenchState(CarriageAssemblyBench.SlotState nextState, int nextConflicts,
+                                 String nextTitle, int nextFloorH, int nextW, int nextH, int nextL,
+                                 boolean nextXAxis, String nextTrainName,
+                                 int nextOffX, int nextOffY, int nextOffZ) {
+            slotState = nextState != null ? nextState : CarriageAssemblyBench.SlotState.EMPTY;
+            conflictCount = Math.max(0, nextConflicts);
+            String title = nextTitle == null ? draft.title : AssemblyBenchMenu.clampTitle(nextTitle);
+            draft.receive(slotState, Settings.edit(title,
+                    nextFloorH, nextW, nextH, nextL, nextXAxis, nextTrainName,
+                    new Offset(nextOffX, nextOffY, nextOffZ)));
+            if (!titleBox.getValue().equals(draft.title)) titleBox.setValue(draft.title);
+            if (!trainNameBox.getValue().equals(draft.trainName)) trainNameBox.setValue(draft.trainName);
+            axisBtn.setMessage(axisButtonLabel());
+            refreshActionButtons();
+        }
 
-            @Override
-            public void onBenchOverwriteConfirm(int containerId, BlockPos benchPos, int requestId, int occupiedCount,
-                                                int confirmKind) {
-                if (containerId != menu.containerId || !menu.benchPos().equals(benchPos)) {
-                    return;
-                }
-                overwriteConfirmOpen = true;
-                overwriteConfirmRequestId = requestId;
-                overwriteConfirmClicks = 0;
-                overwriteConfirmKind = confirmKind;
-                if (titleBox != null) titleBox.setFocused(false);
-                if (trainNameBox != null) trainNameBox.setFocused(false);
-                setFocused(null);
+        @Override
+        public void onBenchOverwriteConfirm(int containerId, BlockPos benchPos, int requestId, int occupiedCount,
+                                            int confirmKind) {
+            if (containerId != menu.containerId || !menu.benchPos().equals(benchPos)) {
+                return;
             }
+            overwriteConfirmOpen = true;
+            overwriteConfirmRequestId = requestId;
+            overwriteConfirmClicks = 0;
+            overwriteConfirmKind = confirmKind;
+            if (titleBox != null) titleBox.setFocused(false);
+            if (trainNameBox != null) trainNameBox.setFocused(false);
+            setFocused(null);
+        }
 
-            @Override
-            public void onBenchCreateMorph(int containerId, BlockPos benchPos) {
-                if (containerId != menu.containerId || !menu.benchPos().equals(benchPos)) {
-                    return;
-                }
-                ItemStack floppyIcon = menu.floppyStack().isEmpty()
-                        ? new ItemStack(NeoForgeBuilderRegistries.HARMONY_FLOPPY.get())
-                        : menu.floppyStack().copyWithCount(1);
-                createMorphAnim.startRandom(CreateSchematicBridge.createDisplaySchematicIcon(), floppyIcon);
+        @Override
+        public void onBenchCreateMorph(int containerId, BlockPos benchPos) {
+            if (containerId != menu.containerId || !menu.benchPos().equals(benchPos)) {
+                return;
             }
-        };
-        BuilderNetworkHandlers.setClientSink(sink);
+            ItemStack floppyIcon = menu.floppyStack().isEmpty()
+                    ? new ItemStack(NeoForgeBuilderRegistries.HARMONY_FLOPPY.get())
+                    : menu.floppyStack().copyWithCount(1);
+            createMorphAnim.startRandom(CreateSchematicBridge.createDisplaySchematicIcon(), floppyIcon);
+        }
     }
 
     private Component axisButtonLabel() {
-        return Component.literal(xAxis ? "X " : "Z ").append(Component.translatable(xAxis
+        return Component.literal(draft.xAxis ? "X " : "Z ").append(Component.translatable(draft.xAxis
                 ? "gui.hexie.assembly_bench.axis_ew" : "gui.hexie.assembly_bench.axis_ns"));
-    }
-
-    private static int clampOffset(int value) {
-        return Math.max(CarriageAssemblyBench.MIN_OFFSET, Math.min(CarriageAssemblyBench.MAX_OFFSET, value));
     }
 
     private static String formatSignedOffset(int value) {
@@ -352,96 +266,45 @@ public final class AssemblyBenchScreen extends TextInputScreen<AssemblyBenchMenu
 
     private void nudgeOffset(int dx, int dy, int dz) {
         int step = hasShiftDown() ? 4 : 1;
-        int nextX = clampOffset(offsetX + dx * step);
-        int nextY = clampOffset(offsetY + dy * step);
-        int nextZ = clampOffset(offsetZ + dz * step);
-        if (nextX == offsetX && nextY == offsetY && nextZ == offsetZ) {
-            return;
-        }
-        offsetX = nextX;
-        offsetY = nextY;
-        offsetZ = nextZ;
+        var offset = draft.offset;
+        setOffset(new Offset(offset.x() + dx * step, offset.y() + dy * step, offset.z() + dz * step));
+    }
+
+    private void setOffset(Offset next) {
+        if (next.equals(draft.offset)) return;
+        draft.offset = next;
         refreshActionButtons();
-        sendBenchConfigImmediateOffset();
-    }
-
-    private void resetOffsetNow() {
-        if (offsetX == 0 && offsetY == 0 && offsetZ == 0) {
-            return;
-        }
-        offsetX = 0;
-        offsetY = 0;
-        offsetZ = 0;
-        refreshActionButtons();
-        sendBenchConfigImmediateOffset();
-    }
-
-    private void sendBenchConfigNow() {
-        sendBenchConfig(false);
-    }
-
-    private void sendBenchConfigImmediateOffset() {
         sendBenchConfig(true);
     }
 
-    private void sendBenchConfig(boolean immediateOffsetOnly) {
-        String currentTitle = titleBox != null ? titleBox.getValue() : (draftTitle == null ? "" : draftTitle);
-        draftTitle = currentTitle;
-        syncedTitle = currentTitle;
-        syncedTrainName = draftTrainName;
-        syncedFloorHeight = floorHeight;
-        syncedWidthX = widthX;
-        syncedHeightY = heightY;
-        syncedLengthZ = lengthZ;
-        syncedOffsetX = offsetX;
-        syncedOffsetY = offsetY;
-        syncedOffsetZ = offsetZ;
-        syncedXAxis = xAxis;
-        BuilderNetworkHandlers.sendBenchConfig(
-                menu.containerId, menu.benchPos(), currentTitle, floorHeight, widthX, heightY, lengthZ, xAxis,
-                draftTrainName, offsetX, offsetY, offsetZ, immediateOffsetOnly);
+    private void sendBenchConfig(boolean quiet) {
+        BuilderNetworkHandlers.sendBenchConfig(menu.containerId, menu.benchPos(), draft.submit(), quiet);
     }
 
     private void flushBenchConfigIfDirty() {
-        String currentTitle = titleBox != null ? titleBox.getValue() : (draftTitle == null ? "" : draftTitle);
-        boolean dirty = !currentTitle.equals(syncedTitle)
-                || !draftTrainName.equals(syncedTrainName)
-                || floorHeight != syncedFloorHeight
-                || widthX != syncedWidthX
-                || heightY != syncedHeightY
-                || lengthZ != syncedLengthZ
-                || offsetX != syncedOffsetX
-                || offsetY != syncedOffsetY
-                || offsetZ != syncedOffsetZ
-                || xAxis != syncedXAxis;
-        if (dirty) {
-            sendBenchConfigNow();
-        }
+        if (draft.dirty()) sendBenchConfig(false);
     }
 
     private void refreshActionButtons() {
-        if (ejectBtn != null) {
-            ejectBtn.active = slotState == CarriageAssemblyBench.SlotState.LOADED_EDITING;
-        }
-        if (clearConflictBtn != null) {
-            clearConflictBtn.active = conflictCount > 0
-                    || slotState == CarriageAssemblyBench.SlotState.CONFLICT_BLOCKED;
-        }
-        if (resetOffsetBtn != null) {
-            resetOffsetBtn.active = offsetX != 0 || offsetY != 0 || offsetZ != 0;
-        }
+        ejectBtn.active = slotState == CarriageAssemblyBench.SlotState.LOADED_EDITING;
+        clearConflictBtn.active = conflictCount > 0 || slotState == CarriageAssemblyBench.SlotState.CONFLICT_BLOCKED;
+        resetOffsetBtn.active = !draft.offset.equals(Offset.ZERO);
     }
 
-    private void addStepper(int relX, int relY, Runnable onDec, Runnable onInc, IntConsumer onScrollStep) {
-        addRenderableWidget(new MacClassicUi.MacButton(leftPos + relX, topPos + relY, 14, STEP_H, Component.literal("-"), b -> onDec.run(), false));
-        addRenderableWidget(new MacClassicUi.MacButton(leftPos + relX + (LEFT_PLUS_X - LEFT_STEP_X), topPos + relY, 14, STEP_H, Component.literal("+"), b -> onInc.run(), false));
-        stepperHitboxes.add(new StepperHitbox(relX, relY, (LEFT_PLUS_X - LEFT_STEP_X) + 14, STEP_H, onScrollStep));
+    private void addStepper(int x, int y, IntConsumer step) {
+        addStepper(x, y, 14, LEFT_PLUS_X - LEFT_STEP_X, step);
     }
 
-    private void addOffsetStepper(int relX, int relY, IntConsumer onStep) {
-        addRenderableWidget(new MacClassicUi.MacButton(leftPos + relX, topPos + relY, OFF_BTN_W, STEP_H, Component.literal("-"), b -> onStep.accept(-1), false));
-        addRenderableWidget(new MacClassicUi.MacButton(leftPos + relX + OFF_PLUS_DX, topPos + relY, OFF_BTN_W, STEP_H, Component.literal("+"), b -> onStep.accept(1), false));
-        stepperHitboxes.add(new StepperHitbox(relX, relY, OFF_PLUS_DX + OFF_BTN_W, STEP_H, onStep));
+    private void addOffsetStepper(int x, int y, IntConsumer step) {
+        addStepper(x, y, OFF_BTN_W, OFF_PLUS_DX, step);
+    }
+
+    private void addStepper(int x, int y, int width, int spacing, IntConsumer step) {
+        addRenderableWidget(new MacClassicUi.MacButton(leftPos + x, topPos + y, width, STEP_H,
+                Component.literal("-"), b -> step.accept(-1), false));
+        addRenderableWidget(new MacClassicUi.MacButton(leftPos + x + spacing, topPos + y, width, STEP_H,
+                Component.literal("+"), b -> step.accept(1), false));
+        stepperHitboxes.add(new StepperHitbox(x, y, spacing + width, STEP_H, step));
     }
 
     private void rejectUnsupportedItem() {
@@ -458,35 +321,12 @@ public final class AssemblyBenchScreen extends TextInputScreen<AssemblyBenchMenu
         if (minecraft != null && minecraft.level != null
                 && minecraft.level.getBlockEntity(menu.benchPos()) instanceof CarriageAssemblyBenchBlockEntity be) {
             var b = be.bench();
-            boolean liveXAxis = AssemblyBenchMenu.isXAxis(b.benchFacing());
-            int beOffX = clampOffset(b.offsetX());
-            int beOffY = clampOffset(b.offsetY());
-            int beOffZ = clampOffset(b.offsetZ());
-            boolean offsetChanged = beOffX != lastBeOffsetX
-                    || beOffY != lastBeOffsetY
-                    || beOffZ != lastBeOffsetZ;
-            if (b.slotState() != slotState || b.lastConflicts().size() != conflictCount
-                    || liveXAxis != syncedXAxis || offsetChanged) {
-                slotState = b.slotState();
-                conflictCount = b.lastConflicts().size();
-                if (liveXAxis != syncedXAxis) {
-                    xAxis = liveXAxis;
-                    syncedXAxis = liveXAxis;
-                    if (axisBtn != null) axisBtn.setMessage(axisButtonLabel());
-                }
-                if (offsetChanged) {
-                    lastBeOffsetX = beOffX;
-                    lastBeOffsetY = beOffY;
-                    lastBeOffsetZ = beOffZ;
-                    offsetX = beOffX;
-                    offsetY = beOffY;
-                    offsetZ = beOffZ;
-                    syncedOffsetX = offsetX;
-                    syncedOffsetY = offsetY;
-                    syncedOffsetZ = offsetZ;
-                }
-                refreshActionButtons();
-            }
+            boolean previousAxis = draft.xAxis;
+            draft.observeGeometry(b);
+            if (previousAxis != draft.xAxis) axisBtn.setMessage(axisButtonLabel());
+            slotState = b.slotState();
+            conflictCount = b.lastConflicts().size();
+            refreshActionButtons();
         }
     }
 
@@ -857,14 +697,14 @@ public final class AssemblyBenchScreen extends TextInputScreen<AssemblyBenchMenu
         gui.drawString(font, "Y", OFF_Y_STEP - 8, ROW4_Y + 3, MacClassicUi.COL_INK, false);
         gui.drawString(font, "Z", OFF_Z_STEP - 8, ROW4_Y + 3, MacClassicUi.COL_INK, false);
 
-        drawCenteredInk(gui, Integer.toString(floorHeight), LEFT_VAL_X + VAL_BOX_W / 2, ROW2_Y + 3);
-        drawCenteredInk(gui, Integer.toString(heightY), LEFT_VAL_X + VAL_BOX_W / 2, ROW3_Y + 3);
-        drawCenteredInk(gui, Integer.toString(widthX), RIGHT_VAL_X + VAL_BOX_W / 2, ROW2_Y + 3);
-        drawCenteredInk(gui, Integer.toString(lengthZ), RIGHT_VAL_X + VAL_BOX_W / 2, ROW3_Y + 3);
+        drawCenteredInk(gui, Integer.toString(draft.floor), LEFT_VAL_X + VAL_BOX_W / 2, ROW2_Y + 3);
+        drawCenteredInk(gui, Integer.toString(draft.height), LEFT_VAL_X + VAL_BOX_W / 2, ROW3_Y + 3);
+        drawCenteredInk(gui, Integer.toString(draft.width), RIGHT_VAL_X + VAL_BOX_W / 2, ROW2_Y + 3);
+        drawCenteredInk(gui, Integer.toString(draft.length), RIGHT_VAL_X + VAL_BOX_W / 2, ROW3_Y + 3);
 
-        drawCenteredInk(gui, formatSignedOffset(offsetX), OFF_X_STEP + OFF_VAL_DX + OFF_VAL_W / 2, ROW4_Y + 3);
-        drawCenteredInk(gui, formatSignedOffset(offsetY), OFF_Y_STEP + OFF_VAL_DX + OFF_VAL_W / 2, ROW4_Y + 3);
-        drawCenteredInk(gui, formatSignedOffset(offsetZ), OFF_Z_STEP + OFF_VAL_DX + OFF_VAL_W / 2, ROW4_Y + 3);
+        drawCenteredInk(gui, formatSignedOffset(draft.offset.x()), OFF_X_STEP + OFF_VAL_DX + OFF_VAL_W / 2, ROW4_Y + 3);
+        drawCenteredInk(gui, formatSignedOffset(draft.offset.y()), OFF_Y_STEP + OFF_VAL_DX + OFF_VAL_W / 2, ROW4_Y + 3);
+        drawCenteredInk(gui, formatSignedOffset(draft.offset.z()), OFF_Z_STEP + OFF_VAL_DX + OFF_VAL_W / 2, ROW4_Y + 3);
 
         // Action bar inline status readout
         String stStr = statusComponent.getString();

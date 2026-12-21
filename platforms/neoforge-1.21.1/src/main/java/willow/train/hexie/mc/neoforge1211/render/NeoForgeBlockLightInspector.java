@@ -1,10 +1,8 @@
 package willow.train.hexie.mc.neoforge1211.render;
 
 import net.minecraft.core.BlockPos;
-import net.minecraft.core.Direction;
 import net.minecraft.world.level.EmptyBlockGetter;
 import net.minecraft.world.level.block.Block;
-import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.LanternBlock;
 import net.minecraft.world.level.block.RedstoneTorchBlock;
 import net.minecraft.world.level.block.TorchBlock;
@@ -13,16 +11,9 @@ import net.minecraft.world.level.block.state.BlockState;
 import willow.train.hexie.animation.emitter.BlockLightInspector;
 import willow.train.hexie.base.space.BlockStateData;
 import willow.train.hexie.base.spatial.model.Face;
+import willow.train.hexie.mc.neoforge1211.world.NeoForgeLevelBlockSpace;
 
-/**
- * NeoForge 1.21.1 runtime implementation of {@link BlockLightInspector} ({@code D3-06}).
- *
- * <p>Reconstructs the real Minecraft {@link BlockState} from {@link BlockStateData#properties()}
- * (honoring {@code lit=true}, candle counts, hanging lanterns, wall-torch facing, and
- * {@link NeoForgeModelMeshCompiler#ceilingEmitterOffsetY(BlockState)}) rather than inspecting
- * {@code defaultBlockState()}. Direct 1:1 port of original {@code H:\hexie}
- * {@code CreateContraptionCasters.java:312-319, 548-607}.
- */
+/** Uses the registered block state for light, occlusion, mount and ceiling geometry. */
 public final class NeoForgeBlockLightInspector implements BlockLightInspector {
     private final NeoForgeModelMeshCompiler compiler;
     private final NeoForgeModelMeshCompiler.BlockStates states;
@@ -62,14 +53,14 @@ public final class NeoForgeBlockLightInspector implements BlockLightInspector {
                 : Double.NaN;
         boolean isCeilingRoof = Double.isFinite(ceilingY);
 
-        LightColorKind colorKind = classifyColor(mcState, isCeilingRoof);
+        LightColorKind colorKind = LightColorKind.classify(state.blockId(), isCeilingRoof);
 
         LampMountKind mountKind = LampMountKind.FULL_OR_STRIP;
         Face wallFacing = Face.NORTH;
         if (block instanceof TorchBlock || block instanceof RedstoneTorchBlock) {
             if (mcState.hasProperty(WallTorchBlock.FACING)) {
                 mountKind = LampMountKind.WALL_TORCH;
-                wallFacing = toFace(mcState.getValue(WallTorchBlock.FACING));
+                wallFacing = NeoForgeLevelBlockSpace.toFace(mcState.getValue(WallTorchBlock.FACING));
             } else {
                 mountKind = LampMountKind.STANDING_TORCH;
             }
@@ -80,33 +71,5 @@ public final class NeoForgeBlockLightInspector implements BlockLightInspector {
         }
 
         return new CellLightInfo(emission, ceilingY, mountKind, wallFacing, colorKind, solidBlocker);
-    }
-
-    /** Exact 5-tier color priority table verbatim from {@code CreateContraptionCasters.java:596-602}. */
-    private static LightColorKind classifyColor(BlockState state, boolean isCeilingRoof) {
-        if (state.is(Blocks.SOUL_TORCH) || state.is(Blocks.SOUL_WALL_TORCH)
-                || state.is(Blocks.SOUL_LANTERN) || state.is(Blocks.SOUL_CAMPFIRE)
-                || state.is(Blocks.SOUL_FIRE)) {
-            return LightColorKind.SOUL;
-        }
-        if (state.is(Blocks.SEA_LANTERN) || state.is(Blocks.END_ROD) || state.is(Blocks.BEACON)) {
-            return LightColorKind.COOL_SEA_END;
-        }
-        if (state.is(Blocks.REDSTONE_TORCH) || state.is(Blocks.REDSTONE_WALL_TORCH)) {
-            return LightColorKind.REDSTONE;
-        }
-        return isCeilingRoof ? LightColorKind.CEILING_ROOF : LightColorKind.WARM_DEFAULT;
-    }
-
-    private static Face toFace(Direction dir) {
-        if (dir == null) return Face.NORTH;
-        return switch (dir) {
-            case NORTH -> Face.NORTH;
-            case SOUTH -> Face.SOUTH;
-            case EAST -> Face.EAST;
-            case WEST -> Face.WEST;
-            case UP -> Face.UP;
-            case DOWN -> Face.DOWN;
-        };
     }
 }

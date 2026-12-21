@@ -19,7 +19,7 @@ public final class PassengerCarriageNumber {
         return valid(raw) ? raw : "";
     }
 
-    /** Exact alias matching {@code H:\hexie} {@code PassengerCarriageNumber.clean(String)}. */
+    /** Exact alias matching legacy HeXie {@code PassengerCarriageNumber.clean(String)}. */
     public static String clean(String value) {
         return sanitize(value);
     }

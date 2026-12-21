@@ -1,6 +1,7 @@
 package willow.train.hexie.traincontrol.cab;
 
 import static willow.train.hexie.base.network.PacketIO.readCell;
+import static willow.train.hexie.base.network.PacketIO.readEnum;
 import static willow.train.hexie.base.network.PacketIO.readFiniteDouble;
 import static willow.train.hexie.base.network.PacketIO.readUuid;
 import static willow.train.hexie.base.network.PacketIO.writeCell;
@@ -586,12 +587,12 @@ public final class CabInteractionProtocol {
             UUID target = readUuid(in);
             Cell cell = readCell(in);
             boolean seated = in.readBoolean();
-            ActionPhase phase = readEnum(in, ActionPhase.values(), "ActionPhase");
+            ActionPhase phase = readEnum(in, ActionPhase.class, "ActionPhase");
             int entryKey = in.readInt();
             long reqId = in.readLong();
             String controlId = readBoundedString(in, MAX_ID_LENGTH);
             int val = in.readInt();
-            ControlInput.Kind kind = readEnum(in, ControlInput.Kind.values(), "ControlInput.Kind");
+            ControlInput.Kind kind = readEnum(in, ControlInput.Kind.class, "ControlInput.Kind");
             int heldCount = in.readInt();
             if (heldCount < 0 || heldCount > MAX_HELD_CONTROLS) {
                 throw new IOException("Invalid held control count: " + heldCount);
@@ -690,7 +691,7 @@ public final class CabInteractionProtocol {
         protected DmiSnapshotMsg read(DataInputStream in) throws IOException {
             UUID tid = readUuid(in);
             double speed = readFiniteDouble(in, "speedKmh");
-            DmiState.Mode mode = readEnum(in, DmiState.Mode.values(), "DmiState.Mode");
+            DmiState.Mode mode = readEnum(in, DmiState.Mode.class, "DmiState.Mode");
             double lineLimit = readFiniteDouble(in, "lineLimitKmh");
             double decel = readFiniteDouble(in, "serviceDecel");
             double traction = readFiniteDouble(in, "traction");
@@ -699,9 +700,9 @@ public final class CabInteractionProtocol {
             String trainNo = readBoundedString(in, MAX_DMI_STRING_LENGTH);
             String clock = readBoundedString(in, MAX_DMI_STRING_LENGTH);
             String km = readBoundedString(in, MAX_DMI_STRING_LENGTH);
-            CtcsProfile.Code code = readEnum(in, CtcsProfile.Code.values(), "CtcsProfile.Code");
+            CtcsProfile.Code code = readEnum(in, CtcsProfile.Code.class, "CtcsProfile.Code");
             boolean hasTarget = in.readBoolean();
-            DmiState.TargetKind targetKind = readEnum(in, DmiState.TargetKind.values(), "DmiState.TargetKind");
+            DmiState.TargetKind targetKind = readEnum(in, DmiState.TargetKind.class, "DmiState.TargetKind");
             String targetName = readBoundedString(in, MAX_DMI_STRING_LENGTH);
             double targetDist = readFiniteDouble(in, "targetDistanceM");
             double targetSpeed = readFiniteDouble(in, "targetSpeedKmh");
@@ -725,7 +726,7 @@ public final class CabInteractionProtocol {
             DmiSpeedReadings sr = null;
             if (in.readBoolean()) {
                 DmiSpeedReadings.Monitor monitor =
-                        readEnum(in, DmiSpeedReadings.Monitor.values(), "DmiSpeedReadings.Monitor");
+                        readEnum(in, DmiSpeedReadings.Monitor.class, "DmiSpeedReadings.Monitor");
                 sr = new DmiSpeedReadings(
                         monitor,
                         readFiniteDouble(in, "permittedKmh"),
@@ -750,14 +751,6 @@ public final class CabInteractionProtocol {
                     targets, origin, dest, planningRange, compat, sr, lim);
         }
     };
-
-    private static <E extends Enum<E>> E readEnum(DataInputStream in, E[] values, String name) throws IOException {
-        int ordinal = in.readUnsignedByte();
-        if (ordinal < 0 || ordinal >= values.length) {
-            throw new IOException("Invalid " + name + " ordinal: " + ordinal);
-        }
-        return values[ordinal];
-    }
 
     private static void writeBoundedString(DataOutputStream out, String text, int maxChars) throws IOException {
         String safe = text == null ? "" : text;

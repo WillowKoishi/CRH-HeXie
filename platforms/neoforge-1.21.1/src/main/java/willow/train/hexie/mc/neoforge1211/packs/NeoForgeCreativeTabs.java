@@ -27,7 +27,7 @@ import willow.train.hexie.mc.neoforge1211.running.NeoForgeRunningRegistries;
  * {@code hexie_diet}) backed directly by {@code :core} {@link CreativeCatalog} via
  * {@link NeoForgeCreativeCatalogAdapter}.
  *
- * <p>All 6 retired/phantom {@link CreativeCatalog#BANNED_ITEMS}, cross-tab deduplication,
+ * <p>All retired/phantom {@link CreativeCatalog#BANNED_ITEMS}, cross-tab deduplication,
  * {@code when_mod_loaded} filtering, and V3 native bogey/builder extras are enforced centrally in
  * {@code :core}.
  */
@@ -102,7 +102,8 @@ public final class NeoForgeCreativeTabs {
                     BlockId secIconId = catalog.resolveIcon(ref.categoryId());
                     BlockId secIconTex = catalog.resolveIconTexture(ref.categoryId());
                     builder.section(banner, secIconId, secIconTex, output ->
-                            acceptResolvedEntries(catalog.resolveTabSectionItems(tabId, ref.categoryId()), output));
+                            acceptResolvedEntries(NeoForgeCreativeCatalogAdapter.catalog()
+                                    .resolveTabSectionItems(tabId, ref.categoryId()), output));
                     if (banner != null && ref.categoryId().equals(spec.extraItemsCategory())) {
                         builder.appendExtraItemsTo(banner);
                     }

@@ -11,9 +11,11 @@ import java.util.Set;
 import java.util.UUID;
 import willow.train.hexie.compat.createmigrate.LegacySnapshotReader.CreateTrainLegacyLink;
 import willow.train.hexie.compat.createmigrate.LegacySnapshotReader.RuntimeCarriageEntry;
+import willow.train.hexie.consist.model.CarriageDefinition;
 import willow.train.hexie.consist.model.CouplingConnection;
 import willow.train.hexie.consist.model.CouplingEndpoint;
 import willow.train.hexie.consist.model.CouplingFacing;
+import willow.train.hexie.consist.model.CouplingRules;
 
 /** Split a shared motion owner only at real gaps. Missing metadata is different from an explicit empty list. */
 record LegacyFormation(List<UUID> cars, List<CouplingConnection> connections, boolean explicit) {
@@ -87,6 +89,23 @@ record LegacyFormation(List<UUID> cars, List<CouplingConnection> connections, bo
         if (visited.size() != runtime.size())
             throw new IllegalArgumentException("Legacy coupling graph is not a linear consist");
         return parts;
+    }
+
+    List<CouplingConnection> resolveConnections(Map<UUID, CarriageDefinition> definitions, List<Boolean> reversed) {
+        if (explicit) return connections;
+        List<CouplingConnection> inferred = new ArrayList<>();
+        Set<UUID> used = new HashSet<>();
+        for (int i = 1; i < cars.size(); i++) {
+            var front = definitions.get(cars.get(i - 1));
+            var rear = definitions.get(cars.get(i));
+            var pair = CouplingRules.selectConnection(front.baseCouplings(), reversed.get(i - 1),
+                    rear.baseCouplings(), reversed.get(i),
+                    (left, right) -> !used.contains(left.id()) && !used.contains(right.id())).orElseThrow();
+            inferred.add(pair);
+            used.add(pair.first());
+            used.add(pair.second());
+        }
+        return inferred;
     }
 
     static List<CouplingEndpoint> restoreEndpoints(RuntimeCarriageEntry runtime, LegacyCarriageFrame frame,

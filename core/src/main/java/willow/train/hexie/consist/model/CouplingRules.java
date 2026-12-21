@@ -39,7 +39,7 @@ public final class CouplingRules {
     }
 
     /**
-     * Verbatim {@code H:\hexie} mating rule with canonical {@code "hexie:knuckle"} / legacy
+     * Legacy HeXie mating rule with canonical {@code "hexie:knuckle"} / legacy
      * {@code "railways:knuckle"} alias equivalence.
      */
     public static boolean compatible(CouplingEndpoint first, CouplingEndpoint second) {
@@ -95,7 +95,7 @@ public final class CouplingRules {
     }
 
     /**
-     * Enforces the verbatim {@code H:\hexie} rigid-only coupling contract: throws
+     * Enforces the legacy HeXie rigid-only coupling contract: throws
      * {@link UnsupportedOperationException} if either endpoint is not {@link CouplingKind#RIGID}.
      */
     public static void requireRigid(CouplingEndpoint first, CouplingEndpoint second) {

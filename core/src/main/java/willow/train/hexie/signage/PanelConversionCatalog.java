@@ -17,7 +17,7 @@ import willow.train.hexie.signage.SignagePanelEnums.UpperPanelTypes;
 /**
  * Pure-Java bidirectional catalog and conversion/reversion planner for all 46 legacy 25-series
  * carriage panels ({@code 21} bottom/mid panels, {@code 12} upper panels, {@code 13} top slabs &amp;
- * direct-drainage toilet slabs) migrated verbatim from {@code H:\hexie} {@code PanelTypesUtil},
+ * direct-drainage toilet slabs) migrated from legacy HeXie {@code PanelTypesUtil},
  * {@code PanelConversion}, and {@code PanelAttachmentRemoval.plainPanel}.
  */
 public final class PanelConversionCatalog {
@@ -208,7 +208,7 @@ public final class PanelConversionCatalog {
         }
     }
 
-    /** Planned legacy sign -> plain panel reversion (used by White Brush {@code PanelAttachmentRemoval}). */
+    /** State after removing one attachment, plus the item to return on a successful write. */
     public record RevertPlan(
             BlockStateData plainState,
             Optional<BlockId> recoveredItem
@@ -305,8 +305,7 @@ public final class PanelConversionCatalog {
     /** Runtime block states use "displays", while conversion data can use "display_mount". */
     public static PanelDisplayLayout displayLayout(BlockStateData state) {
         if (state == null || state.isAir()) return PanelDisplayLayout.NONE;
-        return PanelDisplayLayout.fromName(state.properties().getOrDefault("displays",
-                state.properties().get(PROP_DISPLAY_MOUNT)));
+        return PanelDisplayLayout.fromProperties(state.properties());
     }
 
     public static boolean hasMountedPassengerDisplay(BlockStateData state) {

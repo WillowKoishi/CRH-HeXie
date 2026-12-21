@@ -1,15 +1,13 @@
 package willow.train.hexie.animation.bogey;
 
 import java.util.Collections;
+import java.util.EnumMap;
 import java.util.LinkedHashMap;
+import java.util.Locale;
 import java.util.Map;
 import willow.train.hexie.base.math.Mat4;
 
-/**
- * Pure-Java port of legacy {@code QJRunningGear} and {@code QJBogeySpeed} (QJ steam locomotive Walschaerts valve gear).
- * Preserves every exact linkage length, quartering phase offset, cutoff curve {@link #getDthita(double)},
- * lazy speed ratio smoothing, forward/backward polarity, and static station preview pose verbatim.
- */
+/** QJ driver and Walschaerts valve gear in bogey-local coordinates. */
 public final class QjRunningGearKinematics {
     public static final double L1 = 0.225 * 16.0;
     public static final double L2 = 27.399968;
@@ -18,17 +16,35 @@ public final class QjRunningGearKinematics {
     /** Exact reference max speed in blocks/tick (28 m/s / 20 ticks/s = 1.4 bpt, matching {@code QJRunningGear}). */
     public static final double MAX_SPEED_BPT = 28.0 / 20.0;
 
-    /** Counts 90-degree 4-stroke steam exhaust crossings between unwrapped driver wheel angles (both directions, including first crossing). */
-    public static int countChuffCrossings(double prevUnwrappedDeg, double nextUnwrappedDeg) {
-        if (nextUnwrappedDeg == prevUnwrappedDeg) return 0;
-        if (nextUnwrappedDeg > prevUnwrappedDeg) {
-            long prevPhase = (long) Math.floor(prevUnwrappedDeg / 90.0);
-            long nextPhase = (long) Math.floor(nextUnwrappedDeg / 90.0);
-            return (int) Math.max(0L, nextPhase - prevPhase);
+    private static final Mat4 HALF_TURN = Mat4.rotationY(Math.PI);
+
+    /** Declaration order is the public GearPose and render order, including both sides of each link. */
+    enum Part {
+        FRAME("qj_bogey_frame"), MAIN_DRIVE_WHEEL,
+        DRIVE_WHEEL_2("drive_wheel_2_4"), DRIVE_WHEEL_4("drive_wheel_2_4"),
+        DRIVE_WHEEL_1("drive_wheel_1_5"), DRIVE_WHEEL_5("drive_wheel_1_5"),
+        CRANK, CRANK_OTHERSIDE, EXPANSION_LINK, EXPANSION_LINK_OTHERSIDE,
+        CONNECTING_ROD, CONNECTING_ROD_OTHERSIDE, ECCENTRIC_ROD, ECCENTRIC_ROD_OTHERSIDE,
+        CROSSHEAD, CROSSHEAD_OTHERSIDE, ANCHOR_LINK, ANCHOR_LINK_OTHERSIDE,
+        COMBINATION_LEVER, COMBINATION_LEVER_OTHERSIDE, STEAM_VALVE, STEAM_VALVE_OTHERSIDE,
+        RADIUS_ROD, RADIUS_ROD_OTHERSIDE, OIL_PRESS_ROD, OIL_PRESS_ROD_OTHERSIDE,
+        OIL_PRESS, OIL_PRESS_OTHERSIDE, REVERSING_BOOM, REVERSING_BOOM_OTHERSIDE, REVERSING;
+
+        final String key = name().toLowerCase(Locale.ROOT);
+        final String model;
+
+        Part() { this(null); }
+        Part(String file) {
+            model = "hexie:block/bogey/qj/" + (file == null ? key : file);
         }
-        long prevPhase = (long) Math.floor(-prevUnwrappedDeg / 90.0);
-        long nextPhase = (long) Math.floor(-nextUnwrappedDeg / 90.0);
-        return (int) Math.max(0L, nextPhase - prevPhase);
+    }
+
+    /** Count quarter turns in either direction, excluding the starting angle and including the end. */
+    public static int countChuffCrossings(double prevUnwrappedDeg, double nextUnwrappedDeg) {
+        if (!Double.isFinite(prevUnwrappedDeg) || !Double.isFinite(nextUnwrappedDeg)) return 0;
+        double step = nextUnwrappedDeg >= prevUnwrappedDeg ? 90.0 : -90.0;
+        double crossed = Math.floor(nextUnwrappedDeg / step) - Math.floor(prevUnwrappedDeg / step);
+        return (int) Math.min(crossed, Integer.MAX_VALUE);
     }
 
     private QjRunningGearKinematics() {}
@@ -83,143 +99,131 @@ public final class QjRunningGearKinematics {
         }
     }
 
-    /**
-     * Evaluates every QJ running gear and Walschaerts valve-gear component transform in bogey-local coordinates,
-     * assuming north/west static station orientation ({@code isSouthOrEast = false}).
-     *
-     * @param wheelAngleDeg  wheel rotation angle in degrees
-     * @param backward       true for backward-mounted QJ running gear ({@code hexie:qj_backward})
-     * @param dynamicActive  true when assembled on a running consist; false uses static preview valve gear
-     * @param signedSpeedBpt current speed in blocks/tick signed by carriage/model direction
-     *                       ({@code (speedMps / 20.0) * (carReversed ? -1.0 : 1.0)})
-     * @param maxSpeedBpt    reference maximum speed in blocks/tick (typically {@link #MAX_SPEED_BPT} = {@code 1.4})
-     * @param tracker        optional lazy speed tracker; if null, uses {@code signedSpeedBpt / maxSpeedBpt} directly
-     */
+    /** Running gear or a north/west station preview. */
     public static GearPose evaluate(double wheelAngleDeg, boolean backward, boolean dynamicActive,
                                     double signedSpeedBpt, double maxSpeedBpt, SpeedTracker tracker) {
         return evaluate(wheelAngleDeg, backward, dynamicActive, signedSpeedBpt, maxSpeedBpt, tracker, false);
     }
 
     /**
-     * Evaluates every QJ running gear and Walschaerts valve-gear component transform in bogey-local coordinates,
-     * preserving verbatim {@code QJRunningGear} station orientation ({@code (!dynamicActive && isSouthOrEast) ^ backward}
-     * applies a proper 180-degree Y rotation without mirroring handedness) and signed cutoff direction.
+     * Evaluate the driving gear in bogey-local coordinates. South/east station previews
+     * and backward mounts each rotate the reference frame 180 degrees about Y.
      *
      * @param wheelAngleDeg  wheel rotation angle in degrees
      * @param backward       true for backward-mounted QJ running gear ({@code hexie:qj_backward})
-     * @param dynamicActive  true when assembled on a running consist; false uses static preview valve gear
+     * @param dynamicActive  use running valve gear when assembled, otherwise use the parked pose
      * @param signedSpeedBpt current speed in blocks/tick signed by carriage/model direction
      *                       ({@code (speedMps / 20.0) * (carReversed ? -1.0 : 1.0)})
      * @param maxSpeedBpt    reference maximum speed in blocks/tick (typically {@link #MAX_SPEED_BPT} = {@code 1.4})
-     * @param tracker        optional lazy speed tracker; if null, uses {@code signedSpeedBpt / maxSpeedBpt} directly
-     * @param isSouthOrEast  true when statically placed facing south or east (verbatim {@code QJRunningGear} {@code rotateForStation})
+     * @param tracker        optional per-bogey speed filter
+     * @param isSouthOrEast  station orientation, ignored while running
      */
     public static GearPose evaluate(double wheelAngleDeg, boolean backward, boolean dynamicActive,
                                     double signedSpeedBpt, double maxSpeedBpt, SpeedTracker tracker,
                                     boolean isSouthOrEast) {
-        double safeWheelDeg = Double.isFinite(wheelAngleDeg) ? wheelAngleDeg : 0.0;
-        double wheelAngle = backward ? -safeWheelDeg : safeWheelDeg;
-        boolean rotateForStation = !dynamicActive && isSouthOrEast;
-        Mat4 root = (rotateForStation ^ backward) ? Mat4.rotationY(Math.PI) : Mat4.IDENTITY;
-        Map<String, Mat4> out = new LinkedHashMap<>(32);
-        out.put("frame", root);
+        var out = new LinkedHashMap<String, Mat4>(48);
+        parts(wheelAngleDeg, backward, dynamicActive, signedSpeedBpt, maxSpeedBpt, tracker, isSouthOrEast)
+                .forEach((part, matrix) -> out.put(part.key, matrix));
+        return new GearPose(out);
+    }
 
-        double rWheelAngle = Math.toRadians(wheelAngle);
-        double rWheelAngle2 = Math.toRadians(wheelAngle - 90.0);
-        double rWheelAngleOther = Math.toRadians(wheelAngle + 90.0);
-        double rWheelAngleOther2 = Math.toRadians(wheelAngle);
+    static EnumMap<Part, Mat4> parts(double wheelAngleDeg, boolean backward, boolean moving,
+                                     double speed, double maxSpeed, SpeedTracker tracker, boolean southOrEast) {
+        double degrees = Double.isFinite(wheelAngleDeg) ? wheelAngleDeg : 0;
+        if (backward) degrees = -degrees;
+        Mount mount = ((!moving && southOrEast) ^ backward) ? Mount.TURNED : Mount.NORMAL;
+        EnumMap<Part, Mat4> out = moving ? new EnumMap<>(Part.class) : new EnumMap<>(mount.parked);
+        out.put(Part.FRAME, mount.root);
+        Mat4 spin = Mat4.rotationX(Math.toRadians(-degrees));
+        mount.axles.forEach((part, axle) -> out.put(part, axle.mul(spin)));
 
-        double lbd2 = (L1 * L1) + (L4 * L4) - (2.0 * L1 * L4 * Math.cos(rWheelAngle2 - Math.toRadians(90.0)));
-        double lbd = Math.sqrt(lbd2);
-        double lbd2Other = (L1 * L1) + (L4 * L4) - (2.0 * L1 * L4 * Math.cos(rWheelAngleOther2 - Math.toRadians(90.0)));
-        double lbdOther = Math.sqrt(lbd2Other);
+        Cutoff cutoff = moving ? cutoff(out, mount.root, backward, speed, maxSpeed, tracker) : null;
+        double wheel = Math.toRadians(degrees);
+        // The opposite crank leads by 90 degrees. Keep the authored eccentric and valve phases
+        // separate to avoid loss of precision on unwrapped angles.
+        side(out, mount.root, false, wheel, Math.toRadians(degrees - 90), wheel - Math.PI / 2, cutoff);
+        side(out, mount.root, true, Math.toRadians(degrees + 90), wheel, wheel, cutoff);
+        return out;
+    }
 
-        double phi1 = Math.toDegrees(Math.asin(L1 / lbd * Math.sin(rWheelAngle2)));
-        double phi2 = Math.toDegrees(Math.acos((lbd2 + L3 * L3 - L2 * L2) / (2.0 * lbd * L3)));
-        double phi1Other = Math.toDegrees(Math.asin(L1 / lbdOther * Math.sin(rWheelAngleOther2)));
-        double phi2Other = Math.toDegrees(Math.acos((lbd2Other + L3 * L3 - L2 * L2) / (2.0 * lbdOther * L3)));
+    /** The five axle mounts and the asymmetric parked valve positions never change with wheel phase. */
+    private enum Mount {
+        NORMAL(Mat4.IDENTITY), TURNED(HALF_TURN);
 
-        double thita3 = phi1 + phi2;
-        double thita2 = Math.toDegrees(Math.asin(
-                ((L3 * Math.sin(Math.toRadians(-thita3 - 11.4502))) + (L1 * Math.sin(rWheelAngle2 + Math.toRadians(70.0)))) / L2));
-        double thita3Other = phi1Other + phi2Other;
-        double thita2Other = Math.toDegrees(Math.asin(
-                ((L3 * Math.sin(Math.toRadians(-thita3Other - 11.4502))) + (L1 * Math.sin(rWheelAngleOther2 + Math.toRadians(70.0)))) / L2));
+        final Mat4 root;
+        final EnumMap<Part, Mat4> axles = new EnumMap<>(Part.class);
+        final EnumMap<Part, Mat4> parked = new EnumMap<>(Part.class);
 
-        double crankRotateX = Math.toDegrees(Math.atan(-Math.cos(rWheelAngle) * 0.12)) + 6.89f;
-        double crankX = 0.4 * Math.sin(rWheelAngle) - 3.045
-                + Math.sqrt(3.045 * 3.045 - 0.4 * 0.4 * Math.cos(rWheelAngle) * Math.cos(rWheelAngle));
-        double crankTranslateZ = -0.1 - crankX;
+        Mount(Mat4 root) {
+            this.root = root;
+            Mat4 hub = root.mul(HALF_TURN);
+            axles.put(Part.MAIN_DRIVE_WHEEL, hub.translated(0, 1.1, 0));
+            axles.put(Part.DRIVE_WHEEL_2, hub.translated(0, 1.1, -1.6));
+            axles.put(Part.DRIVE_WHEEL_4, hub.translated(0, 1.1, 1.6));
+            axles.put(Part.DRIVE_WHEEL_1, hub.translated(0, 1.1, -3.2));
+            axles.put(Part.DRIVE_WHEEL_5, hub.translated(0, 1.1, 3.2));
 
-        double crankRotateXOther = Math.toDegrees(Math.atan(-Math.cos(rWheelAngleOther) * 0.12)) + 6.89f;
-        double crankXOther = 0.4 * Math.sin(rWheelAngleOther) - 3.045
-                + Math.sqrt(3.045 * 3.045 - 0.4 * 0.4 * Math.cos(rWheelAngleOther) * Math.cos(rWheelAngleOther));
-        double crankTranslateZOther = -0.1 - crankXOther;
-
-        double expansionLinkAngle = thita3 * 0.76 - 20.0;
-        double expansionLinkAngleOther = thita3Other * 0.76 - 20.0;
-
-        double connY = -0.38 - Math.cos(rWheelAngle + Math.PI) * 0.38;
-        double connZ = Math.sin(rWheelAngle + Math.PI) * 0.38;
-        double connYOther = -0.38 - Math.cos(rWheelAngleOther + Math.PI) * 0.38;
-        double connZOther = Math.sin(rWheelAngleOther + Math.PI) * 0.38;
-
-        double eccentricRotX = thita2 + 15.0;
-        double eccentricY = -Math.cos(rWheelAngle2) * 0.225;
-        double eccentricZ = -(Math.sin(rWheelAngle2) * 0.225 + 0.225);
-        double eccentricRotXOther = thita2Other + 15.0;
-        double eccentricYOther = -Math.cos(rWheelAngleOther2) * 0.225;
-        double eccentricZOther = -(Math.sin(rWheelAngleOther2) * 0.225 + 0.225);
-
-        double anchorRotX = -Math.toDegrees(Math.atan(Math.abs(Math.sin(rWheelAngle - Math.PI / 2.0)))) * 0.1 + 7.0;
-        double anchorRotXOther = -Math.toDegrees(Math.atan(Math.abs(Math.sin(rWheelAngleOther - Math.PI / 2.0)))) * 0.1 + 7.0;
-
-        // Drive wheels (5 axles: main at 0, 2/4 at +/-1.6, 1/5 at +/-3.2)
-        double wheelRad = Math.toRadians(-wheelAngle);
-        out.put("main_drive_wheel", root.mul(Mat4.rotationY(Math.PI)).mul(Mat4.translation(0, 1.1, 0)).mul(Mat4.rotationX(wheelRad)));
-        out.put("drive_wheel_2", root.mul(Mat4.rotationY(Math.PI)).mul(Mat4.translation(0, 1.1, -1.6)).mul(Mat4.rotationX(wheelRad)));
-        out.put("drive_wheel_4", root.mul(Mat4.rotationY(Math.PI)).mul(Mat4.translation(0, 1.1, 1.6)).mul(Mat4.rotationX(wheelRad)));
-        out.put("drive_wheel_1", root.mul(Mat4.rotationY(Math.PI)).mul(Mat4.translation(0, 1.1, -3.2)).mul(Mat4.rotationX(wheelRad)));
-        out.put("drive_wheel_5", root.mul(Mat4.rotationY(Math.PI)).mul(Mat4.translation(0, 1.1, 3.2)).mul(Mat4.rotationX(wheelRad)));
-
-        // Cranks, expansion links, connecting rods, eccentric rods, crossheads, anchor links
-        out.put("crank", root.mul(Mat4.translation(1.15, 1.13, -2.80 - crankTranslateZ))
-                .mul(Mat4.rotationY(Math.PI)).mul(Mat4.rotationX(Math.toRadians(-crankRotateX))));
-        out.put("crank_otherside", root.mul(Mat4.translation(-1.15, 1.13, -2.80 - crankTranslateZOther))
-                .mul(Mat4.rotationY(Math.PI)).mul(Mat4.rotationX(Math.toRadians(-crankRotateXOther))));
-
-        out.put("expansion_link", root.mul(Mat4.translation(1.32, 1.74, -1.79)).mul(Mat4.rotationX(Math.toRadians(expansionLinkAngle))));
-        out.put("expansion_link_otherside", root.mul(Mat4.translation(-1.32, 1.74, -1.79)).mul(Mat4.rotationX(Math.toRadians(expansionLinkAngleOther))));
-
-        out.put("connecting_rod", root.mul(Mat4.translation(0.96, 1.5 + connY, -connZ)));
-        out.put("connecting_rod_otherside", root.mul(Mat4.translation(-0.96, 1.5 + connYOther, -connZOther)));
-
-        out.put("eccentric_rod", root.mul(Mat4.translation(1.36, 1.10 + eccentricY, 0.23 + eccentricZ)).mul(Mat4.rotationX(Math.toRadians(eccentricRotX))));
-        out.put("eccentric_rod_otherside", root.mul(Mat4.translation(-1.36, 1.10 + eccentricYOther, 0.23 + eccentricZOther)).mul(Mat4.rotationX(Math.toRadians(eccentricRotXOther))));
-
-        out.put("crosshead", root.mul(Mat4.translation(1.15, 1.13, -2.85 + crankX)));
-        out.put("crosshead_otherside", root.mul(Mat4.translation(-1.15, 1.13, -2.85 + crankXOther)));
-
-        out.put("anchor_link", root.mul(Mat4.translation(1.30, 0.83, -2.85 + crankX)).mul(Mat4.rotationX(Math.toRadians(anchorRotX))));
-        out.put("anchor_link_otherside", root.mul(Mat4.translation(-1.30, 0.83, -2.85 + crankXOther)).mul(Mat4.rotationX(Math.toRadians(anchorRotXOther))));
-
-        if (!dynamicActive) {
-            out.put("combination_lever", root.mul(Mat4.translation(1.30, 1.75, -3.33)));
-            out.put("combination_lever_otherside", root.mul(Mat4.translation(-1.30, 1.75, -3.33 - 0.005)).mul(Mat4.rotationX(Math.toRadians(-25.95))));
-            out.put("steam_valve", root.mul(Mat4.translation(1.30, 1.62, -3.92)));
-            out.put("steam_valve_otherside", root.mul(Mat4.translation(-1.30, 1.62, -3.92)));
-            out.put("radius_rod", root.mul(Mat4.translation(1.31, 1.80, -3.38)));
-            out.put("radius_rod_otherside", root.mul(Mat4.translation(-1.31, 1.80, -3.38)));
-            out.put("oil_press_rod", root.mul(Mat4.translation(1.29, 1.99 - 0.01, -3.22 - 0.01)).mul(Mat4.rotationX(Math.toRadians(10.0))));
-            out.put("oil_press_rod_otherside", root.mul(Mat4.translation(-1.29, 1.99, -3.22 - 0.1)).mul(Mat4.rotationX(Math.toRadians(25.0))));
-            out.put("oil_press", root.mul(Mat4.translation(1.29, 2.16, -3.42)).mul(Mat4.rotationX(Math.toRadians(7.0))));
-            out.put("oil_press_otherside", root.mul(Mat4.translation(-1.29, 2.16, -3.42)).mul(Mat4.rotationX(Math.toRadians(2.0))));
-            out.put("reversing_boom", root.mul(Mat4.translation(1.18, 2.20 - 0.02, -2.13)));
-            out.put("reversing_boom_otherside", root.mul(Mat4.translation(-1.18, 2.20 - 0.02, -2.13)));
-            out.put("reversing", root.mul(Mat4.translation(0.0, 2.15, -1.83)));
-            return new GearPose(out);
+            parked.put(Part.COMBINATION_LEVER, root.translated(1.30, 1.75, -3.33));
+            parked.put(Part.COMBINATION_LEVER_OTHERSIDE, tilt(root, -1.30, 1.75, -3.33 - 0.005, -25.95));
+            parked.put(Part.STEAM_VALVE, root.translated(1.30, 1.62, -3.92));
+            parked.put(Part.STEAM_VALVE_OTHERSIDE, root.translated(-1.30, 1.62, -3.92));
+            parked.put(Part.RADIUS_ROD, root.translated(1.31, 1.80, -3.38));
+            parked.put(Part.RADIUS_ROD_OTHERSIDE, root.translated(-1.31, 1.80, -3.38));
+            parked.put(Part.OIL_PRESS_ROD, tilt(root, 1.29, 1.99 - 0.01, -3.22 - 0.01, 10.0));
+            parked.put(Part.OIL_PRESS_ROD_OTHERSIDE, tilt(root, -1.29, 1.99, -3.22 - 0.1, 25.0));
+            parked.put(Part.OIL_PRESS, tilt(root, 1.29, 2.16, -3.42, 7.0));
+            parked.put(Part.OIL_PRESS_OTHERSIDE, tilt(root, -1.29, 2.16, -3.42, 2.0));
+            parked.put(Part.REVERSING_BOOM, root.translated(1.18, 2.20 - 0.02, -2.13));
+            parked.put(Part.REVERSING_BOOM_OTHERSIDE, root.translated(-1.18, 2.20 - 0.02, -2.13));
+            parked.put(Part.REVERSING, root.translated(0.0, 2.15, -1.83));
         }
+    }
 
+    private static Mat4 tilt(Mat4 root, double x, double y, double z, double degrees) {
+        return root.translated(x, y, z).mul(Mat4.rotationX(Math.toRadians(degrees)));
+    }
+
+    private static void side(EnumMap<Part, Mat4> out, Mat4 root, boolean other,
+                             double wheel, double eccentric, double valvePhase, Cutoff cutoff) {
+        int x = other ? -1 : 1;
+        // Four-bar linkage. The rod lengths are in model pixels, the final offsets in blocks.
+        double length2 = L1 * L1 + L4 * L4 - 2.0 * L1 * L4 * Math.cos(eccentric - Math.toRadians(90));
+        double length = Math.sqrt(length2);
+        double phi1 = Math.toDegrees(Math.asin(L1 / length * Math.sin(eccentric)));
+        double phi2 = Math.toDegrees(Math.acos((length2 + L3 * L3 - L2 * L2) / (2.0 * length * L3)));
+        double linkAngle = phi1 + phi2;
+        double rodAngle = Math.toDegrees(Math.asin(
+                (L3 * Math.sin(Math.toRadians(-linkAngle - 11.4502)) + L1 * Math.sin(eccentric + Math.toRadians(70))) / L2));
+        double expansion = linkAngle * 0.76 - 20.0;
+        double crankAngle = Math.toDegrees(Math.atan(-Math.cos(wheel) * 0.12)) + 6.89f;
+        double crank = 0.4 * Math.sin(wheel) - 3.045
+                + Math.sqrt(3.045 * 3.045 - 0.4 * 0.4 * Math.cos(wheel) * Math.cos(wheel));
+        double rodY = -0.38 - Math.cos(wheel + Math.PI) * 0.38;
+        double rodZ = Math.sin(wheel + Math.PI) * 0.38;
+        double eccentricY = -Math.cos(eccentric) * 0.225;
+        double eccentricZ = -(Math.sin(eccentric) * 0.225 + 0.225);
+        double anchor = -Math.toDegrees(Math.atan(Math.abs(Math.sin(wheel - Math.PI / 2)))) * 0.1 + 7.0;
+
+        out.put(other ? Part.CRANK_OTHERSIDE : Part.CRANK,
+                root.translated(x * 1.15, 1.13, -2.80 - (-0.1 - crank)).mul(HALF_TURN)
+                        .mul(Mat4.rotationX(Math.toRadians(-crankAngle))));
+        out.put(other ? Part.EXPANSION_LINK_OTHERSIDE : Part.EXPANSION_LINK,
+                tilt(root, x * 1.32, 1.74, -1.79, expansion));
+        out.put(other ? Part.CONNECTING_ROD_OTHERSIDE : Part.CONNECTING_ROD,
+                root.translated(x * 0.96, 1.5 + rodY, -rodZ));
+        out.put(other ? Part.ECCENTRIC_ROD_OTHERSIDE : Part.ECCENTRIC_ROD,
+                tilt(root, x * 1.36, 1.10 + eccentricY, 0.23 + eccentricZ, rodAngle + 15));
+        out.put(other ? Part.CROSSHEAD_OTHERSIDE : Part.CROSSHEAD,
+                root.translated(x * 1.15, 1.13, -2.85 + crank));
+        out.put(other ? Part.ANCHOR_LINK_OTHERSIDE : Part.ANCHOR_LINK,
+                tilt(root, x * 1.30, 0.83, -2.85 + crank, anchor));
+        if (cutoff != null) valves(out, root, other, wheel, valvePhase, crank, expansion, cutoff);
+    }
+
+    private record Cutoff(int direction, double amount, double boomY, double boomZ) {}
+
+    private static Cutoff cutoff(EnumMap<Part, Mat4> out, Mat4 root, boolean backward,
+                                 double signedSpeedBpt, double maxSpeedBpt, SpeedTracker tracker) {
         double safeSpeedBpt = Double.isFinite(signedSpeedBpt) ? signedSpeedBpt : 0.0;
         double safeMaxSpeedBpt = Double.isFinite(maxSpeedBpt) ? maxSpeedBpt : 0.0;
         double signedSpeed = backward ? -safeSpeedBpt : safeSpeedBpt;
@@ -230,62 +234,50 @@ public final class QjRunningGearKinematics {
         } else {
             speedRatio = safeMaxSpeedBpt > 1e-6 ? Math.abs(signedSpeed / safeMaxSpeedBpt) : 0.0;
         }
-        int direct = signedSpeed < 0.0 ? -1 : 1;
-        double dthita = getDthita(speedRatio);
+        int direction = signedSpeed < 0.0 ? -1 : 1;
+        double amount = getDthita(speedRatio);
+        double travel = -direction * amount;
+        double cubic = Math.pow(travel, 3);
+        double revBoomY = (travel + cubic * 3.0
+                - Math.sqrt(Math.max(0.0, Math.exp(travel + 1.0) - 1.0)) * 0.3) / 16.0;
+        double revBoomZ = -(Math.pow(travel, 2) * 1.4) / 16.0;
+        double revRotX = travel * 25.0 + cubic * 11.0;
+        out.put(Part.REVERSING, tilt(root, 0, 2.15, -1.83, revRotX));
+        return new Cutoff(direction, amount, revBoomY, revBoomZ);
+    }
 
-        double combMoveZ = -Math.sin(rWheelAngle - Math.PI / 2.0) * 2.0 * direct * dthita / 16.0;
-        double combMoveZOther = -Math.sin(rWheelAngle) * 2.0 * direct * dthita / 16.0;
-        double combAngle = -Math.toDegrees(Math.atan(crankX / 0.94)) - 1.0 + Math.sin(rWheelAngle + Math.PI / 2.0) * 8.0 * direct * dthita;
-        double combAngleOther = -Math.toDegrees(Math.atan(crankXOther / 0.94)) - 1.0 + Math.sin(rWheelAngleOther + Math.PI / 2.0) * 8.0 * direct * dthita;
-
-        double valveZ = -(Math.sin(rWheelAngle * direct - Math.toRadians(120.0)) * 2.0 * dthita * direct) / 16.0;
-        double valveZOther = -(Math.sin(rWheelAngleOther * direct - Math.toRadians(120.0)) * 2.0 * dthita * direct) / 16.0;
-
-        double radiusRotX = direct * dthita * 12.0 + Math.sin(rWheelAngle + Math.toRadians(80.0)) * dthita;
-        double radiusZ = (Math.sin(rWheelAngle + Math.toRadians(90.0)) * 2.0 * direct * dthita) / 16.0;
-        double radiusRotXOther = direct * dthita * 12.0 + Math.sin(rWheelAngleOther + Math.toRadians(80.0)) * dthita;
-        double radiusZOther = (Math.sin(rWheelAngleOther + Math.toRadians(90.0)) * 2.0 * direct * dthita) / 16.0;
-
-        double t1 = Math.sin(rWheelAngle) * Math.toRadians(15.0) - Math.toRadians(103.0);
-        double t1Other = Math.sin(rWheelAngleOther) * Math.toRadians(15.0) - Math.toRadians(103.0);
-
-        double oilRodRotX = Math.cos(rWheelAngle - Math.toRadians(90.0)) * 15.0 + 10.0
-                + dthita * (Math.sin(rWheelAngle - Math.toRadians(99.0)) * 45.0 - 4.0) * direct;
-        double oilRodRotXOther = Math.cos(rWheelAngleOther - Math.toRadians(90.0)) * 15.0 + 10.0
-                + dthita * (Math.sin(rWheelAngleOther - Math.toRadians(99.0)) * 45.0 - 4.0) * direct;
-        double oilRodY = (-6.1 - Math.sin(t1) * 6.0) / 16.0;
-        double oilRodYOther = (-6.1 - Math.sin(t1Other) * 6.0) / 16.0;
-        double oilRodZ = -(1.5 + Math.cos(t1) * 6.0 + dthita * Math.sin(rWheelAngle - Math.toRadians(94.0)) * 2.4 * direct) / 16.0;
-        double oilRodZOther = -(1.5 + Math.cos(t1Other) * 6.0 + dthita * Math.sin(rWheelAngleOther - Math.toRadians(94.0)) * 2.4 * direct) / 16.0;
-
-        double oilRotX = -Math.sin(rWheelAngle) * 5.0 * (1.0 - dthita) + 7.0
-                + (-Math.sin(rWheelAngle * 2.0) * 7.0 + direct * Math.sin(rWheelAngle + Math.toRadians(120.0)) * 7.0) * direct * dthita
-                + (Math.exp(direct * dthita) - 1.0) * Math.sin(rWheelAngle + Math.toRadians(220.0)) * 10.0;
-        double oilRotXOther = -Math.sin(rWheelAngleOther) * 5.0 * (1.0 - dthita) + 7.0
-                + (-Math.sin(rWheelAngleOther * 2.0) * 7.0 + direct * Math.sin(rWheelAngleOther + Math.toRadians(120.0)) * 7.0) * direct * dthita
-                + (Math.exp(direct * dthita) - 1.0) * Math.sin(rWheelAngleOther + Math.toRadians(220.0)) * 10.0;
-
-        double revBoomRotX = direct * (expansionLinkAngle * 0.7 - 16.0) * dthita;
-        double revBoomRotXOther = direct * (expansionLinkAngleOther * 0.7 - 16.0) * dthita;
-        double revBoomY = (-direct * dthita + Math.pow(-direct * dthita, 3) * 3.0
-                - Math.sqrt(Math.max(0.0, Math.exp(-direct * dthita + 1.0) - 1.0)) * 0.3) / 16.0;
-        double revBoomZ = (-Math.pow(-direct * dthita, 2) * 1.4) / 16.0;
-        double revRotX = -direct * dthita * 25.0 + Math.pow(-direct * dthita, 3) * 11.0;
-
-        out.put("combination_lever", root.mul(Mat4.translation(1.30, 1.75, -3.33 + combMoveZ)).mul(Mat4.rotationX(Math.toRadians(combAngle))));
-        out.put("combination_lever_otherside", root.mul(Mat4.translation(-1.30, 1.75, -3.33 + combMoveZOther)).mul(Mat4.rotationX(Math.toRadians(combAngleOther))));
-        out.put("steam_valve", root.mul(Mat4.translation(1.30, 1.62, -3.92 + valveZ)));
-        out.put("steam_valve_otherside", root.mul(Mat4.translation(-1.30, 1.62, -3.92 + valveZOther)));
-        out.put("radius_rod", root.mul(Mat4.translation(1.31, 1.80, -3.38 + radiusZ)).mul(Mat4.rotationX(Math.toRadians(radiusRotX))));
-        out.put("radius_rod_otherside", root.mul(Mat4.translation(-1.31, 1.80, -3.38 + radiusZOther)).mul(Mat4.rotationX(Math.toRadians(radiusRotXOther))));
-        out.put("oil_press_rod", root.mul(Mat4.translation(1.29, 1.99 + oilRodY, -3.22 + oilRodZ)).mul(Mat4.rotationX(Math.toRadians(oilRodRotX))));
-        out.put("oil_press_rod_otherside", root.mul(Mat4.translation(-1.29, 1.99 + oilRodYOther, -3.22 + oilRodZOther)).mul(Mat4.rotationX(Math.toRadians(oilRodRotXOther))));
-        out.put("oil_press", root.mul(Mat4.translation(1.29, 2.16, -3.42)).mul(Mat4.rotationX(Math.toRadians(oilRotX))));
-        out.put("oil_press_otherside", root.mul(Mat4.translation(-1.29, 2.16, -3.42)).mul(Mat4.rotationX(Math.toRadians(oilRotXOther))));
-        out.put("reversing_boom", root.mul(Mat4.translation(1.18, 2.20 + revBoomY, -2.13 + revBoomZ)).mul(Mat4.rotationX(Math.toRadians(revBoomRotX))));
-        out.put("reversing_boom_otherside", root.mul(Mat4.translation(-1.18, 2.20 + revBoomY, -2.13 + revBoomZ)).mul(Mat4.rotationX(Math.toRadians(revBoomRotXOther))));
-        out.put("reversing", root.mul(Mat4.translation(0.0, 2.15, -1.83)).mul(Mat4.rotationX(Math.toRadians(revRotX))));
-
-        return new GearPose(out);
+    private static void valves(EnumMap<Part, Mat4> out, Mat4 root, boolean other, double wheel,
+                               double phase, double crank, double expansion, Cutoff cutoff) {
+        int x = other ? -1 : 1;
+        int direction = cutoff.direction;
+        double amount = cutoff.amount;
+        double combMoveZ = -Math.sin(phase) * 2.0 * direction * amount / 16.0;
+        double combAngle = -Math.toDegrees(Math.atan(crank / 0.94)) - 1.0
+                + Math.sin(wheel + Math.PI / 2.0) * 8.0 * direction * amount;
+        double valveZ = -(Math.sin(wheel * direction - Math.toRadians(120.0)) * 2.0 * amount * direction) / 16.0;
+        double radiusRotX = direction * amount * 12.0 + Math.sin(wheel + Math.toRadians(80.0)) * amount;
+        double radiusZ = (Math.sin(wheel + Math.toRadians(90.0)) * 2.0 * direction * amount) / 16.0;
+        double pumpAngle = Math.sin(wheel) * Math.toRadians(15.0) - Math.toRadians(103.0);
+        double oilRodRotX = Math.cos(wheel - Math.toRadians(90.0)) * 15.0 + 10.0
+                + amount * (Math.sin(wheel - Math.toRadians(99.0)) * 45.0 - 4.0) * direction;
+        double oilRodY = (-6.1 - Math.sin(pumpAngle) * 6.0) / 16.0;
+        double oilRodZ = -(1.5 + Math.cos(pumpAngle) * 6.0
+                + amount * Math.sin(wheel - Math.toRadians(94.0)) * 2.4 * direction) / 16.0;
+        double oilRotX = -Math.sin(wheel) * 5.0 * (1.0 - amount) + 7.0
+                + (-Math.sin(wheel * 2.0) * 7.0 + direction * Math.sin(wheel + Math.toRadians(120.0)) * 7.0) * direction * amount
+                + (Math.exp(direction * amount) - 1.0) * Math.sin(wheel + Math.toRadians(220.0)) * 10.0;
+        double revBoomRotX = direction * (expansion * 0.7 - 16.0) * amount;
+        out.put(other ? Part.COMBINATION_LEVER_OTHERSIDE : Part.COMBINATION_LEVER,
+                tilt(root, x * 1.30, 1.75, -3.33 + combMoveZ, combAngle));
+        out.put(other ? Part.STEAM_VALVE_OTHERSIDE : Part.STEAM_VALVE,
+                root.translated(x * 1.30, 1.62, -3.92 + valveZ));
+        out.put(other ? Part.RADIUS_ROD_OTHERSIDE : Part.RADIUS_ROD,
+                tilt(root, x * 1.31, 1.80, -3.38 + radiusZ, radiusRotX));
+        out.put(other ? Part.OIL_PRESS_ROD_OTHERSIDE : Part.OIL_PRESS_ROD,
+                tilt(root, x * 1.29, 1.99 + oilRodY, -3.22 + oilRodZ, oilRodRotX));
+        out.put(other ? Part.OIL_PRESS_OTHERSIDE : Part.OIL_PRESS,
+                tilt(root, x * 1.29, 2.16, -3.42, oilRotX));
+        out.put(other ? Part.REVERSING_BOOM_OTHERSIDE : Part.REVERSING_BOOM,
+                tilt(root, x * 1.18, 2.20 + cutoff.boomY, -2.13 + cutoff.boomZ, revBoomRotX));
     }
 }

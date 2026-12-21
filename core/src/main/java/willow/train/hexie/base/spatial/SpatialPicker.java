@@ -19,7 +19,16 @@ public final class SpatialPicker {
     /** The caller supplies the already transformed ray, preserving its distance parameter. */
     public static Optional<PartHit> pickParts(SurfaceIndex.PartBounds bounds, Vec from, Vec ray,
                                                double reach, PartTest exact) {
-        BitSet candidates = bounds.candidates(new Ray(from, ray), reach);
+        return nearest(bounds.candidates(new Ray(from, ray), reach), reach, exact);
+    }
+
+    /** Use the same parallel-axis and boundary rules for the broad phase and individual boxes. */
+    public static Optional<PartHit> pickParts(SurfaceIndex.PartBounds bounds, BoxRay ray,
+                                               double reach, PartTest exact) {
+        return nearest(bounds.candidates(ray, reach), reach, exact);
+    }
+
+    private static Optional<PartHit> nearest(BitSet candidates, double reach, PartTest exact) {
         int selected = -1;
         for (int i = candidates.nextSetBit(0); i >= 0; i = candidates.nextSetBit(i + 1)) {
             double distance = exact.hit(i, reach);

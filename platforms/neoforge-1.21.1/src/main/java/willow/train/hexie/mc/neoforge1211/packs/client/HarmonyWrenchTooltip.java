@@ -14,7 +14,7 @@ import willow.train.hexie.mc.neoforge1211.carbody.CustomRenderedDoorBlock;
 import willow.train.hexie.mc.neoforge1211.signage.NeoForgeSignageRegistries;
 
 /**
- * Adds the short Harmony Wrench edit hint strictly to the exact {@code H:\hexie} set of compatible parts:
+ * Adds the short Harmony Wrench edit hint strictly to the legacy HeXie set of compatible parts:
  * <ul>
  *   <li>CRH2A passenger doors ({@link CustomRenderedDoorBlock#supportsPassengerFrame()}),</li>
  *   <li>CRH2A end-face ({@code hexie:crh2a_endface}),</li>

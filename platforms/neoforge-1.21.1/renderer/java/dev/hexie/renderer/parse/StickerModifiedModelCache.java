@@ -1,14 +1,13 @@
 package dev.hexie.renderer.parse;
 
 import dev.hexie.renderer.Pose;
+import dev.hexie.renderer.RenderKeys;
 import dev.hexie.renderer.StructureRevision;
 import dev.hexie.renderer.Vec;
 import dev.hexie.renderer.mc.HexieRenderEngine;
 import java.io.IOException;
 import java.nio.ByteBuffer;
-import java.nio.ByteOrder;
 import java.nio.channels.FileChannel;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
@@ -16,16 +15,19 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
-import java.util.HashMap;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BiConsumer;
+import java.util.function.Function;
+import java.util.function.Supplier;
 
 /**
  * Strictly append-only persistent binary cache for Channel F sticker-modified models
@@ -33,7 +35,7 @@ import java.util.concurrent.atomic.AtomicInteger;
  * {@code .minecraft/hexie_cache/models/sticker_modified/*.hxsm}.
  *
  * <ul>
- *   <li>Strictly append-only in both RAM ({@link ConcurrentHashMap#putIfAbsent}) and disk
+ *   <li>Strictly append-only in both RAM and disk
  *       ({@code CREATE_NEW} temp file + {@code ATOMIC_MOVE} without {@code REPLACE_EXISTING}):
  *       ZERO LRU eviction, ZERO size-cap eviction, ZERO overwrite, ZERO deletion of target
  *       cache files, and ZERO chunk-unload/logout eviction.</li>
@@ -52,31 +54,68 @@ public final class StickerModifiedModelCache {
     /** Opening parameter key indicating a mid-drag transient cutout ({@code > 0.5} skips cache persistence). */
     public static final String PARAM_TRANSIENT = "transient";
 
-    private static final int MAGIC = 0x4858534D; // "HXSM"
-    private static final int FORMAT_VERSION = 3;
+    private static final int FORMAT_VERSION = MeshCacheCodec.OPENING.baseVersion;
     private static final int KIND_WORLD_BLOCK = 1;
     private static final int KIND_STRUCTURE = 2;
 
-    private static final int HEADER_BYTES = 16; // magic(4) + version(4) + kind(4) + flags(4)
-    private static final int MAX_TRIS_PER_MESH = 1_000_000;
-    private static final int MAX_STRINGS = 4096;
-    private static final int MAX_STRING_BYTES = 1024;
-    private static final int MAX_SEAMS = 2_000_000;
-    private static final long MAX_FILE_BYTES = 64L * 1024L * 1024L;
-    private static final int TRI_FIXED_BYTES = 4 + 4 + 4 + 1 + (3 * 8 * Float.BYTES); // 109 bytes
-
     private static final char[] HEX_DIGITS = "0123456789abcdef".toCharArray();
 
-    private static final ConcurrentHashMap<CacheKey, WorldCutResult> WORLD_CACHE = new ConcurrentHashMap<>();
-    // Only a completed, unpublished-to-disk carriage can own a cut memo. There is no
-    // global owner: dropping the original mesh releases its derivative as well.
+    // The original carriage mesh owns its last cut. Releasing it frees both meshes.
     record CarriageCut(CacheKey key, CompiledMesh result) {}
 
-    private static final ConcurrentHashMap<CacheKey, CompiledMesh> STRUCTURE_CACHE = new ConcurrentHashMap<>();
-    private static final ConcurrentHashMap<CacheKey, java.util.concurrent.CompletableFuture<WorldCutResult>> IN_FLIGHT_WORLD =
-            new ConcurrentHashMap<>();
-    private static final ConcurrentHashMap<CacheKey, java.util.concurrent.CompletableFuture<CompiledMesh>> IN_FLIGHT_STRUCTURE =
-            new ConcurrentHashMap<>();
+    /** Share a single build per key. Preview lookups only consult completed values. */
+    private static final class CutCache<T> {
+        private final ConcurrentHashMap<CacheKey, T> ready = new ConcurrentHashMap<>();
+        private final ConcurrentHashMap<CacheKey, CompletableFuture<T>> pending = new ConcurrentHashMap<>();
+        private final Function<Path, T> read;
+        private final BiConsumer<Path, T> save;
+
+        CutCache(Function<Path, T> read, BiConsumer<Path, T> save) {
+            this.read = read;
+            this.save = save;
+        }
+
+        T resolve(CacheKey key, Supplier<T> build) {
+            var task = new CompletableFuture<T>();
+            var previous = pending.putIfAbsent(key, task);
+            if (previous != null) {
+                try {
+                    return previous.join();
+                } catch (CompletionException failed) {
+                    T retry = ready.get(key);
+                    return retry == null ? build.get() : retry;
+                }
+            }
+            try {
+                // Another worker may have published a value since the caller's RAM lookup.
+                T result = ready.get(key);
+                if (result == null) {
+                    Path path = fileFor(key);
+                    T disk = read.apply(path);
+                    result = disk == null ? build.get() : disk;
+                    ready.put(key, result);
+                    if (disk == null) save.accept(path, result);
+                }
+                task.complete(result);
+                return result;
+            } catch (Throwable failure) {
+                task.completeExceptionally(failure);
+                throw failure;
+            } finally {
+                pending.remove(key, task);
+            }
+        }
+    }
+
+    private static final CutCache<WorldCutResult> WORLD_CACHE = new CutCache<>(
+            StickerModifiedModelCache::loadWorld, (path, result) -> {
+                if (result.modified()) saveAsync(path, KIND_WORLD_BLOCK, 1,
+                        result.cutHost(), result.windowFrame(), result.windowGlass());
+            });
+    private static final CutCache<CompiledMesh> STRUCTURE_CACHE = new CutCache<>(
+            StickerModifiedModelCache::loadStructure, (path, mesh) -> {
+                if (!mesh.isEmpty()) saveAsync(path, KIND_STRUCTURE, 0, mesh);
+            });
 
     private static volatile Path explicitCacheDir;
     private static final AtomicInteger TMP_SEQ = new AtomicInteger();
@@ -161,8 +200,8 @@ public final class StickerModifiedModelCache {
      * touching or deleting any {@code .hxsm} files on disk. NEVER call in runtime code.
      */
     public static void clearMemoryForTest() {
-        WORLD_CACHE.clear();
-        STRUCTURE_CACHE.clear();
+        WORLD_CACHE.ready.clear();
+        STRUCTURE_CACHE.ready.clear();
     }
 
     /** Persistent-cache lookup/build for world-block parametric window cutouts. */
@@ -182,7 +221,7 @@ public final class StickerModifiedModelCache {
         }
 
         CacheKey key = hashWorldBlock(host, ops);
-        WorldCutResult ramHit = WORLD_CACHE.get(key);
+        WorldCutResult ramHit = WORLD_CACHE.ready.get(key);
         if (ramHit != null) {
             return ramHit;
         }
@@ -193,40 +232,7 @@ public final class StickerModifiedModelCache {
                     preview.windowGlass().withoutDiskCache(), preview.modified());
         }
 
-        var own = new java.util.concurrent.CompletableFuture<WorldCutResult>();
-        var existing = IN_FLIGHT_WORLD.putIfAbsent(key, own);
-        if (existing != null) {
-            try {
-                return existing.join();
-            } catch (Exception ignored) {
-                WorldCutResult retry = WORLD_CACHE.get(key);
-                return retry != null ? retry : computeWorldBlockCut(host, ops);
-            }
-        }
-        try {
-            WorldCutResult diskHit = loadWorldFromDisk(key);
-            if (diskHit != null) {
-                WorldCutResult prev = WORLD_CACHE.putIfAbsent(key, diskHit);
-                WorldCutResult res = prev != null ? prev : diskHit;
-                own.complete(res);
-                return res;
-            }
-            WorldCutResult built = computeWorldBlockCut(host, ops);
-            WorldCutResult prev = WORLD_CACHE.putIfAbsent(key, built);
-            WorldCutResult result = prev != null ? prev : built;
-            if (prev == null && result.modified()) {
-                final CacheKey saveKey = key;
-                final WorldCutResult saveVal = result;
-                IO_POOL.execute(() -> saveWorldToDisk(saveKey, saveVal));
-            }
-            own.complete(result);
-            return result;
-        } catch (Throwable t) {
-            own.completeExceptionally(t);
-            throw t;
-        } finally {
-            IN_FLIGHT_WORLD.remove(key, own);
-        }
+        return WORLD_CACHE.resolve(key, () -> computeWorldBlockCut(host, ops));
     }
 
     /**
@@ -254,7 +260,7 @@ public final class StickerModifiedModelCache {
         boolean committed = persistToCache && !isAnyOpeningTransient(openings);
         boolean effectivePersist = committed && host.diskCacheable();
         CacheKey key = hashStructureOpenings(host, openings);
-        CompiledMesh ramHit = STRUCTURE_CACHE.get(key);
+        CompiledMesh ramHit = STRUCTURE_CACHE.ready.get(key);
         if (ramHit != null) {
             return ramHit;
         }
@@ -275,40 +281,7 @@ public final class StickerModifiedModelCache {
             }
         }
 
-        var own = new java.util.concurrent.CompletableFuture<CompiledMesh>();
-        var existing = IN_FLIGHT_STRUCTURE.putIfAbsent(key, own);
-        if (existing != null) {
-            try {
-                return existing.join();
-            } catch (Exception ignored) {
-                CompiledMesh retry = STRUCTURE_CACHE.get(key);
-                return retry != null ? retry : computeStructureWithOpenings(host, openings);
-            }
-        }
-        try {
-            CompiledMesh diskHit = loadStructureFromDisk(key);
-            if (diskHit != null) {
-                CompiledMesh prev = STRUCTURE_CACHE.putIfAbsent(key, diskHit);
-                CompiledMesh res = prev != null ? prev : diskHit;
-                own.complete(res);
-                return res;
-            }
-            CompiledMesh built = computeStructureWithOpenings(host, openings);
-            CompiledMesh prev = STRUCTURE_CACHE.putIfAbsent(key, built);
-            CompiledMesh result = prev != null ? prev : built;
-            if (prev == null && !result.isEmpty()) {
-                final CacheKey saveKey = key;
-                final CompiledMesh saveVal = result;
-                IO_POOL.execute(() -> saveStructureToDisk(saveKey, saveVal));
-            }
-            own.complete(result);
-            return result;
-        } catch (Throwable t) {
-            own.completeExceptionally(t);
-            throw t;
-        } finally {
-            IN_FLIGHT_STRUCTURE.remove(key, own);
-        }
+        return STRUCTURE_CACHE.resolve(key, () -> computeStructureWithOpenings(host, openings));
     }
 
     // ---- CSG Computation ----
@@ -344,6 +317,16 @@ public final class StickerModifiedModelCache {
 
     private static CompiledMesh computeStructureWithOpenings(CompiledMesh host,
                                                              List<StructureRevision.OpeningRequest> openings) {
+        return cutStructure(host, openings, true);
+    }
+
+    /** Fallback for renderers without a cache resolver. Preserve face order and skip all cache I/O. */
+    public static CompiledMesh applyOpeningsInOrder(CompiledMesh host, List<StructureRevision.OpeningRequest> openings) {
+        return openings.isEmpty() ? host : cutStructure(host, openings, false);
+    }
+
+    private static CompiledMesh cutStructure(CompiledMesh host, List<StructureRevision.OpeningRequest> openings,
+                                             boolean canonical) {
         CompiledMesh curHost = host;
         List<CompiledMesh> overlayParts = new ArrayList<>(openings.size());
         boolean overlayOnly = true;
@@ -386,37 +369,31 @@ public final class StickerModifiedModelCache {
         }
 
         if (batch != null) curHost = batch.finish();
-        if (!overlayOnly && overlayParts.isEmpty()) {
-            return stripBackProbesAndCanonicalize(curHost);
-        }
-        List<CompiledMesh> allParts = new ArrayList<>(1 + overlayParts.size());
         if (!overlayOnly) {
-            CompiledMesh cleanHost = stripBackProbes(curHost);
-            if (!cleanHost.isEmpty()) allParts.add(cleanHost);
+            var base = canonical ? stripBackProbes(curHost) : curHost;
+            if (overlayParts.isEmpty()) return canonical ? canonicalOnce(base) : base;
+            if (!base.isEmpty()) overlayParts.addFirst(base);
         }
-        allParts.addAll(overlayParts);
-        return mergeAndCanonicalize(allParts);
+        if (canonical) return mergeAndCanonicalize(overlayParts);
+        return overlayParts.size() == 1 ? overlayParts.getFirst() : CompiledMesh.merge(overlayParts);
     }
 
     private static CompiledMesh stripBackProbes(CompiledMesh mesh) {
         if (mesh == null || mesh.isEmpty()) return CompiledMesh.EMPTY;
-        List<CompiledMesh.Tri> tris = mesh.triangles();
-        boolean hasProbe = false;
-        for (int i = 0; i < tris.size(); i++) {
-            if (BACK_PROBE_MATERIAL.equals(tris.get(i).materialId())) {
-                hasProbe = true;
-                break;
+        var faces = mesh.triangles();
+        List<CompiledMesh.Tri> kept = null;
+        for (int i = 0; i < faces.size(); i++) {
+            var face = faces.get(i);
+            if (BACK_PROBE_MATERIAL.equals(face.materialId())) {
+                if (kept == null) {
+                    kept = new ArrayList<>(faces.size());
+                    kept.addAll(faces.subList(0, i));
+                }
+            } else if (kept != null) {
+                kept.add(face);
             }
         }
-        if (!hasProbe) return mesh;
-        List<CompiledMesh.Tri> kept = new ArrayList<>(tris.size());
-        for (int i = 0; i < tris.size(); i++) {
-            CompiledMesh.Tri t = tris.get(i);
-            if (!BACK_PROBE_MATERIAL.equals(t.materialId())) {
-                kept.add(t);
-            }
-        }
-        return kept.isEmpty() ? CompiledMesh.EMPTY : CompiledMesh.of(kept);
+        return kept == null ? mesh : mesh.withTriangles(kept);
     }
 
     private static CompiledMesh stripBackProbesAndCanonicalize(CompiledMesh mesh) {
@@ -494,12 +471,16 @@ public final class StickerModifiedModelCache {
             List<CompiledMesh.Tri> tris = mesh.triangles();
             int n = tris.size();
             mixInt(n);
+            boolean styledWalls = false;
             for (int i = 0; i < n; i++) {
                 CompiledMesh.Tri t = tris.get(i);
                 mixInt(t.originalFaceId());
+                styledWalls |= t.originalFaceId() < 0 || t.translucent();
                 // Identical surfaces can belong to different cells (offset panels, overlapping shells).
                 var cell = t.sourceCell();
                 if (cell != null) {
+                    // Older files discarded cell ownership. Only tagged hosts need a new cache key.
+                    mixInt(0x43454c4c);
                     mixLong(((long) cell.x() << 32) | (cell.y() & 0xffffffffL));
                     mixInt(cell.z());
                 }
@@ -512,6 +493,8 @@ public final class StickerModifiedModelCache {
             }
             Set<Integer> seams = mesh.seamVertices();
             int seamCount = seams.size();
+            // Ignore older cuts that dropped seams or reset the style of newly exposed walls.
+            if (styledWalls || seamCount > 0) mixInt(0x57414c4c);
             mixInt(seamCount);
             if (seamCount > 0) {
                 long seamSum = 0L;
@@ -635,10 +618,7 @@ public final class StickerModifiedModelCache {
                 if (PARAM_TRANSIENT.equals(k)) continue;
                 Double val = e.getValue();
                 double dv = val == null ? 0.0 : (val == 0.0 ? 0.0 : val);
-                long kh = 0xCBF29CE484222325L;
-                for (int c = 0; c < k.length(); c++) {
-                    kh = (kh ^ k.charAt(c)) * 0x100000001B3L;
-                }
+                long kh = RenderKeys.nameHash(k);
                 long vh = Double.doubleToRawLongBits(dv);
                 long mixed = (kh ^ vh) * 0x9E3779B97F4A7C15L;
                 mixed ^= (mixed >>> 33);
@@ -676,266 +656,38 @@ public final class StickerModifiedModelCache {
         }
     }
 
-    private static WorldCutResult loadWorldFromDisk(CacheKey key) {
-        Path file = fileFor(key);
-        if (file == null || !Files.isRegularFile(file)) return null;
-        return readWorldFile(file);
+    private static WorldCutResult loadWorld(Path path) {
+        var payload = load(path, KIND_WORLD_BLOCK, 3);
+        if (payload == null) return null;
+        var meshes = payload.meshes();
+        return new WorldCutResult(meshes[0], meshes[1], meshes[2], (payload.flags() & 1) != 0);
     }
 
-    private static CompiledMesh loadStructureFromDisk(CacheKey key) {
-        Path file = fileFor(key);
-        if (file == null || !Files.isRegularFile(file)) return null;
-        return readStructureFile(file);
+    private static CompiledMesh loadStructure(Path path) {
+        var payload = load(path, KIND_STRUCTURE, 1);
+        return payload == null ? null : payload.meshes()[0];
     }
 
-    private static WorldCutResult readWorldFile(Path file) {
+    private static MeshCacheCodec.Payload load(Path file, int kind, int meshCount) {
         try {
-            byte[] raw = readBoundedFile(file);
-            if (raw == null) return null;
-            ByteBuffer buf = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN);
-            int magic = buf.getInt();
-            int version = buf.getInt();
-            int kind = buf.getInt();
-            int flags = buf.getInt();
-            if (magic != MAGIC || version != FORMAT_VERSION || kind != KIND_WORLD_BLOCK) return null;
-            String[] strings = readStringTable(buf);
-            if (strings == null) return null;
-            CompiledMesh cutHost = readCanonicalMesh(buf, strings);
-            CompiledMesh winFrame = readCanonicalMesh(buf, strings);
-            CompiledMesh winGlass = readCanonicalMesh(buf, strings);
-            if (cutHost == null || winFrame == null || winGlass == null || buf.hasRemaining()) return null;
-            return new WorldCutResult(cutHost, winFrame, winGlass, (flags & 1) != 0);
-        } catch (Exception ignored) {
-            // Strictly append-only: never delete target cache files on read/validation failure.
+            if (file == null || !Files.isRegularFile(file) || Files.size(file) > MeshCacheCodec.MAX_BYTES) return null;
+            return MeshCacheCodec.OPENING.decode(Files.readAllBytes(file), kind, meshCount, null);
+        } catch (IOException | SecurityException unavailable) {
             return null;
         }
     }
 
-    private static CompiledMesh readStructureFile(Path file) {
-        try {
-            byte[] raw = readBoundedFile(file);
-            if (raw == null) return null;
-            ByteBuffer buf = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN);
-            int magic = buf.getInt();
-            int version = buf.getInt();
-            int kind = buf.getInt();
-            buf.getInt(); // flags
-            if (magic != MAGIC || version != FORMAT_VERSION || kind != KIND_STRUCTURE) return null;
-            String[] strings = readStringTable(buf);
-            if (strings == null) return null;
-            CompiledMesh mesh = readCanonicalMesh(buf, strings);
-            if (mesh == null || buf.hasRemaining()) return null;
-            return mesh;
-        } catch (Exception ignored) {
-            // Strictly append-only: never delete target cache files on read/validation failure.
-            return null;
-        }
-    }
-
-    private static byte[] readBoundedFile(Path file) throws IOException {
-        long size = Files.size(file);
-        if (size < HEADER_BYTES + 4L || size > MAX_FILE_BYTES) return null;
-        byte[] raw = Files.readAllBytes(file);
-        if (raw.length < HEADER_BYTES + 4) return null;
-        return raw;
-    }
-
-    private static String[] readStringTable(ByteBuffer buf) {
-        if (buf.remaining() < 4) return null;
-        int count = buf.getInt();
-        if (count < 0 || count > MAX_STRINGS) return null;
-        String[] out = new String[count];
-        for (int i = 0; i < count; i++) {
-            if (buf.remaining() < 2) return null;
-            int len = Short.toUnsignedInt(buf.getShort());
-            if (len > MAX_STRING_BYTES || buf.remaining() < len) return null;
-            byte[] bytes = new byte[len];
-            buf.get(bytes);
-            out[i] = new String(bytes, StandardCharsets.UTF_8);
-        }
-        return out;
-    }
-
-    private static CompiledMesh readCanonicalMesh(ByteBuffer buf, String[] strings) {
-        if (buf.remaining() < 8) return null;
-        int triCount = buf.getInt();
-        int seamCount = buf.getInt();
-        if (triCount < 0 || triCount > MAX_TRIS_PER_MESH || seamCount < 0 || seamCount > MAX_SEAMS) {
-            return null;
-        }
-        long required = (long) triCount * TRI_FIXED_BYTES + (long) seamCount * Integer.BYTES;
-        if (buf.remaining() < required) return null;
-        if (triCount == 0 && seamCount == 0) return CompiledMesh.EMPTY;
-
-        List<CompiledMesh.Tri> tris = new ArrayList<>(triCount);
-        for (int i = 0; i < triCount; i++) {
-            int faceId = buf.getInt();
-            int matIdx = buf.getInt();
-            if (matIdx < 0 || matIdx >= strings.length) return null;
-            int argb = buf.getInt();
-            boolean translucent = (buf.get() & 1) != 0;
-
-            CompiledMesh.Vertex a = readVertex(buf);
-            CompiledMesh.Vertex b = readVertex(buf);
-            CompiledMesh.Vertex c = readVertex(buf);
-            if (a == null || b == null || c == null) return null;
-            tris.add(new CompiledMesh.Tri(faceId, a, b, c, strings[matIdx], argb, translucent));
-        }
-
-        if (seamCount == 0) {
-            return CompiledMesh.ofCanonical(tris);
-        }
-        Set<Integer> seams = new HashSet<>(seamCount * 2);
-        for (int i = 0; i < seamCount; i++) {
-            int seamIdx = buf.getInt();
-            if (seamIdx < 0) return null;
-            seams.add(seamIdx);
-        }
-        return CompiledMesh.ofCanonical(tris, null, seams);
-    }
-
-    private static CompiledMesh.Vertex readVertex(ByteBuffer buf) {
-        float px = buf.getFloat(), py = buf.getFloat(), pz = buf.getFloat();
-        float nx = buf.getFloat(), ny = buf.getFloat(), nz = buf.getFloat();
-        float u = buf.getFloat(), v = buf.getFloat();
-        if (!Float.isFinite(px) || !Float.isFinite(py) || !Float.isFinite(pz)
-                || !Float.isFinite(nx) || !Float.isFinite(ny) || !Float.isFinite(nz)
-                || !Float.isFinite(u) || !Float.isFinite(v)) {
-            return null;
-        }
-        return new CompiledMesh.Vertex(new Vec(px, py, pz), new Vec(nx, ny, nz), u, v);
-    }
-
-    private static void saveWorldToDisk(CacheKey key, WorldCutResult val) {
-        Path file = fileFor(key);
-        if (file == null || Files.exists(file)) return;
-        try {
-            List<byte[]> stringBytes = new ArrayList<>();
-            Map<String, Integer> stringIndex = new HashMap<>();
-            collectMeshStrings(val.cutHost(), stringIndex, stringBytes);
-            collectMeshStrings(val.windowFrame(), stringIndex, stringBytes);
-            collectMeshStrings(val.windowGlass(), stringIndex, stringBytes);
-            if (stringBytes.size() > MAX_STRINGS) return;
-
-            long totalBytes = HEADER_BYTES + encodedStringTableBytes(stringBytes)
-                    + encodedMeshBytes(val.cutHost())
-                    + encodedMeshBytes(val.windowFrame())
-                    + encodedMeshBytes(val.windowGlass());
-            if (totalBytes <= HEADER_BYTES || totalBytes > MAX_FILE_BYTES) return;
-
-            ByteBuffer buf = ByteBuffer.allocate((int) totalBytes).order(ByteOrder.LITTLE_ENDIAN);
-            buf.putInt(MAGIC);
-            buf.putInt(FORMAT_VERSION);
-            buf.putInt(KIND_WORLD_BLOCK);
-            buf.putInt(val.modified() ? 1 : 0);
-            writeStringTable(buf, stringBytes);
-            writeMesh(buf, val.cutHost(), stringIndex);
-            writeMesh(buf, val.windowFrame(), stringIndex);
-            writeMesh(buf, val.windowGlass(), stringIndex);
-            buf.flip();
-
-            writeAppendOnlyFile(file, buf);
-        } catch (Exception ignored) {
-            // Best-effort disk cache; never fail rendering on read-only or unavailable filesystems.
-        }
-    }
-
-    private static void saveStructureToDisk(CacheKey key, CompiledMesh mesh) {
-        Path file = fileFor(key);
-        if (file == null || Files.exists(file)) return;
-        try {
-            List<byte[]> stringBytes = new ArrayList<>();
-            Map<String, Integer> stringIndex = new HashMap<>();
-            collectMeshStrings(mesh, stringIndex, stringBytes);
-            if (stringBytes.size() > MAX_STRINGS) return;
-
-            long totalBytes = HEADER_BYTES + encodedStringTableBytes(stringBytes) + encodedMeshBytes(mesh);
-            if (totalBytes <= HEADER_BYTES || totalBytes > MAX_FILE_BYTES) return;
-
-            ByteBuffer buf = ByteBuffer.allocate((int) totalBytes).order(ByteOrder.LITTLE_ENDIAN);
-            buf.putInt(MAGIC);
-            buf.putInt(FORMAT_VERSION);
-            buf.putInt(KIND_STRUCTURE);
-            buf.putInt(0);
-            writeStringTable(buf, stringBytes);
-            writeMesh(buf, mesh, stringIndex);
-            buf.flip();
-
-            writeAppendOnlyFile(file, buf);
-        } catch (Exception ignored) {
-            // Best-effort disk cache; never fail rendering on read-only or unavailable filesystems.
-        }
-    }
-
-    private static void collectMeshStrings(CompiledMesh mesh, Map<String, Integer> index, List<byte[]> outBytes) {
-        if (mesh == null || mesh.isEmpty()) return;
-        for (CompiledMesh.Tri t : mesh.triangles()) {
-            String mat = CompiledMesh.normalizeMaterialId(t.materialId());
-            if (!index.containsKey(mat)) {
-                byte[] utf8 = mat.getBytes(StandardCharsets.UTF_8);
-                if (utf8.length > MAX_STRING_BYTES) {
-                    throw new IllegalArgumentException("materialId too long");
-                }
-                index.put(mat, outBytes.size());
-                outBytes.add(utf8);
+    private static void saveAsync(Path file, int kind, int flags, CompiledMesh... meshes) {
+        if (file == null) return;
+        IO_POOL.execute(() -> {
+            try {
+                if (Files.exists(file)) return;
+                ByteBuffer buf = MeshCacheCodec.OPENING.encode(kind, flags, meshes);
+                if (buf != null) writeAppendOnlyFile(file, buf);
+            } catch (IOException | SecurityException unavailable) {
+                // The generated mesh is already available in RAM.
             }
-        }
-    }
-
-    private static long encodedStringTableBytes(List<byte[]> stringBytes) {
-        long bytes = 4L;
-        for (byte[] s : stringBytes) {
-            bytes += 2L + s.length;
-        }
-        return bytes;
-    }
-
-    private static long encodedMeshBytes(CompiledMesh mesh) {
-        if (mesh == null || mesh.isEmpty()) return 8L;
-        return 8L + (long) mesh.triangles().size() * TRI_FIXED_BYTES
-                + (long) mesh.seamVertices().size() * Integer.BYTES;
-    }
-
-    private static void writeStringTable(ByteBuffer buf, List<byte[]> stringBytes) {
-        buf.putInt(stringBytes.size());
-        for (byte[] s : stringBytes) {
-            buf.putShort((short) s.length);
-            buf.put(s);
-        }
-    }
-
-    private static void writeMesh(ByteBuffer buf, CompiledMesh mesh, Map<String, Integer> stringIndex) {
-        if (mesh == null || mesh.isEmpty()) {
-            buf.putInt(0);
-            buf.putInt(0);
-            return;
-        }
-        List<CompiledMesh.Tri> tris = mesh.triangles();
-        Set<Integer> seams = mesh.seamVertices();
-        buf.putInt(tris.size());
-        buf.putInt(seams.size());
-        for (int i = 0; i < tris.size(); i++) {
-            CompiledMesh.Tri t = tris.get(i);
-            String mat = CompiledMesh.normalizeMaterialId(t.materialId());
-            buf.putInt(t.originalFaceId());
-            buf.putInt(stringIndex.get(mat));
-            buf.putInt(t.argb());
-            buf.put((byte) (t.translucent() ? 1 : 0));
-            writeVertex(buf, t.a());
-            writeVertex(buf, t.b());
-            writeVertex(buf, t.c());
-        }
-        for (Integer s : seams) {
-            buf.putInt(s);
-        }
-    }
-
-    private static void writeVertex(ByteBuffer buf, CompiledMesh.Vertex v) {
-        Vec p = v.pos();
-        Vec n = v.normal();
-        buf.putFloat((float) p.x()).putFloat((float) p.y()).putFloat((float) p.z());
-        buf.putFloat((float) n.x()).putFloat((float) n.y()).putFloat((float) n.z());
-        buf.putFloat((float) v.u()).putFloat((float) v.v());
+        });
     }
 
     /**

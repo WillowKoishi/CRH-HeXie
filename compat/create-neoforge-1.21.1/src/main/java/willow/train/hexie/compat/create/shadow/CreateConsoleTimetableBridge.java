@@ -9,7 +9,6 @@ import com.simibubi.create.foundation.utility.CreateLang;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 import net.minecraft.ChatFormatting;
@@ -37,6 +36,7 @@ import willow.train.hexie.mc.neoforge1211.packs.blocks.PackDrivingConsoleBlockEn
 import willow.train.hexie.mc.neoforge1211.traincontrol.NeoForgeCabBridge;
 import willow.train.hexie.running.runtime.TrainSimulationWorld;
 import willow.train.hexie.traincontrol.cab.CabServerSessionManager;
+import willow.train.hexie.traincontrol.cab.CabServerSessionManager.ConsoleKey;
 
 /** Handles Create schedule insertion and extraction on stationary and moving HeXie consoles. */
 public final class CreateConsoleTimetableBridge {
@@ -113,133 +113,89 @@ public final class CreateConsoleTimetableBridge {
             CarriageBlockSpace space,
             InteractMsg msg,
             BlockStateData blockState) {
-        if (player == null || sim == null || space == null || msg == null || blockState == null) {
+        if (player == null || sim == null || space == null || msg == null
+                || !CabServerSessionManager.isDrivingConsoleBlock(blockState)) return false;
+        InteractionHand hand = msg.offhand() ? InteractionHand.OFF_HAND : InteractionHand.MAIN_HAND;
+        if (hand == InteractionHand.MAIN_HAND && player.getMainHandItem().isEmpty()
+                && player.getOffhandItem().getItem() instanceof ScheduleItem) {
+            hand = InteractionHand.OFF_HAND;
+        }
+        if (!acceptsScheduleInteraction(player, hand)) return false;
+        var topo = sim.consists().consistOfCarriage(msg.carriageId()).orElse(null);
+        if (topo == null || !topo.trainId().equals(msg.trainId())
+                || sim.consists().blockSpace(msg.carriageId()).orElse(null) != space) return false;
+
+        // Most empty-hand cab clicks have no timetable. Check the live cell before scanning every carriage.
+        var live = space.getBlock(msg.localCell());
+        if (!CabServerSessionManager.isDrivingConsoleBlock(live)) return false;
+        boolean inserting = !player.getItemInHand(hand).isEmpty();
+        if (!inserting && !live.payloadAs(ConsoleCellData.class).orElse(ConsoleCellData.NEUTRAL).hasPendingTimetable()) {
             return false;
         }
-        InteractionHand hand = msg.offhand() ? InteractionHand.OFF_HAND : InteractionHand.MAIN_HAND;
-        ItemStack held = player.getItemInHand(hand);
-
-        if (CabServerSessionManager.isDrivingConsoleBlock(blockState)) {
-            if (hand == InteractionHand.MAIN_HAND
-                    && held.isEmpty()
-                    && player.getOffhandItem().getItem() instanceof ScheduleItem) {
-                hand = InteractionHand.OFF_HAND;
-                held = player.getOffhandItem();
-            }
-            if (!acceptsScheduleInteraction(player, hand)) {
-                return false;
-            }
-            Optional<ConsistTopology> topoOpt = sim.consists().consistOfCarriage(msg.carriageId());
-            if (topoOpt.isEmpty()) {
-                return false;
-            }
-            ConsistTopology topo = topoOpt.get();
-            Cell cell = msg.localCell();
-            ConsoleCellData cellData = blockState.payloadAs(ConsoleCellData.class).orElse(ConsoleCellData.NEUTRAL);
-            CompoundTag stored = decodeTimetableTag(cellData.pendingTimetableOpaque());
-            boolean inserting = !held.isEmpty();
-            // Empty hand on a console without a stored schedule falls through normally.
-            if (!inserting && stored.isEmpty()) {
-                return false;
-            }
-            if (player.isSpectator() || !player.mayBuild()) {
-                return true;
-            }
-            Schedule next = inserting ? readScheduleItem(player, hand) : null;
-            if (inserting && next == null) {
-                return true;
-            }
-
-            HolderLookup.Provider registries = player.registryAccess();
-            List<ConsistConsoleSlot> allConsoles = enumerateConsistConsoles(sim, topo);
-            boolean conflicting = hasDistinctTimetables(allConsoles);
-            List<ItemStack> returned = new ArrayList<>();
-
-            if (inserting) {
-                // Replacement publishes one shared timetable across all consoles on the consist,
-                // returning every previously owned ScheduleItem so no item is ever lost or duplicated.
-                for (ConsistConsoleSlot slot : allConsoles) {
-                    if (ownsStoredItem(slot.stored())) {
-                        Schedule prev = Schedule.fromTag(registries, slot.stored());
-                        if (prev != null) {
-                            returned.add(timetableItem(prev, registries));
-                        }
-                    }
-                }
-                CompoundTag baseTag = next.write(registries);
-                rememberOwner(baseTag, player);
-                byte[] ownerBytes = encodeTimetableTag(markSharedCopy(baseTag, false));
-                byte[] copyBytes = encodeTimetableTag(markSharedCopy(baseTag, true));
-                for (ConsistConsoleSlot slot : allConsoles) {
-                    boolean isClicked = slot.carriageId().equals(msg.carriageId()) && slot.cell().equals(cell);
-                    NeoForgeCabBridge.persistCarriagePendingTimetable(
-                            sim, topo.dimensionId(), slot.carriageId(), slot.cell(),
-                            isClicked ? ownerBytes : copyBytes);
-                }
-                CreateShadowTrainManager.onConsistSharedScheduleReplaced(
-                        topo.trainId(), msg.carriageId(), cell, next, registries, player.getUUID());
-            } else {
-                // Extraction:
-                // - During a timetable conflict, eject ONLY the consoles matching the clicked definition
-                //   (matching H:\hexie CreateSharedCabTimetables.exchangeShared).
-                // - Otherwise, eject the shared timetable across all consoles and return the single owned item.
-                CompoundTag clickedDef = definitionTag(stored);
-                List<ConsistConsoleSlot> remainingWithSchedule = new ArrayList<>();
-                for (ConsistConsoleSlot slot : allConsoles) {
-                    boolean matchesTarget = !conflicting
-                            || (!slot.stored().isEmpty() && definitionTag(slot.stored()).equals(clickedDef));
-                    if (matchesTarget) {
-                        if (ownsStoredItem(slot.stored())) {
-                            Schedule prev = Schedule.fromTag(registries, slot.stored());
-                            if (prev != null) {
-                                returned.add(timetableItem(prev, registries));
-                            }
-                        }
-                        if (!slot.stored().isEmpty()) {
-                            NeoForgeCabBridge.persistCarriagePendingTimetable(
-                                    sim, topo.dimensionId(), slot.carriageId(), slot.cell(), new byte[0]);
-                        }
-                    } else if (!slot.stored().isEmpty()) {
-                        remainingWithSchedule.add(slot);
-                    }
-                }
-
-                if (!conflicting || remainingWithSchedule.isEmpty()) {
-                    CreateShadowTrainManager.onConsistSharedScheduleCleared(topo.trainId(), registries);
-                } else if (!hasDistinctTimetables(remainingWithSchedule)) {
-                    // Conflict resolved down to one unique surviving schedule: re-share it to empty consoles!
-                    ConsistConsoleSlot survivor = remainingWithSchedule.get(0);
-                    for (ConsistConsoleSlot s : remainingWithSchedule) {
-                        if (ownsStoredItem(s.stored())) {
-                            survivor = s;
-                            break;
-                        }
-                    }
-                    byte[] survivorCopyBytes = encodeTimetableTag(markSharedCopy(survivor.stored(), true));
-                    for (ConsistConsoleSlot slot : allConsoles) {
-                        boolean stillPresent = false;
-                        for (ConsistConsoleSlot r : remainingWithSchedule) {
-                            if (r.carriageId().equals(slot.carriageId()) && r.cell().equals(slot.cell())) {
-                                stillPresent = true;
-                                break;
-                            }
-                        }
-                        if (!stillPresent) {
-                            NeoForgeCabBridge.persistCarriagePendingTimetable(
-                                    sim, topo.dimensionId(), slot.carriageId(), slot.cell(), survivorCopyBytes);
-                        }
-                    }
-                    CreateShadowTrainManager.onConsistConflictResolved(
-                            topo.trainId(), survivor.carriageId(), survivor.cell(), survivor.stored(), registries);
-                }
-            }
-
-            exchangeItems(player, hand, inserting, returned);
-            exchangeMessage(player, inserting);
-            return true;
+        var consoles = enumerateConsistConsoles(sim, topo);
+        var clicked = consoles.stream().filter(c -> c.at(msg.carriageId(), msg.localCell())).findFirst().orElse(null);
+        if (clicked == null || (!inserting && clicked.stored().isEmpty())) return false;
+        if (player.isSpectator() || !player.mayBuild()) return true;
+        List<ItemStack> returned;
+        if (inserting) {
+            Schedule next = readScheduleItem(player, hand);
+            if (next == null) return true;
+            returned = insert(player, sim, topo, consoles, clicked, next);
+        } else {
+            returned = extract(player.registryAccess(), sim, topo, consoles, clicked);
         }
+        exchangeItems(player, hand, inserting, returned);
+        exchangeMessage(player, inserting);
+        return true;
+    }
 
-        return false;
+    private static List<ItemStack> insert(ServerPlayer player, TrainSimulationWorld sim, ConsistTopology topo,
+                                          List<ConsistConsoleSlot> consoles, ConsistConsoleSlot clicked, Schedule next) {
+        var registries = player.registryAccess();
+        var returned = ownedItems(consoles, registries);
+        var tag = next.write(registries);
+        rememberOwner(tag, player);
+        byte[] owner = encodeTimetableTag(markSharedCopy(tag, false));
+        byte[] copy = encodeTimetableTag(markSharedCopy(tag, true));
+        for (var slot : consoles) slot.store(sim, topo.dimensionId(), slot == clicked ? owner : copy);
+        CreateShadowTrainManager.onConsistSharedScheduleReplaced(
+                topo.trainId(), clicked.carriageId(), clicked.cell(), next, registries, player.getUUID());
+        return returned;
+    }
+
+    private static List<ItemStack> extract(HolderLookup.Provider registries, TrainSimulationWorld sim,
+                                           ConsistTopology topo, List<ConsistConsoleSlot> consoles, ConsistConsoleSlot clicked) {
+        // Extract all owners of the clicked definition. A single survivor can fill every vacated desk directly.
+        var selected = definitionTag(clicked.stored());
+        var cleared = new ArrayList<ConsistConsoleSlot>();
+        var remaining = new ArrayList<ConsistConsoleSlot>();
+        for (var slot : consoles) {
+            if (slot.stored().isEmpty() || definitionTag(slot.stored()).equals(selected)) cleared.add(slot);
+            else remaining.add(slot);
+        }
+        var returned = ownedItems(cleared, registries);
+        var survivor = hasDistinctTimetables(remaining) ? null : source(remaining, null, null);
+        byte[] replacement = survivor == null ? new byte[0] : encodeTimetableTag(markSharedCopy(survivor.stored(), true));
+        for (var slot : cleared) {
+            if (survivor != null || !slot.stored().isEmpty()) slot.store(sim, topo.dimensionId(), replacement);
+        }
+        if (remaining.isEmpty()) {
+            CreateShadowTrainManager.onConsistSharedScheduleCleared(topo.trainId(), registries);
+        } else if (survivor != null) {
+            CreateShadowTrainManager.onConsistConflictResolved(
+                    topo.trainId(), survivor.carriageId(), survivor.cell(), survivor.stored(), registries);
+        }
+        return returned;
+    }
+
+    private static List<ItemStack> ownedItems(List<ConsistConsoleSlot> slots, HolderLookup.Provider registries) {
+        var items = new ArrayList<ItemStack>();
+        for (var slot : slots) {
+            if (!ownsStoredItem(slot.stored())) continue;
+            Schedule schedule = Schedule.fromTag(registries, slot.stored());
+            if (schedule != null) items.add(timetableItem(schedule, registries));
+        }
+        return items;
     }
 
     public static boolean acceptsScheduleInteraction(Player player, InteractionHand hand) {
@@ -253,7 +209,32 @@ public final class CreateConsoleTimetableBridge {
         return held.isEmpty() && !(player.getItemInHand(other).getItem() instanceof ScheduleItem);
     }
 
-    public record ConsistConsoleSlot(UUID carriageId, Cell cell, CompoundTag stored) {}
+    public record ConsistConsoleSlot(UUID carriageId, Cell cell, CompoundTag stored) {
+        boolean at(UUID carriage, Cell location) {
+            return carriageId.equals(carriage) && cell.equals(location);
+        }
+
+        boolean at(ConsoleKey key) {
+            return key != null && at(key.targetId(), key.cell());
+        }
+
+        void store(TrainSimulationWorld sim, String dimensionId, byte[] bytes) {
+            NeoForgeCabBridge.persistCarriagePendingTimetable(sim, dimensionId, carriageId, cell, bytes);
+        }
+    }
+
+    /** Prefer the previous binding, then an item owner, the selected desk, and finally the first copy. */
+    static ConsistConsoleSlot source(List<ConsistConsoleSlot> slots, ConsoleKey bound, ConsoleKey active) {
+        ConsistConsoleSlot owner = null, selected = null, first = null;
+        for (var slot : slots) {
+            if (slot.stored().isEmpty()) continue;
+            if (slot.at(bound)) return slot;
+            if (owner == null && ownsStoredItem(slot.stored())) owner = slot;
+            if (selected == null && slot.at(active)) selected = slot;
+            if (first == null) first = slot;
+        }
+        return owner != null ? owner : selected != null ? selected : first;
+    }
 
     /** Enumerates every driving console across all carriages in a consist with its decoded stored timetable tag. */
     public static List<ConsistConsoleSlot> enumerateConsistConsoles(TrainSimulationWorld sim, ConsistTopology topo) {
@@ -380,14 +361,12 @@ public final class CreateConsoleTimetableBridge {
             held.shrink(1);
             player.setItemInHand(hand, held.isEmpty() ? ItemStack.EMPTY : held);
         }
-        if (returned != null) {
-            for (ItemStack item : returned) {
-                if (item == null || item.isEmpty()) continue;
-                if (player.getItemInHand(hand).isEmpty()) {
-                    player.setItemInHand(hand, item);
-                } else {
-                    player.getInventory().placeItemBackInInventory(item);
-                }
+        for (ItemStack item : returned) {
+            if (item == null || item.isEmpty()) continue;
+            if (player.getItemInHand(hand).isEmpty()) {
+                player.setItemInHand(hand, item);
+            } else {
+                player.getInventory().placeItemBackInInventory(item);
             }
         }
         player.getInventory().setChanged();

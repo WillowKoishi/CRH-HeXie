@@ -1,7 +1,5 @@
 package willow.train.hexie.mc.neoforge1211.signage;
 
-import java.util.LinkedHashMap;
-import java.util.Map;
 import java.util.Optional;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.particles.ParticleTypes;
@@ -13,6 +11,7 @@ import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResult;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.context.UseOnContext;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.state.BlockState;
@@ -20,8 +19,6 @@ import net.minecraft.world.level.block.state.properties.Property;
 import net.minecraft.world.phys.BlockHitResult;
 import willow.train.hexie.base.space.BlockId;
 import willow.train.hexie.base.space.BlockStateData;
-import willow.train.hexie.mc.neoforge1211.carbody.PartInstallation;
-import willow.train.hexie.mc.neoforge1211.carbody.PartStructure;
 import willow.train.hexie.mc.neoforge1211.codec.BlockStateCodec;
 import willow.train.hexie.signage.PanelConversionCatalog;
 import willow.train.hexie.signage.PanelConversionCatalog.ConversionPlan;
@@ -117,23 +114,14 @@ public final class PanelConversion {
 
     public static InteractionResult apply(Level level, BlockPos pos, BlockState oldState, BlockState target,
                                           Player player, InteractionHand hand, BlockHitResult hit, boolean brush) {
-        if (!player.mayBuild() || player.isSpectator()
-                || !player.mayUseItemAt(pos, hit.getDirection(), player.getItemInHand(hand))) {
-            return InteractionResult.FAIL;
-        }
+        var context = new UseOnContext(player, hand, hit);
+        if (player.level() != level || !PanelEdits.permitted(context, pos)) return InteractionResult.FAIL;
         // Prevent discarding mounted electronic displays when converting panel block type
         if (!oldState.is(target.getBlock()) && PanelConversionCatalog.hasMountedPassengerDisplay(toStateData(oldState))) {
             return InteractionResult.FAIL;
         }
         target = preservePlacement(oldState, target);
-        Map<BlockPos, BlockState> previous = oldState.getBlock() instanceof PartStructure part
-                ? part.partCells(level, pos, oldState) : Map.of(pos, oldState);
-        Map<BlockPos, BlockState> next = target.getBlock() instanceof PartStructure part
-                ? part.partCells(level, pos, target) : Map.of(pos, target);
-        if (!PartInstallation.replace(level, previous, next, at -> false,
-                at -> player.mayUseItemAt(at, hit.getDirection(), player.getItemInHand(hand)))) {
-            return InteractionResult.FAIL;
-        }
+        if (!PanelEdits.replace(context, pos, oldState, target, () -> {})) return InteractionResult.FAIL;
         if (level.isClientSide) {
             for (int i = 0; i < 12; i++) {
                 level.addParticle(ParticleTypes.HAPPY_VILLAGER,
@@ -155,21 +143,9 @@ public final class PanelConversion {
         return InteractionResult.sidedSuccess(level.isClientSide);
     }
 
-    /**
-     * Converts a Minecraft {@link BlockState} into a lightweight {@code :core} {@link BlockStateData}
-     * (properties only, aligning MC {@code "displays"} with {@link PanelConversionCatalog#PROP_DISPLAY_MOUNT}).
-     */
     static BlockStateData toStateData(BlockState state) {
         if (state == null || state.isAir()) return BlockStateData.AIR;
-        BlockId id = PanelConversionRegistry.blockId(state.getBlock());
-        if (id == null) return BlockStateData.AIR;
-        Map<String, String> props = BlockStateCodec.properties(state);
-        if (state.hasProperty(PanelDisplayMount.PROPERTY)) {
-            props = new LinkedHashMap<>(props);
-            props.put(PanelConversionCatalog.PROP_DISPLAY_MOUNT,
-                    PanelDisplayMount.get(state).getSerializedName());
-        }
-        return new BlockStateData(id, props, Optional.empty());
+        return BlockStateCodec.toData(state, Optional.empty());
     }
 
     static BlockId itemId(ItemStack stack) {

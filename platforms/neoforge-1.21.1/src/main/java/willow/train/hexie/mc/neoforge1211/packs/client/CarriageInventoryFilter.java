@@ -1,6 +1,5 @@
 package willow.train.hexie.mc.neoforge1211.packs.client;
 
-import java.util.ArrayList;
 import java.util.List;
 import net.minecraft.client.gui.screens.inventory.CreativeModeInventoryScreen;
 import net.minecraft.world.item.ItemStack;
@@ -35,6 +34,9 @@ final class CarriageInventoryFilter {
 
     void resetSession() {
         savedScroll = 0.0F;
+        appliedItems = List.of();
+        unifiedLayout = SectionedGridPlanner.PlannedGrid.empty();
+        initialized = false;
     }
 
     float savedScroll() {
@@ -49,7 +51,7 @@ final class CarriageInventoryFilter {
         ensureMapping();
         menu.items.clear();
         menu.items.addAll(unifiedLayout.layoutItems());
-        appliedItems = new ArrayList<>(menu.items);
+        appliedItems = unifiedLayout.layoutItems();
     }
 
     SectionedGridPlanner.PlannedGrid<ItemStack> activeLayout() {

@@ -20,8 +20,11 @@ public record SupportFrame(Vec origin, Vec x, Vec y, Vec z) {
     }
 
     public Vec local(Vec world) {
-        Vec d = world.subtract(origin);
-        return new Vec(dot(d, x), dot(d, y), dot(d, z));
+        return rotateVectorToLocal(world.subtract(origin));
+    }
+
+    Vec rotateVectorToLocal(Vec direction) {
+        return new Vec(direction.dot(x), direction.dot(y), direction.dot(z));
     }
 
     public Vec rotateVectorToWorld(Vec localDir) {
@@ -63,9 +66,5 @@ public record SupportFrame(Vec origin, Vec x, Vec y, Vec z) {
         if (cos * cos + sin * sin < 1.0e-12) return 0.0;
         // Positive clockwise rotation around +Y (Minecraft yRot increases clockwise looking down -Y)
         return Math.toDegrees(Math.atan2(-sin, cos));
-    }
-
-    private static double dot(Vec a, Vec b) {
-        return a.x() * b.x() + a.y() * b.y() + a.z() * b.z();
     }
 }

@@ -62,6 +62,18 @@ final class VehicleRuntimeDynamics {
         linePowerMultiplier = multiplier;
     }
 
+    void copySettingsTo(VehicleRuntimeDynamics target) {
+        target.collisionEnabled(collisionEnabled);
+        target.runtime.dynamicsMultipliers(accelerationMultiplier, brakingMultiplier);
+        if (target.runtime.cars.keySet().containsAll(poweredCarriages)) {
+            target.poweredCarriages(poweredCarriages, linePowerMultiplier);
+        } else {
+            var retained = new HashSet<>(poweredCarriages);
+            retained.retainAll(target.runtime.cars.keySet());
+            target.poweredCarriages(retained, linePowerMultiplier);
+        }
+    }
+
     double wheelPowerMultiplier(UUID carriage) {
         return poweredCarriages.contains(carriage) ? linePowerMultiplier : 1;
     }
@@ -135,29 +147,11 @@ final class VehicleRuntimeDynamics {
             }
         }
         if (solved != null) {
-            var bodies = new LinkedHashMap<>(runtime.placement.bodyPoses());
-            bodies.putAll(solved.bodyPoses());
-            var bogeys = new LinkedHashMap<>(runtime.placement.bogeyPositions());
-            bogeys.putAll(solved.bogeyPositions());
-            var endpoints = new LinkedHashMap<>(runtime.placement.endpointPoses());
-            endpoints.putAll(solved.endpointPoses());
-            var uncorrected = new LinkedHashMap<>(runtime.motionDistances);
-            runtime.commit(new Solution(bodies, bogeys, endpoints, solved.brokenConnections()));
-            for (Car car : runtime.cars.values()) {
-                if (!group.contains(car.definition.id())) {
-                    car.definition.bogeys().forEach(b -> runtime.motionDistances.put(b.id(), uncorrected.get(b.id())));
-                }
-            }
+            runtime.commitGroup(solved);
+        } else {
+            runtime.motionDistances.putAll(current);
         }
-        for (Car car : group.cars()) {
-            for (BogeyDefinition bogey : car.definition.bogeys()) {
-                runtime.motionDistances.put(bogey.id(), runtime.placement.bogeyPositions().get(bogey.id()).distance());
-            }
-        }
-        group.velocity(0);
-        for (var definition : definitions) {
-            for (var bogey : definition.bogeys()) runtime.bogeySpeeds.put(bogey.id(), 0.0);
-        }
+        speedForConsist(member, 0);
     }
 
     void tick(double seconds) { tick(seconds, Set.of()); }
@@ -186,7 +180,7 @@ final class VehicleRuntimeDynamics {
     private void step(double dt, Set<UUID> heldCarriages, TickMotion motion) {
         runtime.constraintFailure = null;
         for (Group group : runtime.groups()) {
-            if (!heldCarriages.isEmpty() && group.cars().stream().anyMatch(car -> heldCarriages.contains(car.definition.id()))) {
+            if (group.intersects(heldCarriages)) {
                 group.velocity(0);
                 continue;
             }
@@ -212,8 +206,7 @@ final class VehicleRuntimeDynamics {
         for (CouplingApproach approach : runtime.approaches) {
             Group source = runtime.group(runtime.owner(approach.first()));
             Group target = runtime.group(runtime.owner(approach.second()));
-            if (!heldCarriages.isEmpty() && (source.cars().stream().anyMatch(car -> heldCarriages.contains(car.definition.id()))
-                    || target.cars().stream().anyMatch(car -> heldCarriages.contains(car.definition.id())))) continue;
+            if (source.intersects(heldCarriages) || target.intersects(heldCarriages)) continue;
             if (motion.paused(source) || motion.paused(target)) continue;
             double direction = runtime.endpoint(approach.first()).facing() == CouplingFacing.NORTH ? 1 : -1;
             source.velocity(target.speed() + direction * approach.speedMps());
@@ -256,35 +249,45 @@ final class VehicleRuntimeDynamics {
         touching.add(first);
         touching.add(second);
         List<Group> all = runtime.groups();
+        double speed = contactSpeed(touching);
         boolean added;
         do {
             added = false;
             for (Group candidate : all) {
-                if (motion.failed(candidate)) continue;
-                if (touching.stream().anyMatch(g -> g.contains(candidate.cars().get(0).definition.id()))) continue;
-                double mass = touching.stream().mapToDouble(Group::mass).sum();
-                double velocity = touching.stream().mapToDouble(g -> g.mass() * g.speed()).sum() / mass;
-                boolean compressed = false;
-                for (Group contact : touching) {
-                    if (runtime.manualPair(candidate, contact)) continue;
-                    for (Car a : contact.cars()) {
-                        for (Car b : candidate.cars()) {
-                            if (a.distance <= b.distance) {
-                                double gap = b.distance - b.definition.rearExtent() - a.distance - a.definition.frontExtent();
-                                compressed |= gap <= VehicleRuntime.EPSILON && velocity >= b.speed;
-                            } else {
-                                double gap = a.distance - a.definition.rearExtent() - b.distance - b.definition.frontExtent();
-                                compressed |= gap <= VehicleRuntime.EPSILON && b.speed >= velocity;
-                            }
-                        }
-                    }
+                if (motion.failed(candidate) || touching.contains(candidate)) continue;
+                if (compressed(candidate, touching, speed)) {
+                    touching.add(candidate);
+                    added = true;
+                    speed = contactSpeed(touching);
                 }
-                if (compressed) { touching.add(candidate); added = true; }
             }
         } while (added);
+        for (Group group : touching) group.velocity(speed);
+    }
+
+    private static double contactSpeed(List<Group> touching) {
         double mass = touching.stream().mapToDouble(Group::mass).sum();
-        double velocity = touching.stream().mapToDouble(g -> g.mass() * g.speed()).sum() / mass;
-        touching.forEach(g -> g.velocity(velocity));
+        return touching.stream().mapToDouble(g -> g.mass() * g.speed()).sum() / mass;
+    }
+
+    private boolean compressed(Group candidate, List<Group> touching, double speed) {
+        for (Group contact : touching) {
+            if (runtime.manualPair(candidate, contact)) continue;
+            for (Car a : contact.cars()) {
+                for (Car b : candidate.cars()) {
+                    if (a.distance <= b.distance) {
+                        if (speed >= b.speed && gap(a, b) <= VehicleRuntime.EPSILON) return true;
+                    } else if (b.speed >= speed && gap(b, a) <= VehicleRuntime.EPSILON) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
+    private static double gap(Car behind, Car ahead) {
+        return ahead.distance - ahead.definition.rearExtent() - behind.distance - behind.definition.frontExtent();
     }
 
     private Event firstEvent(List<Group> groups, Solution end, double duration, TickMotion motion) {
@@ -295,40 +298,18 @@ final class VehicleRuntimeDynamics {
             if (motion.failed(runtime.group(runtime.owner(approach.first())))
                     || motion.failed(runtime.group(runtime.owner(approach.second())))) continue;
             var coupling = new CouplingConnection(approach.first(), approach.second());
-            double time = couplingContactTime(coupling, groups, end, duration, false, motion);
-            if (Double.isFinite(time) && time >= 0 && time <= duration && (event == null || time < event.time())) {
-                event = new Event(time, null, null, coupling);
-            }
+            event = couplingEvent(event, coupling, groups, end, duration, false, motion);
         }
-        if (groups.size() <= 1 && runtime.approaches.isEmpty()) {
-            return null;
-        }
-        var occupied = new HashSet<UUID>();
-        for (CouplingConnection connection : runtime.connections) {
-            occupied.add(connection.first());
-            occupied.add(connection.second());
-        }
+        if (groups.size() < 2) return event;
         var free = new ArrayList<List<CouplingEndpoint>>(groups.size());
-        for (Group group : groups) {
-            boolean manual = runtime.approaches.stream().anyMatch(
-                    a -> group.contains(runtime.owner(a.first())) || group.contains(runtime.owner(a.second())));
-            free.add(manual || motion.failed(group) ? List.of() : group.cars().stream()
-                    .flatMap(c -> c.definition.couplings().stream())
-                    .filter(e -> e.kind() == CouplingKind.RIGID && !occupied.contains(e.id())
-                            && runtime.couplingAvailable(e)).toList());
-        }
+        for (Group group : groups) free.add(freeEndpoints(group, motion));
         for (int i = 0; i < free.size(); i++) {
             for (int j = i + 1; j < free.size(); j++) {
                 for (CouplingEndpoint a : free.get(i)) {
                     for (CouplingEndpoint b : free.get(j)) {
-                        boolean opposing = a.facing() == CouplingFacing.NORTH && b.facing() == CouplingFacing.SOUTH
-                                || a.facing() == CouplingFacing.SOUTH && b.facing() == CouplingFacing.NORTH;
-                        if (!opposing || !a.matches(b)) continue;
+                        if (!VehicleRuntimeCouplings.opposing(a, b) || !a.matches(b)) continue;
                         var coupling = new CouplingConnection(a.id(), b.id());
-                        double time = couplingContactTime(coupling, groups, end, duration, true, motion);
-                        if (Double.isFinite(time) && time >= 0 && time <= duration && (event == null || time < event.time())) {
-                            event = new Event(time, null, null, coupling);
-                        }
+                        event = couplingEvent(event, coupling, groups, end, duration, true, motion);
                     }
                 }
             }
@@ -338,16 +319,16 @@ final class VehicleRuntimeDynamics {
             for (int j = i + 1; j < groups.size(); j++) {
                 Group a = groups.get(i), b = groups.get(j);
                 if (runtime.manualPair(a, b) || motion.failed(a) || motion.failed(b)) continue;
+                boolean pausedA = motion.paused(a), pausedB = motion.paused(b);
                 for (Car ca : a.cars()) {
                     for (Car cb : b.cars()) {
                         boolean aBehind = ca.distance <= cb.distance;
-                        Car behind = aBehind ? ca : cb, ahead = aBehind ? cb : ca;
-                        double closing = (motion.paused(aBehind ? a : b) ? 0 : behind.speed)
-                                - (motion.paused(aBehind ? b : a) ? 0 : ahead.speed);
+                        double va = pausedA ? 0 : ca.speed;
+                        double vb = pausedB ? 0 : cb.speed;
+                        double closing = aBehind ? va - vb : vb - va;
                         if (closing <= VehicleRuntime.EPSILON) continue;
-                        double gap = ahead.distance - ahead.definition.rearExtent()
-                                - behind.distance - behind.definition.frontExtent();
-                        double time = Math.max(0, gap / closing);
+                        double space = aBehind ? gap(ca, cb) : gap(cb, ca);
+                        double time = Math.max(0, space / closing);
                         if (time <= duration && (event == null || time < event.time())) {
                             event = new Event(time, a, b, null);
                         }
@@ -356,6 +337,31 @@ final class VehicleRuntimeDynamics {
             }
         }
         return event;
+    }
+
+    private List<CouplingEndpoint> freeEndpoints(Group group, TickMotion motion) {
+        if (motion.failed(group)) return List.of();
+        for (var approach : runtime.approaches) {
+            if (group.contains(runtime.owner(approach.first())) || group.contains(runtime.owner(approach.second()))) {
+                return List.of();
+            }
+        }
+        var free = new ArrayList<CouplingEndpoint>();
+        for (Car car : group.cars()) {
+            for (var endpoint : car.definition.couplings()) {
+                if (endpoint.kind() == CouplingKind.RIGID && runtime.couplingPartner(endpoint.id()) == null
+                        && runtime.couplingAvailable(endpoint)) free.add(endpoint);
+            }
+        }
+        return free;
+    }
+
+    private Event couplingEvent(Event previous, CouplingConnection link, List<Group> groups, Solution end,
+                                double duration, boolean natural, TickMotion motion) {
+        double time = couplingContactTime(link, groups, end, duration, natural, motion);
+        // Keep the earlier candidate on ties. Manual approaches precede automatic couplers and body contacts.
+        return time >= 0 && time <= duration && (previous == null || time < previous.time())
+                ? new Event(time, null, null, link) : previous;
     }
 
     private double couplingContactTime(CouplingConnection coupling, List<Group> groups, Solution end, double duration,
@@ -384,24 +390,26 @@ final class VehicleRuntimeDynamics {
     }
 
     private Prediction predicted(List<Group> groups, double seconds, TickMotion motion) {
-        var baseDistances = VehicleRuntime.distances(runtime.placement);
-        List<Group> active = groups.stream().filter(group -> !motion.paused(group) && !motion.failed(group)).toList();
         var carriedFailures = new LinkedHashMap<UUID, String>();
+        var active = new ArrayList<Group>(groups.size());
         for (Group group : groups) {
-            if (!motion.paused(group) && motion.failed(group)) {
-                for (Car car : group.cars()) {
-                    String reason = motion.failures.get(car.definition.id());
-                    if (reason != null) carriedFailures.put(car.definition.id(), reason);
-                }
+            if (motion.paused(group)) continue;
+            if (!motion.failed(group)) {
+                active.add(group);
+                continue;
+            }
+            for (UUID id : group.ids()) {
+                String reason = motion.failures.get(id);
+                if (reason != null) carriedFailures.put(id, reason);
             }
         }
-        if (active.isEmpty()) return new Prediction(runtime.placement, baseDistances, carriedFailures);
-        var proposed = new LinkedHashMap<>(baseDistances);
+        if (active.isEmpty()) return new Prediction(runtime.placement, carriedFailures);
+        var proposed = VehicleRuntime.distances(runtime.placement);
         for (Group group : active) {
             double delta = group.speed() * seconds;
             for (Car car : group.cars()) {
                 for (BogeyDefinition bogey : car.definition.bogeys()) {
-                    proposed.compute(bogey.id(), (id, distance) -> distance + delta);
+                    proposed.put(bogey.id(), proposed.get(bogey.id()) + delta);
                 }
             }
         }
@@ -409,13 +417,13 @@ final class VehicleRuntimeDynamics {
             Solution solved = active.size() == groups.size()
                     ? runtime.solver.solve(runtime.definitions(), runtime.connections, proposed, runtime.pins(proposed), runtime.placement)
                     : overlay(runtime.placement, solveGroups(active, proposed));
-            return prediction(solved, carriedFailures);
+            return new Prediction(solved, carriedFailures);
         } catch (RuntimeException failure) {
             Solution result = runtime.placement;
             var failed = new LinkedHashMap<>(carriedFailures);
             if (active.size() == 1) {
                 carriageIds(active).forEach(id -> failed.put(id, failureMessage(failure)));
-                return prediction(result, failed);
+                return new Prediction(result, failed);
             }
             for (Group group : active) {
                 try {
@@ -424,18 +432,14 @@ final class VehicleRuntimeDynamics {
                     carriageIds(List.of(group)).forEach(id -> failed.put(id, failureMessage(componentFailure)));
                 }
             }
-            return prediction(result, failed);
+            return new Prediction(result, failed);
         }
-    }
-
-    private Prediction prediction(Solution solved, Map<UUID, String> failures) {
-        return new Prediction(solved, VehicleRuntime.distances(solved), failures);
     }
 
     void commit(Prediction prediction, TickMotion motion, List<Group> groups, double seconds) {
         runtime.commit(prediction.placement());
-        runtime.motionDistances.putAll(prediction.distances());
-        prediction.failures().forEach((id, reason) -> motion.failures.put(id, reason));
+        if (prediction.failures().isEmpty()) return;
+        motion.failures.putAll(prediction.failures());
         for (Group group : groups) {
             for (Car car : group.cars()) {
                 if (prediction.failures().containsKey(car.definition.id())) {
@@ -451,12 +455,7 @@ final class VehicleRuntimeDynamics {
                 .map(car -> car.definition).toList();
         List<CouplingConnection> links = runtime.connections.stream()
                 .filter(link -> selectedIds.contains(runtime.owner(link.first()))).toList();
-        var pins = new LinkedHashMap<UUID, Double>();
-        for (Group group : selected) {
-            UUID reference = group.cars().get(0).definition.referenceBogey().id();
-            pins.put(reference, proposed.get(reference));
-        }
-        return runtime.solver.solve(definitions, links, proposed, pins, runtime.placement);
+        return runtime.solver.solve(definitions, links, proposed, VehicleRuntime.pins(selected, proposed), runtime.placement);
     }
 
     static Solution overlay(Solution base, Solution update) {
@@ -473,7 +472,7 @@ final class VehicleRuntimeDynamics {
 
     private static Set<UUID> carriageIds(List<Group> groups) {
         var ids = new HashSet<UUID>();
-        groups.forEach(group -> group.cars().forEach(car -> ids.add(car.definition.id())));
+        for (Group group : groups) ids.addAll(group.ids());
         return ids;
     }
 
@@ -532,7 +531,7 @@ final class VehicleRuntimeDynamics {
     }
 
     record Event(double time, Group first, Group second, CouplingConnection coupling) {}
-    record Prediction(Solution placement, Map<UUID, Double> distances, Map<UUID, String> failures) {}
+    record Prediction(Solution placement, Map<UUID, String> failures) {}
 
     static final class TickMotion {
         final Set<UUID> paused;
@@ -541,16 +540,17 @@ final class VehicleRuntimeDynamics {
         TickMotion(Set<UUID> paused) { this.paused = paused; }
 
         boolean paused(Group group) {
-            return group.cars().stream().anyMatch(car -> paused.contains(car.definition.id()));
+            return group.intersects(paused);
         }
 
         boolean failed(Group group) {
-            return group.cars().stream().anyMatch(car -> failures.containsKey(car.definition.id()));
+            return !failures.isEmpty() && group.intersects(failures.keySet());
         }
 
         void fail(Set<UUID> carriages, String reason) { carriages.forEach(id -> failures.putIfAbsent(id, reason)); }
 
         TickMotion withFailures(Map<UUID, String> additional) {
+            if (additional.isEmpty()) return this;
             var result = new TickMotion(paused);
             result.failures.putAll(failures);
             result.failures.putAll(additional);

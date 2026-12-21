@@ -8,13 +8,9 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.function.DoubleUnaryOperator;
 import willow.train.hexie.base.math.MathClamp;
-import willow.train.hexie.base.math.Point3;
 import willow.train.hexie.consist.model.BogeyDefinition;
-import willow.train.hexie.consist.model.BogeyMount;
 import willow.train.hexie.consist.model.CarriageDefinition;
 import willow.train.hexie.consist.model.CouplingApproach;
-import willow.train.hexie.consist.model.CouplingConnection;
-import willow.train.hexie.consist.model.CouplingEndpoint;
 import willow.train.hexie.consist.model.TrainCommand;
 import willow.train.hexie.running.kinematics.VehicleConstraintSolver;
 import willow.train.hexie.running.kinematics.VehicleConstraintSolver.Solution;
@@ -43,11 +39,7 @@ final class VehicleRouteTransfers {
         var rebound = VehicleRuntime.restore(new Checkpoint(shiftedCars, runtime.connections, runtime.approaches,
                 new Solution(runtime.placement.bodyPoses(), shiftedBogeys, runtime.placement.endpointPoses()),
                 runtime.bogeySpeeds, mapDistances(runtime.motionDistances, distance -> distance + distanceOffset)), target);
-        rebound.dynamics.collisionEnabled = runtime.dynamics.collisionEnabled;
-        rebound.dynamicsMultipliers(runtime.dynamics.accelerationMultiplier, runtime.dynamics.brakingMultiplier);
-        rebound.consistRevision = runtime.consistRevision;
-        copyCouplingControlResets(rebound);
-        return rebound;
+        return inherit(rebound);
     }
 
     VehicleRuntime remapRoute(TrackPath target, DoubleUnaryOperator mapDistance) {
@@ -65,11 +57,7 @@ final class VehicleRouteTransfers {
             throw new VehicleConstraintSolver.ConstraintFailure("Coupling broke during route remap");
         }
         updated.commit(remapped);
-        updated.dynamics.collisionEnabled = runtime.dynamics.collisionEnabled;
-        updated.dynamicsMultipliers(runtime.dynamics.accelerationMultiplier, runtime.dynamics.brakingMultiplier);
-        updated.consistRevision += runtime.consistRevision;
-        copyCouplingControlResets(updated);
-        return updated;
+        return inherit(updated);
     }
 
     static VehicleRuntime merge(TrackPath target, Checkpoint first, double firstOffset,
@@ -115,18 +103,8 @@ final class VehicleRouteTransfers {
         };
         var carriages = new ArrayList<SavedCarriage>();
         for (SavedCarriage saved : source.carriages()) {
-            CarriageDefinition definition = saved.definition();
-            if (reverse) {
-                var bogeys = definition.bogeys().stream().map(b -> new BogeyDefinition(b.id(), b.modelId(), -b.offset(),
-                        b.geometry(), b.parameters(), new BogeyMount(halfTurn(b.mount().bodyPoint()),
-                        halfTurn(b.mount().trackPivot()), b.mount().type(), b.mount().lateralLimit()),
-                        !b.reversed())).toList();
-                var endpoints = definition.couplings().stream().map(e -> new CouplingEndpoint(e.id(),
-                        halfTurn(e.blockCenter()), e.facing().opposite(), e.axis(), e.start(), e.complete(),
-                        e.kind(), e.maxExtension(), e.model(), e.adapter(), e.visual())).toList();
-                definition = new CarriageDefinition(definition.id(), bogeys, endpoints,
-                        definition.frontExtent(), definition.rearExtent(), definition.floorOffset());
-            }
+            CarriageDefinition definition = reverse
+                    ? VehicleRuntimeConsistOps.flipDefinition180(saved.definition()) : saved.definition();
             var controls = new LinkedHashMap<UUID, TrainCommand>();
             saved.controls().forEach((id, control) -> controls.put(id, reverse
                     ? new TrainCommand(-control.throttle(), control.brake()) : control));
@@ -153,10 +131,6 @@ final class VehicleRouteTransfers {
         return new Checkpoint(carriages, source.connections(), source.approaches(),
                 new Solution(bodies, bogeys, source.placement().endpointPoses()), speeds,
                 mapDistances(source.motionDistances(), mapDistance), source.legacyCouplerAxes());
-    }
-
-    private static Point3 halfTurn(Point3 point) {
-        return new Point3(-point.x(), point.y(), -point.z());
     }
 
     VehicleRuntime rebase(TrackPath target, Map<UUID, Double> carriageDistances, boolean stop) {
@@ -196,10 +170,7 @@ final class VehicleRouteTransfers {
                 moved.bogeySpeeds.put(bogey.id(), speedOverride == null ? runtime.bogeySpeeds.get(bogey.id()) : speed);
             }
         }
-        for (CouplingConnection connection : runtime.connections) {
-            moved.validatePair(connection.first(), connection.second());
-            moved.connections.add(connection);
-        }
+        moved.installConnections(runtime.connections);
         var rebased = moved.solver.solve(moved.definitions(), moved.connections, proposed, moved.pins(proposed), null);
         if (!rebased.brokenConnections().isEmpty()) {
             throw new VehicleConstraintSolver.ConstraintFailure("Coupling broke during route rebase");
@@ -210,20 +181,12 @@ final class VehicleRouteTransfers {
             moved.validateApproachParticipants(approach.first(), approach.second());
             moved.approaches.add(approach);
         }
-        moved.dynamics.collisionEnabled = runtime.dynamics.collisionEnabled;
-        moved.dynamicsMultipliers(runtime.dynamics.accelerationMultiplier, runtime.dynamics.brakingMultiplier);
-        moved.consistRevision += runtime.consistRevision;
-        copyCouplingControlResets(moved);
-        return moved;
+        return inherit(moved);
     }
 
     VehicleRuntime subset(Set<UUID> carriageIds) {
-        var copied = VehicleRuntime.restore(VehicleRuntime.subsetCheckpoint(runtime.checkpoint(), carriageIds), runtime.path);
-        copied.dynamics.collisionEnabled = runtime.dynamics.collisionEnabled;
-        copied.dynamicsMultipliers(runtime.dynamics.accelerationMultiplier, runtime.dynamics.brakingMultiplier);
-        copied.consistRevision = runtime.consistRevision;
-        copyCouplingControlResets(copied);
-        return copied;
+        var subset = VehicleRuntime.subsetCheckpoint(runtime.checkpoint(), carriageIds);
+        return inherit(VehicleRuntime.restore(subset, runtime.path));
     }
 
     VehicleRuntime subsetPreservingPlacement(Set<UUID> carriageIds) {
@@ -236,19 +199,17 @@ final class VehicleRouteTransfers {
     }
 
     private VehicleRuntime restoreSubset(Checkpoint subset, TrackPath path) {
-        var copied = VehicleRuntime.restoreSavedState(subset, path);
-        copied.dynamics.collisionEnabled = runtime.dynamics.collisionEnabled;
-        copied.dynamicsMultipliers(runtime.dynamics.accelerationMultiplier, runtime.dynamics.brakingMultiplier);
-        copied.consistRevision = runtime.consistRevision;
-        copyCouplingControlResets(copied);
-        return copied;
+        return inherit(VehicleRuntime.restoreSavedState(subset, path));
     }
 
-    private void copyCouplingControlResets(VehicleRuntime target) {
+    private VehicleRuntime inherit(VehicleRuntime target) {
+        runtime.copySettingsTo(target);
+        target.consistRevision += runtime.consistRevision;
         for (var reset : runtime.couplingControlResets) {
             var retained = reset.carriages().stream().filter(target.cars::containsKey).toList();
             if (!retained.isEmpty()) target.couplingControlResets.add(new CouplingControlReset(retained, reset.brake()));
         }
+        return target;
     }
 
     private static Map<UUID, Double> mapDistances(Map<UUID, Double> source, DoubleUnaryOperator mapper) {

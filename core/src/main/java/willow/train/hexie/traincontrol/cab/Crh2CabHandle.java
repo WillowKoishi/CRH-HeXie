@@ -3,7 +3,7 @@ package willow.train.hexie.traincontrol.cab;
 import willow.train.hexie.base.picking.BlockControl;
 import willow.train.hexie.base.text.TextSpec;
 
-/** Verbatim pure-Java port of original {@code H:\hexie} {@code Crh2CabHandle}: 3 physical handles of the non-standard CRH2A desk. */
+/** Verbatim pure-Java port of legacy HeXie {@code Crh2CabHandle}: 3 physical handles of the non-standard CRH2A desk. */
 public enum Crh2CabHandle implements BlockControl.Handle {
     POWER("power", 0, 10),
     BRAKE("brake", 0, 9),

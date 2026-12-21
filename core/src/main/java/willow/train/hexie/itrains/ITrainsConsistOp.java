@@ -25,7 +25,7 @@ public final class ITrainsConsistOp {
     }
 
     /**
-     * Authoritative consist operation error codes with exact original {@code H:\hexie}
+     * Authoritative consist operation error codes with legacy HeXie
      * localization keys (zero collapsed error codes).
      */
     public enum ErrorCode {

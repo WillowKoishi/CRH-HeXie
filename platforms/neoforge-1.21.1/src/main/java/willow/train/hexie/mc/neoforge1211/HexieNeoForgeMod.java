@@ -1,6 +1,5 @@
 package willow.train.hexie.mc.neoforge1211;
 
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
@@ -28,7 +27,6 @@ import willow.train.hexie.HexieCore;
 import willow.train.hexie.base.collision.CarriageCollisionShapeCatalog;
 import willow.train.hexie.base.spatial.model.AABB;
 import willow.train.hexie.builder.bench.BlockStateRotator;
-import willow.train.hexie.mc.neoforge1211.base.BlockEntityEditMenu;
 import willow.train.hexie.mc.neoforge1211.base.HexieEffects;
 import willow.train.hexie.mc.neoforge1211.base.HexieSeatEntity;
 import willow.train.hexie.mc.neoforge1211.base.HexieSounds;
@@ -41,7 +39,9 @@ import willow.train.hexie.mc.neoforge1211.builder.BuilderNetworkHandlers;
 import willow.train.hexie.mc.neoforge1211.builder.NeoForgeBuilderRegistries;
 import willow.train.hexie.mc.neoforge1211.carbody.NeoForgeCarbodyRegistries;
 import willow.train.hexie.mc.neoforge1211.carbody.PartLayoutMigration;
+import willow.train.hexie.mc.neoforge1211.codec.BlockStateCodec;
 import willow.train.hexie.mc.neoforge1211.compat.CopycatPanels;
+import willow.train.hexie.mc.neoforge1211.compat.CreateBlockRotation;
 import willow.train.hexie.mc.neoforge1211.consist.NeoForgeConsistRegistries;
 import willow.train.hexie.mc.neoforge1211.consist.NeoForgeConsistRuntimeBridge;
 import willow.train.hexie.mc.neoforge1211.custom.CustomNetworkHandlers;
@@ -64,6 +64,7 @@ import willow.train.hexie.mc.neoforge1211.station.NeoForgeStationRegistries;
 import willow.train.hexie.mc.neoforge1211.station.StationNetworkHandlers;
 import willow.train.hexie.mc.neoforge1211.traincontrol.NeoForgeCabBridge;
 import willow.train.hexie.mc.neoforge1211.world.NeoForgeHexieServerState;
+import willow.train.hexie.mc.neoforge1211.world.NeoForgeLevelBlockSpace;
 
 /**
  * Minecraft 1.21.1 NeoForge compatibility entrypoint.
@@ -140,7 +141,10 @@ public final class HexieNeoForgeMod {
                 }
             });
             registerExternalBlockCollisionResolver();
-            BlockStateRotator.setExternalBlockRotation(CopycatPanels::rotate);
+            BlockStateRotator.setExternalBlockRotation((source, rotated, steps) ->
+                    CopycatPanels.supports(source.blockId())
+                            ? CopycatPanels.rotate(source, rotated, steps)
+                            : CreateBlockRotation.rotate(source, rotated, steps));
         });
     }
 
@@ -150,7 +154,7 @@ public final class HexieNeoForgeMod {
 
     private static void registerExternalBlockCollisionResolver() {
         CarriageCollisionShapeCatalog.setExternalBlockCollisionResolver((stateData, cell) -> {
-            BlockState mcState = BlockEntityEditMenu.resolveBlockState(stateData);
+            BlockState mcState = BlockStateCodec.resolveOrAir(stateData);
             if (mcState == null || mcState.isAir()) {
                 return Optional.of(CarriageCollisionShapeCatalog.CellShape.EMPTY);
             }
@@ -173,24 +177,7 @@ public final class HexieNeoForgeMod {
                         }
                     }
                     VoxelShape shape = shapeState.getCollisionShape(EmptyBlockGetter.INSTANCE, BlockPos.ZERO);
-                    List<AABB> localBoxes;
-                    if (shape == null || shape.isEmpty()) {
-                        localBoxes = List.of();
-                    } else {
-                        List<net.minecraft.world.phys.AABB> mcBoxes = shape.toAabbs();
-                        if (mcBoxes.isEmpty()) {
-                            localBoxes = List.of();
-                        } else {
-                            List<AABB> converted = new ArrayList<>(mcBoxes.size());
-                            for (int i = 0, n = mcBoxes.size(); i < n; i++) {
-                                net.minecraft.world.phys.AABB b = mcBoxes.get(i);
-                                if (b.maxX > b.minX && b.maxY > b.minY && b.maxZ > b.minZ) {
-                                    converted.add(new AABB(b.minX, b.minY, b.minZ, b.maxX, b.maxY, b.maxZ));
-                                }
-                            }
-                            localBoxes = converted.isEmpty() ? List.of() : List.copyOf(converted);
-                        }
-                    }
+                    List<AABB> localBoxes = NeoForgeLevelBlockSpace.toCoreBoxes(shape);
                     boolean climbable = !stateData.blockId().isHexie() && mcState.is(BlockTags.CLIMBABLE);
                     cached = new CachedBlockCollision(localBoxes, climbable);
                     EXTERNAL_COLLISION_CACHE.put(mcState, cached);

@@ -5,7 +5,7 @@ import java.util.Optional;
 
 /**
  * Z10 Weathering Resistant Steel (耐候钢) 6-stage oxidation and waxing state machine,
- * migrated verbatim from original {@code H:\hexie} {@code IWeatheringSteel},
+ * migrated from legacy HeXie {@code IWeatheringSteel},
  * {@code IChange6OverTimeBlock}, {@code FullWeatheringSteelBlock}, and
  * {@code WeatheringResistantSteelBlockInit}.
  *

@@ -239,9 +239,7 @@ public record VectorSurfaceSpec(
                 || !Double.isFinite(heightMeters) || heightMeters <= 0.0) {
             throw new IllegalArgumentException("Invalid physical dimensions");
         }
-        if (pixelWidth <= 0 || pixelHeight <= 0) {
-            throw new IllegalArgumentException("Invalid canvas pixel dimensions");
-        }
+        PixelImageSource.rgbaBytes(pixelWidth, pixelHeight);
         textRuns = textRuns == null ? List.of() : List.copyOf(textRuns);
         rects = rects == null ? List.of() : List.copyOf(rects);
         lines = lines == null ? List.of() : List.copyOf(lines);

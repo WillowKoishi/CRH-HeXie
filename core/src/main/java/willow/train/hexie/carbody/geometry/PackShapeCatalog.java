@@ -19,7 +19,7 @@ import willow.train.hexie.base.util.MiniJson;
 
 /**
  * Pure-Java single source of truth for ALL authored carbody &amp; rolling-stock pack collision/outline
- * shapes, migrated verbatim from original {@code H:\hexie} ({@code vehicle_part_shapes.json},
+ * shapes, migrated from legacy HeXie ({@code vehicle_part_shapes.json},
  * {@code carriage25/*.json}, {@code crh2a_cab_seat_geometry.json}, {@code CarriageCollisionShapes},
  * {@code LocoCollision}, {@code EmuCollision}, {@code FacilityCollision}, {@code SeatCollision},
  * {@code DriverSeatGeometry}, {@code PantographBlock}, and {@code CustomRenderedDoorBlock}).
@@ -101,6 +101,33 @@ public final class PackShapeCatalog {
     private static final Map<String, Map<Face, List<AABB>>> JSON_PART_SHAPES = loadJsonPartShapes();
     private static final Map<String, Carriage25ModelData> CARRIAGE25_CACHE = new ConcurrentHashMap<>();
     private static final List<AABB>[][] CARRIAGE25_LADDER_SHAPES = loadCarriage25LadderShapes();
+
+    // World outlines and assembled vehicle selection must use the same panel or jamb at each endpoint.
+    private record Door(List<AABB>[] closed, List<AABB>[] left, List<AABB>[] right) {
+        Door(BuiltinShape closed, BuiltinShape open) {
+            this(BUILTINS.get(closed), BUILTINS.get(open), BUILTINS.get(open));
+        }
+    }
+
+    private static final Door CAB = new Door(BuiltinShape.HXD3D_CAB_DOOR_CLOSED,
+            BuiltinShape.HXD3D_CAB_DOOR_OPEN_OUTLINE);
+    private static final Map<String, Door> DOORS = Map.of(
+            "hxd3d_cab_door", CAB,
+            "df11g_equip_room_door", CAB,
+            "isolation_door_25bg", new Door(BuiltinShape.ISOLATION_DOOR_25BG, BuiltinShape.ISOLATION_DOOR_25BG_OPEN),
+            "carriage25g_folding_door", new Door(BUILTINS.get(BuiltinShape.CARRIAGE25G_FOLDING_DOOR_PLATE),
+                    rotateTableFromNorth(List.of(px(0, 0, -1, 2.5, 16, 2))),
+                    rotateTableFromNorth(List.of(px(13.5, 0, -1, 16, 16, 2)))));
+
+    public static boolean hasSpecialDoorOutline(String path) {
+        return DOORS.containsKey(path);
+    }
+
+    public static List<AABB> specialDoorOutline(String path, boolean mirrored, boolean open, Face facing) {
+        Door door = DOORS.get(path);
+        if (door == null) return List.of();
+        return (!open ? door.closed : mirrored ? door.right : door.left)[horizontalIndex(facing)];
+    }
 
     private PackShapeCatalog() {}
 
@@ -249,7 +276,7 @@ public final class PackShapeCatalog {
     }
 
     // =========================================================================
-    // Builtin shape table construction (verbatim H:\hexie coordinates)
+    // Built-in shapes use the legacy vehicle coordinates.
     // =========================================================================
 
     private static Map<BuiltinShape, List<AABB>[]> buildBuiltins() {

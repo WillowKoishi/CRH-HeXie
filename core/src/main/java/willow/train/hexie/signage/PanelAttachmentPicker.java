@@ -16,7 +16,7 @@ import willow.train.hexie.signage.SignagePanelEnums.PanelDisplayColumnKind;
 
 /**
  * Pure-Java exterior panel attachment hit resolver, screen pick-surface builder, and model-element
- * height calculator migrated verbatim from {@code H:\hexie} {@code PanelAttachmentHit},
+ * height calculator migrated from legacy HeXie {@code PanelAttachmentHit},
  * {@code PanelAttachmentSurface}, {@code PanelAttachmentGeometry}, and
  * {@code PanelAttachmentTextMetrics} (using {@link SignTypography#metrics()} per {@code D3-17}).
  */
@@ -50,7 +50,7 @@ public final class PanelAttachmentPicker {
 
     /**
      * Pure-Java snapshot of a resolved panel root required for attachment picking
-     * (mirrors all inputs read by {@code H:\hexie} {@code PanelAttachmentHit}).
+     * (mirrors all inputs read by legacy HeXie {@code PanelAttachmentHit}).
      */
     public record PanelDescriptor(
             Cell rootCell,

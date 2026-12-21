@@ -7,39 +7,27 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 import willow.train.hexie.animation.bogey.BogeyLinkMath;
+import willow.train.hexie.animation.bogey.BogeyRenderEmitter;
 import willow.train.hexie.animation.bogey.BogeySuspensionCatalog;
+import willow.train.hexie.animation.graph.CarriageAnimationState.BogeyVisualState;
 import willow.train.hexie.base.math.Mat4;
 import willow.train.hexie.base.math.Quat;
 import willow.train.hexie.base.spatial.model.Vec;
 import willow.train.hexie.consist.model.BogeyDefinition;
-import willow.train.hexie.consist.model.CarriageDefinition;
 import willow.train.hexie.consist.model.ConsistTopology;
 import willow.train.hexie.render.ActionGroupFrame;
 import willow.train.hexie.render.ActionGroupFrame.GroupKind;
-import willow.train.hexie.render.DeformedMeshSubmission;
 import willow.train.hexie.render.InstanceParams;
-import willow.train.hexie.render.LightSubmission;
 import willow.train.hexie.render.ModelPartRef;
-import willow.train.hexie.render.OpeningCutoutSubmission;
 import willow.train.hexie.render.RenderPose;
 import willow.train.hexie.render.RenderSubmission;
-import willow.train.hexie.render.VectorTextSurface;
 import willow.train.hexie.running.kinematics.VehicleConstraintSolver.BodyPose;
 import willow.train.hexie.running.kinematics.VehicleConstraintSolver.BogeyPosition;
 import willow.train.hexie.running.kinematics.VehicleConstraintSolver.Solution;
 
 /**
- * Z4 Unified Action-Group Graph Builder.
- *
- * <p>Derives the entire hierarchical render submission directly from Z2 {@link ConsistTopology} +
- * Z3 {@link Solution} (current and optional previous tick placement) + Z4 {@link CarriageAnimationState}.
- * There is NO separate Action Group registration API: ownership is derived strictly from carriage, bogey,
- * coupler, moving-part, and attachment records.
- *
- * <p><strong>Motion-Only Interpolation Guarantee:</strong>
- * Only {@link GroupKind#CARRIAGE_BODY} and {@link GroupKind#BOGEY} populate {@code previousMotionPose};
- * all {@link GroupKind#COUPLER}, {@link GroupKind#DOOR_OR_MOVING_PART}, and {@link GroupKind#ATTACHMENT}
- * subgroups are evaluated in Z4 and emitted with {@code Optional.empty()}.
+ * Body and bogey groups carry tick endpoints. Couplers, moving parts and attachments
+ * supplied by {@link CarriageAnimationState} already represent the requested frame.
  */
 public final class ActionGroupGraph {
     private ActionGroupGraph() {}
@@ -52,156 +40,124 @@ public final class ActionGroupGraph {
             Solution previousPlacement,
             Map<UUID, CarriageAnimationState> carriageStates,
             List<Long> removedGroupIds) {
-        Objects.requireNonNull(topology, "topology");
-        Objects.requireNonNull(currentPlacement, "currentPlacement");
         Map<UUID, CarriageAnimationState> states = carriageStates == null ? Map.of() : carriageStates;
-        RenderSubmission.Builder builder = RenderSubmission.builder(frameId, partialTick);
+        return build(RenderSubmission.DEFAULT_SOURCE, frameId, partialTick, topology,
+                currentPlacement, previousPlacement, removedGroupIds,
+                id -> states.getOrDefault(id, CarriageAnimationState.EMPTY));
+    }
 
-        for (UUID carriageId : topology.orderedCarriages()) {
-            CarriageDefinition def = topology.definitions().get(carriageId);
-            BodyPose currBody = currentPlacement.bodyPoses().get(carriageId);
-            if (def == null || currBody == null) continue;
+    /** Both live and precomputed visuals use the same hierarchy and motion samples. */
+    interface Visuals {
+        CarriageAnimationState carriage(UUID id);
 
-            long bodyGroupId = ActionGroupId.forCarriageBody(carriageId);
-            CarriageAnimationState anim = states.getOrDefault(carriageId, CarriageAnimationState.EMPTY);
-
-            RenderPose currBodyPose = toRenderPose(currBody);
-            Optional<RenderPose> prevBodyPose = previousPlacement == null
-                    ? Optional.empty()
-                    : Optional.ofNullable(previousPlacement.bodyPoses().get(carriageId)).map(ActionGroupGraph::toRenderPose);
-
-            // 1. Carriage body root action group (train-motion -> interpolation enabled)
-            builder.addGroup(new ActionGroupFrame(
-                    bodyGroupId,
-                    ActionGroupFrame.ROOT_PARENT,
-                    GroupKind.CARRIAGE_BODY,
-                    anim.bodyStructureRevision(),
-                    currBodyPose,
-                    prevBodyPose,
-                    anim.bodyParts(),
-                    anim.bodyParams()
-            ));
-
-            // 2. Bogey action groups (train-motion -> interpolation enabled; world-space root so bogey
-            //    tracks the rail independently from carriage body yaw/pitch/roll!)
-            for (BogeyDefinition bogey : def.bogeys()) {
-                BogeyPosition currBogey = currentPlacement.bogeyPositions().get(bogey.id());
-                if (currBogey == null) continue;
-
-                long bogeyGroupId = ActionGroupId.forBogey(carriageId, bogey.id());
-                CarriageAnimationState.BogeyVisualState bv = anim.bogeyVisuals().get(bogey.id());
-                RenderPose currBogeyPose = toRenderPose(currBogey);
-                Optional<RenderPose> prevBogeyPose = previousPlacement == null
-                        ? Optional.empty()
-                        : Optional.ofNullable(previousPlacement.bogeyPositions().get(bogey.id()))
-                        .map(ActionGroupGraph::toRenderPose);
-
-                List<ModelPartRef> bogeyParts = new ArrayList<>();
-                if (bv != null) {
-                    bogeyParts.addAll(bv.staticParts());
-                    if (bv.suspensionKey() != null && !bv.suspensionKey().isBlank()) {
-                        BogeySuspensionCatalog.SuspensionModel susp = BogeySuspensionCatalog.byKey(bv.suspensionKey());
-                        if (susp != null) {
-                            boolean canInterpolate = prevBodyPose.isPresent() && prevBogeyPose.isPresent();
-                            RenderPose evalBogeyPose = canInterpolate
-                                    ? interpolateRigid(prevBogeyPose.get(), currBogeyPose, partialTick)
-                                    : currBogeyPose;
-                            RenderPose evalBodyPose = canInterpolate
-                                    ? interpolateRigid(prevBodyPose.get(), currBodyPose, partialTick)
-                                    : currBodyPose;
-                            Mat4 bodyInBogey = BogeyLinkMath.relativeBodyInBogey(
-                                    evalBogeyPose.translation(), evalBogeyPose.rotation(),
-                                    evalBodyPose.translation(), evalBodyPose.rotation());
-                            for (var eval : susp.evaluate(bodyInBogey, bv.reversed(), bv.modelYawDeg())) {
-                                bogeyParts.add(new ModelPartRef(
-                                        eval.geometryId(),
-                                        "hexie:bogey",
-                                        RenderPose.ofAffine(eval.localTransform()),
-                                        bv.params()));
-                            }
-                        }
-                    }
-                }
-
-                builder.addGroup(new ActionGroupFrame(
-                        bogeyGroupId,
-                        ActionGroupFrame.ROOT_PARENT,
-                        GroupKind.BOGEY,
-                        bv != null ? bv.structureRevision() : 1L,
-                        currBogeyPose,
-                        prevBogeyPose,
-                        bogeyParts,
-                        bv != null ? bv.params() : InstanceParams.DEFAULT
-                ));
-            }
-
-            // 3. Coupler subgroups owned by carriage (non-motion -> NO renderer interpolation)
-            for (var coupler : anim.couplers()) {
-                long couplerGroupId = ActionGroupId.forCoupler(carriageId, coupler.endpointKey());
-                builder.addGroup(new ActionGroupFrame(
-                        couplerGroupId,
-                        bodyGroupId,
-                        GroupKind.COUPLER,
-                        coupler.structureRevision(),
-                        coupler.localPoseInCarriage(),
-                        Optional.empty(),
-                        coupler.parts(),
-                        coupler.params()
-                ));
-            }
-
-            // 4. Moving part subgroups (doors, windows, wipers, pantographs, covers, workbench doors)
-            //    Owned by carriage body, evaluated at frame partialTick in Z4 -> NO renderer interpolation.
-            for (var part : anim.movingParts()) {
-                long partGroupId = ActionGroupId.forMovingPart(carriageId, part.partKey());
-                builder.addGroup(new ActionGroupFrame(
-                        partGroupId,
-                        bodyGroupId,
-                        GroupKind.DOOR_OR_MOVING_PART,
-                        part.structureRevision(),
-                        part.localPoseInCarriage(),
-                        Optional.empty(),
-                        part.parts(),
-                        part.params()
-                ));
-            }
-
-            // 5. Owned visual attachments (FreePaint, FreeSticker, FreePlace, Signage) -> NO interpolation
-            for (var att : anim.attachments()) {
-                long attGroupId = ActionGroupId.forAttachment(carriageId, att.attachmentId());
-                builder.addGroup(new ActionGroupFrame(
-                        attGroupId,
-                        bodyGroupId,
-                        GroupKind.ATTACHMENT,
-                        att.structureRevision(),
-                        att.localPoseInCarriage(),
-                        Optional.empty(),
-                        att.parts(),
-                        att.params()
-                ));
-            }
-
-            // 6. Per-frame deformed meshes (bellows & cables), dynamic lights, 2D vector text surfaces, openings
-            for (DeformedMeshSubmission mesh : anim.deformedMeshes()) {
-                builder.addDeformedMesh(mesh);
-            }
-            for (LightSubmission light : anim.lights()) {
-                builder.addLight(light);
-            }
-            for (VectorTextSurface surface : anim.vectorTextSurfaces()) {
-                builder.addVectorTextSurface(surface);
-            }
-            for (OpeningCutoutSubmission opening : anim.openings()) {
-                builder.addOpening(opening);
-            }
+        default ActionGroupFrame bogey(CarriageAnimationState state, Bogey motion) {
+            BogeyVisualState visual = state.bogeyVisuals().get(motion.definition().id());
+            if (visual == null) return motion.group(1, List.of(), InstanceParams.DEFAULT);
+            return motion.group(visual.structureRevision(), motion.parts(visual), visual.params());
         }
+    }
 
-        if (removedGroupIds != null) {
-            for (Long id : removedGroupIds) {
-                if (id != null) builder.removeGroup(id);
+    static RenderSubmission build(String source, long frameId, float partialTick, ConsistTopology topology,
+                                  Solution current, Solution previous, List<Long> removed, Visuals visuals) {
+        Objects.requireNonNull(topology, "topology");
+        Objects.requireNonNull(current, "currentPlacement");
+        var builder = RenderSubmission.builder(source, frameId, partialTick);
+        for (int index = 0; index < topology.carriageCount(); index++) {
+            UUID id = topology.orderedCarriages().get(index);
+            BodyPose pose = current.bodyPoses().get(id);
+            if (pose == null) continue;
+            var body = new Motion(partialTick, toRenderPose(pose), previous == null ? Optional.empty()
+                    : Optional.ofNullable(previous.bodyPoses().get(id)).map(ActionGroupGraph::toRenderPose));
+            long parent = ActionGroupId.forCarriageBody(id);
+            CarriageAnimationState state = visuals.carriage(id);
+            builder.addGroup(new ActionGroupFrame(parent, ActionGroupFrame.ROOT_PARENT, GroupKind.CARRIAGE_BODY,
+                    state.bodyStructureRevision(), body.current, body.previous, state.bodyParts(), state.bodyParams()));
+            for (BogeyDefinition def : topology.definition(id).bogeys()) {
+                BogeyPosition position = current.bogeyPositions().get(def.id());
+                if (position == null) continue;
+                var wheel = new Motion(partialTick, toRenderPose(position), previous == null ? Optional.empty()
+                        : Optional.ofNullable(previous.bogeyPositions().get(def.id())).map(ActionGroupGraph::toRenderPose));
+                var bogey = new Bogey(ActionGroupId.forBogey(id, def.id()), def, topology.isReversedAt(index),
+                        body, wheel);
+                builder.addGroup(visuals.bogey(state, bogey));
             }
+            children(builder, id, parent, state);
+        }
+        if (removed != null) {
+            for (Long id : removed) if (id != null) builder.removeGroup(id);
         }
         return builder.build();
+    }
+
+    private static final class Motion {
+        final RenderPose current;
+        final Optional<RenderPose> previous;
+        private final float partialTick;
+        private RenderPose sample;
+
+        Motion(float partialTick, RenderPose current, Optional<RenderPose> previous) {
+            this.partialTick = partialTick;
+            this.current = current;
+            this.previous = previous;
+        }
+
+        // A frame has one partial tick. All bogeys on the same body share its sample.
+        RenderPose sample() {
+            if (sample == null) sample = RenderPose.interpolateRigid(previous.orElseThrow(), current, partialTick);
+            return sample;
+        }
+    }
+
+    record Bogey(long id, BogeyDefinition definition, boolean carReversed,
+                 Motion body, Motion wheel) {
+        ActionGroupFrame group(long revision, List<ModelPartRef> parts, InstanceParams params) {
+            return new ActionGroupFrame(id, ActionGroupFrame.ROOT_PARENT, GroupKind.BOGEY,
+                    revision, wheel.current, wheel.previous, parts, params);
+        }
+
+        Mat4 bodyInBogey() {
+            // A newly attached bogey may lack history. Use a matching pair of tick samples.
+            boolean interpolate = body.previous.isPresent() && wheel.previous.isPresent();
+            RenderPose support = interpolate ? wheel.sample() : wheel.current;
+            RenderPose top = interpolate ? body.sample() : body.current;
+            return BogeyLinkMath.relativeBodyInBogey(support.translation(), support.rotation(),
+                    top.translation(), top.rotation());
+        }
+
+        private List<ModelPartRef> parts(BogeyVisualState visual) {
+            String key = visual.suspensionKey();
+            var suspension = key == null ? null : BogeySuspensionCatalog.byKey(key);
+            if (suspension == null) return visual.staticParts();
+            var parts = new ArrayList<ModelPartRef>(visual.staticParts().size() + suspension.parts().size());
+            parts.addAll(visual.staticParts());
+            for (var part : suspension.evaluate(bodyInBogey(), visual.reversed(), visual.modelYawDeg())) {
+                parts.add(new ModelPartRef(part.geometryId(), "hexie:bogey",
+                        RenderPose.ofAffine(part.localTransform()), visual.params()));
+            }
+            return parts;
+        }
+    }
+
+    private static void children(RenderSubmission.Builder out, UUID id, long parent, CarriageAnimationState state) {
+        for (var c : state.couplers()) {
+            out.addGroup(new ActionGroupFrame(ActionGroupId.forCoupler(id, c.endpointKey()), parent,
+                    GroupKind.COUPLER, c.structureRevision(), c.localPoseInCarriage(), Optional.empty(),
+                    c.parts(), c.params()));
+        }
+        for (var p : state.movingParts()) {
+            out.addGroup(new ActionGroupFrame(ActionGroupId.forMovingPart(id, p.partKey()), parent,
+                    GroupKind.DOOR_OR_MOVING_PART, p.structureRevision(), p.localPoseInCarriage(), Optional.empty(),
+                    p.parts(), p.params()));
+        }
+        for (var a : state.attachments()) {
+            out.addGroup(new ActionGroupFrame(ActionGroupId.forAttachment(id, a.attachmentId()), parent,
+                    GroupKind.ATTACHMENT, a.structureRevision(), a.localPoseInCarriage(), Optional.empty(),
+                    a.parts(), a.params()));
+        }
+        state.deformedMeshes().forEach(out::addDeformedMesh);
+        state.lights().forEach(out::addLight);
+        state.vectorTextSurfaces().forEach(out::addVectorTextSurface);
+        state.openings().forEach(out::addOpening);
     }
 
     /** Converts a Z3 {@link BodyPose} (R_y(yaw) * R_x(pitch) * R_z(roll)) to a rigid {@link RenderPose}. */
@@ -216,30 +172,6 @@ public final class ActionGroupGraph {
      * its track tangent and cant/up normal.
      */
     public static RenderPose toRenderPose(BogeyPosition bogey) {
-        Vec pos = bogey.worldPosition();
-        Vec tangent = bogey.worldTangent();
-        Vec up = bogey.worldUp();
-        // North-forward (-Z) model coordinates: +Z back = -tangent, +Y up, +X right = up x back
-        double tLen = tangent.length();
-        Vec back = tLen > 1e-9 ? tangent.scale(-1.0 / tLen) : new Vec(0.0, 0.0, 1.0);
-        double uLen = up.length();
-        Vec uNorm = uLen > 1e-9 ? up.scale(1.0 / uLen) : new Vec(0.0, 1.0, 0.0);
-        Vec rightRaw = uNorm.cross(back);
-        double rLen = rightRaw.length();
-        Vec right = rLen > 1e-9 ? rightRaw.scale(1.0 / rLen) : new Vec(1.0, 0.0, 0.0);
-        Vec orthoUp = back.cross(right);
-        return RenderPose.rigid(pos, Quat.fromBasis(right, orthoUp, back));
-    }
-
-    static RenderPose interpolateRigid(RenderPose prev, RenderPose curr, float partialTick) {
-        double t = Math.max(0.0, Math.min(1.0, partialTick));
-        Vec p0 = prev.translation();
-        Vec p1 = curr.translation();
-        Vec pos = new Vec(
-                p0.x() + (p1.x() - p0.x()) * t,
-                p0.y() + (p1.y() - p0.y()) * t,
-                p0.z() + (p1.z() - p0.z()) * t);
-        Quat rot = prev.rotation().slerp(curr.rotation(), t);
-        return RenderPose.rigid(pos, rot);
+        return BogeyRenderEmitter.mechanicalPose(bogey.worldPosition(), bogey.worldTangent(), bogey.worldUp(), 0);
     }
 }

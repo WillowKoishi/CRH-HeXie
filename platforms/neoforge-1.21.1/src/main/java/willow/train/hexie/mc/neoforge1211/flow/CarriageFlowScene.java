@@ -8,7 +8,6 @@ import net.minecraft.client.renderer.GameRenderer;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.util.Mth;
 import org.joml.Matrix4f;
-import willow.train.hexie.flow.CarriageFlowLayout;
 
 import static willow.train.hexie.mc.neoforge1211.flow.CarriageFlowPanBounds.BOTTOM;
 import static willow.train.hexie.mc.neoforge1211.flow.CarriageFlowPanBounds.LEFT;
@@ -42,8 +41,16 @@ final class CarriageFlowScene {
                 view.host.getGuiLeft() + right, view.host.getGuiTop() + bottom);
     }
 
+    void clearHits() {
+        hovered = null;
+        hoveredTransform = null;
+        selectedTransform = null;
+        stripEntries.clear();
+    }
+
     void renderScene(GuiGraphics gui, int mouseX, int mouseY) {
         view.navigation.animate();
+        var nav = view.navigation.state;
         // Stretch only the flat slot interior; preserve the original window, tabs and hotbar.
         gui.blit(SLOT_TEXTURE, 8, 17, 162, 90, 9, 18, 16, 16, 256, 256);
         gui.blit(SLOT_TEXTURE, 173, 17, 16, 114, 4, 4, 1, 1, 256, 256);
@@ -54,11 +61,9 @@ final class CarriageFlowScene {
         gui.blit(SLOT_TEXTURE, 8, BOTTOM, 162, 1, 8, 34, 18, 1, 256, 256);
         gui.blit(SLOT_TEXTURE, 8, 34, 162, 2, 8, 34, 18, 2, 256, 256);
         gui.blit(SLOT_TEXTURE, CarriageFlowSchematicSlot.SCHEMATIC_X - 1, CarriageFlowSchematicSlot.SCHEMATIC_Y - 1, 8, 17, 18, 18);
-        hovered = null;
-        selectedTransform = null;
-        stripEntries.clear();
+        clearHits();
         if (view.layout == null) { renderControls(gui, mouseX, mouseY); return; }
-        long previewIndex = view.gestures.draggingStrip ? view.gestures.stripSelection : view.navigation.selected;
+        long previewIndex = view.gestures.draggingStrip ? view.gestures.stripSelection : nav.selected();
         gui.flush();
         scissor(gui, 9, STRIP_Y + 1, 169, 34);
         Matrix4f sideTrack = new Matrix4f(gui.pose().last().pose())
@@ -67,11 +72,11 @@ final class CarriageFlowScene {
         view.previews.get(view.layout.model(previewIndex)).renderRails(sideTrack, (int) Math.ceil(CarriageFlowView.width / (256f * stripScale)));
         // Cover the visible strip on both sides, including repeated instances of a single model.
         double stripRadius = 81 / stripScale + view.maxLength / 2;
-        long stripFirst = view.layout.floorIndex(view.navigation.position - stripRadius);
-        long stripLast = view.layout.floorIndex(view.navigation.position + stripRadius) + 1;
+        long stripFirst = view.layout.floorIndex(nav.position() - stripRadius);
+        long stripLast = view.layout.floorIndex(nav.position() + stripRadius) + 1;
         for (long index = stripFirst; index <= stripLast; index++) {
             var model = view.catalog.models().get(view.layout.model(index));
-            double x = CarriageFlowView.width / 2.0 + (view.layout.center(index) - view.navigation.position) * stripScale;
+            double x = CarriageFlowView.width / 2.0 + (view.layout.center(index) - nav.position()) * stripScale;
             double half = model.length() * stripScale / 2.0;
             if (x + half < 8 || x - half > CarriageFlowView.width - 8) continue;
             Matrix4f pose = new Matrix4f(gui.pose().last().pose()).translate((float) x, STRIP_Y + STRIP_HEIGHT, 200)
@@ -81,7 +86,7 @@ final class CarriageFlowScene {
             stripEntries.add(new StripEntry(index, x - half, x + half));
         }
         int markerX = CarriageFlowView.width / 2;
-        if (view.gestures.draggingStrip) markerX += (int) Math.round((view.layout.center(previewIndex) - view.navigation.position) * stripScale);
+        if (view.gestures.draggingStrip) markerX += (int) Math.round((view.layout.center(previewIndex) - nav.position()) * stripScale);
         gui.fill(markerX - 1, 18, markerX + 1, 20, 0xff875312);
         gui.flush();
         gui.disableScissor();
@@ -89,28 +94,27 @@ final class CarriageFlowScene {
         if (bottom > TOP) {
             gui.flush();
             scissor(gui, LEFT, TOP, RIGHT, bottom);
-            double focusZ = view.navigation.focusZ() + view.navigation.panZ;
-            Matrix4f camera = new Matrix4f(gui.pose().last().pose()).mul(view.navigation.localCamera(view.navigation.panZ));
+            double focusZ = nav.focusZ() + nav.panZ();
+            Matrix4f camera = new Matrix4f(gui.pose().last().pose()).mul(view.navigation.localCamera(focusZ));
             // Panning changes the camera for both rails and carriages; train motion remains independent.
             view.previews.get(view.layout.model(previewIndex)).renderRails(camera, 1);
-            // Include camera panning when choosing which carriages are visible.
-            double sceneCenter = view.navigation.position + focusZ + view.navigation.panZ;
+            double sceneCenter = nav.position() + focusZ;
             long first = view.layout.floorIndex(sceneCenter - view.visibleRadius - view.maxLength / 2);
             long last = view.layout.floorIndex(sceneCenter + view.visibleRadius + view.maxLength / 2) + 1;
-            float focusBlend = view.gestures.draggingStrip ? 1 : (float) CarriageFlowLayout.ease((view.navigation.lastFrame - view.navigation.focusStarted) / CarriageFlowNavigation.FOCUS_FADE_SECONDS);
+            float focusBlend = nav.focusBlend(view.gestures.draggingStrip);
             for (long index = first; index <= last; index++) {
                 int modelIndex = view.layout.model(index);
                 var model = view.catalog.models().get(modelIndex);
                 Matrix4f transform = new Matrix4f(camera).translate(-model.width() / 2f, 0,
-                        (float) (view.layout.center(index) - view.navigation.position - model.length() / 2.0));
+                        (float) (view.layout.center(index) - nav.position() - model.length() / 2.0));
                 boolean focused = index == previewIndex;
                 if (focused) selectedTransform = new Matrix4f(transform);
-                float emphasis = focused ? focusBlend : index == view.navigation.previousFocus ? 1 - focusBlend : 0;
-                view.previews.get(modelIndex).render(transform, Mth.lerp(emphasis, view.navigation.neighborVisibility, 1), Mth.lerp(emphasis, 1, view.navigation.shell));
-                if (focused && !view.navigation.draggingPan && view.gestures.stripPress == null
+                float emphasis = focused ? focusBlend : index == nav.previousFocus() ? 1 - focusBlend : 0;
+                view.previews.get(modelIndex).render(transform, Mth.lerp(emphasis, nav.neighborVisibility(), 1), Mth.lerp(emphasis, 1, nav.shell()));
+                if (focused && !nav.draggingPan() && view.gestures.stripPress == null
                         && mouseX >= LEFT && mouseX < RIGHT && mouseY >= TOP && mouseY < bottom
-                        && Math.abs(view.navigation.position - view.navigation.targetPosition) < .02 && (view.navigation.shell > .995 || view.navigation.shell < .005)) {
-                    hovered = view.previews.get(modelIndex).pick(transform, mouseX + view.host.getGuiLeft(), mouseY + view.host.getGuiTop(), view.navigation.shell > .5);
+                        && nav.isHoverPickReady()) {
+                    hovered = view.previews.get(modelIndex).pick(transform, mouseX + view.host.getGuiLeft(), mouseY + view.host.getGuiTop(), nav.shell() > .5);
                     hoveredTransform = transform;
                 }
             }
@@ -156,7 +160,7 @@ final class CarriageFlowScene {
             gui.fill(x + 2, y + 2, x + 12, y + 11, hover ? 0xFFF8F8F8 : 0xFFE2E2E2);
             gui.fill(x + 2, y + 11, x + 12, y + 12, 0xFFC4C4C4);
             String[] icon = switch (i) {
-                case 0 -> view.navigation.targetShell > .5f ? CONTROL_UP : CONTROL_DOWN;
+                case 0 -> view.navigation.state.targetShell() > .5f ? CONTROL_UP : CONTROL_DOWN;
                 case 1 -> CONTROL_CLOCKWISE;
                 case 2 -> CONTROL_COUNTERCLOCKWISE;
                 case 3 -> CONTROL_LEFT;

@@ -40,6 +40,7 @@ public record BlockStateData(
     private static final String[] RAIL_CORNER_RING = {
             "north_east", "south_east", "south_west", "north_west"
     };
+    private static final String[] TRACK_ASCENDING_RING = {"an", "ae", "as", "aw"};
 
     public BlockStateData {
         Objects.requireNonNull(blockId, "blockId");
@@ -174,171 +175,96 @@ public record BlockStateData(
     }
 
     /**
-     * Pure-Java clockwise 90-degree horizontal rotation ({@code steps} normalized mod 4 into {@code 0..3}).
-     *
-     * <p>Transforms standard blockstate properties ({@code facing}, {@code orientation}, {@code axis},
-     * {@code hinge} if cardinal while preserving chirality for {@code left}/{@code right}, {@code rotation}
-     * {@code 0..15}, rail {@code shape} while preserving chirality-invariant stair shapes, 4-way cardinal
-     * connections {@code north}/{@code east}/{@code south}/{@code west}, and {@code owner_x}/{@code owner_z}
-     * using {@link #OWNER_OFFSET_BIAS}{@code = 3}) AND delegates payload rotation with pre-rotation
-     * {@code axis}/{@code facing} context for {@link BogeyCellData} and {@link HeadCellData.Crh2Head}.
-     *
-     * <p>Note: {@code equipment_rotation} ({@code Carriage25GFloorBlock}) is relative to {@code facing}
-     * ({@code y = facing_y + equipment_rotation * 90}, see {@code Carriage25GFloorBlock.rotate} and
-     * {@code Carriage25FloorCheck}), so it is intentionally preserved unchanged when {@code facing} rotates.
+     * Rotates horizontal properties and payload from the same original frame. Relative values
+     * (stair and door handedness, equipment_rotation) move with their parent without changing.
      */
     public BlockStateData rotateCW(int steps) {
-        int s = CellPayload.normalizeQuarterTurns(steps);
-        if (s == 0) {
-            return this;
-        }
+        int turns = CellPayload.normalizeQuarterTurns(steps);
+        if (turns == 0) return this;
 
-        // Rotate payload using PRE-rotation axis/facing properties.
-        Optional<CellPayload> rotatedPayload = payload;
-        boolean payloadChanged = false;
+        var nextPayload = payload;
         if (payload.isPresent()) {
             CellPayload raw = payload.get();
-            CellPayload nextPayload = rotatePayloadWithContext(raw, s, properties);
-            if (!nextPayload.equals(raw)) {
-                rotatedPayload = Optional.of(nextPayload);
-                payloadChanged = true;
+            CellPayload next = rotatePayloadWithContext(raw, turns, properties);
+            if (!next.equals(raw)) nextPayload = Optional.of(next);
+        }
+        var next = rotateProperties(turns);
+        if (next == properties && nextPayload == payload) return this;
+        return new BlockStateData(blockId, next, nextPayload);
+    }
+
+    private Map<String, String> rotateProperties(int turns) {
+        if (properties.isEmpty()) return properties;
+        Map<String, String> result = properties;
+        String facing = properties.get("facing");
+        if (facing != null) result = update(result, "facing", rotateCardinal(facing, turns));
+        String hinge = properties.get("hinge");
+        if (hinge != null) result = update(result, "hinge", rotateCardinal(hinge, turns));
+        String orientation = properties.get("orientation");
+        if (orientation != null) result = update(result, "orientation", rotateOrientation(orientation, turns));
+        String axis = properties.get("axis");
+        if (axis != null) result = update(result, "axis", rotateAxis(axis, turns));
+        int rotation = intProperty("rotation", -1);
+        if (rotation >= 0 && rotation < 16) {
+            result = update(result, "rotation", Integer.toString(rotateRotation16(rotation, turns)));
+        }
+        String shape = properties.get("shape");
+        if (shape != null) {
+            String rotated = isCreateTrack() ? rotateTrackShape(shape, turns) : rotateRailShape(shape, turns);
+            result = update(result, "shape", rotated);
+        }
+        if (properties.containsKey("owner_x")) result = rotateOwner(result, turns);
+        if (properties.size() >= 4 && properties.containsKey("north") && properties.containsKey("east")
+                && properties.containsKey("south") && properties.containsKey("west")) {
+            for (int i = 0; i < 4; i++) {
+                result = update(result, CARDINAL_RING[(i + turns) & 3], properties.get(CARDINAL_RING[i]));
             }
         }
+        return result;
+    }
 
-        Map<String, String> nextProps = properties;
-        boolean propsChanged = false;
-        if (!properties.isEmpty()) {
-            Map<String, String> working = new LinkedHashMap<>(properties);
-            boolean modified = false;
+    // Copy only on first change. Always read from the original map when rotating pairs or rings.
+    private Map<String, String> update(Map<String, String> result, String key, String value) {
+        if (value.equals(properties.get(key))) return result;
+        if (result == properties) result = new LinkedHashMap<>(properties);
+        result.put(key, value);
+        return result;
+    }
 
-            String facing = properties.get("facing");
-            if (facing != null) {
-                String rotated = rotateCardinal(facing, s);
-                if (!rotated.equals(facing)) {
-                    working.put("facing", rotated);
-                    modified = true;
-                }
-            }
+    private static String rotateAxis(String value, int turns) {
+        if ((turns & 1) == 0) return value;
+        return switch (value) {
+            case "x" -> "z";
+            case "z" -> "x";
+            default -> value;
+        };
+    }
 
-            String orientation = properties.get("orientation");
-            if (orientation != null) {
-                String rotated = rotateOrientation(orientation, s);
-                if (!rotated.equals(orientation)) {
-                    working.put("orientation", rotated);
-                    modified = true;
-                }
-            }
+    private Map<String, String> rotateOwner(Map<String, String> result, int turns) {
+        int x = intProperty("owner_x", -1);
+        int z = intProperty("owner_z", -1);
+        if (!validOwner(x) || !validOwner(z) || (x == OWNER_OFFSET_BIAS && z == OWNER_OFFSET_BIAS)) return result;
+        int[] pair = rotateOwnerPropertyPair(x, z, turns);
+        result = update(result, "owner_x", Integer.toString(pair[0]));
+        return update(result, "owner_z", Integer.toString(pair[1]));
+    }
 
-            if (s == 1 || s == 3) {
-                String axis = properties.get("axis");
-                if ("x".equals(axis)) {
-                    working.put("axis", "z");
-                    modified = true;
-                } else if ("z".equals(axis)) {
-                    working.put("axis", "x");
-                    modified = true;
-                }
-            }
+    private static boolean validOwner(int value) {
+        return value >= 0 && value <= MAX_OWNER_PROPERTY_VALUE;
+    }
 
-            // Proper horizontal rotation preserves left/right hinge chirality (only mirror flips hinge);
-            // if a custom block encodes a cardinal name in hinge, rotate that cardinal cleanly.
-            String hinge = properties.get("hinge");
-            if (hinge != null) {
-                String rotated = rotateCardinal(hinge, s);
-                if (!rotated.equals(hinge)) {
-                    working.put("hinge", rotated);
-                    modified = true;
-                }
-            }
-
-            String rotation = properties.get("rotation");
-            if (rotation != null) {
-                try {
-                    int r = Integer.parseInt(rotation);
-                    if (r >= 0 && r < 16) {
-                        int nextRot = rotateRotation16(r, s);
-                        if (nextRot != r) {
-                            working.put("rotation", Integer.toString(nextRot));
-                            modified = true;
-                        }
-                    }
-                } catch (NumberFormatException ignored) {
-                    // Non-integer rotation property: leave untouched.
-                }
-            }
-
-            // equipment_rotation (Carriage25GFloorBlock) is relative to facing (y = facing_y + equipment_rotation * 90),
-            // so rotating facing alone preserves exact world equipment orientation without double-rotation.
-
-            String shape = properties.get("shape");
-            if (shape != null) {
-                // Rail shapes rotate; stair shapes (straight/inner_left/inner_right/outer_left/outer_right)
-                // are chirality-invariant under proper CW rotation and remain unchanged.
-                String rotated = rotateRailShape(shape, s);
-                if (!rotated.equals(shape)) {
-                    working.put("shape", rotated);
-                    modified = true;
-                }
-            }
-
-            String ownerXRaw = properties.get("owner_x");
-            String ownerZRaw = properties.get("owner_z");
-            if (ownerXRaw != null && ownerZRaw != null) {
-                try {
-                    int ox = Integer.parseInt(ownerXRaw);
-                    int oz = Integer.parseInt(ownerZRaw);
-                    if (ox >= 0 && ox <= MAX_OWNER_PROPERTY_VALUE && oz >= 0 && oz <= MAX_OWNER_PROPERTY_VALUE) {
-                        int dx = ox - OWNER_OFFSET_BIAS;
-                        int dz = oz - OWNER_OFFSET_BIAS;
-                        int ndx;
-                        int ndz;
-                        switch (s) {
-                            case 1 -> { ndx = -dz; ndz = dx; }
-                            case 2 -> { ndx = -dx; ndz = -dz; }
-                            case 3 -> { ndx = dz; ndz = -dx; }
-                            default -> { ndx = dx; ndz = dz; }
-                        }
-                        int rx = ndx + OWNER_OFFSET_BIAS;
-                        int rz = ndz + OWNER_OFFSET_BIAS;
-                        if (rx != ox || rz != oz) {
-                            working.put("owner_x", Integer.toString(rx));
-                            working.put("owner_z", Integer.toString(rz));
-                            modified = true;
-                        }
-                    }
-                } catch (NumberFormatException ignored) {
-                    // Non-integer owner offset: leave untouched.
-                }
-            }
-
-            if (properties.containsKey("north") && properties.containsKey("east")
-                    && properties.containsKey("south") && properties.containsKey("west")) {
-                String[] orig = {
-                        properties.get("north"),
-                        properties.get("east"),
-                        properties.get("south"),
-                        properties.get("west")
-                };
-                for (int i = 0; i < 4; i++) {
-                    String dstKey = CARDINAL_RING[(i + s) & 3];
-                    String val = orig[i];
-                    if (!val.equals(working.get(dstKey))) {
-                        working.put(dstKey, val);
-                        modified = true;
-                    }
-                }
-            }
-
-            if (modified) {
-                nextProps = working;
-                propsChanged = true;
-            }
+    /** A sign flip about the biased origin maps a stored coordinate v to 2 * bias - v. */
+    public static int[] rotateOwnerPropertyPair(int x, int z, int steps) {
+        if (!validOwner(x) || !validOwner(z)) {
+            throw new IllegalArgumentException("owner_x/owner_z must lie in [0, "
+                    + MAX_OWNER_PROPERTY_VALUE + "], got (" + x + ", " + z + ")");
         }
-
-        if (!propsChanged && !payloadChanged) {
-            return this;
-        }
-        return new BlockStateData(blockId, nextProps, rotatedPayload);
+        return switch (CellPayload.normalizeQuarterTurns(steps)) {
+            case 1 -> new int[]{MAX_OWNER_PROPERTY_VALUE - z, x};
+            case 2 -> new int[]{MAX_OWNER_PROPERTY_VALUE - x, MAX_OWNER_PROPERTY_VALUE - z};
+            case 3 -> new int[]{z, MAX_OWNER_PROPERTY_VALUE - x};
+            default -> new int[]{x, z};
+        };
     }
 
     private static CellPayload rotatePayloadWithContext(
@@ -374,13 +300,13 @@ public record BlockStateData(
 
     /** Rotates a horizontal cardinal string ({@code north/east/south/west}) CW by {@code steps}. */
     public static String rotateCardinal(String name, int steps) {
-        if (name == null) return null;
-        int s = CellPayload.normalizeQuarterTurns(steps);
-        if (s == 0) return name;
+        if (name == null || (steps & 3) == 0) return name;
+        return rotateRing(CARDINAL_RING, name, steps);
+    }
+
+    private static String rotateRing(String[] ring, String name, int steps) {
         for (int i = 0; i < 4; i++) {
-            if (CARDINAL_RING[i].equals(name)) {
-                return CARDINAL_RING[(i + s) & 3];
-            }
+            if (ring[i].equals(name)) return ring[(i + steps) & 3];
         }
         return name;
     }
@@ -400,23 +326,39 @@ public record BlockStateData(
         if (shape == null) return null;
         int s = CellPayload.normalizeQuarterTurns(steps);
         if (s == 0) return shape;
-        if ("north_south".equals(shape)) {
-            return (s == 1 || s == 3) ? "east_west" : shape;
-        }
-        if ("east_west".equals(shape)) {
-            return (s == 1 || s == 3) ? "north_south" : shape;
-        }
-        for (int i = 0; i < 4; i++) {
-            if (RAIL_ASCENDING_RING[i].equals(shape)) {
-                return RAIL_ASCENDING_RING[(i + s) & 3];
-            }
-        }
-        for (int i = 0; i < 4; i++) {
-            if (RAIL_CORNER_RING[i].equals(shape)) {
-                return RAIL_CORNER_RING[(i + s) & 3];
-            }
-        }
-        return shape;
+        return switch (shape) {
+            case "north_south" -> (s & 1) == 0 ? shape : "east_west";
+            case "east_west" -> (s & 1) == 0 ? shape : "north_south";
+            default -> shape.startsWith("ascending_")
+                    ? rotateRing(RAIL_ASCENDING_RING, shape, s)
+                    : rotateRing(RAIL_CORNER_RING, shape, s);
+        };
+    }
+
+    private boolean isCreateTrack() {
+        if ("create".equals(blockId.namespace())) return "track".equals(blockId.path());
+        if (!blockId.isHexie()) return false;
+        return switch (blockId.path()) {
+            case "create_standard_track", "create_ballastless_track", "create_tieless_track" -> true;
+            default -> false;
+        };
+    }
+
+    // Create track shapes are short registry names, including diagonal crossings.
+    private static String rotateTrackShape(String shape, int turns) {
+        if (shape.length() != 2 && !shape.startsWith("cr_")) return rotateRailShape(shape, turns);
+        if ((turns & 1) == 0) return rotateRing(TRACK_ASCENDING_RING, shape, turns);
+        return switch (shape) {
+            case "xo" -> "zo";
+            case "zo" -> "xo";
+            case "pd" -> "nd";
+            case "nd" -> "pd";
+            case "cr_pdx" -> "cr_ndz";
+            case "cr_ndz" -> "cr_pdx";
+            case "cr_ndx" -> "cr_pdz";
+            case "cr_pdz" -> "cr_ndx";
+            default -> rotateRing(TRACK_ASCENDING_RING, shape, turns);
+        };
     }
 
     private static String rotateOrientation(String orientation, int normalizedSteps) {

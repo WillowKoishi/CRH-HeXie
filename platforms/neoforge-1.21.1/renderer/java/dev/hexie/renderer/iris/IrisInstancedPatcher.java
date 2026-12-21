@@ -1,7 +1,6 @@
 package dev.hexie.renderer.iris;
 
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
+import static dev.hexie.renderer.iris.VertexShaderSource.Input.*;
 
 /**
  * Pure GLSL source patcher for Iris-transformed vanilla/terrain/shadow vertex shaders
@@ -25,9 +24,6 @@ import java.util.regex.Pattern;
 public final class IrisInstancedPatcher {
     /** Guaranteed GL 4.3+ SSBO binding slot (top of spec-minimum 0..7 range, above Iris pack SSBOs). */
     public static final int STYLE_SSBO_BINDING = 7;
-
-    private static final Pattern VERSION_LINE = Pattern.compile("(?m)^\\s*#version\\s+(\\d+)\\b[^\\r\\n]*");
-    private static final Pattern MAIN_DEF = Pattern.compile("\\bvoid\\s+main\\s*\\(\\s*(?:void\\s*)?\\)\\s*\\{");
 
     private static final String HEADER_DECLS = """
             uniform int hexie_Instanced;
@@ -62,256 +58,145 @@ public final class IrisInstancedPatcher {
 
     /** Patches Iris {@code TransformPatcher.patchVanilla} vertex shaders ({@code iris_Position}, etc.). */
     public static String patchVertexShader(String vsh) {
-        return patch(vsh, "iris_Position", "iris_Normal", "iris_Color", "iris_UV0", "iris_UV2",
-                "at_tangent", "mc_midTexCoord");
+        return patch(vsh, false);
     }
 
     /** Patches Iris {@code ShaderSynthesizer.vsh} fallback vertex shaders ({@code Position}, etc.). */
     public static String patchFallbackVertexShader(String vsh) {
-        return patch(vsh, "Position", "Normal", "Color", "UV0", "UV2", null, null);
+        return patch(vsh, true);
     }
 
-    private static String patch(String vsh, String posAttr, String normAttr, String colAttr,
-                                String uv0Attr, String uv2Attr, String tanAttr, String midTexAttr) {
-        if (vsh == null || vsh.contains("hexie_Instanced") || vsh.contains("iris_widen_lines")) {
-            return vsh;
-        }
-        Pattern posDecl = declPattern("vec3", posAttr);
-        if (!posDecl.matcher(vsh).find()) return vsh;
-        if (!MAIN_DEF.matcher(vsh).find()) return vsh;
-
-        Pattern normDecl = normAttr != null ? declPattern("vec3", normAttr) : null;
-        boolean hasNorm = normDecl != null && normDecl.matcher(vsh).find();
-
-        Pattern colDecl = colAttr != null ? declPattern("(?:vec4|vec3)", colAttr) : null;
-        Matcher colMatcher = colDecl != null ? colDecl.matcher(vsh) : null;
-        boolean hasCol = colMatcher != null && colMatcher.find();
-        String colType = hasCol ? colMatcher.group(2) : null;
-
-        Pattern uv0Decl = uv0Attr != null ? declPattern("vec2", uv0Attr) : null;
-        boolean hasUv0 = uv0Decl != null && uv0Decl.matcher(vsh).find();
-
-        Pattern uv2Decl = uv2Attr != null ? declPattern("(?:ivec2|vec2)", uv2Attr) : null;
-        Matcher uv2Matcher = uv2Decl != null ? uv2Decl.matcher(vsh) : null;
-        boolean hasUv2 = uv2Matcher != null && uv2Matcher.find();
-        String uv2Type = hasUv2 ? uv2Matcher.group(2) : null;
-
-        Pattern tanDecl = tanAttr != null ? declPattern("vec4", tanAttr) : null;
-        boolean hasTan = tanDecl != null && tanDecl.matcher(vsh).find();
-
-        Pattern midTexDecl = midTexAttr != null ? declPattern("vec2", midTexAttr) : null;
-        boolean hasMidTex = midTexDecl != null && midTexDecl.matcher(vsh).find();
-
-        String s = vsh;
-        // Preserve original `in` declarations verbatim so Iris/MC glBindAttribLocation matches 100%,
-        // while redirecting all shader-body references to writable global working variables.
-        s = redirectAttr(s, posAttr, "vec3", "hexie_Pos");
-        if (hasNorm) {
-            s = redirectAttr(s, normAttr, "vec3", "hexie_Norm");
-        }
-        if (hasCol) {
-            s = redirectAttr(s, colAttr, "(?:vec4|vec3)", "hexie_Color");
-        }
-        if (hasUv0) {
-            s = redirectAttr(s, uv0Attr, "vec2", "hexie_UV0");
-        }
-        if (hasUv2) {
-            s = redirectAttr(s, uv2Attr, "(?:ivec2|vec2)", "hexie_UV2");
-        }
-        if (hasTan) {
-            s = redirectAttr(s, tanAttr, "vec4", "hexie_Tan");
-        }
-        if (hasMidTex) {
-            s = redirectAttr(s, midTexAttr, "vec2", "hexie_MidTex");
-        }
-
-        Matcher mainMatcher = MAIN_DEF.matcher(s);
-        if (!mainMatcher.find()) return vsh;
-        s = mainMatcher.replaceFirst("void hexie_orig_main() {");
-
-        // Inject required ARB extensions right after #version based on declared GLSL version:
-        //  - < 330: GL_ARB_explicit_attrib_location (for layout(location = 12..15))
-        //  - < 420: GL_ARB_shading_language_420pack (for layout(std430, binding = 7))
-        //  - < 430: GL_ARB_shader_storage_buffer_object (for HexieStyleBuf SSBO)
-        int versionNum = parseGlslVersion(s);
-        StringBuilder extBlock = new StringBuilder();
-        if (versionNum < 330 && !s.contains("GL_ARB_explicit_attrib_location")) {
-            extBlock.append("\n#extension GL_ARB_explicit_attrib_location : enable");
-        }
-        if (versionNum < 420 && !s.contains("GL_ARB_shading_language_420pack")) {
-            extBlock.append("\n#extension GL_ARB_shading_language_420pack : enable");
-        }
-        if (versionNum < 430 && !s.contains("GL_ARB_shader_storage_buffer_object")) {
-            extBlock.append("\n#extension GL_ARB_shader_storage_buffer_object : enable");
-        }
-        int minHeaderInsertPos = 0;
-        if (!extBlock.isEmpty()) {
-            Matcher vm = VERSION_LINE.matcher(s);
-            if (vm.find()) {
-                int verEnd = vm.end();
-                s = s.substring(0, verEnd) + extBlock + s.substring(verEnd);
-                minHeaderInsertPos = verEnd + extBlock.length();
-                if (minHeaderInsertPos < s.length() && s.charAt(minHeaderInsertPos) == '\r') minHeaderInsertPos++;
-                if (minHeaderInsertPos < s.length() && s.charAt(minHeaderInsertPos) == '\n') minHeaderInsertPos++;
+    private static String patch(String source, boolean fallback) {
+        if (source == null) return null;
+        var shader = new VertexShaderSource(source, fallback);
+        StringBuilder out = shader.redirect(HEADER_DECLS);
+        if (out == null) return source;
+        transform(out, shader);
+        style(out);
+        if (shader.has(COLOR)) color(out, shader);
+        if (shader.has(UV)) texture(out, shader, UV);
+        if (shader.has(MID_TEX)) texture(out, shader, MID_TEX);
+        if (shader.has(LIGHT)) light(out, shader);
+        out.append("    } else {\n");
+        for (var input : VertexShaderSource.Input.values()) {
+            if (shader.has(input)) {
+                out.append("        ").append(input.local).append(" = ").append(shader.name(input)).append(";\n");
             }
         }
+        out.append("""
+                        hexie_Emissive = 0.0;
+                        hexie_CutoutThreshold = -1.0;
+                        hexie_ShaderParams = vec4(0.0);
+                    }
+                    hexie_orig_main();
+                }
+                """);
+        return out.toString();
+    }
 
-        int insertPos = findHeaderInsertOffset(s, minHeaderInsertPos);
-        StringBuilder out = new StringBuilder(s.length() + HEADER_DECLS.length() + 1800);
-        out.append(s, 0, insertPos);
-        out.append('\n').append(HEADER_DECLS);
-        out.append(s, insertPos, s.length());
-        out.append("\nvoid main() {\n");
-        out.append("    if (hexie_Instanced != 0) {\n");
-        out.append("        mat3 hRot = mat3(hexie_Col0.xyz, hexie_Col1.xyz, hexie_Col2.xyz);\n");
-        out.append("        vec3 hOff = vec3(hexie_Col0.w, hexie_Col1.w, hexie_Col2.w);\n");
+    private static void transform(StringBuilder out, VertexShaderSource shader) {
+        String posAttr = shader.name(POSITION);
+        String normAttr = shader.name(NORMAL);
+        String tanAttr = shader.name(TANGENT);
+        out.append('\n');
+        out.append("""
+                void main() {
+                    if (hexie_Instanced != 0) {
+                        mat3 hRot = mat3(hexie_Col0.xyz, hexie_Col1.xyz, hexie_Col2.xyz);
+                        vec3 hOff = vec3(hexie_Col0.w, hexie_Col1.w, hexie_Col2.w);
+                """);
         out.append("        hexie_Pos = hRot * ").append(posAttr).append(" + hOff;\n");
-        if (hasNorm || hasTan) {
+        if (shader.has(NORMAL) || shader.has(TANGENT)) {
             out.append("        vec3 hC0 = cross(hRot[1], hRot[2]);\n");
             out.append("        float hDet = dot(hRot[0], hC0) < 0.0 ? -1.0 : 1.0;\n");
         }
-        if (hasNorm) {
+        if (shader.has(NORMAL)) {
             out.append("        mat3 hNormMat = mat3(hC0, cross(hRot[2], hRot[0]), cross(hRot[0], hRot[1])) * hDet;\n");
             out.append("        vec3 hN = hNormMat * ").append(normAttr).append(";\n");
             out.append("        float hNLen = length(hN);\n");
             out.append("        hexie_Norm = hNLen > 1e-6 ? (hN / hNLen) : ").append(normAttr).append(";\n");
         }
-        if (hasTan) {
+        if (shader.has(TANGENT)) {
             out.append("        vec3 hT = hRot * ").append(tanAttr).append(".xyz;\n");
             out.append("        float hTLen = length(hT);\n");
             out.append("        hexie_Tan = vec4(hTLen > 1e-6 ? (hT / hTLen) : ").append(tanAttr)
                     .append(".xyz, ").append(tanAttr).append(".w * hDet);\n");
         }
-        out.append("        vec4 hStyle0 = vec4(1.0);\n");
-        out.append("        vec4 hStyle1 = vec4(0.0, 0.0, 1.0, 1.0);\n");
-        out.append("        vec4 hStyle2 = vec4(0.0, -1.0, -1.0, -1.0);\n");
-        out.append("        vec4 hStyle3 = vec4(0.0);\n");
-        out.append("#ifdef HEXIE_HAS_STYLE_SSBO\n");
-        out.append("        if (hexie_Styled != 0) {\n");
-        out.append("            HexieInstanceStyle hSt = hexie_Styles[hexie_StyleIdx];\n");
-        out.append("            hStyle0 = hSt.s0;\n");
-        out.append("            hStyle1 = hSt.s1;\n");
-        out.append("            hStyle2 = hSt.s2;\n");
-        out.append("            hStyle3 = hSt.s3;\n");
+    }
+
+    private static void style(StringBuilder out) {
+        out.append("""
+                        vec4 hStyle0 = vec4(1.0);
+                        vec4 hStyle1 = vec4(0.0, 0.0, 1.0, 1.0);
+                        vec4 hStyle2 = vec4(0.0, -1.0, -1.0, -1.0);
+                        vec4 hStyle3 = vec4(0.0);
+                #ifdef HEXIE_HAS_STYLE_SSBO
+                        if (hexie_Styled != 0) {
+                            HexieInstanceStyle hSt = hexie_Styles[hexie_StyleIdx];
+                            hStyle0 = hSt.s0;
+                            hStyle1 = hSt.s1;
+                            hStyle2 = hSt.s2;
+                            hStyle3 = hSt.s3;
+                        }
+                #endif
+                        hexie_Emissive = hStyle2.x;
+                        hexie_CutoutThreshold = hStyle2.w;
+                        hexie_ShaderParams = hStyle3;
+                """);
+    }
+
+    private static void color(StringBuilder out, VertexShaderSource shader) {
+        out.append("        vec4 hFinalTint = hStyle0 * hexie_Tint;\n");
+        if (shader.has(NORMAL)) {
+            out.append("""
+                            if (hexie_BlockShade != 0) {
+                                vec3 hN2 = hexie_Norm * hexie_Norm;
+                                float hShade = clamp(hN2.x * 0.6 + hN2.y * (hexie_Norm.y >= 0.0 ? 1.0 : 0.5) + hN2.z * 0.8, 0.5, 1.0);
+                                hFinalTint.rgb *= mix(hShade, 1.0, clamp(hexie_Emissive, 0.0, 1.0));
+                            }
+                    """);
+        }
+        out.append("        hexie_Color = ").append(shader.name(COLOR))
+                .append("vec3".equals(shader.type(COLOR)) ? " * hFinalTint.rgb;\n" : " * hFinalTint;\n");
+    }
+
+    private static void texture(StringBuilder out, VertexShaderSource shader, VertexShaderSource.Input input) {
+        out.append("        ").append(input.local).append(" = ").append(shader.name(input)).append(" * hStyle1.zw + hStyle1.xy;\n");
+    }
+
+    private static void light(StringBuilder out, VertexShaderSource shader) {
+        String uv2Attr = shader.name(LIGHT);
+        out.append("""
+                        if (hexie_VolSize.x > 0.0 || hStyle2.y >= 0.0 || hStyle2.z >= 0.0 || hStyle2.x > 0.0) {
+                            vec2 hFinal;
+                            if (hexie_VolSize.x > 0.0) {
+                """);
+        if (shader.has(NORMAL)) {
+            out.append("                vec3 hCell = hexie_Pos + hexie_Norm * 0.15 - hexie_VolOrigin;\n");
+        } else {
+            out.append("                vec3 hCell = hexie_Pos - hexie_VolOrigin;\n");
+        }
+        out.append("""
+                                vec3 hEdge = min(hCell, hexie_VolSize - hCell);
+                                float hW = smoothstep(0.0, 4.0, min(hEdge.x, min(hEdge.y, hEdge.z)));
+                                vec2 hLv = texture(hexie_LightVol, clamp(hCell / hexie_VolSize, vec3(0.004), vec3(0.996))).rg;
+                """);
+        out.append("                hFinal = mix(vec2(").append(uv2Attr).append(") / 240.0, hLv, hW);\n");
+        out.append("            } else {\n");
+        out.append("                hFinal = vec2(").append(uv2Attr).append(") / 240.0;\n");
+        out.append("""
+                            }
+                            if (hStyle2.y >= 0.0) hFinal.x = clamp(hStyle2.y, 0.0, 1.0);
+                            if (hStyle2.z >= 0.0) hFinal.y = clamp(hStyle2.z, 0.0, 1.0);
+                            if (hStyle2.x > 0.0) hFinal.x = max(hFinal.x, clamp(hStyle2.x, 0.0, 1.0));
+                """);
+        if ("ivec2".equals(shader.type(LIGHT))) {
+            out.append("            hexie_UV2 = ivec2(round(hFinal * 240.0));\n");
+        } else {
+            out.append("            hexie_UV2 = hFinal * 240.0;\n");
+        }
+        out.append("        } else {\n");
+        out.append("            hexie_UV2 = ").append(uv2Attr).append(";\n");
         out.append("        }\n");
-        out.append("#endif\n");
-        out.append("        hexie_Emissive = hStyle2.x;\n");
-        out.append("        hexie_CutoutThreshold = hStyle2.w;\n");
-        out.append("        hexie_ShaderParams = hStyle3;\n");
-        if (hasCol) {
-            out.append("        vec4 hFinalTint = hStyle0 * hexie_Tint;\n");
-            if (hasNorm) {
-                out.append("        if (hexie_BlockShade != 0) {\n");
-                out.append("            vec3 hN2 = hexie_Norm * hexie_Norm;\n");
-                out.append("            float hShade = clamp(hN2.x * 0.6 + hN2.y * (hexie_Norm.y >= 0.0 ? 1.0 : 0.5) + hN2.z * 0.8, 0.5, 1.0);\n");
-                out.append("            hFinalTint.rgb *= mix(hShade, 1.0, clamp(hexie_Emissive, 0.0, 1.0));\n");
-                out.append("        }\n");
-            }
-            if ("vec3".equals(colType)) {
-                out.append("        hexie_Color = ").append(colAttr).append(" * hFinalTint.rgb;\n");
-            } else {
-                out.append("        hexie_Color = ").append(colAttr).append(" * hFinalTint;\n");
-            }
-        }
-        if (hasUv0) {
-            out.append("        hexie_UV0 = ").append(uv0Attr).append(" * hStyle1.zw + hStyle1.xy;\n");
-        }
-        if (hasMidTex) {
-            out.append("        hexie_MidTex = ").append(midTexAttr).append(" * hStyle1.zw + hStyle1.xy;\n");
-        }
-        if (hasUv2) {
-            out.append("        if (hexie_VolSize.x > 0.0 || hStyle2.y >= 0.0 || hStyle2.z >= 0.0 || hStyle2.x > 0.0) {\n");
-            out.append("            vec2 hFinal;\n");
-            out.append("            if (hexie_VolSize.x > 0.0) {\n");
-            if (hasNorm) {
-                out.append("                vec3 hCell = hexie_Pos + hexie_Norm * 0.15 - hexie_VolOrigin;\n");
-            } else {
-                out.append("                vec3 hCell = hexie_Pos - hexie_VolOrigin;\n");
-            }
-            out.append("                vec3 hEdge = min(hCell, hexie_VolSize - hCell);\n");
-            out.append("                float hW = smoothstep(0.0, 4.0, min(hEdge.x, min(hEdge.y, hEdge.z)));\n");
-            out.append("                vec2 hLv = texture(hexie_LightVol, clamp(hCell / hexie_VolSize, vec3(0.004), vec3(0.996))).rg;\n");
-            out.append("                hFinal = mix(vec2(").append(uv2Attr).append(") / 240.0, hLv, hW);\n");
-            out.append("            } else {\n");
-            out.append("                hFinal = vec2(").append(uv2Attr).append(") / 240.0;\n");
-            out.append("            }\n");
-            out.append("            if (hStyle2.y >= 0.0) hFinal.x = clamp(hStyle2.y, 0.0, 1.0);\n");
-            out.append("            if (hStyle2.z >= 0.0) hFinal.y = clamp(hStyle2.z, 0.0, 1.0);\n");
-            out.append("            if (hStyle2.x > 0.0) hFinal.x = max(hFinal.x, clamp(hStyle2.x, 0.0, 1.0));\n");
-            if ("ivec2".equals(uv2Type)) {
-                out.append("            hexie_UV2 = ivec2(round(hFinal * 240.0));\n");
-            } else {
-                out.append("            hexie_UV2 = hFinal * 240.0;\n");
-            }
-            out.append("        } else {\n");
-            out.append("            hexie_UV2 = ").append(uv2Attr).append(";\n");
-            out.append("        }\n");
-        }
-        out.append("    } else {\n");
-        out.append("        hexie_Pos = ").append(posAttr).append(";\n");
-        if (hasNorm) out.append("        hexie_Norm = ").append(normAttr).append(";\n");
-        if (hasTan) out.append("        hexie_Tan = ").append(tanAttr).append(";\n");
-        if (hasCol) out.append("        hexie_Color = ").append(colAttr).append(";\n");
-        if (hasUv0) out.append("        hexie_UV0 = ").append(uv0Attr).append(";\n");
-        if (hasMidTex) out.append("        hexie_MidTex = ").append(midTexAttr).append(";\n");
-        if (hasUv2) out.append("        hexie_UV2 = ").append(uv2Attr).append(";\n");
-        out.append("        hexie_Emissive = 0.0;\n");
-        out.append("        hexie_CutoutThreshold = -1.0;\n");
-        out.append("        hexie_ShaderParams = vec4(0.0);\n");
-        out.append("    }\n");
-        out.append("    hexie_orig_main();\n");
-        out.append("}\n");
-        return out.toString();
-    }
-
-    private static String redirectAttr(String src, String attrName, String typeRegex, String workingVar) {
-        String renamed = Pattern.compile("(?<!\\.)\\b" + Pattern.quote(attrName) + "\\b")
-                .matcher(src)
-                .replaceAll(workingVar);
-        Matcher dm = declPattern(typeRegex, workingVar).matcher(renamed);
-        if (!dm.find()) return src;
-        String layoutPrefix = dm.group(1) != null ? dm.group(1) : "";
-        String exactType = dm.group(2);
-        return dm.replaceFirst(Matcher.quoteReplacement(
-                layoutPrefix + "in " + exactType + " " + attrName + ";\n" + exactType + " " + workingVar + ";"));
-    }
-
-    private static Pattern declPattern(String typeRegex, String name) {
-        return Pattern.compile(
-                "((?:layout\\s*\\([^)]*\\)\\s*)?)\\bin\\s+(?:(?:highp|mediump|lowp)\\s+)?(" + typeRegex + ")\\s+"
-                        + Pattern.quote(name) + "\\s*;");
-    }
-
-    private static int parseGlslVersion(String src) {
-        Matcher m = VERSION_LINE.matcher(src);
-        if (!m.find()) return 150;
-        try {
-            return Integer.parseInt(m.group(1));
-        } catch (NumberFormatException e) {
-            return 150;
-        }
-    }
-
-    private static int findHeaderInsertOffset(String src, int startOffset) {
-        int len = src.length();
-        int i = Math.max(0, Math.min(startOffset, len));
-        int lastDirectiveEnd = i;
-        while (i < len) {
-            int lineStart = i;
-            int nl = src.indexOf('\n', i);
-            int lineEnd = nl < 0 ? len : nl + 1;
-            String trimmed = src.substring(lineStart, nl < 0 ? len : nl).trim();
-            if (trimmed.isEmpty() || trimmed.startsWith("//")) {
-                i = lineEnd;
-                continue;
-            }
-            if (trimmed.startsWith("#version") || trimmed.startsWith("#extension")) {
-                lastDirectiveEnd = lineEnd;
-                i = lineEnd;
-                continue;
-            }
-            break;
-        }
-        return lastDirectiveEnd;
     }
 }

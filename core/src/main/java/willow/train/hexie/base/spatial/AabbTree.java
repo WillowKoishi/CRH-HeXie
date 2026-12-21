@@ -1,5 +1,7 @@
 package willow.train.hexie.base.spatial;
 
+import java.util.Comparator;
+import java.util.List;
 import java.util.function.Consumer;
 import willow.train.hexie.base.spatial.model.AABB;
 import willow.train.hexie.base.spatial.model.Vec;
@@ -7,6 +9,11 @@ import static willow.train.hexie.base.spatial.PickGeometry.union;
 
 /** Height-balanced BVH. Leaves remain addressable when ancestors rotate. */
 final class AabbTree<T> {
+    @FunctionalInterface
+    interface RayTest {
+        double entry(AABB box, double limit);
+    }
+
     static final class Node<T> {
         AABB box;
         final T item;
@@ -22,6 +29,40 @@ final class AabbTree<T> {
 
     private Node<T> root;
     AABB bounds() { return root == null ? null : root.box; }
+
+    /** Group static leaves once along their widest axis. Each internal bound is computed once. */
+    static <T> AabbTree<T> fromLeaves(List<Node<T>> leaves) {
+        AabbTree<T> tree = new AabbTree<>();
+        if (leaves.isEmpty()) return tree;
+        double minX = Double.POSITIVE_INFINITY, minY = minX, minZ = minX;
+        double maxX = Double.NEGATIVE_INFINITY, maxY = maxX, maxZ = maxX;
+        for (Node<T> leaf : leaves) {
+            AABB box = leaf.box;
+            minX = Math.min(minX, box.minX());
+            minY = Math.min(minY, box.minY());
+            minZ = Math.min(minZ, box.minZ());
+            maxX = Math.max(maxX, box.maxX());
+            maxY = Math.max(maxY, box.maxY());
+            maxZ = Math.max(maxZ, box.maxZ());
+        }
+        double x = maxX - minX, y = maxY - minY, z = maxZ - minZ;
+        if (x >= y && x >= z) leaves.sort(Comparator.comparingDouble(leaf -> leaf.box.minX()));
+        else if (y >= z) leaves.sort(Comparator.comparingDouble(leaf -> leaf.box.minY()));
+        else leaves.sort(Comparator.comparingDouble(leaf -> leaf.box.minZ()));
+        tree.root = build(leaves, 0, leaves.size());
+        return tree;
+    }
+
+    private static <T> Node<T> build(List<Node<T>> leaves, int start, int end) {
+        if (end - start == 1) return leaves.get(start);
+        int middle = (start + end) >>> 1;
+        Node<T> branch = new Node<>(null, null);
+        branch.left = build(leaves, start, middle);
+        branch.right = build(leaves, middle, end);
+        branch.left.parent = branch.right.parent = branch;
+        branch.refit();
+        return branch;
+    }
 
     Node<T> insert(AABB bounds, T item) {
         var leaf = new Node<>(bounds, item);
@@ -102,16 +143,16 @@ final class AabbTree<T> {
         }
     }
 
-    void query(PickGeometry.Ray ray, SpatialPicker.Query query, Consumer<T> visit) {
+    void query(RayTest ray, SpatialPicker.Query query, Consumer<T> visit) {
         if (root != null && Double.isFinite(entry(root, ray, query))) descend(root, ray, query, visit);
     }
 
-    private double entry(Node<T> n, PickGeometry.Ray ray, SpatialPicker.Query query) {
+    private double entry(Node<T> n, RayTest ray, SpatialPicker.Query query) {
         query.visited++;
         return ray.entry(n.box, query.limit);
     }
 
-    private void descend(Node<T> n, PickGeometry.Ray ray, SpatialPicker.Query q, Consumer<T> visit) {
+    private void descend(Node<T> n, RayTest ray, SpatialPicker.Query q, Consumer<T> visit) {
         if (n.left == null) { visit.accept(n.item); return; }
         double a = entry(n.left, ray, q), b = entry(n.right, ray, q);
         var first = a <= b ? n.left : n.right;

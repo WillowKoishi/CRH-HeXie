@@ -28,9 +28,7 @@ public final class AabbCollisionSolver {
     }
 
     public static boolean intersects(AABB a, AABB b) {
-        return a.min().x() < b.max().x() && a.max().x() > b.min().x()
-                && a.min().y() < b.max().y() && a.max().y() > b.min().y()
-                && a.min().z() < b.max().z() && a.max().z() > b.min().z();
+        return a.intersects(b);
     }
 
     public static AABB expandTowards(AABB box, Vec delta) {

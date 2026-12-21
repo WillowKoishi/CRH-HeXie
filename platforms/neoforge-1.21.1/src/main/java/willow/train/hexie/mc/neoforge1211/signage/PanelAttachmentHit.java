@@ -58,24 +58,22 @@ public final class PanelAttachmentHit {
     private PanelAttachmentHit() {}
 
     public static Target resolve(BlockGetter level, BlockPos clicked, BlockHitResult hit) {
-        PartStructures.Root root = PartStructures.resolve(level, clicked);
-        BlockPos pos = root == null ? clicked : root.pos();
-        BlockState state = root == null ? level.getBlockState(clicked) : root.state();
-        PanelAttachmentPicker.PanelDescriptor desc = buildDescriptor(level, pos, state, root);
-        PanelAttachmentPicker.HitResult res = PanelAttachmentPicker.resolve(
-                desc, NeoForgeLevelBlockSpace.toFace(hit.getDirection()), toCoreVec(hit.getLocation()));
-        return new Target(pos, state, Kind.fromCore(res.kind()), res.slot());
+        return resolve(level, clicked, hit, false);
     }
 
     /** Clipboard may populate the lower marking band without inventing a removable text/logo item. */
     public static Target emptyMarkingTarget(BlockGetter level, BlockPos clicked, BlockHitResult hit) {
+        return resolve(level, clicked, hit, true);
+    }
+
+    private static Target resolve(BlockGetter level, BlockPos clicked, BlockHitResult hit, boolean includeEmpty) {
         PartStructures.Root root = PartStructures.resolve(level, clicked);
         BlockPos pos = root == null ? clicked : root.pos();
         BlockState state = root == null ? level.getBlockState(clicked) : root.state();
         PanelAttachmentPicker.PanelDescriptor desc = buildDescriptor(level, pos, state, root);
         Face hitFace = NeoForgeLevelBlockSpace.toFace(hit.getDirection());
         Vec hitPoint = toCoreVec(hit.getLocation());
-        PanelAttachmentPicker.HitResult res = root != null
+        PanelAttachmentPicker.HitResult res = includeEmpty && root != null
                 ? PanelAttachmentPicker.resolveOrEmptyMarkingTarget(desc, hitFace, hitPoint)
                 : PanelAttachmentPicker.resolve(desc, hitFace, hitPoint);
         return new Target(pos, state, Kind.fromCore(res.kind()), res.slot());
@@ -124,7 +122,7 @@ public final class PanelAttachmentHit {
                 && state.hasProperty(PanelDisplayMount.PROPERTY)
                 && hasHorizontalFacing;
         PanelDisplayLayout displayMount = supportsDisplay ? PanelDisplayMount.get(state).core() : PanelDisplayLayout.NONE;
-        PanelDisplayColumnKind displayCol = supportsDisplay ? toCoreColumn(PanelDisplayColumn.get(state)) : PanelDisplayColumnKind.ROOT;
+        PanelDisplayColumnKind displayCol = supportsDisplay ? PanelDisplayColumn.get(state).core() : PanelDisplayColumnKind.ROOT;
         boolean displayColValid = supportsDisplay && PanelDisplayColumn.isValid(state);
         willow.train.hexie.base.spatial.model.AABB displayBounds =
                 (supportsDisplay && displayMount != PanelDisplayLayout.NONE && displayColValid)
@@ -172,7 +170,8 @@ public final class PanelAttachmentHit {
                 markingData);
     }
 
-    private static SignDataModels.VehicleMarkingData toCoreMarkings(VehicleMarkingSurface.VehicleMarkings markings) {
+    static SignDataModels.VehicleMarkingData toCoreMarkings(VehicleMarkingSurface.VehicleMarkings markings) {
+        if (markings instanceof VehicleMarkingPartEntity entity) return entity.data();
         String carriageNumber = markings instanceof PassengerDisplayPanel.PassengerDisplayHost host ? host.carriageNumber() : "";
         return new SignDataModels.VehicleMarkingData(
                 carriageNumber,
@@ -186,24 +185,6 @@ public final class PanelAttachmentHit {
                 markings.harmony(1),
                 PanelTextMenu.toCore(markings.panelText(0)),
                 PanelTextMenu.toCore(markings.panelText(1)));
-    }
-
-    static PanelDisplayColumnKind toCoreColumn(PanelDisplayColumn column) {
-        if (column == null) return PanelDisplayColumnKind.ROOT;
-        return switch (column) {
-            case NEGATIVE -> PanelDisplayColumnKind.NEGATIVE;
-            case POSITIVE -> PanelDisplayColumnKind.POSITIVE;
-            case ROOT -> PanelDisplayColumnKind.ROOT;
-        };
-    }
-
-    static PanelDisplayColumn fromCoreColumn(PanelDisplayColumnKind column) {
-        if (column == null) return PanelDisplayColumn.ROOT;
-        return switch (column) {
-            case NEGATIVE -> PanelDisplayColumn.NEGATIVE;
-            case POSITIVE -> PanelDisplayColumn.POSITIVE;
-            case ROOT -> PanelDisplayColumn.ROOT;
-        };
     }
 
     static willow.train.hexie.base.spatial.model.AABB toCoreAabb(AABB box) {

@@ -26,19 +26,18 @@ import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.state.BlockState;
-import net.neoforged.fml.ModList;
 import net.neoforged.neoforge.client.model.data.ModelData;
 import willow.train.hexie.HexieCore;
-import willow.train.hexie.creative.CreativeCatalog;
 import willow.train.hexie.custom.paint.ImageCropResampler;
 import willow.train.hexie.mc.neoforge1211.HexieNeoForgeMod;
 import willow.train.hexie.mc.neoforge1211.base.client.AquaTheme;
+import willow.train.hexie.mc.neoforge1211.packs.creative.NeoForgeCreativeCatalogAdapter;
 
 /**
  * Thin NeoForge 1.21.1 modal popup allowing players to browse/search existing HeXie carriage panel
  * blocks and extract their primary face texture directly into the Free Paint canvas as a base livery.
  *
- * <p>Delegates catalog legacy carriage name resolution to {@code :core} {@link CreativeCatalog} and
+ * <p>Shares the creative tab catalog via {@link NeoForgeCreativeCatalogAdapter} and delegates
  * ABGR-to-ARGB / nearest-neighbor resampling math to {@code :core} {@link ImageCropResampler}.</p>
  */
 final class CarriageTexturePickerPopup {
@@ -46,8 +45,6 @@ final class CarriageTexturePickerPopup {
 
     private static final int COLS = 6;
     private static final int CELL = 34;
-
-    private static volatile CreativeCatalog cachedCatalog;
 
     private final int x, y, width, height;
     private final int targetSize;
@@ -73,14 +70,8 @@ final class CarriageTexturePickerPopup {
 
     private static List<String> legacyCreativeNames() {
         try {
-            CreativeCatalog catalog = cachedCatalog;
-            if (catalog == null) {
-                ModList modList = ModList.get();
-                catalog = CreativeCatalog.loadFromClasspath(modList != null ? modList::isLoaded : id -> false);
-                cachedCatalog = catalog;
-            }
-            return catalog.legacyCreativeNames();
-        } catch (Throwable ex) {
+            return NeoForgeCreativeCatalogAdapter.catalog().legacyCreativeNames();
+        } catch (RuntimeException ex) {
             HexieNeoForgeMod.LOGGER.debug("Failed to load :core CreativeCatalog legacy names", ex);
             return List.of();
         }

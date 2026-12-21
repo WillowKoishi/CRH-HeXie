@@ -1,7 +1,5 @@
 package willow.train.hexie.mc.neoforge1211.signage;
 
-import java.util.Map;
-import java.util.Optional;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.registries.BuiltInRegistries;
@@ -22,24 +20,15 @@ import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.event.entity.player.PlayerInteractEvent;
 import willow.train.hexie.HexieCore;
 import willow.train.hexie.base.space.BlockId;
-import willow.train.hexie.mc.neoforge1211.carbody.PartInstallation;
-import willow.train.hexie.mc.neoforge1211.carbody.PartStructure;
-import willow.train.hexie.mc.neoforge1211.carbody.PartStructures;
-import willow.train.hexie.mc.neoforge1211.host.NeoForgeRayPickBridge;
+import willow.train.hexie.mc.neoforge1211.codec.BlockStateCodec;
 import willow.train.hexie.mc.neoforge1211.world.NeoForgeLevelBlockSpace;
 import willow.train.hexie.signage.PanelAttachmentPicker;
 import willow.train.hexie.signage.PanelConversionCatalog.RevertPlan;
-import willow.train.hexie.signage.PanelConversionCatalog;
 import willow.train.hexie.signage.SignageToolService.ActionKind;
-import willow.train.hexie.signage.SignageToolService.InteractionDecision;
 import willow.train.hexie.signage.SignageToolService.SignageTool;
 import willow.train.hexie.signage.SignageToolService;
 
-/**
- * Selective White Brush removal of one clicked attachment, as an atomic transaction.
- * Enforces {@code :core} {@link SignageToolService} remove-only policy (never copies, pastes,
- * converts, or opens editors) and preserves {@link StickerRemoveHook} cleanly for Z9-B.
- */
+/** Removes one clicked attachment. Only successful server edits return items. */
 @EventBusSubscriber(modid = HexieCore.MOD_ID)
 public final class PanelAttachmentRemoval {
     @FunctionalInterface
@@ -51,7 +40,6 @@ public final class PanelAttachmentRemoval {
 
     private PanelAttachmentRemoval() {}
 
-    /** Decoupled hook registered by Z9 FreeSticker so Z8 never imports Z9. */
     public static void setStickerRemoveHook(StickerRemoveHook hook) {
         stickerHook = hook;
     }
@@ -87,128 +75,93 @@ public final class PanelAttachmentRemoval {
     }
 
     public static InteractionResult remove(UseOnContext context) {
-        var player = context.getPlayer();
+        if (!PanelEdits.permitted(context, context.getClickedPos())) return InteractionResult.FAIL;
         Level level = context.getLevel();
-        if (player == null || player.level() != level || player.isSpectator() || !player.mayBuild()) {
+        var target = resolve(context);
+        if (target.kind() == PanelAttachmentHit.Kind.NONE) {
+            return tryRemoveSticker(level, context.getClickedPos(), context.getClickedFace())
+                    ? InteractionResult.sidedSuccess(level.isClientSide) : InteractionResult.PASS;
+        }
+
+        var hit = new PanelAttachmentPicker.HitResult(
+                NeoForgeLevelBlockSpace.toCell(target.pos()), target.kind().core(), target.slot());
+        var action = PanelEdits.action(context, target.state(), SignageTool.WHITE_BRUSH, hit);
+        if (action == ActionKind.FAIL) return InteractionResult.FAIL;
+        if (action != ActionKind.REMOVE_ATTACHMENT) return InteractionResult.PASS;
+
+        var edit = plan(level, target, hit);
+        if (edit == null) return InteractionResult.PASS;
+        if (!PanelEdits.replace(context, target.pos(), target.state(), edit.state(), edit.clear())) {
             return InteractionResult.FAIL;
         }
-        BlockHitResult hit = new BlockHitResult(context.getClickLocation(),
-                context.getClickedFace(), context.getClickedPos(), false);
-        PanelAttachmentHit.Target target = PanelAttachmentHit.resolve(level, context.getClickedPos(), hit);
-        if (target.kind() == PanelAttachmentHit.Kind.NONE && NeoForgeRayPickBridge.currentPick(context.getClickedPos()) == null) {
-            var eye = player.getEyePosition();
-            var look = player.getLookAngle();
-            var overhang = PanelAttachmentSurface.pickNearbyOverhang(
-                    level, context.getClickedPos(), eye, eye.add(look.scale(6.0)));
-            if (overhang != null) {
-                BlockState ownerState = level.getBlockState(overhang.owner());
-                PanelAttachmentHit.Kind k = overhang.control() == PanelAttachmentSurface.Control.NUMBER
-                        ? PanelAttachmentHit.Kind.NUMBER : PanelAttachmentHit.Kind.SIGN;
-                target = new PanelAttachmentHit.Target(overhang.owner(), ownerState, k, 0);
-            }
-        }
-        if (target.kind() == PanelAttachmentHit.Kind.NONE) {
-            if (tryRemoveSticker(level, context.getClickedPos(), context.getClickedFace())) {
-                return InteractionResult.sidedSuccess(level.isClientSide);
-            }
-            return InteractionResult.PASS;
-        }
-
-        final PanelAttachmentHit.Target resolved = target;
-        BlockPos pos = resolved.pos();
-        BlockState state = resolved.state();
-        BlockId blockId = PanelConversionRegistry.blockId(state.getBlock());
-        PanelAttachmentPicker.HitResult coreHit = new PanelAttachmentPicker.HitResult(
-                NeoForgeLevelBlockSpace.toCell(pos), resolved.kind().core(), resolved.slot());
-        InteractionDecision decision = SignageToolService.resolveInteraction(
-                blockId == null ? BlockId.AIR : blockId,
-                SignageTool.WHITE_BRUSH,
-                SignageTool.fromItemId(PanelConversion.itemId(player.getItemInHand(
-                        context.getHand() == InteractionHand.MAIN_HAND ? InteractionHand.OFF_HAND : InteractionHand.MAIN_HAND))),
-                player.isShiftKeyDown(),
-                false,
-                player.mayBuild(),
-                player.isSpectator(),
-                false,
-                false,
-                coreHit,
-                -1,
-                false,
-                state.getBlock() instanceof VehicleMarkingSurface);
-        if (decision.action() == ActionKind.FAIL) return InteractionResult.FAIL;
-        if (decision.action() != ActionKind.REMOVE_ATTACHMENT) return InteractionResult.PASS;
-
-        PartStructures.Root root = PartStructures.resolve(level, pos);
-        VehicleMarkingSurface.VehicleMarkings markings = level.getBlockEntity(pos) instanceof VehicleMarkingSurface.VehicleMarkings content ? content : null;
-        BlockState next = state;
-        ItemStack recovered = ItemStack.EMPTY;
-
-        switch (resolved.kind()) {
-            case SIGN, NUMBER -> {
-                boolean number = resolved.kind() == PanelAttachmentHit.Kind.NUMBER;
-                PanelDisplayMount currentMount = PanelDisplayMount.get(state);
-                PanelDisplayMount mount = currentMount.remove(number);
-                if (mount == currentMount) return InteractionResult.PASS;
-                next = state.setValue(PanelDisplayMount.PROPERTY, mount);
-                if (mount == PanelDisplayMount.NONE) {
-                    next = next.setValue(PanelDisplayColumn.PROPERTY, PanelDisplayColumn.ROOT);
-                }
-                recovered = itemFromId(number
-                        ? PanelConversionCatalog.CRH2A_CARRIAGE_NUMBER_DISPLAY
-                        : PanelConversionCatalog.CRH2A_ELECTRONIC_SIGNAGE);
-            }
-            case LEGACY -> {
-                Optional<RevertPlan> revertPlan = PanelConversionCatalog.planRevert(PanelConversion.toStateData(state));
-                next = plainPanel(state, revertPlan.orElse(null));
-                if (next.equals(state)) return InteractionResult.PASS;
-                recovered = revertPlan.flatMap(RevertPlan::recoveredItem)
-                        .map(PanelAttachmentRemoval::itemFromId)
-                        .orElseGet(() -> fallbackLegacyRecovered(state));
-            }
-            case PANEL_TEXT -> {
-                if (markings == null) return InteractionResult.PASS;
-                recovered = itemFromId(PanelConversionCatalog.ITEM_PANEL_TEXT);
-            }
-            case HARMONY -> {
-                if (markings == null) return InteractionResult.PASS;
-                recovered = itemFromId(PanelConversionCatalog.ITEM_CRH_LOGO);
-            }
-            case MARKING_FIELDS -> {
-                if (markings == null) return InteractionResult.PASS;
-            }
-            default -> {
-                return InteractionResult.PASS;
-            }
-        }
-
-        Map<BlockPos, BlockState> previousCells = root == null ? Map.of(pos, state)
-                : root.structure().partCells(level, pos, state);
-        Map<BlockPos, BlockState> nextCells = next.getBlock() instanceof PartStructure part
-                ? part.partCells(level, pos, next) : Map.of(pos, next);
-        boolean changed = PartInstallation.replace(level, previousCells, nextCells, at -> false,
-                at -> level.mayInteract(player, at)
-                        && player.mayUseItemAt(at, context.getClickedFace(), context.getItemInHand()),
-                () -> {
-                    switch (resolved.kind()) {
-                        case NUMBER -> {
-                            if (level.getBlockEntity(pos) instanceof PassengerDisplayPanel.PassengerDisplayHost host) {
-                                host.setCarriageNumber("");
-                            }
-                        }
-                        case PANEL_TEXT -> markings.setPanelText(resolved.slot(), PanelText.EMPTY);
-                        case HARMONY -> markings.setHarmony(resolved.slot(), 0);
-                        case MARKING_FIELDS -> markings.clearMarkingText();
-                        default -> {}
-                    }
-                });
-        if (!changed) return InteractionResult.FAIL;
         if (!level.isClientSide) {
+            var player = context.getPlayer();
+            var recovered = edit.recovered();
             if (!player.isCreative() && !recovered.isEmpty() && !player.addItem(recovered)) {
                 player.drop(recovered, false);
             }
-            level.playSound(null, pos, SoundEvents.ITEM_FRAME_REMOVE_ITEM, SoundSource.BLOCKS, 0.6f, 1f);
+            level.playSound(null, target.pos(), SoundEvents.ITEM_FRAME_REMOVE_ITEM, SoundSource.BLOCKS, 0.6f, 1f);
         }
         return InteractionResult.sidedSuccess(level.isClientSide);
+    }
+
+    private static PanelAttachmentHit.Target resolve(UseOnContext context) {
+        Level level = context.getLevel();
+        BlockPos clicked = context.getClickedPos();
+        var hit = new BlockHitResult(context.getClickLocation(), context.getClickedFace(), clicked, false);
+        var target = PanelAttachmentHit.resolve(level, clicked, hit);
+        if (target.kind() != PanelAttachmentHit.Kind.NONE) return target;
+
+        var overhang = PanelAttachmentSurface.overhang(context.getPlayer(), clicked);
+        if (overhang == null) return target;
+        var kind = overhang.control() == PanelAttachmentSurface.Control.NUMBER
+                ? PanelAttachmentHit.Kind.NUMBER : PanelAttachmentHit.Kind.SIGN;
+        return new PanelAttachmentHit.Target(overhang.owner(), level.getBlockState(overhang.owner()), kind, 0);
+    }
+
+    private record Edit(BlockState state, ItemStack recovered, Runnable clear) {}
+
+    private static Edit plan(Level level, PanelAttachmentHit.Target target, PanelAttachmentPicker.HitResult hit) {
+        BlockState state = target.state();
+        var data = PanelConversion.toStateData(state);
+        var entity = level.getBlockEntity(target.pos());
+        var markings = entity instanceof VehicleMarkingSurface.VehicleMarkings content ? content : null;
+        boolean paint = switch (target.kind()) {
+            case PANEL_TEXT, HARMONY, MARKING_FIELDS -> true;
+            default -> false;
+        };
+        if (paint) {
+            if (markings == null) return null;
+            data = data.withPayload(SignageToolService.toCellData(PanelAttachmentHit.toCoreMarkings(markings)));
+        }
+        var plan = SignageToolService.planPanelRemoval(data, hit, null).orElse(null);
+        if (target.kind() == PanelAttachmentHit.Kind.LEGACY) return legacy(state, plan);
+        if (plan == null) return null;
+        var next = paint ? state : BlockStateCodec.resolve(plan.plainState());
+        if (next == null) return null;
+        var recovered = plan.recoveredItem().map(PanelAttachmentRemoval::itemFromId).orElse(ItemStack.EMPTY);
+        // Only touch the selected field. Other block-entity data can belong to an extension.
+        return new Edit(next, recovered, () -> {
+            switch (target.kind()) {
+                case NUMBER -> {
+                    if (level.getBlockEntity(target.pos()) instanceof PassengerDisplayPanel.PassengerDisplayHost host) {
+                        host.setCarriageNumber("");
+                    }
+                }
+                case PANEL_TEXT -> markings.setPanelText(target.slot(), PanelText.EMPTY);
+                case HARMONY -> markings.setHarmony(target.slot(), 0);
+                case MARKING_FIELDS -> markings.clearMarkingText();
+                default -> {}
+            }
+        });
+    }
+
+    private static Edit legacy(BlockState state, RevertPlan plan) {
+        var next = plainPanel(state, plan);
+        if (next.equals(state)) return null;
+        ItemStack item = plan == null ? fallbackLegacyRecovered(state)
+                : plan.recoveredItem().map(PanelAttachmentRemoval::itemFromId).orElse(ItemStack.EMPTY);
+        return new Edit(next, item, () -> {});
     }
 
     private static boolean isWhiteBrush(ItemStack stack) {

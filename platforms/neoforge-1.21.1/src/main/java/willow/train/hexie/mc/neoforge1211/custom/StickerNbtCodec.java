@@ -19,8 +19,8 @@ import willow.train.hexie.custom.sticker.StickerData.WindowParams;
 import willow.train.hexie.mc.neoforge1211.world.NeoForgeLevelBlockSpace;
 
 /**
- * Outer-boundary save-compatible MC 1.21.1 NBT &amp; buffer codecs for `:core` {@link StickerEntry} and
- * Z0 {@link StickerAttachmentPayload}, matching {@code H:\hexie}'s exact chunk attachment schema verbatim.
+ * Saves {@link StickerEntry} and {@link StickerAttachmentPayload} using the legacy
+ * chunk attachment schema and network buffer format.
  */
 public final class StickerNbtCodec {
     public static final String CHUNK_ENTRIES_KEY = "Entries";

@@ -30,9 +30,12 @@ public record CarriageAnimationState(
         List<VectorTextSurface> vectorTextSurfaces,
         List<OpeningCutoutSubmission> openings
 ) {
-    public static final CarriageAnimationState EMPTY = new CarriageAnimationState(
-            1L, List.of(), InstanceParams.DEFAULT, Map.of(),
-            List.of(), List.of(), List.of(), List.of(), List.of(), List.of(), List.of());
+    public static final CarriageAnimationState EMPTY = body(1L, List.of());
+
+    static CarriageAnimationState body(long revision, List<ModelPartRef> parts) {
+        return new CarriageAnimationState(revision, parts, InstanceParams.DEFAULT, Map.of(),
+                List.of(), List.of(), List.of(), List.of(), List.of(), List.of(), List.of());
+    }
 
     /** Per-bogey visual state (wheel spin, suspension catalog key, QJ valve gear, model parts). */
     public record BogeyVisualState(

@@ -1,7 +1,5 @@
 package willow.train.hexie.mc.neoforge1211.custom.client;
 
-import java.util.ArrayList;
-import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
 import net.minecraft.client.Minecraft;
@@ -12,12 +10,10 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.ItemStack;
-import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
 import net.minecraft.world.phys.shapes.CollisionContext;
-import net.minecraft.world.phys.shapes.VoxelShape;
 import net.neoforged.neoforge.client.event.RenderGuiEvent;
 import net.neoforged.neoforge.common.NeoForge;
 import willow.train.hexie.base.spatial.model.Vec;
@@ -41,9 +37,8 @@ import willow.train.hexie.render.GizmoOverlaySubmission;
 public final class FreePlaceClientController {
     private static final FreePlacePlacementController CORE_CONTROLLER = new FreePlacePlacementController();
     private static boolean installed;
-    private static long lastHudPreviewTick = Long.MIN_VALUE;
-    private static long lastHudPreviewKey = Long.MIN_VALUE;
-    private static PlacementPreview cachedHudPreview;
+    private record HudLabel(FreePlacePlacementController.PlacementPreview preview, Component text, int color, int background) {}
+    private static HudLabel lastLabel;
 
     public record PlacementPreview(
             BlockPos clickedPos,
@@ -91,26 +86,22 @@ public final class FreePlaceClientController {
 
     public static boolean handlePlaceBlock(BlockPos clickedPos, Direction clickedFace, Vec3 hitLocation, InteractionHand hand) {
         Minecraft mc = Minecraft.getInstance();
-        if (mc.level == null || mc.player == null) return false;
-        ItemStack stack = mc.player.getItemInHand(hand);
-        if (!isFreePlaceItem(stack)) return false;
-        PlacementPreview preview = computePreview(mc, stack, clickedPos, clickedFace, hitLocation,
-                mc.getTimer().getGameTimeDeltaPartialTick(true));
-        if (preview == null) return false;
-        CustomNetworkHandlers.sendFreePlacePlace(preview.placePos(), hand, preview.config());
-        return true;
+        return place(mc, clickedPos, clickedFace, hitLocation, hand, mc.getTimer().getGameTimeDeltaPartialTick(true));
     }
 
     public static boolean handlePlaceAir(InteractionHand hand) {
         Minecraft mc = Minecraft.getInstance();
+        if (mc.level == null || mc.player == null || !isFreePlaceItem(mc.player.getItemInHand(hand))) return false;
+        float partial = mc.getTimer().getGameTimeDeltaPartialTick(true);
+        BlockHitResult hit = FreePlaceItem.findOverhangingRoofHit(mc.level, mc.player, partial);
+        return hit != null && place(mc, hit.getBlockPos(), hit.getDirection(), hit.getLocation(), hand, partial);
+    }
+
+    private static boolean place(Minecraft mc, BlockPos pos, Direction face, Vec3 hit, InteractionHand hand, float partial) {
         if (mc.level == null || mc.player == null) return false;
         ItemStack stack = mc.player.getItemInHand(hand);
         if (!isFreePlaceItem(stack)) return false;
-        float partial = mc.getTimer().getGameTimeDeltaPartialTick(true);
-        BlockHitResult overhang = FreePlaceItem.findOverhangingRoofHit(mc.level, mc.player, partial);
-        if (overhang == null) return false;
-        PlacementPreview preview = computePreview(mc, stack, overhang.getBlockPos(),
-                overhang.getDirection(), overhang.getLocation(), partial);
+        PlacementPreview preview = computePreview(mc, stack, pos, face, hit, partial);
         if (preview == null) return false;
         CustomNetworkHandlers.sendFreePlacePlace(preview.placePos(), hand, preview.config());
         return true;
@@ -142,14 +133,15 @@ public final class FreePlaceClientController {
         if (mc.level == null || mc.player == null || clickedPos == null || hitLocation == null) return null;
         var targetState = mc.level.getBlockState(clickedPos);
         var ctx = CollisionContext.of(mc.player);
-        List<willow.train.hexie.base.spatial.model.AABB> collisionBoxes =
-                toCoreBoxes(targetState.getCollisionShape(mc.level, clickedPos, ctx));
-        List<willow.train.hexie.base.spatial.model.AABB> outlineBoxes =
-                toCoreBoxes(targetState.getShape(mc.level, clickedPos, ctx));
+        var collision = targetState.getCollisionShape(mc.level, clickedPos, ctx);
+        var outline = targetState.getShape(mc.level, clickedPos, ctx);
+        var collisionBoxes = NeoForgeLevelBlockSpace.toCoreBoxes(collision);
+        var outlineBoxes = collision == outline ? collisionBoxes : NeoForgeLevelBlockSpace.toCoreBoxes(outline);
 
         Vec3 eye = mc.player.getEyePosition(partial);
         Vec3 view = mc.player.getViewVector(partial);
         String modelId = FreePlaceNbtCodec.readItemModelId(stack);
+        boolean ctrlDown = Screen.hasControlDown();
 
         Optional<FreePlacePlacementController.PlacementPreview> solved = CORE_CONTROLLER.solvePreviewWithRay(
                 modelId,
@@ -164,33 +156,31 @@ public final class FreePlaceClientController {
                 targetState.canBeReplaced(),
                 cell -> mc.level.getBlockState(NeoForgeLevelBlockSpace.toBlockPos(cell)).canBeReplaced(),
                 NeoForgeLevelBlockSpace.toFace(mc.player.getDirection()),
-                Screen.hasControlDown());
-
-        Optional<FreePlaceConfig> copiedOpt = FreePlaceNbtCodec.readCopiedConfig(stack);
-        boolean ctrlDown = Screen.hasControlDown();
-        return solved.map(corePreview -> {
-            FreePlacePlacementController.PlacementPreview effective = corePreview;
-            if (copiedOpt.isPresent()) {
-                FreePlaceConfig baseCfg = corePreview.config();
-                FreePlaceConfig merged = FreePlaceNbtCodec.applyCopiedPoseForPlacement(
-                        copiedOpt.get().withModel(modelId),
-                        baseCfg.yaw(),
-                        baseCfg.offsetX(), baseCfg.offsetY(), baseCfg.offsetZ(),
-                        ctrlDown);
-                effective = new FreePlacePlacementController.PlacementPreview(
-                        corePreview.placeCell(),
-                        corePreview.surfaceFace(),
-                        corePreview.hitPos(),
-                        corePreview.surfacePatch(),
-                        merged,
-                        corePreview.fineGrid());
-            }
-            return new PlacementPreview(
-                    clickedPos.immutable(),
-                    NeoForgeLevelBlockSpace.toDirection(effective.surfaceFace()),
-                    NeoForgeLevelBlockSpace.toBlockPos(effective.placeCell()),
-                    effective);
-        }).orElse(null);
+                ctrlDown);
+        if (solved.isEmpty()) return null;
+        var corePreview = solved.get();
+        var copiedOpt = FreePlaceNbtCodec.readCopiedConfig(stack);
+        FreePlacePlacementController.PlacementPreview effective = corePreview;
+        if (copiedOpt.isPresent()) {
+            FreePlaceConfig baseCfg = corePreview.config();
+            FreePlaceConfig merged = FreePlaceNbtCodec.applyCopiedPoseForPlacement(
+                    copiedOpt.get().withModel(modelId),
+                    baseCfg.yaw(),
+                    baseCfg.offsetX(), baseCfg.offsetY(), baseCfg.offsetZ(),
+                    ctrlDown);
+            effective = new FreePlacePlacementController.PlacementPreview(
+                    corePreview.placeCell(),
+                    corePreview.surfaceFace(),
+                    corePreview.hitPos(),
+                    corePreview.surfacePatch(),
+                    merged,
+                    corePreview.fineGrid());
+        }
+        return new PlacementPreview(
+                clickedPos.immutable(),
+                NeoForgeLevelBlockSpace.toDirection(effective.surfaceFace()),
+                NeoForgeLevelBlockSpace.toBlockPos(effective.placeCell()),
+                effective);
     }
 
     /** Delegates Channel E 16×16 fine-grid + perimeter + yellow crosshair emission directly to {@code :core}. */
@@ -200,48 +190,25 @@ public final class FreePlaceClientController {
 
     private static void onRenderGui(RenderGuiEvent.Post event) {
         Minecraft mc = Minecraft.getInstance();
-        if (mc.screen != null || mc.player == null || mc.level == null) return;
-        ItemStack held = heldFreePlaceStack(mc.player);
-        if (held.isEmpty()) {
-            cachedHudPreview = null;
+        // Occupancy and copied item data can change without a new tick or camera movement.
+        PlacementPreview preview = activePreview();
+        if (preview == null) {
+            lastLabel = null;
             return;
         }
-        long gameTick = mc.level.getGameTime();
-        Vec3 eye = mc.player.getEyePosition(1.0f);
-        Vec3 view = mc.player.getViewVector(1.0f);
-        long hitKey = 0L;
-        if (mc.hitResult instanceof BlockHitResult bhr && bhr.getType() == HitResult.Type.BLOCK) {
-            Vec3 loc = bhr.getLocation();
-            hitKey = bhr.getBlockPos().asLong() * 31L
-                    + bhr.getDirection().ordinal() * 17L
-                    + Math.round(loc.x * 32.0) * 131L
-                    + Math.round(loc.y * 32.0) * 257L
-                    + Math.round(loc.z * 32.0) * 521L;
+        if (lastLabel == null || !lastLabel.preview().equals(preview.corePreview())) {
+            lastLabel = hudLabel(preview.corePreview());
         }
-        long hudKey = hitKey
-                ^ (Math.round(eye.x * 16.0) * 1009L)
-                ^ (Math.round(eye.y * 16.0) * 2027L)
-                ^ (Math.round(eye.z * 16.0) * 4057L)
-                ^ (Math.round(view.x * 64.0) * 8111L)
-                ^ (Math.round(view.y * 64.0) * 16223L)
-                ^ (Math.round(view.z * 64.0) * 32441L)
-                ^ (Screen.hasControlDown() ? 0x1111L : 0L)
-                ^ (mc.player.isShiftKeyDown() ? 0x2222L : 0L)
-                ^ ((long) System.identityHashCode(held.getItem()) << 16);
-        PlacementPreview preview;
-        if (lastHudPreviewTick == gameTick && lastHudPreviewKey == hudKey) {
-            preview = cachedHudPreview;
-        } else {
-            preview = activePreview();
-            lastHudPreviewTick = gameTick;
-            lastHudPreviewKey = hudKey;
-            cachedHudPreview = preview;
-        }
-        if (preview == null) return;
-        Optional<FreePlacePlacementController.HudStatus> hudOpt = CORE_CONTROLLER.buildHudStatus(preview.corePreview());
-        if (hudOpt.isEmpty()) return;
+        var gui = event.getGuiGraphics();
+        int cx = mc.getWindow().getGuiScaledWidth() / 2;
+        int cy = mc.getWindow().getGuiScaledHeight() / 2;
+        int w = mc.font.width(lastLabel.text()) + 12;
+        gui.fill(cx - w / 2, cy + 16, cx + w / 2, cy + 32, lastLabel.background());
+        gui.drawCenteredString(mc.font, lastLabel.text(), cx, cy + 20, lastLabel.color());
+    }
 
-        FreePlacePlacementController.HudStatus hud = hudOpt.get();
+    private static HudLabel hudLabel(FreePlacePlacementController.PlacementPreview preview) {
+        var hud = CORE_CONTROLLER.buildHudStatus(preview).orElseThrow();
         FreePlaceConfig cfg = preview.config();
         FreePlaceModel model = cfg.model();
         Component text = hud.fineGrid()
@@ -260,13 +227,7 @@ public final class FreePlaceClientController {
                         hud.text(),
                         FreePlaceItem.displayComponent(model),
                         String.format(Locale.ROOT, "%.0f", cfg.yaw()));
-
-        var gui = event.getGuiGraphics();
-        int cx = mc.getWindow().getGuiScaledWidth() / 2;
-        int cy = mc.getWindow().getGuiScaledHeight() / 2;
-        int w = mc.font.width(text) + 12;
-        gui.fill(cx - w / 2, cy + 16, cx + w / 2, cy + 32, hud.backgroundColorArgb());
-        gui.drawCenteredString(mc.font, text, cx, cy + 20, hud.textColorArgb());
+        return new HudLabel(preview, text, hud.textColorArgb(), hud.backgroundColorArgb());
     }
 
     public static ItemStack heldFreePlaceStack(Player player) {
@@ -278,15 +239,5 @@ public final class FreePlaceClientController {
 
     public static boolean isFreePlaceItem(ItemStack stack) {
         return FreePlaceBlockType.fromItem(stack) != null;
-    }
-
-    private static List<willow.train.hexie.base.spatial.model.AABB> toCoreBoxes(VoxelShape shape) {
-        if (shape == null || shape.isEmpty()) return List.of();
-        List<AABB> mcBoxes = shape.toAabbs();
-        List<willow.train.hexie.base.spatial.model.AABB> out = new ArrayList<>(mcBoxes.size());
-        for (AABB b : mcBoxes) {
-            out.add(new willow.train.hexie.base.spatial.model.AABB(b.minX, b.minY, b.minZ, b.maxX, b.maxY, b.maxZ));
-        }
-        return out;
     }
 }

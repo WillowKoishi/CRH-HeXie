@@ -67,8 +67,8 @@ import willow.train.hexie.packs.crh2a.Crh2aPack;
  * and {@link Carriage25GEndFaceBlock}):
  * <ul>
  *   <li>All 3 share {@link UniversalCouplerBlockEntity} ({@code hexie:coupler}), implement
- *       {@link StaticPlayerShellBlock} ({@code P1-21}), and implement {@link AdapterMountableCoupler}
- *       with exact Batch 4 Dir #4/#5 canonical models and adapter flags;</li>
+ *       {@link StaticPlayerShellBlock}, and implement {@link AdapterMountableCoupler}
+ *       with the corresponding coupler models and adapter flags.</li>
  *   <li>All static collision shells, render/control bounds, and 25G door/coupler/wall ray-picking
  *       delegate strictly to {@link PackHeadCollisionGeometry} and {@link PackHeadGeometryCatalog}.</li>
  * </ul>
@@ -417,7 +417,7 @@ public final class PackEndFaceBlocks {
     /**
      * 25G passenger coach DC600V end face: central floor owner cell, switchable AC/non-AC roof shroud
      * &amp; drain pipes, outward-swinging end door, deformable bellows, canonical {@code "hexie:knuckle"}
-     * Janney coupler accepting reversible rescue adapters ({@code P1-19} / Batch 4 Dir #4), and
+     * Janney coupler accepting reversible rescue adapters, and
      * ColoredBrush-only end-face marking editor (1:1 to original {@code Carriage25GEndFaceBlock}).
      */
     public static final class Carriage25GEndFaceBlock extends EndFaceCouplerBlockBase implements HexieWrenchable {
@@ -444,7 +444,7 @@ public final class PackEndFaceBlocks {
         public static final MapCodec<Carriage25GEndFaceBlock> CODEC = simpleCodec(Carriage25GEndFaceBlock::new);
         public static final EnumProperty<Variant> VARIANT = EnumProperty.create("variant", Variant.class);
         public static final BooleanProperty OPEN = PackBlockProperties.OPEN;
-        /** Canonical V3 knuckle coupler model ID (Batch 4 Dir #4). */
+        /** Canonical V3 knuckle coupler model ID. */
         public static final String COUPLER_MODEL = CouplerAdapterRules.KNUCKLE_MODEL;
 
         public static final double COUPLER_PIVOT_X = 0.5;

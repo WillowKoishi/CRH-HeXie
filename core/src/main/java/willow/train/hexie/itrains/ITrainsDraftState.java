@@ -7,6 +7,7 @@ import java.util.Map;
 import java.util.Objects;
 import willow.train.hexie.base.panel.ITrainsCouplerEnd;
 import willow.train.hexie.base.panel.ITrainsPresets;
+import willow.train.hexie.base.panel.PanelFacet;
 import willow.train.hexie.itrains.ITrainsTemplateModel.AppearanceData;
 import willow.train.hexie.itrains.ITrainsTemplateModel.BogeyData;
 import willow.train.hexie.itrains.ITrainsTemplateModel.CarriageNoData;
@@ -89,8 +90,9 @@ public final class ITrainsDraftState {
         loadFromData(initialModel, false);
         this.appliedSnapshot = toTemplateModel();
 
-        this.extraFacets = copyExtraFacetsMutable(snap.extraFacetValues());
-        this.appliedExtraFacets = copyExtraFacetsImmutable(this.extraFacets);
+        this.appliedExtraFacets = snap.extraFacetValues();
+        this.extraFacets = new LinkedHashMap<>();
+        restoreExtraFacets();
     }
 
     /**
@@ -141,7 +143,13 @@ public final class ITrainsDraftState {
 
     /** Returns an immutable sanitized deep snapshot of current Z0 extra facet values. */
     public Map<String, Map<String, String>> extraFacetsSnapshot() {
-        return copyExtraFacetsImmutable(this.extraFacets);
+        if (extraFacets.equals(appliedExtraFacets)) return appliedExtraFacets;
+        Map<String, Map<String, String>> snapshot = new LinkedHashMap<>();
+        extraFacets.forEach((rawId, values) -> {
+            String id = ITrainsPresets.clean(rawId, PanelFacet.MAX_FACET_ID_LEN).trim();
+            if (!id.isEmpty()) snapshot.put(id, PanelFacet.FacetScan.sanitizeValues(values));
+        });
+        return Collections.unmodifiableMap(snapshot);
     }
 
     public String extraFacetValue(String facetId, String key) {
@@ -154,8 +162,8 @@ public final class ITrainsDraftState {
 
     public void setExtraFacetValue(String facetId, String key, String value) {
         if (facetId == null || key == null) return;
-        String cleanFacet = ITrainsPresets.clean(facetId, 128).trim();
-        String cleanKey = ITrainsPresets.clean(key, 128).trim();
+        String cleanFacet = ITrainsPresets.clean(facetId, PanelFacet.MAX_FACET_ID_LEN).trim();
+        String cleanKey = ITrainsPresets.clean(key, PanelFacet.MAX_KEY_LEN).trim();
         if (cleanFacet.isEmpty() || cleanKey.isEmpty()) return;
         String cleanValue = ITrainsPresets.clean(value, ITrainsPresets.MAX_SIGN_TEXT);
         extraFacets.computeIfAbsent(cleanFacet, ignored -> new LinkedHashMap<>()).put(cleanKey, cleanValue);
@@ -234,7 +242,28 @@ public final class ITrainsDraftState {
      * leaving unapplied dirty categories flagged until explicitly applied or reset.
      */
     public void commitApplied(int appliedMask) {
-        ITrainsTemplateModel current = toTemplateModel();
+        commitApplied(appliedMask, toTemplateModel(),
+                ITrainsCategory.EXTRA_FACETS.inMask(appliedMask) ? extraFacetsSnapshot() : appliedExtraFacets);
+    }
+
+    /** Snapshot the exact values sent. A reply must not commit changes made while it was in flight. */
+    public final class Submission {
+        public final int mask = effectiveApplyMask();
+        public final ITrainsTemplateModel data = toTemplateModel();
+        public final Map<String, Map<String, String>> facets = extraFacetsSnapshot();
+
+        private Submission() {}
+
+        public void confirm(ITrainsService.ApplyResult result) {
+            if (!result.success()) return;
+            int accepted = result.isBogeyOffsetFailed() ? mask & ~ITrainsCategory.BOGEY.bit() : mask;
+            commitApplied(accepted, data, facets);
+        }
+    }
+
+    public Submission submission() { return new Submission(); }
+
+    private void commitApplied(int appliedMask, ITrainsTemplateModel current, Map<String, Map<String, String>> facets) {
         this.appliedSnapshot = new ITrainsTemplateModel(
                 ITrainsCategory.CARRIAGE_TYPE.inMask(appliedMask) ? current.carriageType() : appliedSnapshot.carriageType(),
                 ITrainsCategory.LACQUERED_BOARD.inMask(appliedMask) ? current.lacqueredBoard() : appliedSnapshot.lacqueredBoard(),
@@ -249,7 +278,7 @@ public final class ITrainsDraftState {
                 ITrainsCategory.BOGEY.inMask(appliedMask) ? current.bogey() : appliedSnapshot.bogey()
         ).sanitized();
         if (ITrainsCategory.EXTRA_FACETS.inMask(appliedMask)) {
-            this.appliedExtraFacets = copyExtraFacetsImmutable(this.extraFacets);
+            this.appliedExtraFacets = facets;
         }
     }
 
@@ -273,54 +302,55 @@ public final class ITrainsDraftState {
             case ENDFACE_25G -> this.endFace25g = appliedSnapshot.endFace25g();
             case APPEARANCE -> this.appearance = appliedSnapshot.appearance();
             case BOGEY -> this.bogey = appliedSnapshot.bogey();
-            case EXTRA_FACETS -> replaceExtraFacets(this.extraFacets, this.appliedExtraFacets);
+            case EXTRA_FACETS -> restoreExtraFacets();
         }
     }
 
     /** Reverts all categories (built-in and extra facets) back to the last committed baseline. */
     public void resetAll() {
         loadFromData(appliedSnapshot, false);
-        replaceExtraFacets(this.extraFacets, this.appliedExtraFacets);
+        restoreExtraFacets();
     }
 
-    /** Short identity string used in consist tooltips and overview headers. */
-    public String summarizeIdentity() {
-        if (counts.crh2Head() > 0 && !headNumber.crh2Number().isBlank()) {
-            return headNumber.crh2Number();
+    public record Identity(String label, ITrainsCategory category) {}
+
+    private static final List<ITrainsCategory> IDENTITY_PRIORITY = List.of(
+            ITrainsCategory.HEAD_NUMBER, ITrainsCategory.CARRIAGE_TYPE, ITrainsCategory.MODERN_MARKING,
+            ITrainsCategory.ELECTRONIC_NUMBER, ITrainsCategory.CARRIAGE_NO);
+
+    /** The overview must open the editor that supplied its label, even if another sign is blank. */
+    public Identity identity() {
+        ITrainsCategory first = null;
+        for (var category : IDENTITY_PRIORITY) {
+            if (counts.countFor(category) == 0) continue;
+            if (first == null) first = category;
+            String label = switch (category) {
+                case HEAD_NUMBER -> headLabel();
+                case CARRIAGE_TYPE -> categoryPreviewSummary(category);
+                case MODERN_MARKING -> modernMarking.type25zMode()
+                        ? formatTypeAndNumber(modernMarking.typeAbbr(), modernMarking.subType(),
+                                modernMarking.number(), modernMarking.typeChs())
+                        : categoryPreviewSummary(category);
+                case ELECTRONIC_NUMBER -> numberLabel(electronicNumber.carriageNumber());
+                case CARRIAGE_NO -> numberLabel(carriageNo.message());
+                default -> "";
+            };
+            if (!label.isEmpty()) return new Identity(label, category);
         }
-        if (counts.ss7dHead() > 0 && !headNumber.ss7dDigits().isBlank()) {
-            return "SS7D-" + headNumber.ss7dDigits();
-        }
-        if (counts.carriageType() > 0) {
-            String full = formatTypeAndNumber(
-                    carriageType.typeAbbr(), carriageType.subType(), carriageType.number(), carriageType.typeChs());
-            if (!full.isEmpty()) return full;
-        }
-        if (counts.modernMarking() > 0) {
-            String full = modernMarking.type25zMode()
-                    ? formatTypeAndNumber(
-                            modernMarking.typeAbbr(), modernMarking.subType(), modernMarking.number(), modernMarking.typeChs())
-                    : firstNonBlank(modernMarking.legacyNumber(), modernMarking.legacyChinese());
-            if (!full.isEmpty()) return full;
-        }
-        if (counts.electronicNumber() > 0 && !electronicNumber.carriageNumber().isBlank()) {
-            return "#" + electronicNumber.carriageNumber();
-        }
-        if (counts.carriageNo() > 0 && !carriageNo.message().isBlank()) {
-            return "#" + carriageNo.message();
-        }
+        return new Identity("", first);
+    }
+
+    private String headLabel() {
+        if (counts.crh2Head() > 0 && !headNumber.crh2Number().isBlank()) return headNumber.crh2Number();
+        if (counts.ss7dHead() > 0 && !headNumber.ss7dDigits().isBlank()) return "SS7D-" + headNumber.ss7dDigits();
         return "";
     }
 
-    /** Returns the most relevant editable category representing this carriage's identity, or {@code null} if none. */
-    public ITrainsCategory primaryIdentityCategory() {
-        if (counts.crh2Head() > 0 || counts.ss7dHead() > 0) return ITrainsCategory.HEAD_NUMBER;
-        if (counts.carriageType() > 0) return ITrainsCategory.CARRIAGE_TYPE;
-        if (counts.modernMarking() > 0) return ITrainsCategory.MODERN_MARKING;
-        if (counts.electronicNumber() > 0) return ITrainsCategory.ELECTRONIC_NUMBER;
-        if (counts.carriageNo() > 0) return ITrainsCategory.CARRIAGE_NO;
-        return null;
-    }
+    private static String numberLabel(String value) { return value.isBlank() ? "" : "#" + value; }
+
+    public String summarizeIdentity() { return identity().label(); }
+
+    public ITrainsCategory primaryIdentityCategory() { return identity().category(); }
 
     /**
      * Returns a pure data preview string for the given category (zero hardcoded localized UI strings).
@@ -339,15 +369,7 @@ public final class ITrainsDraftState {
                     : firstNonBlank(modernMarking.legacyNumber(), modernMarking.legacyChinese());
             case PANEL_TEXT -> panelText.text().trim();
             case ELECTRONIC_NUMBER -> electronicNumber.carriageNumber().trim();
-            case HEAD_NUMBER -> {
-                if (counts.crh2Head() > 0 && !headNumber.crh2Number().isBlank()) {
-                    yield headNumber.crh2Number().trim();
-                }
-                if (counts.ss7dHead() > 0 && !headNumber.ss7dDigits().isBlank()) {
-                    yield "SS7D-" + headNumber.ss7dDigits().trim();
-                }
-                yield headNumber.crh2Number().trim();
-            }
+            case HEAD_NUMBER -> counts.headTotal() == 0 ? headNumber.crh2Number().trim() : headLabel().trim();
             case ENDFACE_25G -> firstNonBlank(endFace25g.depot(), endFace25g.capacity());
             case APPEARANCE -> "";
             case BOGEY -> ITrainsPresets.formatFloorHeightMeters(bogey.floorHeight());
@@ -403,56 +425,9 @@ public final class ITrainsDraftState {
         return "";
     }
 
-    private static Map<String, Map<String, String>> copyExtraFacetsMutable(Map<String, Map<String, String>> source) {
-        Map<String, Map<String, String>> out = new LinkedHashMap<>();
-        if (source == null || source.isEmpty()) return out;
-        for (Map.Entry<String, Map<String, String>> facetEntry : source.entrySet()) {
-            if (facetEntry.getKey() == null) continue;
-            String facetId = ITrainsPresets.clean(facetEntry.getKey(), 128).trim();
-            if (facetId.isEmpty()) continue;
-            Map<String, String> values = new LinkedHashMap<>();
-            Map<String, String> rawValues = facetEntry.getValue();
-            if (rawValues != null) {
-                for (Map.Entry<String, String> kv : rawValues.entrySet()) {
-                    if (kv.getKey() == null) continue;
-                    String k = ITrainsPresets.clean(kv.getKey(), 128).trim();
-                    if (k.isEmpty()) continue;
-                    values.put(k, ITrainsPresets.clean(kv.getValue(), ITrainsPresets.MAX_SIGN_TEXT));
-                }
-            }
-            out.put(facetId, values);
-        }
-        return out;
-    }
-
-    private static Map<String, Map<String, String>> copyExtraFacetsImmutable(Map<String, Map<String, String>> source) {
-        if (source == null || source.isEmpty()) return Map.of();
-        Map<String, Map<String, String>> out = new LinkedHashMap<>(source.size());
-        for (Map.Entry<String, Map<String, String>> facetEntry : source.entrySet()) {
-            if (facetEntry.getKey() == null) continue;
-            String facetId = ITrainsPresets.clean(facetEntry.getKey(), 128).trim();
-            if (facetId.isEmpty()) continue;
-            Map<String, String> rawValues = facetEntry.getValue();
-            if (rawValues == null || rawValues.isEmpty()) {
-                out.put(facetId, Map.of());
-            } else {
-                Map<String, String> copy = new LinkedHashMap<>(rawValues.size());
-                for (Map.Entry<String, String> kv : rawValues.entrySet()) {
-                    if (kv.getKey() == null) continue;
-                    String k = ITrainsPresets.clean(kv.getKey(), 128).trim();
-                    if (k.isEmpty()) continue;
-                    copy.put(k, ITrainsPresets.clean(kv.getValue(), ITrainsPresets.MAX_SIGN_TEXT));
-                }
-                out.put(facetId, Collections.unmodifiableMap(copy));
-            }
-        }
-        return Collections.unmodifiableMap(out);
-    }
-
-    private static void replaceExtraFacets(
-            Map<String, Map<String, String>> target,
-            Map<String, Map<String, String>> source) {
-        target.clear();
-        target.putAll(copyExtraFacetsMutable(source));
+    /** Copy from the immutable baseline into the public editable maps. */
+    private void restoreExtraFacets() {
+        extraFacets.clear();
+        appliedExtraFacets.forEach((id, values) -> extraFacets.put(id, new LinkedHashMap<>(values)));
     }
 }

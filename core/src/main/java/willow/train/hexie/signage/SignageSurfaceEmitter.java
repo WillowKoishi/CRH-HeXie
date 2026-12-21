@@ -79,12 +79,6 @@ public final class SignageSurfaceEmitter {
     private static final int LBOARD_TEX_W = 1024;
     private static final int LBOARD_TEX_H = 184;
 
-    private static final float EMU_GAP = 0.085f;
-    private static final float EMU_DESC_WIDTH = 0.64f;
-    private static final float EMU_NUMBER_HEIGHT = 0.132f;
-    private static final float EMU_NUMBER_WIDTH = 0.88f;
-    private static final double EMU_EDGE_INSET = 2.0 / 16.0;
-
     /** Pure-Java projection of one custom exterior panel text label slot. */
     public record PanelLabelData(String text, float sizePx16, int quarterX, int quarterY, String fontId, int spacingPct) {
         public static PanelLabelData from(PanelTextData data) {
@@ -284,12 +278,7 @@ public final class SignageSurfaceEmitter {
         int argb = legacyTextColor(colorRgb);
 
         if (msgs5 != null && msgs5.length >= 5) {
-            float[] widths = new float[5];
-            for (int i = 0; i < 5; i++) {
-                // D3-17: exact CarriageTypeSignRenderer.java:59-61 per-field font profile metrics
-                widths[i] = SignTypography.metrics().measureWidth(series25Font(i), msgs5[i], 8.0f, 180.0f);
-            }
-            CarriageMarkingLayout.Layout layout = CarriageMarkingLayout.arrange(widths, reversed);
+            var layout = VehicleMarkingLayout.measureSeries25(msgs5, reversed);
             float unit = CarriageMarkingLayout.SERIES25_UNIT;
             double originX = reversed ? 0.4 - layout.width() * unit : -0.4;
             double topY = 0.2 + 1.7 * unit;
@@ -299,13 +288,9 @@ public final class SignageSurfaceEmitter {
                 CarriageMarkingLayout.Part part = layout.parts()[i];
                 double bx = originX + part.x() * unit;
                 double byTop = topY - part.y() * unit;
-                float drawH = 8.0f * part.scaleY() * unit * pxPerBlock;
-                float drawMaxW = 180.0f * part.scaleX() * unit * pxPerBlock;
-                float aspectRatio = part.scaleY() > 1e-6f ? (part.scaleX() / part.scaleY()) : 1.0f;
                 float px = (float) ((bx + physW * 0.5) * pxPerBlock);
                 float py = (float) ((canvasTopBlockY - byTop) * pxPerBlock);
-                runs.add(TextRun.signScaled(msgs5[i].strip(), series25Font(i), px, py, Math.max(6.0f, drawH),
-                        argb, TextAlign.LEFT, drawMaxW, 0.0f, aspectRatio, false));
+                runs.add(VehicleMarkingLayout.series25Run(i, part, msgs5[i].strip(), argb, px, py, pxPerBlock, pxPerBlock));
             }
         }
 
@@ -478,15 +463,9 @@ public final class SignageSurfaceEmitter {
             AABB localBounds, int slots, PanelMarkingProfile profile,
             SignDataModels.VehicleMarkingData data,
             PartTriangleSource triangleSource, String modelId, String materialId) {
-        PanelMarkingProfile safeProfile = profile == null ? PanelMarkingProfile.CRH2A : profile;
-        SignDataModels.VehicleMarkingData safe = data == null ? SignDataModels.VehicleMarkingData.defaultFor(safeProfile) : data;
-        return buildVehicleMarkingSurfaceCore(
-                surfaceId, groupId, revision, panelRootPose, localBounds, slots,
-                safeProfile.markingDepth(), safeProfile.harmonyOffsetY(), safeProfile,
-                triangleSource, modelId, materialId,
-                safe.panelTextsArray(), safe.harmonyArray(), safe.hasAnyMarkingText(), safe.markingSlot(),
-                safe.markingStyle(), safe.markingColorRgb(), safe.descriptionLeft(),
-                safe.emuFieldsArray(), safe.series25FieldsArray());
+        var layout = VehicleMarkingLayout.forProfile(localBounds, slots, profile);
+        layout.add(data);
+        return layout.build(surfaceId, groupId, revision, panelRootPose, triangleSource, modelId, materialId);
     }
 
     /**
@@ -509,21 +488,9 @@ public final class SignageSurfaceEmitter {
             String surfaceId, long groupId, long revision, RenderPose panelRootPose,
             AABB localBounds, int slots, double surfaceDepthZ, double harmonyOffsetY,
             PanelMarkingProfile profile, SignageCellData.VehicleMarkingPanel panel) {
-        SignageCellData.VehicleMarkingPanel safe = panel == null ? SignageCellData.VehicleMarkingPanel.DEFAULT : panel;
-        PanelTextData[] texts = {
-                fromCellPanelText(safe.label0()),
-                fromCellPanelText(safe.label1())
-        };
-        int[] harmony = {safe.harmony0(), safe.harmony1()};
-        PanelMarkingStyle style = safe.markingStyle() == SignageCellData.MarkingStyle.SERIES_25
-                ? PanelMarkingStyle.SERIES_25 : PanelMarkingStyle.EMU_3;
-        return buildVehicleMarkingSurfaceCore(
-                surfaceId, groupId, revision, panelRootPose, localBounds, slots,
-                surfaceDepthZ, harmonyOffsetY, profile,
-                null, null, null,
-                texts, harmony, safe.hasAnyMarkingText(), safe.markingSlot(),
-                style, safe.markingColor(), safe.descriptionLeft(),
-                safe.fields().toArray(new String[0]), safe.series25Fields().toArray(new String[0]));
+        var layout = new VehicleMarkingLayout(localBounds, slots, profile, surfaceDepthZ, harmonyOffsetY);
+        if (panel != null) layout.add(SignageToolService.fromCellData(panel));
+        return layout.build(surfaceId, groupId, revision, panelRootPose);
     }
 
     /**
@@ -534,22 +501,8 @@ public final class SignageSurfaceEmitter {
             AABB localBounds, int slots, PanelMarkingProfile profile,
             SignageCellData.VehicleMarkingPanel panel,
             PartTriangleSource triangleSource, String modelId, String materialId) {
-        PanelMarkingProfile safeProfile = profile == null ? PanelMarkingProfile.CRH2A : profile;
-        SignageCellData.VehicleMarkingPanel safe = panel == null ? SignageCellData.VehicleMarkingPanel.DEFAULT : panel;
-        PanelTextData[] texts = {
-                fromCellPanelText(safe.label0()),
-                fromCellPanelText(safe.label1())
-        };
-        int[] harmony = {safe.harmony0(), safe.harmony1()};
-        PanelMarkingStyle style = safe.markingStyle() == SignageCellData.MarkingStyle.SERIES_25
-                ? PanelMarkingStyle.SERIES_25 : PanelMarkingStyle.EMU_3;
-        return buildVehicleMarkingSurfaceCore(
-                surfaceId, groupId, revision, panelRootPose, localBounds, slots,
-                safeProfile.markingDepth(), safeProfile.harmonyOffsetY(), safeProfile,
-                triangleSource, modelId, materialId,
-                texts, harmony, safe.hasAnyMarkingText(), safe.markingSlot(),
-                style, safe.markingColor(), safe.descriptionLeft(),
-                safe.fields().toArray(new String[0]), safe.series25Fields().toArray(new String[0]));
+        return buildVehicleMarkingSurface(surfaceId, groupId, revision, panelRootPose, localBounds, slots, profile,
+                panel == null ? null : SignageToolService.fromCellData(panel), triangleSource, modelId, materialId);
     }
 
     /**
@@ -562,13 +515,12 @@ public final class SignageSurfaceEmitter {
             PanelLabelData[] labels, int[] harmony, boolean hasMarkingText, int markingSlot,
             PanelMarkingStyle style, int markingColorRgb, boolean descriptionLeft,
             String[] emuFields3, String[] series25Fields5) {
-        PanelMarkingProfile safeProfile = profile == null ? PanelMarkingProfile.CRH2A : profile;
-        return buildVehicleMarkingSurfaceCore(
-                surfaceId, groupId, revision, panelRootPose, localBounds, slots,
-                safeProfile.markingDepth(), safeProfile.harmonyOffsetY(), safeProfile,
-                null, null, null,
-                toPanelTextArray(labels), harmony, hasMarkingText, markingSlot,
-                style, markingColorRgb, descriptionLeft, emuFields3, series25Fields5);
+        var layout = VehicleMarkingLayout.forProfile(localBounds, slots, profile);
+        addAttachments(layout, slots, labels, harmony);
+        if (hasMarkingText) {
+            layout.marking(markingSlot, style, markingColorRgb, descriptionLeft, emuFields3, series25Fields5);
+        }
+        return layout.build(surfaceId, groupId, revision, panelRootPose);
     }
 
     /**
@@ -581,222 +533,20 @@ public final class SignageSurfaceEmitter {
             PanelLabelData[] labels, int[] harmony, boolean hasMarkingText, int markingSlot,
             PanelMarkingStyle style, int markingColorRgb, boolean descriptionLeft,
             String[] emuFields3, String[] series25Fields5) {
-        return buildVehicleMarkingSurfaceCore(
-                surfaceId, groupId, revision, panelRootPose, localBounds, slots,
-                surfaceDepthZ, harmonyOffsetY, null,
-                null, null, null,
-                toPanelTextArray(labels), harmony, hasMarkingText, markingSlot,
-                style, markingColorRgb, descriptionLeft, emuFields3, series25Fields5);
+        var layout = new VehicleMarkingLayout(localBounds, slots, null, surfaceDepthZ, harmonyOffsetY);
+        addAttachments(layout, slots, labels, harmony);
+        if (hasMarkingText) {
+            layout.marking(markingSlot, style, markingColorRgb, descriptionLeft, emuFields3, series25Fields5);
+        }
+        return layout.build(surfaceId, groupId, revision, panelRootPose);
     }
 
-    private static VectorTextSurface buildVehicleMarkingSurfaceCore(
-            String surfaceId, long groupId, long revision, RenderPose panelRootPose,
-            AABB localBounds, int slots, double fallbackDepthZ, double harmonyOffsetY,
-            PanelMarkingProfile profile,
-            PartTriangleSource triangleSource, String modelId, String materialId,
-            PanelTextData[] labels, int[] harmony, boolean hasMarkingText, int markingSlot,
-            PanelMarkingStyle style, int markingColorRgb, boolean descriptionLeft,
-            String[] emuFields3, String[] series25Fields5) {
-
-        // Expand canvas envelope dynamically to fit Harmony emblems (2.7825m wide, +0.111m top),
-        // custom PanelText labels, and wide markings without clipping!
-        double cMinX = localBounds.minX();
-        double cMaxX = localBounds.maxX();
-        double cMinY = localBounds.minY();
-        double cMaxY = localBounds.maxY();
-
-        for (int slot = 0; slot < slots; slot++) {
-            if (harmony != null && slot < harmony.length && harmony[slot] != 0) {
-                boolean right = harmony[slot] == 2;
-                HarmonyMarkingLayout.Bounds hb = HarmonyMarkingLayout.layout(
-                        localBounds.minX() + slot, localBounds.maxY() + harmonyOffsetY, right);
-                cMinX = Math.min(cMinX, hb.left() - 0.02);
-                cMaxX = Math.max(cMaxX, hb.left() + hb.width() + 0.02);
-                cMinY = Math.min(cMinY, hb.top() - hb.height() - 0.02);
-                cMaxY = Math.max(cMaxY, hb.top() + 0.02);
-            }
-            if (labels != null && slot < labels.length && labels[slot] != null && !labels[slot].isEmpty()) {
-                PanelTextData lbl = labels[slot];
-                double cx = localBounds.minX() + slot + 0.5 + lbl.offsetXMeters();
-                double topY = (localBounds.minY() + localBounds.maxY()) * 0.5 + lbl.offsetYMeters();
-                double hM = Math.max(0.04, lbl.sizeMeters());
-                // D3-17: profile-aware ink width measurement including exact extra tracking
-                double estW = SignTypography.metrics().measureWidth(
-                        lbl.fontId(), lbl.text(), (float) hM, 0.0f, lbl.extraTrackingEm()) + 0.25;
-                cMinX = Math.min(cMinX, cx - estW * 0.55);
-                cMaxX = Math.max(cMaxX, cx + estW * 0.55);
-                cMinY = Math.min(cMinY, topY - hM - 0.05);
-                cMaxY = Math.max(cMaxY, topY + 0.05);
-            }
+    private static void addAttachments(VehicleMarkingLayout layout, int slots, PanelLabelData[] labels, int[] harmony) {
+        int count = Math.max(labels == null ? 0 : labels.length, harmony == null ? 0 : harmony.length);
+        for (int i = 0; i < Math.min(slots, count); i++) {
+            if (harmony != null && i < harmony.length) layout.emblem(i, harmony[i]);
+            if (labels != null && i < labels.length && labels[i] != null) layout.label(i, labels[i].toPanelTextData());
         }
-
-        // Pre-measure marking text once using SignTypography.metrics() (D3-17) to also size the canvas envelope cleanly
-        CarriageMarkingLayout.Layout series25Layout = null;
-        SignMetricsProvider.InkMetrics emuNumM = SignMetricsProvider.InkMetrics.EMPTY;
-        SignMetricsProvider.InkMetrics emuZhM = SignMetricsProvider.InkMetrics.EMPTY;
-        SignMetricsProvider.InkMetrics emuEnM = SignMetricsProvider.InkMetrics.EMPTY;
-
-        if (hasMarkingText) {
-            double cellLeft = localBounds.minX() + (slots > 1 ? markingSlot : 0);
-            cMinX = Math.min(cMinX, localBounds.minX() - 0.75);
-            cMaxX = Math.max(cMaxX, localBounds.maxX() + 0.75);
-            cMinY = Math.min(cMinY, Math.min(localBounds.minY(), 0.05));
-            cMaxY = Math.max(cMaxY, 0.40);
-
-            if (style == PanelMarkingStyle.SERIES_25 && series25Fields5 != null && series25Fields5.length >= 5) {
-                float[] widths = new float[5];
-                for (int i = 0; i < 5; i++) {
-                    widths[i] = SignTypography.metrics().measureWidth(
-                            series25Font(i), series25Fields5[i], 8.0f, 180.0f);
-                }
-                series25Layout = CarriageMarkingLayout.arrange(widths, descriptionLeft);
-                if (series25Layout.width() > 0.0f) {
-                    float unit = CarriageMarkingLayout.SERIES25_UNIT;
-                    double originX = descriptionLeft
-                            ? cellLeft + 1.0 - CarriageMarkingLayout.SERIES25_INSET - series25Layout.width() * unit
-                            : cellLeft + CarriageMarkingLayout.SERIES25_INSET;
-                    cMinX = Math.min(cMinX, originX - 0.04);
-                    cMaxX = Math.max(cMaxX, originX + series25Layout.width() * unit + 0.04);
-                }
-            } else if (emuFields3 != null && emuFields3.length >= 3) {
-                emuNumM = SignTypography.metrics().inkMetrics(
-                        FONT_HEAD_NUMBER, emuFields3[0], EMU_NUMBER_HEIGHT, EMU_NUMBER_WIDTH);
-                emuZhM = SignTypography.metrics().inkMetrics(
-                        FONT_MARKING_CHINESE, emuFields3[1], 0.092f, EMU_DESC_WIDTH);
-                emuEnM = SignTypography.metrics().inkMetrics(
-                        FONT_VEHICLE_PINYIN, emuFields3[2], 0.044f, EMU_DESC_WIDTH);
-                double anchor = descriptionLeft ? cellLeft + EMU_EDGE_INSET : cellLeft + 1.0 - EMU_EDGE_INSET;
-                float descW = Math.max(emuZhM.width(), emuEnM.width());
-                double numLeft = anchor + (descriptionLeft ? descW + EMU_GAP : -descW - EMU_GAP - emuNumM.width());
-                double descLeftEdge = descriptionLeft ? anchor : anchor - descW;
-                cMinX = Math.min(cMinX, Math.min(numLeft, descLeftEdge) - 0.04);
-                cMaxX = Math.max(cMaxX, Math.max(numLeft + emuNumM.width(), descLeftEdge + descW) + 0.04);
-            }
-        }
-
-        double physW = Math.max(0.5, cMaxX - cMinX);
-        double physH = Math.max(0.5, cMaxY - cMinY);
-        int pxPerBlock = (physW > 4.0 || physH > 4.0) ? 192 : 256;
-        int canvasW = Math.max(128, Math.min(2048, (int) Math.round(physW * pxPerBlock)));
-        int canvasH = Math.max(128, Math.min(2048, (int) Math.round(physH * pxPerBlock)));
-        float sx = (float) (canvasW / physW);
-        float sy = (float) (canvasH / physH);
-
-        List<ImagePrimitive> images = new ArrayList<>();
-        List<TextRun> runs = new ArrayList<>();
-
-        for (int slot = 0; slot < slots; slot++) {
-            if (labels != null && slot < labels.length && labels[slot] != null && !labels[slot].isEmpty()) {
-                PanelTextData lbl = labels[slot];
-                double cx = localBounds.minX() + slot + 0.5 + lbl.offsetXMeters();
-                // Exact CarriageMarkingRenderer.java:90 & PanelAttachmentHit.java:66: y is the TOP edge of the ink box!
-                double topY = (localBounds.minY() + localBounds.maxY()) * 0.5 + lbl.offsetYMeters();
-                float hPx = Math.max(6.0f, lbl.sizeMeters() * sy);
-                float px = (float) ((cx - cMinX) * sx);
-                float py = (float) ((cMaxY - topY) * sy);
-                float spacingPx = lbl.extraTrackingEm() * hPx;
-                int lblArgb = 0xFF000000 | (lbl.color() & 0xFFFFFF);
-                runs.add(TextRun.signScaled(lbl.text(), lbl.fontId(),
-                        px, py, hPx, lblArgb, TextAlign.CENTER, 0.0f, spacingPx, 1.0f, false));
-            }
-            if (harmony != null && slot < harmony.length && harmony[slot] != 0) {
-                boolean right = harmony[slot] == 2;
-                HarmonyMarkingLayout.Bounds hb = HarmonyMarkingLayout.layout(
-                        localBounds.minX() + slot, localBounds.maxY() + harmonyOffsetY, right);
-                float ix = (float) ((hb.left() - cMinX) * sx);
-                float iy = (float) ((cMaxY - hb.top()) * sy);
-                images.add(new ImagePrimitive(right ? TEX_HARMONY_RIGHT : TEX_HARMONY_LEFT,
-                        ix, iy, (float) (hb.width() * sx), (float) (hb.height() * sy), 0xFFFFFFFF));
-            }
-        }
-
-        if (hasMarkingText) {
-            double cellLeft = localBounds.minX() + (slots > 1 ? markingSlot : 0);
-            int argb = 0xFF000000 | (markingColorRgb & 0xFFFFFF);
-            if (style == PanelMarkingStyle.SERIES_25 && series25Layout != null && series25Layout.width() > 0.0f) {
-                float unit = CarriageMarkingLayout.SERIES25_UNIT;
-                double originX = descriptionLeft
-                        ? cellLeft + 1.0 - CarriageMarkingLayout.SERIES25_INSET - series25Layout.width() * unit
-                        : cellLeft + CarriageMarkingLayout.SERIES25_INSET;
-                for (int i = 0; i < 5; i++) {
-                    if (series25Fields5[i] == null || series25Fields5[i].isBlank()) continue;
-                    CarriageMarkingLayout.Part part = series25Layout.parts()[i];
-                    double bx = originX + part.x() * unit;
-                    double byTop = CarriageMarkingLayout.SERIES25_TOP_Y - part.y() * unit;
-                    float aspectRatio = part.scaleY() > 1e-6f ? (part.scaleX() / part.scaleY()) : 1.0f;
-                    float px = (float) ((bx - cMinX) * sx);
-                    float py = (float) ((cMaxY - byTop) * sy);
-                    runs.add(TextRun.signScaled(series25Fields5[i], series25Font(i), px, py,
-                            Math.max(6.0f, 8.0f * part.scaleY() * unit * sy), argb, TextAlign.LEFT,
-                            180.0f * part.scaleX() * unit * sx, 0.0f, aspectRatio, false));
-                }
-            } else if (emuFields3 != null && emuFields3.length >= 3) {
-                double anchor = descriptionLeft ? cellLeft + EMU_EDGE_INSET : cellLeft + 1.0 - EMU_EDGE_INSET;
-                float numW = emuNumM.width();
-                float descW = Math.max(emuZhM.width(), emuEnM.width());
-                double descCenter = anchor + (descriptionLeft ? descW * 0.5 : -descW * 0.5);
-                double numLeft = anchor + (descriptionLeft ? descW + EMU_GAP : -descW - EMU_GAP - numW);
-                // Exact original CarriageMarkingRenderer.java:77, 151-152:
-                // baseBottom = HeadNumberRenderer.NUMBER_BOTTOM - 1 = 0.15, bottom-anchored via inkHeight!
-                double baseBottom = 0.15;
-                if (emuFields3[0] != null && !emuFields3[0].isBlank()) {
-                    float numH = emuNumM.height() > 0.0f ? emuNumM.height() : EMU_NUMBER_HEIGHT;
-                    runs.add(TextRun.signUniform(emuFields3[0], FONT_HEAD_NUMBER,
-                            (float) ((numLeft - cMinX) * sx),
-                            (float) ((cMaxY - (baseBottom + numH)) * sy),
-                            Math.max(4.0f, numH * sy), argb, TextAlign.LEFT, EMU_NUMBER_WIDTH * sx));
-                }
-                if (emuFields3[1] != null && !emuFields3[1].isBlank()) {
-                    float zhH = emuZhM.height() > 0.0f ? emuZhM.height() : 0.092f;
-                    runs.add(TextRun.signUniform(emuFields3[1], FONT_MARKING_CHINESE,
-                            (float) ((descCenter - cMinX) * sx),
-                            (float) ((cMaxY - (baseBottom + 0.06 + zhH)) * sy),
-                            Math.max(4.0f, zhH * sy), argb, TextAlign.CENTER, EMU_DESC_WIDTH * sx));
-                }
-                if (emuFields3[2] != null && !emuFields3[2].isBlank()) {
-                    float enH = emuEnM.height() > 0.0f ? emuEnM.height() : 0.044f;
-                    runs.add(TextRun.signUniform(emuFields3[2], FONT_VEHICLE_PINYIN,
-                            (float) ((descCenter - cMinX) * sx),
-                            (float) ((cMaxY - (baseBottom + enH)) * sy),
-                            Math.max(4.0f, enH * sy), argb, TextAlign.CENTER, EMU_DESC_WIDTH * sx));
-                }
-            }
-        }
-
-        double centerX = (cMinX + cMaxX) * 0.5;
-        double centerY = (cMinY + cMaxY) * 0.5;
-        double refZ;
-        List<VectorTextSurface.DepthSample> depthProfile = List.of();
-        if (profile != null) {
-            boolean hasMeshInput = triangleSource != null && triangleSource != PartTriangleSource.EMPTY
-                    && modelId != null && !modelId.isBlank();
-            double centerDepth = hasMeshInput
-                    ? profile.sampleDepth(centerX, centerY, triangleSource, modelId, materialId)
-                    : profile.markingDepth(centerY);
-            double profileRefZ = centerDepth + MARKING_PROUD_OFFSET;
-            if (!hasMeshInput && Double.isFinite(fallbackDepthZ)) {
-                refZ = profile.isCurved()
-                        ? profileRefZ + (fallbackDepthZ - profile.markingDepth())
-                        : fallbackDepthZ + MARKING_PROUD_OFFSET;
-            } else {
-                refZ = profileRefZ;
-            }
-            // D3-07: emit vertical depth profile for all curved CRH1A/CRH2A shells (and mesh-backed overrides)
-            // so lower markings, mid PanelText, and upper Harmony logos hug the hull with zero floating/clipping!
-            if (profile.isCurved() || hasMeshInput) {
-                depthProfile = hasMeshInput
-                        ? profile.buildVerticalDepthProfile(cMinY, cMaxY, MARKING_PROUD_OFFSET, profileRefZ,
-                                triangleSource, modelId, materialId, centerX)
-                        : profile.buildVerticalDepthProfile(cMinY, cMaxY, MARKING_PROUD_OFFSET, profileRefZ);
-            }
-        } else {
-            refZ = fallbackDepthZ + MARKING_PROUD_OFFSET;
-        }
-
-        RenderPose surfPose = panelRootPose.compose(RenderPose.translated(centerX, centerY, refZ));
-        return new VectorTextSurface(surfaceId, groupId, revision, surfPose, physW, physH,
-                canvasW, canvasH, 0x00000000, false, List.of(), List.of(), runs, images, List.of(),
-                false, false, depthProfile, false);
     }
 
     // =========================================================================
@@ -829,7 +579,22 @@ public final class SignageSurfaceEmitter {
     public static Viewport3DRequest buildPanelTextPreviewViewport(
             String requestId, String panelBlockGeometryId, AABB localBounds, int slot,
             PanelMarkingProfile profile, PanelTextData draftLabel, long revision, int pixelW, int pixelH) {
-        PanelMarkingProfile safeProfile = profile == null ? PanelMarkingProfile.CRH2A : profile;
+        var layout = VehicleMarkingLayout.forProfile(localBounds, slot + 1, profile);
+        return preview(requestId, panelBlockGeometryId, localBounds, slot, layout, draftLabel, revision, pixelW, pixelH);
+    }
+
+    /** Channel D GUI preview request for {@code PanelTextScreen} (legacy signature, zero renderer imports in MC UI!). */
+    public static Viewport3DRequest buildPanelTextPreviewViewport(
+            String requestId, String panelBlockGeometryId, AABB localBounds, int slot,
+            double surfaceDepthZ, PanelLabelData draftLabel, long revision, int pixelW, int pixelH) {
+        var layout = new VehicleMarkingLayout(localBounds, slot + 1, null, surfaceDepthZ, 0.0);
+        PanelTextData label = draftLabel == null || draftLabel.text().isBlank() ? null : draftLabel.toPanelTextData();
+        return preview(requestId, panelBlockGeometryId, localBounds, slot, layout, label, revision, pixelW, pixelH);
+    }
+
+    private static Viewport3DRequest preview(
+            String requestId, String panelBlockGeometryId, AABB localBounds, int slot, VehicleMarkingLayout layout,
+            PanelTextData draftLabel, long revision, int pixelW, int pixelH) {
         ActionGroupFrame panelGroup = new ActionGroupFrame(
                 1L, ActionGroupFrame.ROOT_PARENT, ActionGroupFrame.GroupKind.STATIC_WORLD,
                 1L, RenderPose.IDENTITY, Optional.empty(),
@@ -838,46 +603,8 @@ public final class SignageSurfaceEmitter {
 
         List<VectorTextSurface> surfaces = List.of();
         if (draftLabel != null && !draftLabel.isEmpty()) {
-            PanelTextData[] arr = new PanelTextData[slot + 1];
-            arr[slot] = draftLabel;
-            surfaces = List.of(buildVehicleMarkingSurfaceCore(
-                    requestId + "_label", 2L, revision, RenderPose.IDENTITY,
-                    localBounds, slot + 1, safeProfile.markingDepth(), safeProfile.harmonyOffsetY(), safeProfile,
-                    null, null, null,
-                    arr, null, false, 0, safeProfile.defaultStyle(), safeProfile.defaultColor(), false, null, null));
-        }
-
-        double cx = (localBounds.minX() + localBounds.maxX()) * 0.5;
-        double cy = (localBounds.minY() + localBounds.maxY()) * 0.5;
-        double cz = (localBounds.minZ() + localBounds.maxZ()) * 0.5;
-        double span = Math.max((localBounds.maxX() - localBounds.minX()) + 0.5,
-                (localBounds.maxY() - localBounds.minY()) + 0.5);
-        double camDist = Math.max(1.8, span * 1.45);
-        return new Viewport3DRequest(requestId, Viewport3DRequest.Target.GUI_VIEWPORT,
-                Math.max(1, pixelW), Math.max(1, pixelH),
-                camDist, 0.0, 0.0, 36.0, new Vec(cx, cy, cz),
-                Viewport3DRequest.LightingPreset.STUDIO,
-                List.of(panelGroup), List.of(), List.of(), surfaces);
-    }
-
-    /** Channel D GUI preview request for {@code PanelTextScreen} (legacy signature, zero renderer imports in MC UI!). */
-    public static Viewport3DRequest buildPanelTextPreviewViewport(
-            String requestId, String panelBlockGeometryId, AABB localBounds, int slot,
-            double surfaceDepthZ, PanelLabelData draftLabel, long revision, int pixelW, int pixelH) {
-        ActionGroupFrame panelGroup = new ActionGroupFrame(
-                1L, ActionGroupFrame.ROOT_PARENT, ActionGroupFrame.GroupKind.STATIC_WORLD,
-                1L, RenderPose.IDENTITY, Optional.empty(),
-                List.of(ModelPartRef.of(panelBlockGeometryId, "atlas:blocks")),
-                InstanceParams.DEFAULT);
-
-        List<VectorTextSurface> surfaces = List.of();
-        if (draftLabel != null && !draftLabel.text().isBlank()) {
-            PanelLabelData[] arr = new PanelLabelData[slot + 1];
-            arr[slot] = draftLabel;
-            surfaces = List.of(buildVehicleMarkingSurface(
-                    requestId + "_label", 2L, revision, RenderPose.IDENTITY,
-                    localBounds, slot + 1, surfaceDepthZ, 0.0,
-                    arr, null, false, 0, PanelMarkingStyle.EMU_3, SignTypography.EMU_DARK, false, null, null));
+            layout.label(slot, draftLabel);
+            surfaces = List.of(layout.build(requestId + "_label", 2L, revision, RenderPose.IDENTITY));
         }
 
         double cx = (localBounds.minX() + localBounds.maxX()) * 0.5;
@@ -907,25 +634,6 @@ public final class SignageSurfaceEmitter {
         Quat q = Quat.rotationY(Math.toRadians(yawDeg));
         Vec offset = q.rotate(new Vec(-0.5, 0.0, -0.5));
         return RenderPose.rigid(new Vec(pos.x() + 0.5 + offset.x(), pos.y(), pos.z() + 0.5 + offset.z()), q);
-    }
-
-    private static PanelTextData[] toPanelTextArray(PanelLabelData[] labels) {
-        if (labels == null) return null;
-        PanelTextData[] out = new PanelTextData[labels.length];
-        for (int i = 0; i < labels.length; i++) {
-            out[i] = labels[i] == null ? null : labels[i].toPanelTextData();
-        }
-        return out;
-    }
-
-    private static PanelTextData fromCellPanelText(SignageCellData.PanelTextRecord r) {
-        if (r == null || r.text().isEmpty()) return PanelTextData.EMPTY;
-        return new PanelTextData(r.text(), r.font(), r.size(), SignTypography.EMU_DARK, r.x(), r.y(), r.spacing());
-    }
-
-    private static String series25Font(int index) {
-        return index == 0 ? FONT_VEHICLE_CHINESE
-                : index == 1 ? FONT_VEHICLE_PINYIN : FONT_VEHICLE_CODE;
     }
 
     private static double oppositeYRotDeg(Face facing) {

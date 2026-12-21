@@ -96,7 +96,7 @@ public final class ExtraFacetsPane implements ITrainsCategoryPane {
             }
             int rowY = y + LIST_TOP_OFFSET + (idx - scroll) * rh;
             String current = draft.extraFacetValue(field.facetId(), field.key());
-            EditBox box = ctx.addBox(boxX, rowY + boxOffY, boxW, boxH, current, ITrainsPresets.MAX_SIGN_TEXT);
+            EditBox box = ctx.addTextBox(boxX, rowY + boxOffY, boxW, boxH, current, ITrainsPresets.MAX_SIGN_TEXT);
             final String fid = field.facetId();
             final String fkey = field.key();
             box.setResponder(nextValue -> {

@@ -4,7 +4,6 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -112,9 +111,21 @@ public final class TrackNetwork implements ExternalTrackSink, SignalAnchorFeed, 
         EdgeGeometry out = graph.geometry(outgoing.edgeId());
         long exit = incoming.direction() == Direction.FORWARD ? in.toNode() : in.fromNode();
         long entry = outgoing.direction() == Direction.FORWARD ? out.fromNode() : out.toNode();
-        if (exit != entry) return false;
+        if (exit != entry || !meets(in, incoming, out, outgoing)) return false;
         TurnoutBackend backend = backendHost.turnoutBackend().orElse(null);
         return backend == null || backend.isConnected(exit, incoming, outgoing);
+    }
+
+    // A backend can retain a shared node ID after editing the position of just one endpoint.
+    // Stop at the gap during branch selection, before building a disconnected TrackRoute.
+    private static boolean meets(EdgeGeometry in, DirectedEdge incoming,
+                                 EdgeGeometry out, DirectedEdge outgoing) {
+        Point3 a = in.samples().get(incoming.direction() == Direction.FORWARD ? in.samples().size() - 1 : 0);
+        Point3 b = out.samples().get(outgoing.direction() == Direction.FORWARD ? 0 : out.samples().size() - 1);
+        double dx = b.x() - a.x();
+        double dy = b.y() - a.y();
+        double dz = b.z() - a.z();
+        return Math.sqrt(dx * dx + dy * dy + dz * dz) <= TrackRoute.TOLERANCE;
     }
 
     /** Raises the underlying L0 arc-length LRU cache high-water capacity to at least {@code minCapacity}. */
@@ -127,7 +138,9 @@ public final class TrackNetwork implements ExternalTrackSink, SignalAnchorFeed, 
     }
 
     public void setBackendHost(RailwayBackendHost backendHost) {
+        if (this.backendHost == backendHost) return;
         this.backendHost = Objects.requireNonNull(backendHost, "backendHost");
+        invalidateConnections();
     }
 
     public void addPatchListener(Consumer<RegionPatch> listener) {
@@ -485,14 +498,6 @@ public final class TrackNetwork implements ExternalTrackSink, SignalAnchorFeed, 
         return nextContinuationInternal(incoming, profile, turnoutBackend, false, manualSteer);
     }
 
-    private Optional<DirectedEdge> nextContinuationInternal(
-            DirectedEdge incoming,
-            VehicleTrackProfile profile,
-            TurnoutBackend turnoutBackend,
-            boolean checkReverseTravelRule) {
-        return nextContinuationInternal(incoming, profile, turnoutBackend, checkReverseTravelRule, 0);
-    }
-
     private CachedBranchNode resolveCachedBranchNode(DirectedEdge incoming) {
         if (directedBranchCacheRevision != topologyRevision) {
             directedBranchCache.clear();
@@ -522,6 +527,7 @@ public final class TrackNetwork implements ExternalTrackSink, SignalAnchorFeed, 
         List<BranchCandidate> list = null;
         for (DirectedEdge cand : candidates) {
             if (cand.equals(reverseSelf) || !graph.hasEdge(cand.edgeId())) continue;
+            if (!meets(inGeom, incoming, graph.geometry(cand.edgeId()), cand)) continue;
             GraphTrackGeometry cTrack = arcLength(cand.edgeId());
             TrackGeometry.Vector cTan = cand.direction() == Direction.FORWARD
                     ? cTrack.sample(0.0).tangent()
@@ -579,6 +585,8 @@ public final class TrackNetwork implements ExternalTrackSink, SignalAnchorFeed, 
                     if (!activeBranch.equals(reverseSelf)
                             && candidates.contains(activeBranch)
                             && graph.hasEdge(activeBranch.edgeId())
+                            && meets(graph.geometry(incoming.edgeId()), incoming,
+                                     graph.geometry(activeBranch.edgeId()), activeBranch)
                             && turnoutBackend.isTurnAllowed(exitNode, incoming, activeBranch)
                             && isEdgeCompatible(activeBranch, profile, checkReverseTravelRule)) {
                         return Optional.of(activeBranch);
@@ -699,10 +707,7 @@ public final class TrackNetwork implements ExternalTrackSink, SignalAnchorFeed, 
         return walkForward(fromEdge, maxMeters, blockedEdgeIds, null, backendHost.turnoutBackend().orElse(null), manualSteer);
     }
 
-    /**
-     * Walks up to {@code maxMeters} forward from {@code fromEdge} along connected continuations,
-     * with directed-edge cycle protection (no fixed edge-count cap) and optional vehicle profile / turnout backend.
-     */
+    /** Walk connected continuations under the supplied vehicle profile and turnout backend. */
     public List<DirectedEdge> walkForward(
             DirectedEdge fromEdge,
             double maxMeters,
@@ -726,7 +731,7 @@ public final class TrackNetwork implements ExternalTrackSink, SignalAnchorFeed, 
             VehicleTrackProfile profile,
             TurnoutBackend turnoutBackend,
             int manualSteer) {
-        return walkForward(fromEdge, maxMeters, blockedEdgeIds, profile, turnoutBackend, manualSteer, List.of());
+        return walk(fromEdge, maxMeters, blockedEdgeIds, profile, turnoutBackend, manualSteer, List.of(), false);
     }
 
     /**
@@ -737,52 +742,63 @@ public final class TrackNetwork implements ExternalTrackSink, SignalAnchorFeed, 
     public List<DirectedEdge> walkForward(
             DirectedEdge fromEdge, double maxMeters, Set<Long> blockedEdgeIds,
             int manualSteer, List<DirectedEdge> plan) {
-        return walkForward(fromEdge, maxMeters, blockedEdgeIds, null, backendHost.turnoutBackend().orElse(null),
-                manualSteer, manualSteer == 0 && plan != null ? plan : List.of());
+        return walk(fromEdge, maxMeters, blockedEdgeIds, null, backendHost.turnoutBackend().orElse(null),
+                manualSteer, plan, false);
     }
 
-    private List<DirectedEdge> walkForward(
+    /**
+     * Return the approach to {@code first} in route order, excluding {@code first} itself.
+     * Search from its reverse side, but apply travel rules in the resulting route direction.
+     */
+    public List<DirectedEdge> walkBefore(
+            DirectedEdge first, double maxMeters, int manualSteer, List<DirectedEdge> plan) {
+        return walk(first, maxMeters, Set.of(), null, backendHost.turnoutBackend().orElse(null),
+                manualSteer, plan, true);
+    }
+
+    private List<DirectedEdge> walk(
             DirectedEdge fromEdge, double maxMeters, Set<Long> blockedEdgeIds,
-            VehicleTrackProfile profile, TurnoutBackend turnoutBackend, int manualSteer, List<DirectedEdge> plan) {
+            VehicleTrackProfile profile, TurnoutBackend turnoutBackend, int manualSteer,
+            List<DirectedEdge> plan, boolean prepend) {
         List<DirectedEdge> out = new ArrayList<>();
         if (fromEdge == null || !graph.hasEdge(fromEdge.edgeId()) || !Double.isFinite(maxMeters) || maxMeters <= 0.0) {
             return out;
         }
         boolean hasBlocked = blockedEdgeIds != null && !blockedEdgeIds.isEmpty();
-        DirectedEdge cur = fromEdge;
+        if (manualSteer != 0 || plan == null) plan = List.of();
+        DirectedEdge cur = prepend ? fromEdge.reverse() : fromEdge;
+        int steer = prepend ? -Integer.signum(manualSteer) : manualSteer;
+        int planIndex = plan.indexOf(cur) + 1;
         double acc = 0.0;
-        int steps = 0;
-        int planIndex = plan.indexOf(fromEdge) + 1;
-        while (acc < maxMeters && steps < MAX_WALK_STEPS) {
-            int choice = -1;
-            if (planIndex < plan.size()) {
-                CachedBranchNode node = resolveCachedBranchNode(cur);
-                if (node.candidates().length > 1) {
-                    Set<DirectedEdge> exits = graph.exitsFrom(node.exitNode());
-                    for (int i = planIndex; i < plan.size(); i++) {
-                        if (exits.contains(plan.get(i)) && !plan.get(i).equals(cur.reverse())) {
-                            choice = i;
-                            break;
-                        }
-                    }
-                }
-            }
+        while (acc < maxMeters && out.size() < MAX_WALK_STEPS) {
+            int choice = plannedExit(cur, plan, planIndex);
             DirectedEdge preferred = choice < 0 ? null : plan.get(choice);
-            Optional<DirectedEdge> nextOpt = nextContinuationInternal(
-                    cur, profile, turnoutBackend, false, manualSteer, preferred);
-            if (nextOpt.isEmpty()) break;
-            DirectedEdge next = nextOpt.get();
-            if (hasBlocked && blockedEdgeIds.contains(next.edgeId())) break;
+            DirectedEdge next = nextContinuationInternal(
+                    cur, profile, turnoutBackend, prepend, steer, preferred).orElse(null);
+            if (next == null || (hasBlocked && blockedEdgeIds.contains(next.edgeId()))) break;
             double edgeLen = arcLength(next.edgeId()).length();
             if (!Double.isFinite(edgeLen) || edgeLen <= 1e-9) break;
             if (next.equals(preferred)) planIndex = choice + 1;
             else if (planIndex < plan.size() && next.equals(plan.get(planIndex))) planIndex++;
-            out.add(next);
+            out.add(prepend ? next.reverse() : next);
             acc += edgeLen;
             cur = next;
-            steps++;
         }
+        if (prepend) Collections.reverse(out);
         return out;
+    }
+
+    private int plannedExit(DirectedEdge from, List<DirectedEdge> plan, int start) {
+        if (start >= plan.size()) return -1;
+        CachedBranchNode node = resolveCachedBranchNode(from);
+        if (node.candidates().length <= 1) return -1;
+        Set<DirectedEdge> exits = graph.exitsFrom(node.exitNode());
+        DirectedEdge reverse = from.reverse();
+        for (int i = start; i < plan.size(); i++) {
+            DirectedEdge edge = plan.get(i);
+            if (exits.contains(edge) && !edge.equals(reverse)) return i;
+        }
+        return -1;
     }
 
     /**
@@ -817,47 +833,15 @@ public final class TrackNetwork implements ExternalTrackSink, SignalAnchorFeed, 
             throw new IllegalArgumentException("Unknown anchor edge: " + anchorEdge.edgeId());
         }
 
-        // Walk backward from anchor.reverse() independently (closed loops may wrap multiple edges/laps).
-        List<DirectedEdge> backwardReversed = new ArrayList<>();
-        double backLen = 0.0;
-        DirectedEdge curBack = anchorEdge.reverse();
-        int backSteps = 0;
-        while (backLen < minBackwardMeters && backSteps < MAX_WALK_STEPS) {
-            Optional<DirectedEdge> nextOpt = nextContinuationInternal(curBack, profile, turnoutBackend, true);
-            if (nextOpt.isEmpty()) break;
-            DirectedEdge next = nextOpt.get();
-            double edgeLen = arcLength(next.edgeId()).length();
-            if (!Double.isFinite(edgeLen) || edgeLen <= 1e-9) break;
-            DirectedEdge forwardEquivalent = next.reverse();
-            backwardReversed.add(forwardEquivalent);
-            backLen += edgeLen;
-            curBack = next;
-            backSteps++;
-        }
-
-        // Walk forward from anchor independently so a closed loop's backward walk never starves forward lookahead.
-        List<DirectedEdge> forward = new ArrayList<>();
-        double fwdLen = 0.0;
-        DirectedEdge curFwd = anchorEdge;
-        int fwdSteps = 0;
-        while (fwdLen < minForwardMeters && fwdSteps < MAX_WALK_STEPS) {
-            Optional<DirectedEdge> nextOpt = nextContinuation(curFwd, profile, turnoutBackend);
-            if (nextOpt.isEmpty()) break;
-            DirectedEdge next = nextOpt.get();
-            double edgeLen = arcLength(next.edgeId()).length();
-            if (!Double.isFinite(edgeLen) || edgeLen <= 1e-9) break;
-            forward.add(next);
-            fwdLen += edgeLen;
-            curFwd = next;
-            fwdSteps++;
-        }
-
-        List<DirectedEdge> ordered = new ArrayList<>(backwardReversed.size() + 1 + forward.size());
-        for (int i = backwardReversed.size() - 1; i >= 0; i--) {
-            ordered.add(backwardReversed.get(i));
-        }
+        // Independent walks allow either side to wrap around a closed loop.
+        List<DirectedEdge> before = walk(anchorEdge, minBackwardMeters, Set.of(), profile, turnoutBackend,
+                0, List.of(), true);
+        List<DirectedEdge> after = walk(anchorEdge, minForwardMeters, Set.of(), profile, turnoutBackend,
+                0, List.of(), false);
+        List<DirectedEdge> ordered = new ArrayList<>(before.size() + 1 + after.size());
+        ordered.addAll(before);
         ordered.add(anchorEdge);
-        ordered.addAll(forward);
+        ordered.addAll(after);
 
         List<TrackRoute.DirectedSegment> segs = new ArrayList<>(ordered.size());
         for (DirectedEdge de : ordered) {
@@ -867,35 +851,30 @@ public final class TrackNetwork implements ExternalTrackSink, SignalAnchorFeed, 
         double anchorLen = arcLength(anchorEdge.edgeId()).length();
         double clampedLocal = Math.max(0.0, Math.min(anchorLen, anchorArcOffsetMeters));
         double anchorRouteDist = Math.min(
-                route.length(), route.segmentStart(backwardReversed.size()) + clampedLocal);
+                route.length(), route.segmentStart(before.size()) + clampedLocal);
         return new ConnectedRoute(route, List.copyOf(ordered), anchorRouteDist);
     }
 
     /** Chunk broad phase shared by snapping, floating-rail picking and nearest-edge projection. */
     public Collection<Long> edgesNear(Point3 worldPos, double maxDistanceMeters) {
-        if (maxDistanceMeters <= SPATIAL_BUCKET_MAX_RADIUS) {
-            int minCx = (int) Math.floor((worldPos.x() - maxDistanceMeters) / 16.0);
-            int maxCx = (int) Math.floor((worldPos.x() + maxDistanceMeters) / 16.0);
-            int minCz = (int) Math.floor((worldPos.z() - maxDistanceMeters) / 16.0);
-            int maxCz = (int) Math.floor((worldPos.z() + maxDistanceMeters) / 16.0);
-            Set<Long> localEdges = new LinkedHashSet<>();
-            for (int cx = minCx; cx <= maxCx; cx++) {
-                for (int cz = minCz; cz <= maxCz; cz++) {
-                    long ck = RegionKey.chunkKey(cx, cz);
-                    Set<Long> graphBucket = graph.edgesInChunk(ck);
-                    if (!graphBucket.isEmpty()) {
-                        localEdges.addAll(graphBucket);
-                    }
-                    Set<Long> spatialBucket = spatialByChunk.get(ck);
-                    if (spatialBucket != null && !spatialBucket.isEmpty()) {
-                        localEdges.addAll(spatialBucket);
-                    }
-                }
+        if (worldPos == null || !(maxDistanceMeters >= 0)) return Set.of();
+        if (maxDistanceMeters > SPATIAL_BUCKET_MAX_RADIUS) return graph.allEdgeIds();
+        int minCx = (int) Math.floor((worldPos.x() - maxDistanceMeters) / 16.0);
+        int maxCx = (int) Math.floor((worldPos.x() + maxDistanceMeters) / 16.0);
+        int minCz = (int) Math.floor((worldPos.z() - maxDistanceMeters) / 16.0);
+        int maxCz = (int) Math.floor((worldPos.z() + maxDistanceMeters) / 16.0);
+        Set<Long> localEdges = new LinkedHashSet<>();
+        // A clamped coordinate can equal Integer.MAX_VALUE. Count past it without wrapping.
+        for (long cx = minCx; cx <= maxCx; cx++) {
+            for (long cz = minCz; cz <= maxCz; cz++) {
+                long chunk = RegionKey.chunkKey((int) cx, (int) cz);
+                var declared = graph.edgesInChunk(chunk);
+                if (!declared.isEmpty()) localEdges.addAll(declared);
+                var measured = spatialByChunk.get(chunk);
+                if (measured != null) localEdges.addAll(measured);
             }
-            return localEdges;
-        } else {
-            return graph.allEdgeIds();
         }
+        return localEdges;
     }
 
     /**
@@ -957,191 +936,14 @@ public final class TrackNetwork implements ExternalTrackSink, SignalAnchorFeed, 
     public Optional<NearestEdgeHit> findNearestEdge(
             Point3 worldPos, Point3 preferredForwardDir, double maxDistanceMeters,
             VehicleTrackProfile profile, LongPredicate eligible) {
-        if (!isFinite(worldPos) || !Double.isFinite(maxDistanceMeters) || maxDistanceMeters <= 0.0) {
-            return Optional.empty();
+        if (worldPos == null || !Double.isFinite(maxDistanceMeters) || maxDistanceMeters <= 0) return Optional.empty();
+        var projection = new TrackProjection(worldPos, preferredForwardDir, maxDistanceMeters);
+        for (long id : edgesNear(worldPos, maxDistanceMeters)) {
+            if (!eligible.test(id) || !graph.hasEdge(id)) continue;
+            if (profile != null && !profile.supports(edgeAttributes(id))) continue;
+            projection.include(graph.geometry(id));
         }
-        Point3 preferredUnit = null;
-        if (isFinite(preferredForwardDir)) {
-            double prefLen = Math.hypot(
-                    Math.hypot(preferredForwardDir.x(), preferredForwardDir.y()),
-                    preferredForwardDir.z());
-            if (Double.isFinite(prefLen) && prefLen >= 1e-6) {
-                preferredUnit = new Point3(
-                        preferredForwardDir.x() / prefLen,
-                        preferredForwardDir.y() / prefLen,
-                        preferredForwardDir.z() / prefLen);
-            }
-        }
-
-        Collection<Long> candidateEdgeIds = edgesNear(worldPos, maxDistanceMeters);
-        double maxDistSq = maxDistanceMeters * maxDistanceMeters;
-        double maxDistSqUpper = Double.isFinite(maxDistSq) ? Math.nextUp(maxDistSq) : Double.POSITIVE_INFINITY;
-
-        double minDistSq = Double.POSITIVE_INFINITY;
-        List<ProjectionCandidate> candidates = new ArrayList<>();
-
-        for (Long boxedEdgeId : candidateEdgeIds) {
-            long edgeId = boxedEdgeId;
-            if (!eligible.test(edgeId) || !graph.hasEdge(edgeId)) {
-                continue;
-            }
-            if (profile != null && !profile.supports(edgeAttributes(edgeId))) {
-                continue;
-            }
-            EdgeGeometry geom = graph.geometry(edgeId);
-            List<Point3> pts = geom.samples();
-            double cumArc = 0.0;
-            for (int i = 0; i < pts.size() - 1; i++) {
-                Point3 a = pts.get(i);
-                Point3 b = pts.get(i + 1);
-                double dx = b.x() - a.x();
-                double dy = b.y() - a.y();
-                double dz = b.z() - a.z();
-                double segLenSq = dx * dx + dy * dy + dz * dz;
-                if (!Double.isFinite(segLenSq) || segLenSq < 1e-12) {
-                    if (Double.isFinite(segLenSq) && segLenSq > 0.0) {
-                        cumArc += Math.sqrt(segLenSq);
-                    }
-                    continue;
-                }
-                double segLen = Math.sqrt(segLenSq);
-                if (!Double.isFinite(segLen) || segLen <= 0.0) {
-                    continue;
-                }
-                double t = ((worldPos.x() - a.x()) * dx
-                        + (worldPos.y() - a.y()) * dy
-                        + (worldPos.z() - a.z()) * dz) / segLenSq;
-                if (!Double.isFinite(t)) {
-                    cumArc += segLen;
-                    continue;
-                }
-                t = Math.max(0.0, Math.min(1.0, t));
-                double qx = a.x() + dx * t;
-                double qy = a.y() + dy * t;
-                double qz = a.z() + dz * t;
-                double px = qx - worldPos.x();
-                double py = qy - worldPos.y();
-                double pz = qz - worldPos.z();
-                double distSq = px * px + py * py + pz * pz;
-                if (!Double.isFinite(distSq)) {
-                    cumArc += segLen;
-                    continue;
-                }
-                if (distSq <= maxDistSqUpper && distSq <= minDistSq + 1e-12) {
-                    double perpDist = Math.sqrt(Math.max(0.0, distSq));
-                    if (Double.isFinite(perpDist) && perpDist <= maxDistanceMeters) {
-                        if (distSq < minDistSq) {
-                            minDistSq = distSq;
-                            double pruneThreshold = minDistSq + 1e-12;
-                            candidates.removeIf(prev -> prev.distSq > pruneThreshold);
-                        }
-                        if (distSq <= minDistSq + 1e-12) {
-                            double tx = dx / segLen;
-                            double ty = dy / segLen;
-                            double tz = dz / segLen;
-                            double alignAbs = preferredUnit != null
-                                    ? Math.abs(tx * preferredUnit.x() + ty * preferredUnit.y() + tz * preferredUnit.z())
-                                    : 0.0;
-                            candidates.add(new ProjectionCandidate(
-                                    edgeId, i, distSq, perpDist, alignAbs,
-                                    cumArc + t * segLen, qx, qy, qz, tx, ty, tz));
-                        }
-                    }
-                }
-                cumArc += segLen;
-            }
-        }
-
-        if (candidates.isEmpty()) {
-            return Optional.empty();
-        }
-
-        double distThreshold = minDistSq + 1e-12;
-        List<ProjectionCandidate> nearestCandidates = new ArrayList<>(candidates.size());
-        for (ProjectionCandidate c : candidates) {
-            if (c.distSq <= distThreshold) {
-                nearestCandidates.add(c);
-            }
-        }
-        if (nearestCandidates.isEmpty()) {
-            return Optional.empty();
-        }
-
-        List<ProjectionCandidate> alignedCandidates = nearestCandidates;
-        if (preferredUnit != null) {
-            double maxAlignAbs = Double.NEGATIVE_INFINITY;
-            for (ProjectionCandidate c : nearestCandidates) {
-                if (c.alignAbs > maxAlignAbs) {
-                    maxAlignAbs = c.alignAbs;
-                }
-            }
-            double alignThreshold = maxAlignAbs - 1e-9;
-            alignedCandidates = new ArrayList<>(nearestCandidates.size());
-            for (ProjectionCandidate c : nearestCandidates) {
-                if (c.alignAbs >= alignThreshold) {
-                    alignedCandidates.add(c);
-                }
-            }
-        }
-
-        ProjectionCandidate best = null;
-        for (ProjectionCandidate c : alignedCandidates) {
-            if (best == null || compareProjectionCandidates(c, best) < 0) {
-                best = c;
-            }
-        }
-        if (best == null) {
-            return Optional.empty();
-        }
-
-        double edgeLen = arcLength(best.edgeId).length();
-        double clampedForwardArc = Math.max(0.0, Math.min(edgeLen, best.forwardArc));
-        Point3 canonicalTangent = new Point3(best.tx, best.ty, best.tz);
-
-        Direction direction = Direction.FORWARD;
-        if (preferredUnit != null) {
-            double dot = canonicalTangent.dot(preferredUnit);
-            if (Double.isFinite(dot) && dot < 0.0) {
-                direction = Direction.BACKWARD;
-            }
-        }
-
-        double distanceAlongEdge = direction == Direction.FORWARD
-                ? clampedForwardArc
-                : Math.max(0.0, Math.min(edgeLen, edgeLen - clampedForwardArc));
-        Point3 directedTangent = direction == Direction.FORWARD
-                ? canonicalTangent
-                : canonicalTangent.scale(-1.0);
-        Point3 pointOnTrack = new Point3(best.qx, best.qy, best.qz);
-
-        return Optional.of(new NearestEdgeHit(
-                new DirectedEdge(best.edgeId, direction),
-                distanceAlongEdge,
-                pointOnTrack,
-                directedTangent,
-                best.perpDist));
-    }
-
-    private record ProjectionCandidate(
-            long edgeId,
-            int segmentIndex,
-            double distSq,
-            double perpDist,
-            double alignAbs,
-            double forwardArc,
-            double qx, double qy, double qz,
-            double tx, double ty, double tz) {}
-
-    private static int compareProjectionCandidates(ProjectionCandidate a, ProjectionCandidate b) {
-        int cmp = Long.compare(a.edgeId, b.edgeId);
-        if (cmp != 0) return cmp;
-        cmp = Double.compare(a.distSq, b.distSq);
-        if (cmp != 0) return cmp;
-        return Integer.compare(a.segmentIndex, b.segmentIndex);
-    }
-
-    private static boolean isFinite(Point3 p) {
-        return p != null && Double.isFinite(p.x()) && Double.isFinite(p.y()) && Double.isFinite(p.z());
+        return projection.result(this);
     }
 
     public RouteSearch search(RouteCursor start, LongPredicate goal, BiPredicate<DirectedEdge, DirectedEdge> allowedTurn) {

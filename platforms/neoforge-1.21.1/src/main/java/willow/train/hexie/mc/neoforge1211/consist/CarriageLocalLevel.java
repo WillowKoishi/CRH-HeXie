@@ -23,10 +23,8 @@ import net.minecraft.world.level.Level;
 import net.minecraft.world.level.LightLayer;
 import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.block.Block;
-import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
-import net.minecraft.world.level.block.state.properties.Property;
 import net.minecraft.world.level.chunk.ChunkSource;
 import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.chunk.status.ChunkStatus;
@@ -50,7 +48,7 @@ import willow.train.hexie.base.space.BlockStateData;
 import willow.train.hexie.base.spatial.model.Cell;
 import willow.train.hexie.base.spatial.model.Vec;
 import willow.train.hexie.consist.sync.CarriageBlockSpace;
-import willow.train.hexie.mc.neoforge1211.base.BlockEntityEditMenu;
+import willow.train.hexie.mc.neoforge1211.codec.BlockStateCodec;
 
 /** A short-lived view for mounted storage and local interactions. Never resolves cells in terrain. */
 public final class CarriageLocalLevel extends Level {
@@ -83,7 +81,7 @@ public final class CarriageLocalLevel extends Level {
         BlockState edited = edits.get(pos);
         if (edited != null) return edited;
         BlockStateData data = space.getBlock(cell(pos));
-        return data.isAir() ? Blocks.AIR.defaultBlockState() : BlockEntityEditMenu.resolveBlockState(data);
+        return BlockStateCodec.resolveOrAir(data);
     }
 
     @Override public FluidState getFluidState(BlockPos pos) { return getBlockState(pos).getFluidState(); }
@@ -115,15 +113,7 @@ public final class CarriageLocalLevel extends Level {
 
     /** Preserve payloads and properties owned by other modules. */
     public static BlockStateData mergeState(BlockStateData original, BlockState state) {
-        Map<String, String> properties = new HashMap<>();
-        for (var property : state.getProperties()) {
-            properties.put(property.getName(), valueName(state, property));
-        }
-        return original.withProperties(properties);
-    }
-
-    private static <T extends Comparable<T>> String valueName(BlockState state, Property<T> property) {
-        return property.getName(state.getValue(property));
+        return original.withProperties(BlockStateCodec.properties(state));
     }
 
     void commit() {

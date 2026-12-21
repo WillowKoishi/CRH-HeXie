@@ -1,5 +1,6 @@
 package willow.train.hexie.mc.neoforge1211.custom;
 
+import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
@@ -11,11 +12,11 @@ import net.minecraft.world.level.BlockGetter;
 import net.minecraft.world.level.LevelReader;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.AABB;
-import net.minecraft.world.phys.shapes.Shapes;
 import net.minecraft.world.phys.shapes.VoxelShape;
 import willow.train.hexie.base.space.payload.WorkbenchColliderCellData;
 import willow.train.hexie.base.spatial.model.Cell;
 import willow.train.hexie.custom.workbench.WorkbenchColliderPlanner;
+import willow.train.hexie.custom.workbench.WorkbenchModels.SceneConfig;
 import willow.train.hexie.mc.neoforge1211.base.HexieBlockEntity;
 import willow.train.hexie.mc.neoforge1211.world.NeoForgeLevelBlockSpace;
 
@@ -31,7 +32,7 @@ public class ModelWorkbenchColliderBlockEntity extends HexieBlockEntity {
     private WorkbenchColliderCellData cellData = WorkbenchColliderCellData.EMPTY;
     private VoxelShape cachedClosedShape;
     private VoxelShape cachedOpenShape;
-    private int cachedAnchorRevision = -1;
+    private WeakReference<SceneConfig> cachedScene;
     private float cachedAnchorProgress = Float.NaN;
     private VoxelShape cachedDynamicShape;
 
@@ -56,12 +57,7 @@ public class ModelWorkbenchColliderBlockEntity extends HexieBlockEntity {
     }
 
     public void configure(WorkbenchColliderCellData nextData) {
-        this.cellData = nextData == null ? WorkbenchColliderCellData.EMPTY : nextData;
-        this.cachedClosedShape = null;
-        this.cachedOpenShape = null;
-        this.cachedDynamicShape = null;
-        this.cachedAnchorRevision = -1;
-        this.cachedAnchorProgress = Float.NaN;
+        setCellData(nextData);
         setChanged();
         notifyUpdate();
     }
@@ -81,12 +77,14 @@ public class ModelWorkbenchColliderBlockEntity extends HexieBlockEntity {
     public VoxelShape collisionShape(boolean open) {
         if (open) {
             if (cachedOpenShape == null) {
-                cachedOpenShape = toVoxelShape(WorkbenchColliderPlanner.activeBoxes(cellData, true));
+                cachedOpenShape = ModelWorkbenchBlockEntity.buildShapeFromCoreBoxes(
+                        WorkbenchColliderPlanner.activeBoxes(cellData, true));
             }
             return cachedOpenShape;
         }
         if (cachedClosedShape == null) {
-            cachedClosedShape = toVoxelShape(WorkbenchColliderPlanner.activeBoxes(cellData, false));
+            cachedClosedShape = ModelWorkbenchBlockEntity.buildShapeFromCoreBoxes(
+                    WorkbenchColliderPlanner.activeBoxes(cellData, false));
         }
         return cachedClosedShape;
     }
@@ -94,7 +92,7 @@ public class ModelWorkbenchColliderBlockEntity extends HexieBlockEntity {
     /**
      * Live cell-local collision &amp; selection shape: when the owning {@link ModelWorkbenchBlockEntity}
      * is loaded, clips {@code anchor.config().activeCollisionBoxes(anchor.currentDoorProgress())} to this
-     * proxy cell (with O(1) revision+progress caching) so door boxes move dynamically with the door leaf
+     * proxy cell (with O(1) scene and progress caching) so door boxes move dynamically with the door leaf
      * and leave opened doorways completely empty. Falls back to saved proxy boxes when anchor is unloaded.
      */
     public VoxelShape dynamicShape(BlockGetter level, boolean fallbackOpen) {
@@ -102,19 +100,18 @@ public class ModelWorkbenchColliderBlockEntity extends HexieBlockEntity {
         if (anchor != null && !anchor.equals(this.worldPosition)
                 && (!(level instanceof LevelReader lr) || lr.isAreaLoaded(anchor, 0))
                 && level.getBlockEntity(anchor) instanceof ModelWorkbenchBlockEntity anchorBe) {
-            int rev = anchorBe.configRevision();
+            // A new block entity can reuse the previous revision. A proxy must not retain an unloaded scene.
+            SceneConfig scene = anchorBe.config();
             float progress = anchorBe.currentDoorProgress();
-            if (cachedDynamicShape != null
-                    && cachedAnchorRevision == rev
-                    && Float.compare(cachedAnchorProgress, progress) == 0) {
+            boolean sameScene = cachedScene != null && cachedScene.refersTo(scene);
+            if (sameScene && cachedDynamicShape != null && Float.compare(cachedAnchorProgress, progress) == 0) {
                 return cachedDynamicShape;
             }
             int dx = this.worldPosition.getX() - anchor.getX();
             int dy = this.worldPosition.getY() - anchor.getY();
             int dz = this.worldPosition.getZ() - anchor.getZ();
-            cachedDynamicShape = ModelWorkbenchBlockEntity.buildCellShape(
-                    anchorBe.config().activeCollisionBoxes(progress), dx, dy, dz);
-            cachedAnchorRevision = rev;
+            cachedDynamicShape = ModelWorkbenchBlockEntity.buildCellShape(scene.activeCollisionBoxes(progress), dx, dy, dz);
+            if (!sameScene) cachedScene = new WeakReference<>(scene);
             cachedAnchorProgress = progress;
             return cachedDynamicShape;
         }
@@ -126,15 +123,6 @@ public class ModelWorkbenchColliderBlockEntity extends HexieBlockEntity {
      */
     public VoxelShape selectionShape() {
         return collisionShape(false);
-    }
-
-    private static VoxelShape toVoxelShape(List<willow.train.hexie.base.spatial.model.AABB> boxes) {
-        VoxelShape s = Shapes.empty();
-        for (willow.train.hexie.base.spatial.model.AABB box : boxes) {
-            s = Shapes.or(s, Shapes.create(new AABB(
-                    box.minX(), box.minY(), box.minZ(), box.maxX(), box.maxY(), box.maxZ())));
-        }
-        return s;
     }
 
     private static List<willow.train.hexie.base.spatial.model.AABB> toCoreBoxes(List<AABB> boxes) {
@@ -156,11 +144,15 @@ public class ModelWorkbenchColliderBlockEntity extends HexieBlockEntity {
     @Override
     protected void read(CompoundTag tag, HolderLookup.Provider registries, boolean clientPacket) {
         super.read(tag, registries, clientPacket);
-        this.cellData = WorkbenchNbtCodec.readColliderCellData(tag, this.worldPosition);
-        this.cachedClosedShape = null;
-        this.cachedOpenShape = null;
-        this.cachedDynamicShape = null;
-        this.cachedAnchorRevision = -1;
-        this.cachedAnchorProgress = Float.NaN;
+        setCellData(WorkbenchNbtCodec.readColliderCellData(tag, this.worldPosition));
+    }
+
+    private void setCellData(WorkbenchColliderCellData data) {
+        cellData = data == null ? WorkbenchColliderCellData.EMPTY : data;
+        cachedClosedShape = null;
+        cachedOpenShape = null;
+        cachedDynamicShape = null;
+        cachedScene = null;
+        cachedAnchorProgress = Float.NaN;
     }
 }

@@ -18,7 +18,7 @@ import willow.train.hexie.custom.workbench.WorkbenchModels.CollisionBox;
 import willow.train.hexie.custom.workbench.WorkbenchModels.SceneConfig;
 
 /**
- * Pure-Java cross-block collision cell slicer ported verbatim from {@code H:\hexie}
+ * Pure-Java cross-block collision cell slicer ported from legacy HeXie
  * {@code ModelWorkbenchBlockEntity.java:162-306}.
  *
  * <p>Slices anchor-relative {@link CollisionBox}es across integer relative offsets {@code [-12..12]^3}
@@ -300,11 +300,16 @@ public final class WorkbenchColliderPlanner {
         if (proxyData == null || proxyData.anchorOffset().isEmpty()) {
             return Optional.empty();
         }
-        Cell off = proxyData.anchorOffset().get();
-        return Optional.of(new Cell(
-                proxyCell.x() + off.x(),
-                proxyCell.y() + off.y(),
-                proxyCell.z() + off.z()));
+        return offsetCell(proxyCell, proxyData.anchorOffset().get());
+    }
+
+    /** Imported offsets outside the local integer grid must not wrap to a different carriage cell. */
+    public static Optional<Cell> offsetCell(Cell origin, Cell offset) {
+        long x = (long) origin.x() + offset.x();
+        long y = (long) origin.y() + offset.y();
+        long z = (long) origin.z() + offset.z();
+        if (x != (int) x || y != (int) y || z != (int) z) return Optional.empty();
+        return Optional.of(new Cell((int) x, (int) y, (int) z));
     }
 
     private static void collectClippedCells(List<CollisionBox> entries, boolean isStatic,

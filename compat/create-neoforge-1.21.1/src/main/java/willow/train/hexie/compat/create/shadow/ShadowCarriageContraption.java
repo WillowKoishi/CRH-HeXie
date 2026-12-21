@@ -35,8 +35,6 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.nbt.CompoundTag;
-import net.minecraft.nbt.Tag;
-import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.player.Inventory;
@@ -46,10 +44,10 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.ChestBlock;
-import net.minecraft.world.level.block.EntityBlock;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.ChestType;
+import net.minecraft.world.level.levelgen.structure.BoundingBox;
 import net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemplate.StructureBlockInfo;
 import net.minecraft.world.phys.AABB;
 import org.apache.commons.lang3.tuple.MutablePair;
@@ -62,8 +60,8 @@ import willow.train.hexie.base.spatial.model.Cell;
 import willow.train.hexie.compat.create.cee.CeeCompat;
 import willow.train.hexie.compat.create.cee.PantographMounting;
 import willow.train.hexie.consist.sync.CarriageBlockSpace;
-import willow.train.hexie.mc.neoforge1211.base.BlockEntityEditMenu;
 import willow.train.hexie.mc.neoforge1211.codec.BlockEntityPayloadCodec;
+import willow.train.hexie.mc.neoforge1211.codec.BlockStateCodec;
 import willow.train.hexie.mc.neoforge1211.compat.CopycatPanels;
 import willow.train.hexie.mc.neoforge1211.consist.CarriageLocalLevel;
 import willow.train.hexie.mc.neoforge1211.consist.NeoForgeCarriageInteractionAdapter;
@@ -94,7 +92,7 @@ public final class ShadowCarriageContraption extends CarriageContraption {
     }
 
     /** Capture, revision hashing and client picking share the same rules. Visual-only blocks have no actor. */
-    private record Projection(boolean actor, MovingInteractionBehaviour interaction, boolean cargo) {
+    private record Projection(BlockState state, boolean actor, MovingInteractionBehaviour interaction, boolean cargo) {
         static Projection of(BlockState state, BlockId id) {
             if (state == null || state.isAir() || id == null || id.isHexie()) return null;
             Block block = state.getBlock();
@@ -129,7 +127,18 @@ public final class ShadowCarriageContraption extends CarriageContraption {
             if (!equipment && !cargo && interaction == null && !needsEntity
                     && !RenderRules.isCreateDynamicRenderedBlock(state) && !AllBlocks.STEAM_WHISTLE_EXTENSION.has(state)
                     && !CeeCompat.isCeeManagedBlock(state)) return null;
-            return new Projection(equipment && movement != null, interaction, cargo);
+            return new Projection(state, equipment && movement != null, interaction, cargo);
+        }
+    }
+
+    /** One lookup per distinct state in a pass. Inventory contents do not change a block's roles. */
+    private static final class Palette {
+        private final Map<BlockStateData, Optional<Projection>> entries = new HashMap<>();
+
+        Projection get(BlockStateData data) {
+            if (data == null || data.isAir() || data.blockId().isHexie()) return null;
+            return entries.computeIfAbsent(data.withoutPayload(), key -> Optional.ofNullable(
+                    Projection.of(BlockStateCodec.resolve(key), key.blockId()))).orElse(null);
         }
     }
 
@@ -175,7 +184,7 @@ public final class ShadowCarriageContraption extends CarriageContraption {
         }
 
         public static boolean isActorDoor(BlockStateData data) {
-            BlockState state = BlockEntityEditMenu.resolveBlockState(data);
+            BlockState state = BlockStateCodec.resolveOrAir(data);
             return state != null && state.getBlock() instanceof SlidingDoorBlock
                     && state.hasProperty(SlidingDoorBlock.VISIBLE) && state.hasProperty(SlidingDoorBlock.OPEN)
                     && MovementBehaviour.REGISTRY.get(state.getBlock()) != null;
@@ -186,7 +195,7 @@ public final class ShadowCarriageContraption extends CarriageContraption {
             if (data == null || data.isAir() || data.blockId().isHexie()) {
                 return false;
             }
-            BlockState state = BlockEntityEditMenu.resolveBlockState(data);
+            BlockState state = BlockStateCodec.resolveOrAir(data);
             Projection projection = Projection.of(state, data.blockId());
             return projection != null && (projection.interaction() != null || projection.cargo()
                     || state.getBlock() instanceof SeatBlock);
@@ -225,16 +234,12 @@ public final class ShadowCarriageContraption extends CarriageContraption {
         if (space == null || space.cells().isEmpty()) {
             return 0L;
         }
-        Map<BlockStateData, Boolean> managed = new HashMap<>();
+        Palette palette = new Palette();
         long h = 0L;
         int count = 0;
         for (Map.Entry<Cell, BlockStateData> entry : space.cells().entrySet()) {
             BlockStateData data = entry.getValue();
-            if (data == null || data.isAir() || data.blockId().isHexie()) {
-                continue;
-            }
-            if (!managed.computeIfAbsent(data, block ->
-                    isCreateManagedBlock(BlockEntityEditMenu.resolveBlockState(block), block.blockId()))) continue;
+            if (palette.get(data) == null) continue;
             count++;
             Cell c = entry.getKey();
             long entryHash = (((long) c.x() * 73856093L) ^ ((long) c.y() * 19349663L) ^ ((long) c.z() * 83492791L));
@@ -284,8 +289,13 @@ public final class ShadowCarriageContraption extends CarriageContraption {
         if (requiresNativeAccess(info)) return false;
         BlockState state = info.state();
         if (state.getBlock() instanceof ChestBlock && state.getValue(ChestBlock.TYPE) != ChestType.SINGLE) {
-            StructureBlockInfo other = blocks.get(info.pos().relative(ChestBlock.getConnectedDirection(state)));
-            return other != null && other.state().is(state.getBlock()) && !requiresNativeAccess(other);
+            BlockPos partner = info.pos().relative(ChestBlock.getConnectedDirection(state));
+            StructureBlockInfo other = blocks.get(partner);
+            if (other == null || other.nbt() == null || !other.state().is(state.getBlock())) return false;
+            BlockState adjacent = other.state();
+            return adjacent.getValue(ChestBlock.FACING) == state.getValue(ChestBlock.FACING)
+                    && adjacent.getValue(ChestBlock.TYPE) == state.getValue(ChestBlock.TYPE).getOpposite()
+                    && !requiresNativeAccess(other);
         }
         return true;
     }
@@ -350,7 +360,7 @@ public final class ShadowCarriageContraption extends CarriageContraption {
                 Cell cell = new Cell(pos.getX(), pos.getY(), pos.getZ());
                 BlockStateData current = space.getBlock(cell);
                 if (info == null || current.isAir() || current.blockId().isHexie()) continue;
-                BlockState original = BlockEntityEditMenu.resolveBlockState(current);
+                BlockState original = BlockStateCodec.resolveOrAir(current);
                 if (!original.is(info.state().getBlock())) continue;
                 boolean controls = AllBlocks.CONTRAPTION_CONTROLS.has(original);
                 BlockStateData next;
@@ -414,156 +424,140 @@ public final class ShadowCarriageContraption extends CarriageContraption {
         if (level == null || space == null || cargo == null) {
             return;
         }
-        CarriageLocalLevel local = new CarriageLocalLevel(level, space);
-        this.anchor = BlockPos.ZERO;
-        this.changedBlocks.clear();
-        this.menuDirty = false;
-        this.updateTags.clear();
-        this.capturedMultiblocks.clear();
-        this.blocks.clear();
-        this.actors.clear();
-        this.interactors.clear();
-        this.seats.clear();
-        this.getSeatMapping().clear();
-        this.conductorSeats.clear();
-        this.blockConductors = Couple.create(false, false);
-        this.mountedStorageCells.clear();
-
-        TrainCargoManager freshCargo = new TrainCargoManager();
-        List<StructureBlockInfo> cargoBlocks = new ArrayList<>();
-        List<SmartBlockEntity> displays = new ArrayList<>();
-        double minX = Double.POSITIVE_INFINITY, minY = Double.POSITIVE_INFINITY, minZ = Double.POSITIVE_INFINITY;
-        double maxX = Double.NEGATIVE_INFINITY, maxY = Double.NEGATIVE_INFINITY, maxZ = Double.NEGATIVE_INFINITY;
-
-        for (Map.Entry<Cell, BlockStateData> entry : space.cells().entrySet()) {
-            BlockStateData data = entry.getValue();
-            if (data == null || data.isAir() || data.blockId().isHexie()) {
-                continue;
-            }
-            BlockState mcState = BlockEntityEditMenu.resolveBlockState(data);
-            Projection projection = Projection.of(mcState, data.blockId());
-            if (projection == null) continue;
-            Cell cell = entry.getKey();
-            BlockPos localPos = new BlockPos(cell.x(), cell.y(), cell.z());
-            Block block = mcState.getBlock();
-
-            CompoundTag beTag = null;
-            BlockEntity tempBe = null;
-            if (block instanceof EntityBlock eb) {
-                try {
-                    tempBe = eb.newBlockEntity(localPos, mcState);
-                    if (tempBe != null) {
-                        local.setBlockEntity(tempBe);
-                        CompoundTag rawPayloadTag = null;
-                        if (data.payload().isPresent()) {
-                            rawPayloadTag = BlockEntityPayloadCodec.toCompoundTag(
-                                    data.blockId(), data.payload().get(), mcState, localPos);
-                            tempBe.loadWithComponents(rawPayloadTag, level.registryAccess());
-                        }
-                        beTag = tempBe.saveWithFullMetadata(level.registryAccess());
-                        if (rawPayloadTag != null) {
-                            for (String key : rawPayloadTag.getAllKeys()) {
-                                if (!beTag.contains(key)) {
-                                    Tag val = rawPayloadTag.get(key);
-                                    if (val != null) {
-                                        beTag.put(key, val.copy());
-                                    }
-                                }
-                            }
-                        }
-                        if (!beTag.contains("id")) {
-                            ResourceLocation beTypeKey = BuiltInRegistries.BLOCK_ENTITY_TYPE.getKey(tempBe.getType());
-                            if (beTypeKey != null) {
-                                beTag.putString("id", beTypeKey.toString());
-                            }
-                        }
-                    }
-                } catch (RuntimeException ex) {
-                    local.removeBlockEntity(localPos);
-                    LOGGER.warn("[ShadowCarriageContraption] Failed capturing BE for {} at {}: {}",
-                            data.blockId(), localPos, ex.toString());
-                    tempBe = null;
-                }
-            }
-
-            BlockState capturedState = mcState.hasProperty(SlidingDoorBlock.VISIBLE)
-                    ? mcState.setValue(SlidingDoorBlock.VISIBLE, false)
-                    : mcState;
-            StructureBlockInfo info = new StructureBlockInfo(localPos, capturedState, beTag);
-            this.blocks.put(localPos, info);
-            if (tempBe instanceof SmartBlockEntity display && NavigatorDisplay.isDisplay(data.blockId())) {
-                displays.add(display);
-            } else if (tempBe != null) {
-                // The client applies this tag after clearing kinetic speed. Keep the saved cell intact.
-                if (!projection.actor() && tempBe instanceof KineticBlockEntity kinetic) kinetic.setSpeed(0);
-                // Even an empty update tag selects the normal client BE path instead of legacy full NBT.
-                CompoundTag update = tempBe.getUpdateTag(level.registryAccess());
-                if (beTag != null && PantographMounting.isSupported(data.blockId())) {
-                    double offset = PantographMounting.offset(local, localPos);
-                    beTag.putDouble(PantographMounting.OFFSET, offset);
-                    update.putDouble(PantographMounting.OFFSET, offset);
-                }
-                this.updateTags.put(localPos, update);
-                captureMultiblock(localPos, info, tempBe);
-            }
-
-            minX = Math.min(minX, localPos.getX());
-            minY = Math.min(minY, localPos.getY());
-            minZ = Math.min(minZ, localPos.getZ());
-            maxX = Math.max(maxX, localPos.getX() + 1.0);
-            maxY = Math.max(maxY, localPos.getY() + 1.0);
-            maxZ = Math.max(maxZ, localPos.getZ() + 1.0);
-
-            if (projection.actor()) {
-                // Create.startMoving initializes the context once the entity and cargo are bound.
-                this.actors.add(MutablePair.of(info, null));
-            }
-
-            if (projection.interaction() != null) interactors.put(localPos, projection.interaction());
-            if (projection.cargo()) cargoBlocks.add(info);
-            if (block instanceof SeatBlock) seats.add(localPos);
-        }
-        // CRN's saved controller can refer to a previous layout. Let all panels see their
-        // neighbours before taking the client snapshot, since controllers also update peers.
-        for (var display : displays) display.lazyTick();
-        for (var display : displays) {
-            var pos = display.getBlockPos();
-            var info = blocks.get(pos);
-            var update = display.getUpdateTag(level.registryAccess());
-            info.nbt().merge(update);
-            updateTags.put(pos, update);
-            captureMultiblock(pos, info, display);
-        }
+        resetProjection();
+        ProjectionPass pass = new ProjectionPass(new CarriageLocalLevel(level, space));
+        space.cells().forEach(pass::add);
+        pass.updateDisplays();
         indexConductorPositions();
-
-        // All cells must be present before querying capabilities (e.g. adjacent containers).
-        for (StructureBlockInfo info : cargoBlocks) {
-            BlockPos pos = info.pos();
-            BlockState state = info.state();
-            BlockEntity be = local.getBlockEntity(pos);
-            if ((state.hasBlockEntity() && be == null) || !allowMount(info)) continue;
-            try {
-                freshCargo.addBlock(local, state, pos, pos, be);
-            } catch (RuntimeException ex) {
-                LOGGER.warn("Cannot mount carriage storage {} at {}", state, pos, ex);
-            }
-        }
-        freshCargo.initialize();
-
-        CompoundTag cargoTag = new CompoundTag();
-        freshCargo.write(cargoTag, level.registryAccess(), false);
-        cargo.read(cargoTag, level.registryAccess(), false, this);
-        this.storageProxy = cargo;
+        pass.mountStorage(cargo, space);
+        storageProxy = cargo;
+        mountedStorageCells.clear();
         for (BlockPos pos : cargo.getAllItemStorages().keySet()) rememberStorage(space, pos);
         for (BlockPos pos : cargo.getFluids().storages.keySet()) rememberStorage(space, pos);
 
-        if (Double.isFinite(minX)) {
-            this.bounds = ShadowRenderBounds.forCreate(new AABB(minX, minY, minZ, maxX, maxY, maxZ));
-        } else {
-            this.bounds = new AABB(0, 0, 0, 1, 1, 1);
+        bounds = BoundingBox.encapsulatingPositions(blocks.keySet())
+                .map(AABB::of).map(ShadowRenderBounds::forCreate).orElseGet(() -> new AABB(BlockPos.ZERO));
+        sourceSpaceRevision = space.revision();
+        lastSyncedCargoVersion = cargo.getVersion();
+    }
+
+    private void resetProjection() {
+        closeStorageMenus();
+        anchor = BlockPos.ZERO;
+        changedBlocks.clear();
+        menuDirty = false;
+        updateTags.clear();
+        capturedMultiblocks.clear();
+        blocks.clear();
+        actors.clear();
+        interactors.clear();
+        seats.clear();
+        getSeatMapping().clear();
+        conductorSeats.clear();
+        blockConductors = Couple.create(false, false);
+    }
+
+    /** Keep all temporary entities on the same local level until panels and containers see their peers. */
+    private final class ProjectionPass {
+        private final CarriageLocalLevel local;
+        private final Palette palette = new Palette();
+        private final List<StructureBlockInfo> cargoBlocks = new ArrayList<>();
+        private final List<SmartBlockEntity> displays = new ArrayList<>();
+
+        ProjectionPass(CarriageLocalLevel local) {
+            this.local = local;
         }
-        this.sourceSpaceRevision = space.revision();
-        this.lastSyncedCargoVersion = cargo.getVersion();
+
+        void add(Cell cell, BlockStateData data) {
+            Projection projection = palette.get(data);
+            if (projection == null) return;
+            BlockState state = projection.state();
+            BlockPos pos = new BlockPos(cell.x(), cell.y(), cell.z());
+            ShadowBlockEntity loaded;
+            CompoundTag tag;
+            try {
+                loaded = ShadowBlockEntity.load(local, pos, state, data);
+                tag = loaded == null ? null : loaded.snapshot(local);
+            } catch (RuntimeException ex) {
+                local.removeBlockEntity(pos);
+                LOGGER.warn("Skipping unreadable carriage block {} at {}: {}", data.blockId(), pos, ex.toString());
+                return;
+            }
+
+            var info = new StructureBlockInfo(pos, RenderRules.transformStaticCarbodyState(state), tag);
+            blocks.put(pos, info);
+            if (loaded != null) captureEntity(loaded.entity(), data.blockId(), info, projection.actor());
+            // Create.startMoving binds the actor context after the cargo and entity are ready.
+            if (projection.actor()) actors.add(MutablePair.of(info, null));
+            if (projection.interaction() != null) interactors.put(pos, projection.interaction());
+            if (projection.cargo()) cargoBlocks.add(info);
+            if (state.getBlock() instanceof SeatBlock) seats.add(pos);
+        }
+
+        private void captureEntity(BlockEntity entity, BlockId id, StructureBlockInfo info, boolean actor) {
+            if (entity instanceof SmartBlockEntity display && NavigatorDisplay.isDisplay(id)) {
+                displays.add(display);
+                return;
+            }
+            // Only the client update should stop a stationary kinetic block. Keep its saved speed.
+            if (!actor && entity instanceof KineticBlockEntity kinetic) kinetic.setSpeed(0);
+            CompoundTag update = entity.getUpdateTag(local.registryAccess());
+            if (info.nbt() != null && PantographMounting.isSupported(id)) {
+                double offset = PantographMounting.offset(local, info.pos());
+                info.nbt().putDouble(PantographMounting.OFFSET, offset);
+                update.putDouble(PantographMounting.OFFSET, offset);
+            }
+            // Even an empty update tag selects Create's normal client path over legacy full NBT.
+            updateTags.put(info.pos(), update);
+            captureMultiblock(info.pos(), info, entity);
+        }
+
+        void updateDisplays() {
+            // CRN may point at an old controller. All peer updates must finish before taking snapshots.
+            for (var display : displays) display.lazyTick();
+            for (var display : displays) {
+                var pos = display.getBlockPos();
+                var info = blocks.get(pos);
+                var update = display.getUpdateTag(local.registryAccess());
+                info.nbt().merge(update);
+                updateTags.put(pos, update);
+                captureMultiblock(pos, info, display);
+            }
+        }
+
+        void mountStorage(TrainCargoManager cargo, CarriageBlockSpace space) {
+            TrainCargoManager fresh = new TrainCargoManager();
+            for (StructureBlockInfo info : cargoBlocks) {
+                BlockPos pos = info.pos();
+                BlockState state = info.state();
+                BlockEntity entity = local.getBlockEntity(pos);
+                if ((state.hasBlockEntity() && entity == null) || !allowMount(info)) continue;
+                try {
+                    fresh.addBlock(local, state, pos, pos, entity);
+                } catch (RuntimeException ex) {
+                    LOGGER.warn("Cannot mount carriage storage {} at {}", state, pos, ex);
+                }
+            }
+            fresh.initialize();
+            CompoundTag snapshot = new CompoundTag();
+            fresh.write(snapshot, local.registryAccess(), false);
+            // Rebuilding a seat or a switch must not restart the timetable's idle cargo wait.
+            if (cargo.getTicksSinceLastExchange() > 0 && sameStorage(cargo, fresh, space)) {
+                snapshot.putInt("TicksSinceLastExchange", cargo.getTicksSinceLastExchange());
+            }
+            cargo.read(snapshot, local.registryAccess(), false, ShadowCarriageContraption.this);
+        }
+    }
+
+    private boolean sameStorage(TrainCargoManager previous, TrainCargoManager fresh, CarriageBlockSpace space) {
+        if (storageProxy != previous || sourceSpaceRevision == Long.MIN_VALUE) return false;
+        if (!previous.getAllItemStorages().keySet().equals(fresh.getAllItemStorages().keySet())
+                || !previous.getFluids().storages.keySet().equals(fresh.getFluids().storages.keySet())) return false;
+        for (var entry : mountedStorageCells.entrySet()) {
+            BlockPos pos = entry.getKey();
+            if (!entry.getValue().equals(space.getBlock(new Cell(pos.getX(), pos.getY(), pos.getZ())))) return false;
+        }
+        return true;
     }
 
     /**
@@ -588,44 +582,11 @@ public final class ShadowCarriageContraption extends CarriageContraption {
         boolean anyWritten = false;
         boolean failed = false;
         for (var entry : mountedStorageCells.entrySet()) {
-            BlockPos localPos = entry.getKey();
-            Cell cell = new Cell(localPos.getX(), localPos.getY(), localPos.getZ());
-            StructureBlockInfo info = this.blocks.get(localPos);
-            BlockStateData currentData = space.getBlock(cell);
-            // Do not overwrite an externally replaced inventory during the final flush of an old entity.
-            if (info == null || currentData.isAir() || !entry.getValue().payload().equals(currentData.payload())) {
-                continue;
-            }
-            BlockState mcState = BlockEntityEditMenu.resolveBlockState(currentData);
-            if (!mcState.is(info.state().getBlock()) || !(mcState.getBlock() instanceof EntityBlock eb)) {
-                continue;
-            }
             try {
-                BlockEntity tempBe = eb.newBlockEntity(localPos, mcState);
-                if (tempBe == null) continue;
-                local.setBlockEntity(tempBe);
-                if (currentData.payload().isPresent()) {
-                    CompoundTag prevTag = BlockEntityPayloadCodec.toCompoundTag(
-                            currentData.blockId(), currentData.payload().get(), mcState, localPos);
-                    tempBe.loadWithComponents(prevTag, level.registryAccess());
-                }
-                cargo.unmount(local, info, localPos, tempBe);
-                CompoundTag updatedTag = tempBe.saveWithFullMetadata(level.registryAccess());
-                Optional<CellPayload> updatedPayload = BlockEntityPayloadCodec.fromCompoundTag(
-                        currentData.blockId(), updatedTag, mcState, localPos);
-                BlockStateData nextData = updatedPayload.isPresent()
-                        ? currentData.withPayload(updatedPayload.get())
-                        : currentData;
-                if (!nextData.equals(currentData)) {
-                    space.setBlock(cell, nextData);
-                    entry.setValue(nextData);
-                    updateTags.put(localPos, tempBe.getUpdateTag(level.registryAccess()));
-                    updateBlockAndActor(localPos, new StructureBlockInfo(localPos, info.state(), updatedTag));
-                    anyWritten = true;
-                }
+                anyWritten |= saveStorageCell(local, space, cargo, entry);
             } catch (RuntimeException ex) {
                 failed = true;
-                LOGGER.warn("Cannot save carriage storage {} at {}", mcState, localPos, ex);
+                LOGGER.warn("Cannot save carriage storage {} at {}", entry.getValue().blockId(), entry.getKey(), ex);
             }
         }
         menuDirty = failed;
@@ -635,6 +596,32 @@ public final class ShadowCarriageContraption extends CarriageContraption {
             NeoForgeHexieServerState.markSavedDirty();
         }
         return anyWritten;
+    }
+
+    private boolean saveStorageCell(CarriageLocalLevel local, CarriageBlockSpace space, TrainCargoManager cargo,
+                                    Map.Entry<BlockPos, BlockStateData> entry) {
+        BlockPos pos = entry.getKey();
+        Cell cell = new Cell(pos.getX(), pos.getY(), pos.getZ());
+        var info = blocks.get(pos);
+        BlockStateData current = space.getBlock(cell);
+        // A later edit owns the replacement inventory, including during an old entity's final flush.
+        if (info == null || current.isAir() || !entry.getValue().payload().equals(current.payload())) return false;
+        BlockState state = BlockStateCodec.resolveOrAir(current);
+        if (!state.is(info.state().getBlock())) return false;
+        var loaded = ShadowBlockEntity.load(local, pos, state, current);
+        if (loaded == null) return false;
+        CompoundTag saved = loaded.unload(local, cargo, info);
+        if (saved == null) return false;
+
+        CellPayload payload = BlockEntityPayloadCodec.fromCompoundTag(current.blockId(), saved, state, pos).orElseThrow();
+        BlockStateData next = current.withPayload(payload);
+        if (next == current) return false;
+        var update = loaded.entity().getUpdateTag(local.registryAccess());
+        space.setBlock(cell, next);
+        entry.setValue(next);
+        updateTags.put(pos, update);
+        updateBlockAndActor(pos, new StructureBlockInfo(pos, info.state(), saved));
+        return true;
     }
 
     /**

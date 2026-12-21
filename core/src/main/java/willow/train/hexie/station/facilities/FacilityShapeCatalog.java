@@ -8,7 +8,7 @@ import willow.train.hexie.base.spatial.model.Face;
 
 /**
  * Pure-Java exact voxel AABB coordinate tables for all Z10 station facility, architecture, and
- * 3x3 ground station sign blocks, extracted verbatim from original {@code H:\hexie}
+ * 3x3 ground station sign blocks, extracted from legacy HeXie
  * {@code FacilityCollision} and {@code SignCollision.ForGroundStationSignBlock}.
  *
  * <p>All {@link Box6} coordinates are expressed in Minecraft voxel sixteenth units
@@ -254,7 +254,7 @@ public final class FacilityShapeCatalog {
 
     // -------------------------------------------------------------------------
     // TurnstileCRBlock (turns_b_block) — verbatim FacilityCollision.ForTurnstileCRBlock
-    // Preserves the exact original N/S swap (NORTH -> S_*, SOUTH -> N_*) per Override #1.
+    // Preserves the exact original N/S swap (NORTH -> S_*, SOUTH -> N_*).
     // -------------------------------------------------------------------------
 
     private static final List<Box6> TURNSTILE_CR_S_OPEN = List.of(
@@ -434,7 +434,7 @@ public final class FacilityShapeCatalog {
 
     /**
      * Shape for {@code turns_b_block} ({@code TurnstileCRBlock.getShape}).
-     * Explicitly preserves the verbatim original {@code H:\hexie} N/S swap
+     * Explicitly preserves the legacy HeXie N/S swap
      * ({@code NORTH -> S_*}, {@code SOUTH -> N_*}, {@code default -> S_*}).
      */
     public static List<Box6> turnstileCr(Face facing, boolean open) {

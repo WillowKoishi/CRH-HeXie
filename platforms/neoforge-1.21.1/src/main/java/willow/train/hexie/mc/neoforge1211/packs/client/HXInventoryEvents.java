@@ -39,28 +39,34 @@ import willow.train.hexie.mc.neoforge1211.packs.creative.NeoForgeCreativeCatalog
 import willow.train.hexie.mc.neoforge1211.packs.creative.SectionedCreativeTab;
 import willow.train.hexie.mc.neoforge1211.station.NeoForgeStationRegistries;
 
-/**
- * Pure-V3 authentic Creative Inventory UX controller: renders 162x18 scrolling parallax
- * {@link BannerSpec} headers with live scrolling 3D item showcases, animated 5-row left-side
- * category quick-jump dock with slim scrollbar, and the breathing 3D beveled CarriageFlow toggle switch.
- *
- * <p>ZERO {@code HexieBridges}, ZERO {@code VertexConsumer}, delegates grid/banner math to {@code :core}.
- */
+/** Creative inventory sections, animated navigation and the carriage preview switch. */
 public final class HXInventoryEvents {
     private static final int SIDEBAR_VISIBLE_ROWS = 5;
     private static final int SIDEBAR_SLOT_OFFSET_X = -22;
     private static final int SIDEBAR_GRID_OFFSET_Y = 17;
     private static final int FLOW_SWITCH_OFFSET_Y = -5;
-    private static final float EXPAND_ROW_STAGGER_MS = 30.0F;
-    private static final float EXPAND_ROW_DURATION_MS = 210.0F;
-    private static final float COLLAPSE_ROW_STAGGER_MS = 16.0F;
-    private static final float COLLAPSE_ROW_DURATION_MS = 185.0F;
     private static final float POP_START_OFFSET_X = -SIDEBAR_SLOT_OFFSET_X;
     private static final float POP_MIN_SCALE = 0.85F;
     private static final ResourceLocation CARRIAGE_FLOW_ICON =
             ResourceLocation.fromNamespaceAndPath(HexieCore.MOD_ID, "textures/gui/creative_sidebar/carriage_flow.png");
 
-    private enum SidebarAnimMode { NONE, EXPANDING, COLLAPSING }
+    private enum SidebarAnimMode {
+        NONE(0, 0), EXPANDING(30, 210), COLLAPSING(16, 185);
+
+        private final int stagger, duration;
+
+        SidebarAnimMode(int stagger, int duration) {
+            this.stagger = stagger;
+            this.duration = duration;
+        }
+
+        int total(int rows) { return Math.max(0, rows - 1) * stagger + duration; }
+
+        float progress(float elapsed, int index, int rows) {
+            int rank = this == COLLAPSING ? rows - 1 - index : index;
+            return Mth.clamp((elapsed - rank * stagger) / duration, 0.0F, 1.0F);
+        }
+    }
 
     private record SidebarEntry(
             Component label,
@@ -88,14 +94,11 @@ public final class HXInventoryEvents {
     private float pinnedScrollOffs = Float.NaN;
     @Nullable
     private CreativeModeTab lastSidebarTab;
-    private boolean lastCarriagePreviewValid = false;
     private boolean lastCarriagePreview = false;
     private SidebarAnimMode sidebarAnimMode = SidebarAnimMode.NONE;
     private long sidebarAnimStartMs = 0L;
-    private List<SidebarEntry> collapseEntriesSnapshot = List.of();
-    private int collapseScrollOffset = 0;
-    private int collapseActiveIndex = -1;
-    private boolean onChanged = true;
+    private SectionedGridPlanner.PlannedGrid<ItemStack> sidebarLayout;
+    private boolean restoreCarriageScroll = true;
 
     private HXInventoryEvents() {}
 
@@ -119,29 +122,14 @@ public final class HXInventoryEvents {
     }
 
     @Nullable
-    private static SectionedCreativeTab activeSectionedTab(@Nullable CreativeModeInventoryScreen screen) {
+    private static SectionedGridPlanner.PlannedGrid<ItemStack> activeLayout(@Nullable CreativeModeInventoryScreen screen) {
         if (screen == null || screen instanceof CarriageFlowPaletteScreen || CarriageFlowClient.active(screen)) {
             return null;
         }
         CreativeModeTab selected = CreativeModeInventoryScreenAccessor.hexie$getSelectedTab();
-        if (!(selected instanceof SectionedCreativeTab sectionedTab)
-                || selected.getType() != CreativeModeTab.Type.CATEGORY
-                || selected.hasSearchBar()) {
-            return null;
-        }
-        return sectionedTab;
-    }
-
-    @Nullable
-    private static SectionedGridPlanner.PlannedGrid<ItemStack> activeLayout(@Nullable CreativeModeInventoryScreen screen) {
-        SectionedCreativeTab tab = activeSectionedTab(screen);
-        if (tab != null) {
-            return tab.getLayout();
-        }
-        if (screen != null && !(screen instanceof CarriageFlowPaletteScreen)
-                && !CarriageFlowClient.active(screen) && !CarriageFlowClient.previewMode(screen)
-                && isCarriageTab(CreativeModeInventoryScreenAccessor.hexie$getSelectedTab())
-                && INSTANCE.filter.hasAppliedFilter(screen.getMenu())) {
+        if (selected instanceof SectionedCreativeTab tab && tab.getType() == CreativeModeTab.Type.CATEGORY
+                && !tab.hasSearchBar()) return tab.getLayout();
+        if (isCarriageTab(selected) && INSTANCE.filter.hasAppliedFilter(screen.getMenu())) {
             SectionedGridPlanner.PlannedGrid<ItemStack> layout = INSTANCE.filter.activeLayout();
             return layout.hasBanners() ? layout : null;
         }
@@ -159,33 +147,41 @@ public final class HXInventoryEvents {
             lastShowcaseScreen = new WeakReference<>(screen);
             lastShowcaseTab = tab;
         }
-        INSTANCE.pinnedSectionIndex = -1;
-        INSTANCE.pinnedScrollOffs = Float.NaN;
-        CreativeModeInventoryScreen.ItemPickerMenu menu = screen.getMenu();
-        menu.items.clear();
-        menu.items.addAll(sectionedTab.getLayoutItems());
-        if (NeoForgeCreativeTabs.HEXIE_MAIN.isBound() && tab == NeoForgeCreativeTabs.HEXIE_MAIN.get()) {
-            List<ItemStack> presets = collectAllFreePaintPresets();
-            appendSavedFreePaintPresets(menu.items, presets);
-            lastSyncedPresetFingerprint = computePresetFingerprint(presets);
+        INSTANCE.clearPin();
+        if (isMainTab(tab)) {
+            updateMainTab(screen, sectionedTab, true);
+        } else {
+            var items = screen.getMenu().items;
+            items.clear();
+            items.addAll(sectionedTab.getLayoutItems());
         }
     }
 
-    private static int lastSyncedPresetFingerprint = Integer.MIN_VALUE;
+    private static long lastPresetRevision;
+    private static CrhPanelStorage.CreativeStacks lastLocalStacks;
+    private static SectionedGridPlanner.PlannedGrid<ItemStack> lastMainLayout;
 
-    private static List<ItemStack> collectAllFreePaintPresets() {
-        List<ItemStack> serverPresets = CustomClientAssetCache.buildSyncedPresetStacks();
-        List<ItemStack> localPresets = CrhPanelStorage.buildSavedCreativeStacks();
-        if (serverPresets.isEmpty()) {
-            return localPresets;
-        }
-        if (localPresets.isEmpty()) {
-            return serverPresets;
-        }
-        List<ItemStack> combined = new ArrayList<>(serverPresets.size() + localPresets.size());
-        combined.addAll(serverPresets);
-        combined.addAll(localPresets);
-        return combined;
+    private static boolean isMainTab(CreativeModeTab tab) {
+        return NeoForgeCreativeTabs.HEXIE_MAIN.isBound() && tab == NeoForgeCreativeTabs.HEXIE_MAIN.get();
+    }
+
+    private static void updateMainTab(CreativeModeInventoryScreen screen, SectionedCreativeTab tab, boolean entering) {
+        var layout = tab.getLayout();
+        var local = CrhPanelStorage.creativeStacks(entering);
+        long revision = CustomClientAssetCache.presetRevision();
+        if (!entering && revision == lastPresetRevision && local == lastLocalStacks && layout == lastMainLayout) return;
+
+        var menu = screen.getMenu();
+        List<ItemStack> presets = new ArrayList<>(CustomClientAssetCache.buildSyncedPresetStacks());
+        presets.addAll(local.copies());
+        menu.items.clear();
+        menu.items.addAll(layout.layoutItems());
+        appendSavedFreePaintPresets(menu.items, presets);
+        lastPresetRevision = revision;
+        lastLocalStacks = local;
+        lastMainLayout = layout;
+        // Vanilla selects the initial row on entry. Live manifest updates retain the user's scroll.
+        if (!entering) menu.scrollTo(((CreativeModeInventoryScreenAccessor) screen).hexie$getScrollOffs());
     }
 
     private static void appendSavedFreePaintPresets(List<ItemStack> items, List<ItemStack> presets) {
@@ -215,38 +211,6 @@ public final class HXInventoryEvents {
             }
         }
         items.addAll(unique);
-    }
-
-    private static int computePresetFingerprint(List<ItemStack> presets) {
-        int fp = Long.hashCode(CustomClientAssetCache.presetRevision());
-        fp = 31 * fp + Long.hashCode(CustomClientAssetCache.generation());
-        fp = 31 * fp + presets.size();
-        for (ItemStack p : presets) {
-            fp = 31 * fp + (p.isEmpty() ? 0 : ItemStack.hashItemAndComponents(p));
-        }
-        return fp;
-    }
-
-    private static void syncFreePaintPresetsInMenu(CreativeModeInventoryScreen screen) {
-        CreativeModeTab tab = CreativeModeInventoryScreenAccessor.hexie$getSelectedTab();
-        if (!NeoForgeCreativeTabs.HEXIE_MAIN.isBound() || tab != NeoForgeCreativeTabs.HEXIE_MAIN.get()) {
-            return;
-        }
-        if (!(tab instanceof SectionedCreativeTab sectionedTab) || tab.hasSearchBar()) {
-            return;
-        }
-        List<ItemStack> presets = collectAllFreePaintPresets();
-        int fp = computePresetFingerprint(presets);
-        if (fp == lastSyncedPresetFingerprint) {
-            return;
-        }
-        lastSyncedPresetFingerprint = fp;
-        CreativeModeInventoryScreen.ItemPickerMenu menu = screen.getMenu();
-        float scroll = ((CreativeModeInventoryScreenAccessor) screen).hexie$getScrollOffs();
-        menu.items.clear();
-        menu.items.addAll(sectionedTab.getLayoutItems());
-        appendSavedFreePaintPresets(menu.items, presets);
-        menu.scrollTo(scroll);
     }
 
     public static boolean isSectionBannerSlot(Screen screen, @Nullable Slot slot) {
@@ -361,37 +325,26 @@ public final class HXInventoryEvents {
         if (screen instanceof CarriageFlowPaletteScreen) {
             return;
         }
-        boolean collapsing = sidebarAnimMode == SidebarAnimMode.COLLAPSING;
-        if (!collapsing && CarriageFlowClient.active(screen)) {
-            return;
-        }
-        List<SidebarEntry> dockEntries = collapsing ? collapseEntriesSnapshot : sidebarEntries;
-        int dockScroll = collapsing ? collapseScrollOffset : sidebarScrollOffset;
-        if (dockEntries.size() <= SIDEBAR_VISIBLE_ROWS) {
-            return;
-        }
+        if (sidebarAnimMode != SidebarAnimMode.COLLAPSING && CarriageFlowClient.active(screen)) return;
+        int total = sidebarEntries.size();
+        if (total <= SIDEBAR_VISIBLE_ROWS) return;
         int guiLeftPos = screen.getGuiLeft();
         int slotTop = screen.getGuiTop() + SIDEBAR_GRID_OFFSET_Y;
         int trackX = guiLeftPos - 3;
         int trackHeight = SIDEBAR_VISIBLE_ROWS * ItemIconButton.SLOT_SIZE;
-        int total = dockEntries.size();
 
         float offsetX = 0.0F;
         float dockAlpha = 1.0F;
         boolean animated = sidebarAnimMode != SidebarAnimMode.NONE;
         if (animated) {
-            int visibleCount = Math.min(SIDEBAR_VISIBLE_ROWS, Math.max(0, total - dockScroll));
-            float elapsed = (float) (Util.getMillis() - sidebarAnimStartMs);
-            float trackStartOffset = guiLeftPos - trackX;
+            float elapsed = Util.getMillis() - sidebarAnimStartMs;
+            float t = Mth.clamp(elapsed / sidebarAnimMode.total(visibleRows()), 0.0F, 1.0F);
+            float distance = guiLeftPos - trackX;
             if (sidebarAnimMode == SidebarAnimMode.EXPANDING) {
-                float totalMs = Math.max(0, visibleCount - 1) * EXPAND_ROW_STAGGER_MS + EXPAND_ROW_DURATION_MS;
-                float t = Mth.clamp(elapsed / Math.max(1.0F, totalMs), 0.0F, 1.0F);
-                offsetX = (1.0F - easeOutBack(t)) * trackStartOffset;
+                offsetX = (1.0F - easeOutBack(t)) * distance;
                 dockAlpha = easeOutCubic(t);
             } else {
-                float totalMs = Math.max(0, visibleCount - 1) * COLLAPSE_ROW_STAGGER_MS + COLLAPSE_ROW_DURATION_MS;
-                float t = Mth.clamp(elapsed / Math.max(1.0F, totalMs), 0.0F, 1.0F);
-                offsetX = easeInBack(t) * trackStartOffset;
+                offsetX = easeInBack(t) * distance;
                 dockAlpha = 1.0F - easeInCubic(t);
             }
             if (dockAlpha <= 0.01F || guiLeftPos <= 0) {
@@ -402,17 +355,19 @@ public final class HXInventoryEvents {
             gui.pose().translate(offsetX, 0.0F, 0.0F);
         }
 
-        gui.fill(trackX, slotTop, trackX + 2, slotTop + trackHeight, scaleArgbAlpha(0x991E242E, dockAlpha));
-        int maxScroll = total - SIDEBAR_VISIBLE_ROWS;
-        int thumbHeight = Math.max(14, (trackHeight * SIDEBAR_VISIBLE_ROWS) / total);
-        int thumbOffset = maxScroll == 0 ? 0 : (trackHeight - thumbHeight) * dockScroll / maxScroll;
-        gui.fill(trackX, slotTop + thumbOffset, trackX + 2, slotTop + thumbOffset + thumbHeight,
-                scaleArgbAlpha(0xFF7CC8FF, dockAlpha));
-
-        if (animated) {
-            gui.flush();
-            gui.pose().popPose();
-            gui.disableScissor();
+        try {
+            gui.fill(trackX, slotTop, trackX + 2, slotTop + trackHeight, scaleArgbAlpha(0x991E242E, dockAlpha));
+            int maxScroll = total - SIDEBAR_VISIBLE_ROWS;
+            int thumbHeight = Math.max(14, (trackHeight * SIDEBAR_VISIBLE_ROWS) / total);
+            int thumbOffset = (trackHeight - thumbHeight) * sidebarScrollOffset / maxScroll;
+            gui.fill(trackX, slotTop + thumbOffset, trackX + 2, slotTop + thumbOffset + thumbHeight,
+                    scaleArgbAlpha(0xFF7CC8FF, dockAlpha));
+            if (animated) gui.flush();
+        } finally {
+            if (animated) {
+                gui.pose().popPose();
+                gui.disableScissor();
+            }
         }
     }
 
@@ -560,7 +515,7 @@ public final class HXInventoryEvents {
     }
 
     public static void restoreMode(CreativeModeInventoryScreen screen) {
-        INSTANCE.onChanged = true;
+        INSTANCE.restoreCarriageScroll = true;
         INSTANCE.syncMenu(screen);
     }
 
@@ -569,14 +524,14 @@ public final class HXInventoryEvents {
         boolean carriageTab = isCarriageTab(tab);
         boolean preview = CarriageFlowClient.previewMode(screen);
         if (carriageTab && !preview) {
-            if (onChanged || !filter.hasAppliedFilter(screen.getMenu())) {
+            if (restoreCarriageScroll || !filter.hasAppliedFilter(screen.getMenu())) {
                 filter.updateMenuItem(screen.getMenu());
                 float saved = filter.savedScroll();
                 ((CreativeModeInventoryScreenAccessor) screen).hexie$setScrollOffs(saved);
                 screen.getMenu().scrollTo(saved);
-                onChanged = false;
+                restoreCarriageScroll = false;
             } else {
-                captureLegacyScroll(screen);
+                filter.saveScroll(((CreativeModeInventoryScreenAccessor) screen).hexie$getScrollOffs());
             }
         }
         refreshSidebar(screen);
@@ -595,182 +550,136 @@ public final class HXInventoryEvents {
         CreativeModeTab tab = CreativeModeInventoryScreenAccessor.hexie$getSelectedTab();
         boolean carriageTab = isCarriageTab(tab);
         boolean preview = CarriageFlowClient.previewMode(screen);
-        boolean tabChanged = tab != lastSidebarTab;
-        if (tabChanged) {
-            lastSidebarTab = tab;
+        long now = Util.getMillis();
+        boolean changed = tab != lastSidebarTab;
+        if (changed) {
             sidebarScrollOffset = 0;
-            pinnedSectionIndex = -1;
-            pinnedScrollOffs = Float.NaN;
-            resetSidebarAnimation();
-        } else if (carriageTab && lastCarriagePreviewValid && preview != lastCarriagePreview) {
-            if (!preview) {
-                sidebarAnimMode = SidebarAnimMode.EXPANDING;
-                sidebarAnimStartMs = Util.getMillis();
-                collapseEntriesSnapshot = List.of();
-                collapseScrollOffset = 0;
-                collapseActiveIndex = -1;
-            } else if (!sidebarEntries.isEmpty()) {
-                collapseEntriesSnapshot = List.copyOf(sidebarEntries);
-                collapseScrollOffset = sidebarScrollOffset;
-                collapseActiveIndex = sidebarActiveIndex;
-                sidebarAnimMode = SidebarAnimMode.COLLAPSING;
-                sidebarAnimStartMs = Util.getMillis();
-            } else {
-                resetSidebarAnimation();
-            }
-        } else if (!carriageTab && sidebarAnimMode != SidebarAnimMode.NONE) {
-            resetSidebarAnimation();
+            clearPin();
+            sidebarAnimMode = SidebarAnimMode.NONE;
+        } else if (carriageTab && preview != lastCarriagePreview) {
+            sidebarAnimMode = preview ? SidebarAnimMode.COLLAPSING : SidebarAnimMode.EXPANDING;
+            sidebarAnimStartMs = now;
         }
-        lastCarriagePreviewValid = carriageTab;
+        lastSidebarTab = tab;
         lastCarriagePreview = preview;
 
-        int guiLeftPos = screen.getGuiLeft();
-        int guiTopPos = screen.getGuiTop();
+        int left = screen.getGuiLeft(), top = screen.getGuiTop();
         if (flowSwitchBtn != null) {
             flowSwitchBtn.visible = carriageTab && CarriageFlowClient.canSwitchMode(screen);
-            flowSwitchBtn.setPosition(guiLeftPos + SIDEBAR_SLOT_OFFSET_X, guiTopPos + FLOW_SWITCH_OFFSET_Y);
+            flowSwitchBtn.setPosition(left + SIDEBAR_SLOT_OFFSET_X, top + FLOW_SWITCH_OFFSET_Y);
             flowSwitchBtn.setToggled(!preview);
         }
 
-        List<SidebarEntry> entries = new ArrayList<>();
-        int nextActive = -1;
-        float scrollOffs = ((CreativeModeInventoryScreenAccessor) screen).hexie$getScrollOffs();
+        // While folding, keep displaying the previous immutable rows and their selection.
+        float elapsed = now - sidebarAnimStartMs;
+        if (sidebarAnimMode == SidebarAnimMode.COLLAPSING && !finished(elapsed)) {
+            updateRows(left, top, elapsed);
+            return;
+        }
+        if (sidebarAnimMode == SidebarAnimMode.COLLAPSING) sidebarAnimMode = SidebarAnimMode.NONE;
+        var layout = tabShowsSidebar(tab) ? activeLayout(screen) : null;
+        if (layout != sidebarLayout) {
+            sidebarLayout = layout;
+            sidebarEntries = entriesFor(layout);
+            changed = true;
+        }
+        updateSelection(screen, changed);
+        if (sidebarAnimMode == SidebarAnimMode.EXPANDING && finished(elapsed)) sidebarAnimMode = SidebarAnimMode.NONE;
+        updateRows(left, top, elapsed);
+    }
 
-        SectionedGridPlanner.PlannedGrid<ItemStack> layout = tabShowsSidebar(tab) ? activeLayout(screen) : null;
-        if (layout != null) {
-            List<SectionedGridPlanner.SectionAnchor> anchors = layout.sectionAnchors();
-            if (anchors.size() >= 2) {
-                for (SectionedGridPlanner.SectionAnchor anchor : anchors) {
-                    ItemStack icon = NeoForgeCreativeCatalogAdapter.stackFor(anchor.iconItemId());
-                    if (icon.isEmpty()) {
-                        List<ItemStack> rowItems = layout.sectionItemsAtRow(anchor.bannerRow());
-                        if (!rowItems.isEmpty()) {
-                            icon = rowItems.getFirst();
-                        }
-                    }
-                    entries.add(new SidebarEntry(
-                            Component.translatable(anchor.labelKey()),
-                            NeoForgeCreativeCatalogAdapter.toResourceLocation(anchor.iconTexture()),
-                            icon,
-                            anchor.bannerRow()));
-                }
-                if (pinnedSectionIndex >= 0 && pinnedSectionIndex < anchors.size()
-                        && Math.abs(scrollOffs - pinnedScrollOffs) < 1.0E-4F) {
-                    nextActive = pinnedSectionIndex;
-                } else {
-                    pinnedSectionIndex = -1;
-                    pinnedScrollOffs = Float.NaN;
-                    int startRow = ((ItemPickerMenuAccessor) screen.getMenu()).hexie$getRowIndexForScroll(scrollOffs);
-                    nextActive = layout.activeSectionIndexForStartRow(startRow);
+    private static List<SidebarEntry> entriesFor(@Nullable SectionedGridPlanner.PlannedGrid<ItemStack> layout) {
+        if (layout == null || layout.sectionAnchors().size() < 2) return List.of();
+        var entries = new ArrayList<SidebarEntry>(layout.sectionAnchors().size());
+        for (var anchor : layout.sectionAnchors()) {
+            ItemStack icon = NeoForgeCreativeCatalogAdapter.stackFor(anchor.iconItemId());
+            if (icon.isEmpty()) {
+                List<ItemStack> rowItems = layout.sectionItemsAtRow(anchor.bannerRow());
+                if (!rowItems.isEmpty()) {
+                    icon = rowItems.getFirst();
                 }
             }
+            entries.add(new SidebarEntry(
+                    Component.translatable(anchor.labelKey()),
+                    NeoForgeCreativeCatalogAdapter.toResourceLocation(anchor.iconTexture()),
+                    icon,
+                    anchor.bannerRow()));
         }
+        return List.copyOf(entries);
+    }
 
-        int prevActive = sidebarActiveIndex;
-        sidebarEntries = entries;
-        sidebarActiveIndex = nextActive;
+    private void clearPin() {
+        pinnedSectionIndex = -1;
+        pinnedScrollOffs = Float.NaN;
+    }
 
-        int maxScroll = Math.max(0, sidebarEntries.size() - SIDEBAR_VISIBLE_ROWS);
-        if (nextActive >= 0 && (nextActive != prevActive || tabChanged)) {
-            if (nextActive < sidebarScrollOffset) {
-                sidebarScrollOffset = nextActive;
-            } else if (nextActive >= sidebarScrollOffset + SIDEBAR_VISIBLE_ROWS) {
-                sidebarScrollOffset = nextActive - SIDEBAR_VISIBLE_ROWS + 1;
-            }
+    private int activeSection(CreativeModeInventoryScreen screen) {
+        if (sidebarEntries.isEmpty()) return -1;
+        float scroll = ((CreativeModeInventoryScreenAccessor) screen).hexie$getScrollOffs();
+        if (pinnedSectionIndex >= 0 && pinnedSectionIndex < sidebarEntries.size()
+                && Math.abs(scroll - pinnedScrollOffs) < 1.0E-4F) return pinnedSectionIndex;
+        clearPin();
+        int firstRow = ((ItemPickerMenuAccessor) screen.getMenu()).hexie$getRowIndexForScroll(scroll);
+        return sidebarLayout.activeSectionIndexForStartRow(firstRow);
+    }
+
+    private void updateSelection(CreativeModeInventoryScreen screen, boolean changed) {
+        int next = activeSection(screen);
+        if (next >= 0 && (changed || next != sidebarActiveIndex)) {
+            sidebarScrollOffset = Mth.clamp(sidebarScrollOffset, next - SIDEBAR_VISIBLE_ROWS + 1, next);
         }
-        sidebarScrollOffset = Mth.clamp(sidebarScrollOffset, 0, maxScroll);
+        sidebarActiveIndex = next;
+        int max = Math.max(0, sidebarEntries.size() - SIDEBAR_VISIBLE_ROWS);
+        sidebarScrollOffset = Mth.clamp(sidebarScrollOffset, 0, max);
+    }
 
-        int slotX = guiLeftPos + SIDEBAR_SLOT_OFFSET_X;
-        int slotTop = guiTopPos + SIDEBAR_GRID_OFFSET_Y;
+    private int visibleRows() {
+        return Math.min(SIDEBAR_VISIBLE_ROWS, sidebarEntries.size() - sidebarScrollOffset);
+    }
 
-        if (sidebarAnimMode == SidebarAnimMode.COLLAPSING) {
-            int visibleCount = Math.min(SIDEBAR_VISIBLE_ROWS, Math.max(0, collapseEntriesSnapshot.size() - collapseScrollOffset));
-            float totalMs = Math.max(0, visibleCount - 1) * COLLAPSE_ROW_STAGGER_MS + COLLAPSE_ROW_DURATION_MS;
-            float elapsed = (float) (Util.getMillis() - sidebarAnimStartMs);
-            if (visibleCount <= 0 || elapsed >= totalMs) {
-                resetSidebarAnimation();
-            } else {
-                for (int r = 0; r < SIDEBAR_VISIBLE_ROWS; r++) {
-                    ItemIconButton btn = sidebarSlots[r];
-                    if (btn == null) continue;
-                    int entryIdx = collapseScrollOffset + r;
-                    if (r < visibleCount && entryIdx < collapseEntriesSnapshot.size()) {
-                        SidebarEntry entry = collapseEntriesSnapshot.get(entryIdx);
-                        int staggerRank = (visibleCount - 1) - r;
-                        float rowT = Mth.clamp((elapsed - staggerRank * COLLAPSE_ROW_STAGGER_MS) / COLLAPSE_ROW_DURATION_MS, 0.0F, 1.0F);
-                        float offsetX = easeInBack(rowT) * POP_START_OFFSET_X;
-                        float easeIn = easeInCubic(rowT);
-                        float scale = Mth.lerp(easeIn, 1.0F, POP_MIN_SCALE);
-                        float alpha = 1.0F - easeIn;
-                        btn.visible = true;
-                        btn.active = false;
-                        btn.setTooltipSuppressed(true);
-                        btn.setPosition(slotX, slotTop + r * ItemIconButton.SLOT_SIZE);
-                        btn.setEntry(entry.label(), entry.iconTexture(), entry.icon());
-                        btn.setToggled(entryIdx == collapseActiveIndex);
-                        btn.setAnimationState(offsetX, scale, alpha, guiLeftPos);
-                    } else {
-                        btn.visible = false;
-                        btn.active = true;
-                        btn.setTooltipSuppressed(false);
-                        btn.clearAnimationState();
-                        btn.setToggled(false);
-                    }
-                }
-                return;
+    private boolean finished(float elapsed) {
+        return sidebarEntries.isEmpty() || elapsed >= sidebarAnimMode.total(visibleRows());
+    }
+
+    private void updateRows(int left, int top, float elapsed) {
+        int visible = visibleRows();
+        for (int row = 0; row < sidebarSlots.length; row++) {
+            ItemIconButton button = sidebarSlots[row];
+            if (button == null) continue;
+            button.visible = row < visible;
+            if (!button.visible) {
+                button.active = false;
+                button.clearAnimationState();
+                button.setToggled(false);
+                button.setTooltipSuppressed(true);
+                continue;
             }
-        }
-
-        boolean expanding = sidebarAnimMode == SidebarAnimMode.EXPANDING;
-        float expandElapsed = 0.0F;
-        if (expanding) {
-            int visibleCount = Math.min(SIDEBAR_VISIBLE_ROWS, Math.max(0, sidebarEntries.size() - sidebarScrollOffset));
-            float totalMs = Math.max(0, visibleCount - 1) * EXPAND_ROW_STAGGER_MS + EXPAND_ROW_DURATION_MS;
-            expandElapsed = (float) (Util.getMillis() - sidebarAnimStartMs);
-            if (visibleCount <= 0 || expandElapsed >= totalMs) {
-                resetSidebarAnimation();
-                expanding = false;
-            }
-        }
-
-        for (int r = 0; r < SIDEBAR_VISIBLE_ROWS; r++) {
-            ItemIconButton btn = sidebarSlots[r];
-            if (btn == null) continue;
-            int entryIdx = sidebarScrollOffset + r;
-            if (entryIdx < sidebarEntries.size()) {
-                SidebarEntry entry = sidebarEntries.get(entryIdx);
-                btn.visible = true;
-                btn.active = true;
-                btn.setTooltipSuppressed(false);
-                btn.setPosition(slotX, slotTop + r * ItemIconButton.SLOT_SIZE);
-                btn.setEntry(entry.label(), entry.iconTexture(), entry.icon());
-                btn.setToggled(entryIdx == sidebarActiveIndex);
-                if (expanding) {
-                    float rowT = Mth.clamp((expandElapsed - r * EXPAND_ROW_STAGGER_MS) / EXPAND_ROW_DURATION_MS, 0.0F, 1.0F);
-                    float popE = easeOutBack(rowT);
-                    float offsetX = (1.0F - popE) * POP_START_OFFSET_X;
-                    float scale = POP_MIN_SCALE + (1.0F - POP_MIN_SCALE) * popE;
-                    float alpha = easeOutCubic(Mth.clamp(rowT * 1.35F, 0.0F, 1.0F));
-                    btn.setAnimationState(offsetX, scale, alpha, guiLeftPos);
-                } else {
-                    btn.clearAnimationState();
-                }
-            } else {
-                btn.visible = false;
-                btn.active = true;
-                btn.setTooltipSuppressed(false);
-                btn.clearAnimationState();
-                btn.setToggled(false);
-            }
+            int index = sidebarScrollOffset + row;
+            SidebarEntry entry = sidebarEntries.get(index);
+            button.setPosition(left + SIDEBAR_SLOT_OFFSET_X, top + SIDEBAR_GRID_OFFSET_Y + row * ItemIconButton.SLOT_SIZE);
+            button.setEntry(entry.label(), entry.iconTexture(), entry.icon());
+            button.setToggled(index == sidebarActiveIndex);
+            button.active = animate(button, left, elapsed, row, visible);
+            button.setTooltipSuppressed(!button.active);
         }
     }
 
-    private void resetSidebarAnimation() {
-        sidebarAnimMode = SidebarAnimMode.NONE;
-        sidebarAnimStartMs = 0L;
-        collapseEntriesSnapshot = List.of();
-        collapseScrollOffset = 0;
-        collapseActiveIndex = -1;
+    private boolean animate(ItemIconButton button, int left, float elapsed, int row, int visible) {
+        if (sidebarAnimMode == SidebarAnimMode.NONE) {
+            button.clearAnimationState();
+            return true;
+        }
+        float t = sidebarAnimMode.progress(elapsed, row, visible);
+        if (sidebarAnimMode == SidebarAnimMode.COLLAPSING) {
+            float ease = easeInCubic(t);
+            button.setAnimationState(easeInBack(t) * POP_START_OFFSET_X, Mth.lerp(ease, 1, POP_MIN_SCALE),
+                    1 - ease, left);
+            return false;
+        }
+        float pop = easeOutBack(t);
+        float alpha = easeOutCubic(Mth.clamp(t * 1.35F, 0.0F, 1.0F));
+        button.setAnimationState((1 - pop) * POP_START_OFFSET_X, Mth.lerp(pop, POP_MIN_SCALE, 1), alpha, left);
+        return alpha > 0.01F && left > 0;
     }
 
     private static float easeOutBack(float t) {
@@ -801,8 +710,10 @@ public final class HXInventoryEvents {
     }
 
     private void onSidebarSlotClicked(CreativeModeInventoryScreen screen, int visibleSlotRow) {
+        if (visibleSlotRow < 0 || visibleSlotRow >= visibleRows()) return;
+        ItemIconButton button = sidebarSlots[visibleSlotRow];
+        if (button == null || !button.visible || !button.active) return;
         int entryIdx = sidebarScrollOffset + visibleSlotRow;
-        if (entryIdx < 0 || entryIdx >= sidebarEntries.size()) return;
         SidebarEntry entry = sidebarEntries.get(entryIdx);
         CreativeModeInventoryScreen.ItemPickerMenu menu = screen.getMenu();
         float targetScroll = ((ItemPickerMenuAccessor) menu).hexie$getScrollForRowIndex(entry.targetRow());
@@ -823,15 +734,18 @@ public final class HXInventoryEvents {
 
     private void onPlayerLogout(ClientPlayerNetworkEvent.LoggingOut event) {
         filter.resetSession();
-        lastSyncedPresetFingerprint = Integer.MIN_VALUE;
+        lastLocalStacks = null;
+        lastMainLayout = null;
+        sidebarLayout = null;
+        sidebarEntries = List.of();
         sidebarScrollOffset = 0;
         sidebarActiveIndex = -1;
-        pinnedSectionIndex = -1;
-        pinnedScrollOffs = Float.NaN;
+        clearPin();
         lastSidebarTab = null;
-        lastCarriagePreviewValid = false;
         lastCarriagePreview = false;
-        resetSidebarAnimation();
+        sidebarAnimMode = SidebarAnimMode.NONE;
+        flowSwitchBtn = null;
+        java.util.Arrays.fill(sidebarSlots, null);
     }
 
     private void onScreenInit(ScreenEvent.Init.Post event) {
@@ -880,11 +794,14 @@ public final class HXInventoryEvents {
             event.addListener(sidebarSlots[r]);
         }
 
-        resetSidebarAnimation();
+        sidebarAnimMode = SidebarAnimMode.NONE;
+        if (tab != lastSidebarTab) {
+            sidebarScrollOffset = 0;
+            clearPin();
+        }
         lastSidebarTab = tab;
-        lastCarriagePreviewValid = isCarriageTab(tab);
         lastCarriagePreview = CarriageFlowClient.previewMode(screen);
-        onChanged = true;
+        restoreCarriageScroll = true;
         syncMenu(screen);
     }
 
@@ -915,7 +832,10 @@ public final class HXInventoryEvents {
         if (event.getScreen() instanceof CarriageFlowPaletteScreen) return;
         if (event.getScreen() instanceof CreativeModeInventoryScreen screen) {
             syncMenu(screen);
-            syncFreePaintPresetsInMenu(screen);
+            CreativeModeTab tab = CreativeModeInventoryScreenAccessor.hexie$getSelectedTab();
+            if (tab instanceof SectionedCreativeTab sectioned && isMainTab(tab) && !tab.hasSearchBar()) {
+                updateMainTab(screen, sectioned, false);
+            }
         }
     }
 }

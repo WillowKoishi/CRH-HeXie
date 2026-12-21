@@ -53,9 +53,7 @@ public final class PanelTextScreen extends TextInputScreen<PanelTextMenu> {
         imageWidth = Math.min(440, width - 12);
         super.init();
         line = new EditBox(font, leftPos, topPos + 14, CONTROL_WIDTH, 18, title);
-        line.setMaxLength(128);
-        line.setFilter(value -> value.codePointCount(0, value.length()) <= PanelTextData.MAX_TEXT_LENGTH);
-        line.setValue(text);
+        setCodePointLimitedText(line, text, PanelTextData.MAX_TEXT_LENGTH);
         addRenderableWidget(line);
 
         for (int i = 0; i < SETTINGS.length; i++) {

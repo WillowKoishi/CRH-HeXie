@@ -529,18 +529,7 @@ public final class CarriageFlowAssetsAdapter {
         } catch (RuntimeException ignored) {
             shape = state.getShape(EmptyBlockGetter.INSTANCE, BlockPos.ZERO);
         }
-        if (shape == null || shape.isEmpty()) {
-            return List.of();
-        }
-        List<net.minecraft.world.phys.AABB> mcBoxes = shape.toAabbs();
-        if (mcBoxes.isEmpty()) {
-            return List.of();
-        }
-        List<AABB> out = new ArrayList<>(mcBoxes.size());
-        for (net.minecraft.world.phys.AABB b : mcBoxes) {
-            out.add(new AABB(b.minX, b.minY, b.minZ, b.maxX, b.maxY, b.maxZ));
-        }
-        return List.copyOf(out);
+        return NeoForgeLevelBlockSpace.toCoreBoxes(shape);
     }
 
     private static @Nullable CarriageFlowCatalog.VehicleMarkingGeo extractMarkingGeo(BlockState state) {

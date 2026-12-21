@@ -1,5 +1,7 @@
 package willow.train.hexie.builder.archive;
 
+import java.io.IOException;
+import java.io.OutputStream;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -339,6 +341,15 @@ public record CrhArchive(
         @Override
         public byte[] bytes() {
             return bytes.clone();
+        }
+
+        int byteLength() {
+            return bytes.length;
+        }
+
+        // The codec can stream an immutable asset without cloning the entire mesh or image.
+        void writeTo(OutputStream out) throws IOException {
+            out.write(bytes);
         }
 
         @Override

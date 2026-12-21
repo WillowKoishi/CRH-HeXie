@@ -14,7 +14,6 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.ClipContext;
 import net.minecraft.world.phys.*;
 import willow.train.hexie.HexieCore;
-import willow.train.hexie.base.collision.SeatDismountSolver;
 import willow.train.hexie.base.space.*;
 import willow.train.hexie.base.space.payload.*;
 import willow.train.hexie.base.spatial.model.Cell;
@@ -27,6 +26,7 @@ import willow.train.hexie.custom.freeplace.FreePlaceOccupancyPolicy.SeatSlotStat
 import willow.train.hexie.interaction.CarriageInteractionEngine;
 import willow.train.hexie.interaction.CarriageInteractionEngine.*;
 import willow.train.hexie.mc.neoforge1211.base.*;
+import willow.train.hexie.mc.neoforge1211.codec.BlockStateCodec;
 import willow.train.hexie.mc.neoforge1211.running.HarmonyWrenchItem;
 import willow.train.hexie.mc.neoforge1211.running.RescueCouplerItem;
 import willow.train.hexie.mc.neoforge1211.signage.*;
@@ -76,8 +76,9 @@ public final class NeoForgeCarriageInteractionAdapter {
         if (!wrench.isEmpty() && player.isUsingItem()) return;
         Vec3 eye = player.getEyePosition(), look = player.getLookAngle();
         boolean isYz = "seat_yz".equals(st.blockId().path()) || "yz_seat22".equals(st.blockId().path());
-        boolean isFp = "free_place".equals(st.blockId().path()) || st.payloadAs(FreePlaceCellData.class).isPresent();
-        List<HexieSeatEntity> seats = (space != null && (isYz || isFp)) ? findCellSeats(player.serverLevel(), space, msg.localCell()) : List.of();
+        boolean isFp = CarriageSeats.isFreePlace(st);
+        List<HexieSeatEntity> seats = space != null && (isYz || isFp)
+                ? CarriageSeats.at(player.serverLevel(), space, msg.localCell()) : List.of();
         InteractRequest req = new InteractRequest(
                 player.getUUID(), player.serverLevel().dimension().location().toString(), new Vec(eye.x, eye.y, eye.z), new Vec(look.x, look.y, look.z),
                 player.isSpectator(), player.getAbilities().instabuild, player.mayBuild(), msg, itemId(main), itemId(off), player.getInventory().selected,
@@ -180,28 +181,13 @@ public final class NeoForgeCarriageInteractionAdapter {
         if (result.actionBarMessage() != null) player.displayClientMessage(toComponent(result.actionBarMessage()), true);
     }
 
-    private static void mountSeat(ServerPlayer player, TrainSimulationWorld sim, CarriageBlockSpace space, InteractOutcome.MountSeat m) {
-        if (space == null) return;
-        var anchor = BlockEntityEditMenu.toBlockPos(m.localCell());
-        if (player.getVehicle() instanceof HexieSeatEntity cur && cur.seatSlot() == m.seatSlot()
-                && cur.attachedCarriageId().map(m.carriageId()::equals).orElse(false) && cur.seatAnchor().equals(anchor)) { player.stopRiding(); return; }
-        HexieSeatEntity seat = findCellSeats(player.serverLevel(), space, m.localCell()).stream().filter(s -> s.seatSlot() == m.seatSlot()).findFirst().orElse(null);
-        if (seat != null && !seat.getPassengers().isEmpty()) {
-            if (seat.getFirstPassenger() instanceof Player other && !other.getUUID().equals(player.getUUID())) return;
-            seat.ejectPassengers();
-        }
-        boolean fresh = seat == null;
-        if (fresh) seat = new HexieSeatEntity(NeoForgeBaseRegistries.SEAT_ENTITY.get(), player.serverLevel());
-        Vec wp = space.worldPose().transform(m.localSeatPos());
-        seat.setPos(wp.x(), wp.y(), wp.z());
-        seat.setSeatAnchor(anchor, m.eyeHeight(), m.seatSlot());
-        var con = SeatDismountSolver.findAdjacentConsole(space, m.localCell());
-        seat.bindToCarriage(sim.consists().consistOfCarriage(m.carriageId()).map(t -> t.trainId()).orElse(null), m.carriageId(), m.localSeatPos(),
-                con.isPresent(), con.map(c -> BlockEntityEditMenu.toBlockPos(c.consoleCell())).orElse(null), con.map(SeatDismountSolver.AdjacentConsole::simpleMode).orElse(false));
-        if (fresh) player.serverLevel().addFreshEntity(seat);
-        if (m.detachStandingFirst()) ServerCarriagePlayerManager.onPlayerMountedSeat(player, seat.toSeatedAttachment(player.serverLevel().dimension().location().toString()).orElse(null));
-        if (!player.startRiding(seat, true) && !seat.isVehicle() && !seat.isRemoved()) seat.discard();
+    private static void mountSeat(ServerPlayer player, TrainSimulationWorld sim,
+                                  CarriageBlockSpace space, InteractOutcome.MountSeat request) {
+        if (space == null || !space.spaceId().equals(request.carriageId())) return;
+        UUID trainId = sim.consists().consistOfCarriage(request.carriageId()).map(t -> t.trainId()).orElse(null);
+        CarriageSeats.interact(player, trainId, space, request);
     }
+
     private static void openMovingEditor(ServerPlayer p, CarriageBlockSpace space, InteractOutcome.OpenEditor e) {
         BlockStateData st = space.getBlock(e.rootCell());
         SignageProtocol.MovingTarget t = new SignageProtocol.MovingTarget(e.carriageId(), e.rootCell());
@@ -211,34 +197,47 @@ public final class NeoForgeCarriageInteractionAdapter {
             case LACQUERED_BOARD -> LacqueredBoardEditMenu.openMoving(p, t, st.payloadAs(SignageCellData.LacqueredBoard.class).map(SignageToolService::fromCellData).orElse(SignDataModels.LacqueredBoard.DEFAULT));
             case TRAIN_SPEED_SIGN -> TrainSpeedSignEditMenu.openMoving(p, t, st.payloadAs(SignageCellData.TrainSpeedSign.class).map(SignageToolService::fromCellData).orElse(SignDataModels.TrainSpeedSign.DEFAULT));
             case ELECTRONIC_CARRIAGE_NUMBER -> CarriageNumberMenu.openMoving(p, t, st.payloadAs(SignageCellData.VehicleMarkingPanel.class).map(SignageCellData.VehicleMarkingPanel::carriageNumber).orElseGet(() -> st.payloadAs(SignageCellData.PassengerPanel.class).map(SignageCellData.PassengerPanel::carriageNumber).orElse("")));
-            case PANEL_TEXT -> PanelTextMenu.openMoving(p, t, e.slot(), st.payloadAs(SignageCellData.VehicleMarkingPanel.class).map(v -> SignageToolService.fromPanelTextRecord(v.label(e.slot()))).orElse(PanelTextData.EMPTY), BlockEntityEditMenu.resolveBlockState(st));
+            case PANEL_TEXT -> PanelTextMenu.openMoving(p, t, e.slot(), st.payloadAs(SignageCellData.VehicleMarkingPanel.class).map(v -> SignageToolService.fromPanelTextRecord(v.label(e.slot()))).orElse(PanelTextData.EMPTY), BlockStateCodec.resolveOrAir(st));
             case VEHICLE_MARKINGS -> CarriageMarkingMenu.openMoving(p, t, st.payloadAs(SignageCellData.VehicleMarkingPanel.class).map(SignageToolService::fromCellData).orElseGet(() -> SignDataModels.VehicleMarkingData.defaultFor(PanelMarkingProfile.inferFromModelName(st.blockId().path()))));
             case CRH2A_HEAD_NUMBER -> HeadNumberMenu.openMoving(p, t, st.payloadAs(HeadCellData.Crh2Head.class).map(HeadCellData.Crh2Head::number).orElse(""));
             case SS7D_NUMBER -> SS7DNumberMenu.openMoving(p, t, st.payloadAs(HeadCellData.Ss7dHead.class).map(SignageToolService::fromHeadCellData).orElse(SignDataModels.Ss7dNumberPlate.DEFAULT));
             case END_FACE_25G -> Carriage25EndFaceMenu.openMoving(p, t, st.payloadAs(CouplerCellData.class).flatMap(CouplerCellData::endFace25g).map(SignageToolService::fromEndFaceCellData).orElse(SignDataModels.EndFace25gMarkings.DEFAULT));
         }
     }
-    private static List<HexieSeatEntity> findCellSeats(ServerLevel lvl, CarriageBlockSpace space, Cell cell) {
-        Vec c = space.worldPose().transform(new Vec(cell.x() + 0.5, cell.y() + 0.5, cell.z() + 0.5));
-        var anchor = BlockEntityEditMenu.toBlockPos(cell);
-        return lvl.getEntitiesOfClass(HexieSeatEntity.class, new AABB(c.x() - 6, c.y() - 6, c.z() - 6, c.x() + 6, c.y() + 6, c.z() + 6),
-                s -> !s.isRemoved() && s.attachedCarriageId().map(space.spaceId()::equals).orElse(false) && s.seatAnchor().equals(anchor));
-    }
+
     private static boolean[] buildYzOccupied(ServerPlayer self, List<HexieSeatEntity> seats) {
-        boolean[] occ = new boolean[4];
-        for (HexieSeatEntity s : seats) if (s.seatSlot() >= 0 && s.seatSlot() < 4 && !s.getPassengers().isEmpty() && s.getFirstPassenger() instanceof Player p && !p.getUUID().equals(self.getUUID())) occ[s.seatSlot()] = true;
-        return occ;
-    }
-    private static List<SeatSlotState> buildFreePlaceSlots(BlockStateData st, Cell cell, List<HexieSeatEntity> seats) {
-        List<Vec> pos = FreePlaceConfig.fromCellData(st.payloadAs(FreePlaceCellData.class).orElse(null)).seatWorldPositions(cell);
-        List<SeatSlotState> out = new ArrayList<>(pos.size());
-        for (int i = 0; i < pos.size(); i++) {
-            final int idx = i;
-            Entity r = seats.stream().filter(s -> s.seatSlot() == idx && !s.getPassengers().isEmpty()).map(Entity::getFirstPassenger).findFirst().orElse(null);
-            out.add(r instanceof Player p ? SeatSlotState.player(i, pos.get(i), p.getUUID()) : r != null ? SeatSlotState.nonPlayer(i, pos.get(i)) : SeatSlotState.empty(i, pos.get(i)));
+        boolean[] occupied = new boolean[4];
+        for (var seat : seats) {
+            int slot = seat.seatSlot();
+            if (slot >= 0 && slot < occupied.length && seat.getFirstPassenger() instanceof Player rider
+                    && !rider.getUUID().equals(self.getUUID())) {
+                occupied[slot] = true;
+            }
         }
-        return out;
+        return occupied;
     }
+
+    private static List<SeatSlotState> buildFreePlaceSlots(BlockStateData state, Cell cell, List<HexieSeatEntity> seats) {
+        List<Vec> positions = FreePlaceConfig.seatPositions(state, cell);
+        if (positions.isEmpty()) return List.of();
+        Entity[] riders = new Entity[positions.size()];
+        for (var seat : seats) {
+            int slot = seat.seatSlot();
+            if (slot < 0 || slot >= riders.length || riders[slot] instanceof Player) continue;
+            if (seat.isVehicle()) riders[slot] = seat.getFirstPassenger();
+        }
+        List<SeatSlotState> slots = new ArrayList<>(positions.size());
+        for (int slot = 0; slot < positions.size(); slot++) {
+            Vec pos = positions.get(slot);
+            slots.add(switch (riders[slot]) {
+                case null -> SeatSlotState.empty(slot, pos);
+                case Player player -> SeatSlotState.player(slot, pos, player.getUUID());
+                default -> SeatSlotState.nonPlayer(slot, pos);
+            });
+        }
+        return slots;
+    }
+
     public static boolean isObstructed(ServerPlayer p, String dim, Vec f, Vec t) {
         ServerLevel lvl = NeoForgeHexieServerState.levelByDimension(dim);
         return lvl != null && lvl.clip(new ClipContext(new Vec3(f.x(), f.y(), f.z()), new Vec3(t.x(), t.y(), t.z()), ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, p)).getType() != HitResult.Type.MISS;

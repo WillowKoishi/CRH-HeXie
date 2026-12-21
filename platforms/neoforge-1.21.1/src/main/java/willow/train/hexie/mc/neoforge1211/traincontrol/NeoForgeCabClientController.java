@@ -2,11 +2,9 @@ package willow.train.hexie.mc.neoforge1211.traincontrol;
 
 import com.mojang.blaze3d.platform.InputConstants;
 import com.mojang.blaze3d.platform.Window;
-import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
-import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -24,7 +22,6 @@ import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.level.block.HorizontalDirectionalBlock;
 import net.minecraft.world.level.block.state.BlockState;
-import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 import net.neoforged.bus.api.EventPriority;
 import net.neoforged.neoforge.client.event.ClientTickEvent;
@@ -60,7 +57,6 @@ import willow.train.hexie.mc.neoforge1211.host.NeoForgeRayPickClientHooks;
 import willow.train.hexie.mc.neoforge1211.host.StaticWorldGeometricPickTarget;
 import willow.train.hexie.mc.neoforge1211.world.NeoForgeLevelBlockSpace;
 import willow.train.hexie.render.RenderPose;
-import willow.train.hexie.running.runtime.TrainSimulationWorld.ClientCarriagePose;
 import willow.train.hexie.traincontrol.cab.CabCaptureController.CabTargetKey;
 import willow.train.hexie.traincontrol.cab.CabCaptureController.CaptionSpec;
 import willow.train.hexie.traincontrol.cab.CabCaptureController.ConsoleDescriptor;
@@ -91,10 +87,10 @@ import willow.train.hexie.traincontrol.cab.DrivingConsoleVisualEmitter.HandleSta
  * perspective zoom FOV, handle-drag, caption selection, and {@code Crh2CabKeyHint} domain state strictly
  * to {@code :core} {@link CabCaptureController}:
  * <ul>
- *   <li>Single {@code HIGHEST} {@code MouseButton.Pre} entry owned exclusively by {@link NeoForgeRayPickClientHooks} ({@code P1-10});</li>
+ *   <li>Single {@code HIGHEST} {@code MouseButton.Pre} entry owned exclusively by {@link NeoForgeRayPickClientHooks};</li>
  *   <li>{@code LOWEST}-priority {@link ViewportEvent.ComputeFov} applying exact
- *       {@code 2 * atan(tan(fov / 2) / zoom)} with {@code zoom = clamp(zoom * 1.12^steps, 0.5, 4.0)} (Override #5);</li>
- *   <li>{@link RenderArmEvent} ({@code P1-12}, never {@code RenderHandEvent}) and hiding ONLY
+ *       {@code 2 * atan(tan(fov / 2) / zoom)} with {@code zoom = clamp(zoom * 1.12^steps, 0.5, 4.0)};</li>
+ *   <li>{@link RenderArmEvent} (independent of {@code RenderHandEvent}) and hiding ONLY
  *       {@code HOTBAR}, {@code SELECTED_ITEM_NAME}, and {@code CROSSHAIR} (never XP bar);</li>
  *   <li>All 3 original cab interactions (Directive 6): pointed {@code 'E'} capture entry + entry prompt,
  *       held {@code STEP_HOLD} caption superseding hover, and unseated hover + {@code directClick}
@@ -243,9 +239,9 @@ public final class NeoForgeCabClientController {
         NeoForge.EVENT_BUS.addListener(NeoForgeCabClientController::onRenderFramePre);
         NeoForge.EVENT_BUS.addListener(NeoForgeCabClientController::onClientTickPost);
         NeoForge.EVENT_BUS.addListener(EventPriority.HIGHEST, NeoForgeCabClientController::onInteractionTriggered);
-        // Override #5: LOWEST ComputeFov applies exact 2*atan(tan(fov/2)/zoom) perspective zoom.
+        // LOWEST ComputeFov applies exact 2*atan(tan(fov/2)/zoom) perspective zoom.
         NeoForge.EVENT_BUS.addListener(EventPriority.LOWEST, NeoForgeCabClientController::onComputeFov);
-        // P1-12: RenderArmEvent (NEVER RenderHandEvent) honors View#hideHands().
+        // RenderArmEvent (NEVER RenderHandEvent) honors View#hideHands().
         NeoForge.EVENT_BUS.addListener(EventPriority.HIGHEST, NeoForgeCabClientController::onRenderArm);
         NeoForge.EVENT_BUS.addListener(EventPriority.HIGHEST, NeoForgeCabClientController::onRenderGuiLayerPre);
         NeoForge.EVENT_BUS.addListener(NeoForgeCabClientController::onRenderGuiPost);
@@ -264,7 +260,7 @@ public final class NeoForgeCabClientController {
     /**
      * Legacy {@code CarriageCamera} compatibility shim returning neutral {@code 1.0} so {@code HIGHEST}
      * camera setup never applies linear {@code fov * zoom}; real perspective zoom runs exclusively in
-     * {@link #onComputeFov} at {@code EventPriority.LOWEST} (Override #5).
+     * {@link #onComputeFov} at {@code EventPriority.LOWEST}.
      */
     public static double cabZoomFactor() {
         return 1.0;
@@ -586,7 +582,7 @@ public final class NeoForgeCabClientController {
         }
     }
 
-    /** Override #5: exact {@code LOWEST}-priority perspective zoom ({@code 2 * atan(tan(fov / 2) / zoom)}). */
+    /** exact {@code LOWEST}-priority perspective zoom ({@code 2 * atan(tan(fov / 2) / zoom)}). */
     private static void onComputeFov(ViewportEvent.ComputeFov event) {
         if (!event.usedConfiguredFov() || event.getRenderer().isPanoramicMode()) return;
         double zoomed = CONTROLLER.zoomedFovDegrees(event.getFOV());
@@ -595,7 +591,7 @@ public final class NeoForgeCabClientController {
         }
     }
 
-    /** P1-12: honors {@link willow.train.hexie.base.picking.ControlInputLayout.View#hideHands()} via {@link RenderArmEvent}. */
+    /** Honors {@link willow.train.hexie.base.picking.ControlInputLayout.View#hideHands()} via {@link RenderArmEvent}. */
     private static void onRenderArm(RenderArmEvent event) {
         if (CONTROLLER.hideHands() && event.getPlayer() == Minecraft.getInstance().player) {
             event.setCanceled(true);

@@ -28,7 +28,7 @@ import willow.train.hexie.mc.neoforge1211.itrains.ITrainsItem;
 
 /**
  * Pure-V3 MC 1.21.1 NeoForge registry for Z9 Custom (FreePaint, FreeSticker, FreePlace, ModelWorkbench)
- * and Z0 {@code itrains}, preserving 100% save-compatible {@code H:\hexie} registry IDs, block properties,
+ * and Z0 {@code itrains}, preserving 100% save-compatible legacy HeXie registry IDs, block properties,
  * item stack caps, BlockEntity valid-block sets, and coplanar FreePaint extension inheritance.
  */
 public final class NeoForgeCustomRegistries {

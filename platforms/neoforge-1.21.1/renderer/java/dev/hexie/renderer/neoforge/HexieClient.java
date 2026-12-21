@@ -107,9 +107,18 @@ public final class HexieClient {
         HexieClient client = instance;
         if (client != null && client.sodium) {
             FullInstancedGeometry.class.getNestMembers();
+            InstanceCulling.class.getNestMembers();
+            InstanceVisibility.class.getNestMembers();
+            if (client.iris) IrisInstancedGeometry.class.getNestMembers();
             StaticBucketBounds.class.getNestMembers();
             WorldLightVolume.class.getNestMembers();
             WorldCasters.class.getNestMembers();
+            TerrainShadowCache.class.getNestMembers();
+            TerrainShadowBaker.class.getNestMembers();
+            ShadowVertexBuffer.class.getNestMembers();
+            CameraMotion.class.getNestMembers();
+            PointShadowScheduler.class.getNestMembers();
+            LampGrid.class.getNestMembers();
             GpuShadowMap.class.getNestMembers();
             ForwardLight.class.getNestMembers();
             ClientRenderState.class.getNestMembers();
@@ -212,7 +221,7 @@ public final class HexieClient {
     }
 
     /**
-     * Explicit disconnect/logout transient teardown on the GL thread (Override #3 / Lock #2):
+     * Explicit disconnect/logout transient teardown on the GL thread:
      * clears runtime demo/surfaces/cutouts, drains removed DynamicTexture VRAM, and releases
      * sign text atlas pages. NEVER clears persistent shader/model/cutout disk caches.
      */

@@ -110,10 +110,7 @@ public final class BallastCurveBuffers {
 
     private static void releaseRendering(boolean rebuild) {
         for (var entry : CURVES.values()) {
-            if (visuals != null && entry.effect != null) {
-                visuals.effects().queueRemove(entry.effect);
-            }
-            entry.effect = null;
+            entry.releaseEffect();
             entry.tile = null;
             entry.pieces.clear();
         }
@@ -231,10 +228,8 @@ public final class BallastCurveBuffers {
     }
 
     public static void remove(Entry entry) {
-        pending.remove(entry);
-        if (entry.effect != null && visuals != null) {
-            visuals.effects().queueRemove(entry.effect);
-        }
+        if (pending.remove(entry)) ready.remove(entry);
+        entry.releaseEffect();
         for (var piece : entry.pieces) {
             var region = REGIONS.get(piece.region);
             if (region == null) {
@@ -249,8 +244,10 @@ public final class BallastCurveBuffers {
                 }
             }
         }
+        entry.pieces.clear();
         if (entry.tile != null) {
             CurveBedTexture.release(entry.tile);
+            entry.tile = null;
         }
     }
 
@@ -292,6 +289,11 @@ public final class BallastCurveBuffers {
                     || !start.equals(current.starts.getFirst()) || !end.equals(current.starts.getSecond())
                     || !axis1.equals(current.axes.getFirst()) || !axis2.equals(current.axes.getSecond())
                     || !normal1.equals(current.normals.getFirst()) || !normal2.equals(current.normals.getSecond());
+        }
+
+        private void releaseEffect() {
+            if (visuals != null && effect != null) visuals.effects().queueRemove(effect);
+            effect = null;
         }
 
         void build(ClientLevel level) {

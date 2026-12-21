@@ -1,5 +1,7 @@
 package willow.train.hexie.base.space.payload;
 
+import static willow.train.hexie.base.network.PacketIO.readEnumUnchecked;
+
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.DataInput;
@@ -604,7 +606,7 @@ public final class CellPayloadBinaryCodec {
                 for (int i = 0; i < VehicleMarkingPanel.SERIES25_FIELD_COUNT; i++) {
                     s25.add(readUtf(in, 512));
                 }
-                MarkingStyle style = readEnum(in, MarkingStyle.values(), "MarkingStyle");
+                MarkingStyle style = readEnumUnchecked(in, MarkingStyle.class, "MarkingStyle");
                 int markingColor = in.readInt();
                 boolean descLeft = in.readBoolean();
                 int markingSlot = in.readInt();
@@ -667,9 +669,9 @@ public final class CellPayloadBinaryCodec {
     private static FreePaintPanelCellData readFreePaintPanel(DataInput in) throws IOException {
         String front = readUtf(in, 80);
         String back = readUtf(in, 80);
-        Resolution res = readEnum(in, Resolution.values(), "Resolution");
-        BackMode backMode = readEnum(in, BackMode.values(), "BackMode");
-        SideMode sideMode = readEnum(in, SideMode.values(), "SideMode");
+        Resolution res = readEnumUnchecked(in, Resolution.class, "Resolution");
+        BackMode backMode = readEnumUnchecked(in, BackMode.class, "BackMode");
+        SideMode sideMode = readEnumUnchecked(in, SideMode.class, "SideMode");
         String top = readUtf(in, 80);
         String bottom = readUtf(in, 80);
         String left = readUtf(in, 80);
@@ -689,14 +691,15 @@ public final class CellPayloadBinaryCodec {
     // 0x08 FreePaintRoofCellData
     // -------------------------------------------------------------------------
 
+    private static final RoofSlot[] ROOF_SLOTS = RoofSlot.values();
+
     private static void writeFreePaintRoof(DataOutput out, FreePaintRoofCellData r) throws IOException {
-        RoofSlot[] slots = RoofSlot.values();
         int mask = 0;
-        for (RoofSlot slot : slots) {
+        for (RoofSlot slot : ROOF_SLOTS) {
             if (r.hasTexture(slot)) mask |= (1 << slot.ordinal());
         }
         out.writeShort(mask);
-        for (RoofSlot slot : slots) {
+        for (RoofSlot slot : ROOF_SLOTS) {
             if ((mask & (1 << slot.ordinal())) != 0) {
                 writeUtf(out, r.hash(slot), 80);
             }
@@ -712,19 +715,18 @@ public final class CellPayloadBinaryCodec {
     }
 
     private static FreePaintRoofCellData readFreePaintRoof(DataInput in) throws IOException {
-        RoofSlot[] slots = RoofSlot.values();
-        int validMask = (1 << slots.length) - 1;
+        int validMask = (1 << ROOF_SLOTS.length) - 1;
         int mask = in.readUnsignedShort();
         if ((mask & ~validMask) != 0) {
             throw new IllegalArgumentException("Invalid FreePaintRoofCellData slot bitmask: 0x" + Integer.toHexString(mask));
         }
         EnumMap<RoofSlot, String> hashes = new EnumMap<>(RoofSlot.class);
-        for (RoofSlot slot : slots) {
+        for (RoofSlot slot : ROOF_SLOTS) {
             if ((mask & (1 << slot.ordinal())) != 0) {
                 hashes.put(slot, readUtf(in, 80));
             }
         }
-        Resolution res = readEnum(in, Resolution.values(), "Resolution");
+        Resolution res = readEnumUnchecked(in, Resolution.class, "Resolution");
         float wallHeight = in.readFloat();
         float verticalOffset = in.readFloat();
         boolean gutterEnabled = in.readBoolean();
@@ -770,7 +772,7 @@ public final class CellPayloadBinaryCodec {
         String bottom = readUtf(in, 80);
         String left = readUtf(in, 80);
         String right = readUtf(in, 80);
-        Resolution res = readEnum(in, Resolution.values(), "Resolution");
+        Resolution res = readEnumUnchecked(in, Resolution.class, "Resolution");
         float sx = in.readFloat();
         float sy = in.readFloat();
         float sz = in.readFloat();
@@ -779,10 +781,10 @@ public final class CellPayloadBinaryCodec {
         float oz = in.readFloat();
         // Old saves fall back on unknown modes. Custom packets have always required valid ordinals.
         FreePaintOmniCellData.UvMode uv = strict
-                ? readEnum(in, FreePaintOmniCellData.UvMode.values(), "UvMode")
+                ? readEnumUnchecked(in, FreePaintOmniCellData.UvMode.class, "UvMode")
                 : FreePaintOmniCellData.UvMode.fromId(in.readUnsignedByte());
         FreePaintOmniCellData.FaceMode fm = strict
-                ? readEnum(in, FreePaintOmniCellData.FaceMode.values(), "FaceMode")
+                ? readEnumUnchecked(in, FreePaintOmniCellData.FaceMode.class, "FaceMode")
                 : FreePaintOmniCellData.FaceMode.fromId(in.readUnsignedByte());
         boolean noCol = in.readBoolean();
         int edgeColor = in.readInt();
@@ -986,7 +988,7 @@ public final class CellPayloadBinaryCodec {
         String meshHash = readUtf(in, 128);
         String textureHash = readUtf(in, 128);
         String sourceFormat = readUtf(in, 64);
-        NodeType nodeType = readEnum(in, NodeType.values(), "NodeType");
+        NodeType nodeType = readEnumUnchecked(in, NodeType.class, "NodeType");
         int doorDuration = in.readInt();
 
         int kfCount = readCount(in, WorkbenchNode.MAX_KEYFRAMES, "WorkbenchNode doorKeyframes");
@@ -1004,15 +1006,15 @@ public final class CellPayloadBinaryCodec {
 
         DoorPreset doorPreset = null;
         if (wireVersion >= 3 && in.readBoolean()) {
-            DoorMotionType mt = readEnum(in, DoorMotionType.values(), "DoorMotionType");
-            DoorDirection mv = readEnum(in, DoorDirection.values(), "DoorDirection");
-            DoorDirection outDir = readEnum(in, DoorDirection.values(), "DoorDirection");
+            DoorMotionType mt = readEnumUnchecked(in, DoorMotionType.class, "DoorMotionType");
+            DoorDirection mv = readEnumUnchecked(in, DoorDirection.class, "DoorDirection");
+            DoorDirection outDir = readEnumUnchecked(in, DoorDirection.class, "DoorDirection");
             doorPreset = new DoorPreset(mt, mv, outDir);
         }
 
         RenderLayer renderLayer = RenderLayer.AUTO;
         if (wireVersion >= 4) {
-            renderLayer = readEnum(in, RenderLayer.values(), "RenderLayer");
+            renderLayer = readEnumUnchecked(in, RenderLayer.class, "RenderLayer");
         }
 
         float glassOpacity = WorkbenchNode.DEFAULT_GLASS_OPACITY;
@@ -1020,12 +1022,12 @@ public final class CellPayloadBinaryCodec {
         CouplerSpec couplerSpec = null;
         if (wireVersion >= 5) {
             glassOpacity = in.readFloat();
-            LampMode lm = readEnum(in, LampMode.values(), "LampMode");
+            LampMode lm = readEnumUnchecked(in, LampMode.class, "LampMode");
             float lampIntensity = in.readFloat();
             lampSpec = new LampSpec(lm, lampIntensity);
             if (in.readBoolean()) {
                 String modelId = readUtf(in, 192);
-                Face facing = readEnum(in, Face.values(), "Face");
+                Face facing = readEnumUnchecked(in, Face.class, "Face");
                 float cpx = in.readFloat(), cpy = in.readFloat(), cpz = in.readFloat();
                 float ccx = in.readFloat(), ccy = in.readFloat(), ccz = in.readFloat();
                 float maxExt = in.readFloat();
@@ -1127,7 +1129,7 @@ public final class CellPayloadBinaryCodec {
     }
 
     private static StationDeviceCellData readStationDevice(DataInput in) throws IOException {
-        DeviceKind kind = readEnum(in, DeviceKind.values(), "DeviceKind");
+        DeviceKind kind = readEnumUnchecked(in, DeviceKind.class, "DeviceKind");
         return new StationDeviceCellData(
                 kind, in.readInt(), in.readBoolean(), in.readBoolean(), in.readFloat(), readUtf(in, 1024));
     }
@@ -1205,8 +1207,8 @@ public final class CellPayloadBinaryCodec {
 
     private static StickerAttachmentPayload readStickerAttachment(DataInput in) throws IOException {
         UUID id = new UUID(in.readLong(), in.readLong());
-        Kind kind = readEnum(in, Kind.values(), "StickerAttachmentPayload.Kind");
-        Face faceDir = readEnum(in, Face.values(), "Face");
+        Kind kind = readEnumUnchecked(in, Kind.class, "StickerAttachmentPayload.Kind");
+        Face faceDir = readEnumUnchecked(in, Face.class, "Face");
         Cell anchorCell = new Cell(in.readInt(), in.readInt(), in.readInt());
         WindowParams window = new WindowParams(
                 in.readInt(), in.readInt(), in.readFloat(), in.readFloat(), in.readFloat(),
@@ -1239,7 +1241,7 @@ public final class CellPayloadBinaryCodec {
 
     private static SignageAttachmentPayload readSignageAttachment(DataInput in) throws IOException {
         String kind = readUtf(in, 256);
-        Face facing = readEnum(in, Face.values(), "Face");
+        Face facing = readEnumUnchecked(in, Face.class, "Face");
         boolean leftSide = in.readBoolean();
         int slot = in.readInt();
         String text = readUtf(in, 512);
@@ -1325,13 +1327,5 @@ public final class CellPayloadBinaryCodec {
             throw new IllegalArgumentException(label + " count out of bounds (max=" + cap + "): " + count);
         }
         return count;
-    }
-
-    private static <E extends Enum<E>> E readEnum(DataInput in, E[] values, String label) throws IOException {
-        int ord = in.readUnsignedByte();
-        if (ord < 0 || ord >= values.length) {
-            throw new IllegalArgumentException("Invalid " + label + " ordinal: " + ord);
-        }
-        return values[ord];
     }
 }

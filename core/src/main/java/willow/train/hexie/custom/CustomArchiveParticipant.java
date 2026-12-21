@@ -24,6 +24,7 @@ import java.util.function.Function;
 import willow.train.hexie.base.archive.ArchiveParticipant;
 import willow.train.hexie.base.asset.AssetHash;
 import willow.train.hexie.base.asset.ContentAssetStore;
+import willow.train.hexie.base.asset.HxmbHeader;
 import willow.train.hexie.base.space.AttachmentData;
 import willow.train.hexie.base.space.BlockId;
 import willow.train.hexie.base.space.BlockSpace;
@@ -40,7 +41,6 @@ import willow.train.hexie.base.space.payload.WorkbenchColliderCellData;
 import willow.train.hexie.base.spatial.model.Cell;
 import willow.train.hexie.custom.sticker.StickerData.StickerEntry;
 import willow.train.hexie.custom.sticker.StickerTransform;
-import willow.train.hexie.custom.workbench.WorkbenchMeshData;
 import willow.train.hexie.custom.workbench.WorkbenchTransform;
 
 /**
@@ -861,24 +861,9 @@ public final class CustomArchiveParticipant implements ArchiveParticipant {
             collectWorkbenchMeshHashes(root, 0, meshHashes);
         }
         for (AssetHash meshHash : meshHashes) {
-            Optional<byte[]> blobOpt = meshBlobResolver.apply(meshHash);
-            if (blobOpt == null || blobOpt.isEmpty()) {
-                continue;
-            }
-            byte[] bytes = blobOpt.get();
-            if (bytes == null || bytes.length == 0 || bytes.length > WorkbenchMeshData.MAX_BLOB_BYTES) {
-                continue;
-            }
-            try {
-                WorkbenchMeshData mesh = WorkbenchMeshData.decodeGzip(bytes);
-                for (String texHex : mesh.referencedTextureHashes()) {
-                    if (AssetHash.isValidHex(texHex)) {
-                        out.add(new AssetHash(texHex));
-                    }
-                }
-            } catch (IOException | IllegalArgumentException ignored) {
-                // Skip non-HXMB or corrupted mesh blob without aborting archive harvesting.
-            }
+            Optional<byte[]> blob = meshBlobResolver.apply(meshHash);
+            if (blob == null || blob.isEmpty()) continue;
+            for (String texture : HxmbHeader.textureHashes(blob.get())) out.add(new AssetHash(texture));
         }
     }
 

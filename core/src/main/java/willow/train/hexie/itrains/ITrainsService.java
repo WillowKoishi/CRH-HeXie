@@ -52,14 +52,14 @@ import willow.train.hexie.running.runtime.TrainSimulationWorld;
 /**
  * Pure-Java iTrains service facade orchestrating unified static &amp; running carriage scanning,
  * facet application (including Z0 {@link PanelFramework} addon facets), live running bogey physics
- * synchronization (P0-2: floor height, carriage-forward longitudinal shifts with atomic revert on
+ * synchronization (floor height, carriage-forward longitudinal shifts with atomic revert on
  * coupling conflict, bogey reversals, and {@code crh2a_head} integrated bogeys), stale non-sticker
- * attachment cleanup telemetry (P2-1.8), and server-locked 3D drag mutations for Stickers and
- * FreePlace blocks (P1-34 closure: zero arbitrary client tag/model injection).
+ * attachment cleanup telemetry, and server-locked 3D drag mutations for stickers and
+ * FreePlace blocks. Model and tag data remain server-controlled.
  */
 public final class ITrainsService {
 
-    // Exact authentic H:\hexie localization keys
+    // Exact legacy localization keys
     public static final String STATUS_APPLIED = "gui.hexie.itrains.applied";
     public static final String STATUS_APPLIED_CAR = "gui.hexie.itrains.applied_car";
     public static final String STATUS_APPLIED_TOAST = "gui.hexie.itrains.applied_toast";
@@ -89,8 +89,8 @@ public final class ITrainsService {
 
     /**
      * Authoritative pure-Java outcome of an iTrains apply or 3D drag operation, carrying exact
-     * attachment mutation telemetry ({@link #attachmentsMutated()} for P2-1.8 broadcast) and bogey
-     * physics telemetry ({@link #bogeysMutated()} and {@link #isBogeyOffsetFailed()} for P0-2).
+     * attachment mutation telemetry ({@link #attachmentsMutated()} for broadcast) and bogey
+     * physics telemetry ({@link #bogeysMutated()} and {@link #isBogeyOffsetFailed()}).
      */
     public record ApplyResult(
             boolean success,
@@ -280,35 +280,16 @@ public final class ITrainsService {
                     "Unknown running consist/carriage: trainId=" + trainId + ", carriageId=" + clickedCarriageId);
         }
 
-        Function<UUID, List<TypedCellSnapshot>> effectiveExtractor = cellExtractor != null
-                ? cellExtractor
-                : cid -> consists.blockSpace(cid).map(TypedCellSnapshot::captureSpace).orElse(List.of());
-
-        List<UUID> highToLow = topo.orderedCarriages();
-        Map<UUID, List<TypedCellSnapshot>> extractedCache = new LinkedHashMap<>(4);
-        Map<UUID, CarriageRole> roleByCarriage = new LinkedHashMap<>(4);
-        boolean uiOrderReversed = false;
-        if (highToLow.size() >= 2) {
-            UUID firstId = highToLow.get(0);
-            UUID lastId = highToLow.get(highToLow.size() - 1);
-            CarriageRole firstRole = detectEdgeCarriageRole(
-                    firstId, consists, cellExtractor, extractedCache, roleByCarriage);
-            CarriageRole lastRole = detectEdgeCarriageRole(
-                    lastId, consists, cellExtractor, extractedCache, roleByCarriage);
-            uiOrderReversed = ITrainsConsistController.shouldReverseUiOrder(List.of(firstRole, lastRole));
-        }
-
-        List<UUID> fullUiOrder = ITrainsConsistController.buildFullUiOrder(topo, uiOrderReversed);
-        WindowSlice slice = ITrainsConsistController.computeWindow(
-                topo, clickedCarriageId, uiOrderReversed, sim, couplers, gameTime);
+        RunningCells captures = new RunningCells(consists, cellExtractor);
+        boolean uiOrderReversed = captures.reverseUiOrder(topo);
+        var view = new ITrainsConsistView(topo, uiOrderReversed, sim, couplers, gameTime);
+        WindowSlice slice = view.window(clickedCarriageId);
 
         List<CarriageSnapshot> visibleCarriages = new ArrayList<>(slice.visibleCount());
         for (int localIdx = 0; localIdx < slice.visibleCount(); localIdx++) {
             int uiIdx = slice.windowStart() + localIdx;
-            UUID cid = fullUiOrder.get(uiIdx);
-            List<TypedCellSnapshot> cells = extractedCache.containsKey(cid)
-                    ? extractedCache.get(cid)
-                    : safeExtractCells(effectiveExtractor, cid);
+            UUID cid = view.order.get(uiIdx);
+            List<TypedCellSnapshot> cells = captures.cells(cid);
             Cell carClickedCell = cid.equals(clickedCarriageId) ? clickedCell : null;
             CarriageDefinition def = topo.definition(cid);
             RenderPose resolvedPose = carriagePoseResolver == null ? null : carriagePoseResolver.apply(cid);
@@ -316,14 +297,8 @@ public final class ITrainsService {
 
             ScanOutput scan = ITrainsCarriageFacets.scanRunning(
                     cells, carClickedCell, def, bogeyRegistry, framework, worldPose);
-            CarriageEnds ends = ITrainsConsistController.readCarriageEnds(
-                    topo, cid, uiOrderReversed, sim, couplers, gameTime);
-            CarriageRole role = roleByCarriage.get(cid);
-            if (role == null) {
-                role = cells.isEmpty()
-                        ? ITrainsConsistController.detectCarriageRole(consists.blockSpace(cid).orElse(null))
-                        : ITrainsConsistController.detectCarriageRole(cells);
-            }
+            CarriageEnds ends = view.endsAt(uiIdx);
+            CarriageRole role = captures.role(cid, cells);
 
             visibleCarriages.add(new CarriageSnapshot(
                     true,
@@ -362,7 +337,7 @@ public final class ITrainsService {
         );
 
         SessionBundle bundle = new SessionBundle(summary, visibleCarriages, itemTemplate);
-        return new RunningSessionContext(bundle, fullUiOrder, uiOrderReversed);
+        return new RunningSessionContext(bundle, view.order, uiOrderReversed);
     }
 
     // =========================================================================
@@ -448,7 +423,7 @@ public final class ITrainsService {
     }
 
     // =========================================================================
-    // 4. Running Carriage & Consist Apply (P0-2 Bogey Physics + P2-1.8 Sync)
+    // Apply edits to a running consist and synchronize its bogeys.
     // =========================================================================
 
     /**
@@ -507,7 +482,7 @@ public final class ITrainsService {
             return ApplyResult.noTargets();
         }
 
-        // 1. Apply running bogey physics (P0-2) before committing cell patches so failed shifts revert cleanly
+        // 1. Apply running bogey physics before committing cell patches so failed shifts revert cleanly
         Face forward = (carriageForward != null && carriageForward.dy() == 0) ? carriageForward : Face.NORTH;
         BogeyPhysicsOutcome bogeyOutcome = applyRunningBogeyPhysics(
                 topo.trainId(), carriageId, def, plan, forward, sim);
@@ -628,51 +603,10 @@ public final class ITrainsService {
         if (topo == null) {
             return ApplyResult.noTargets();
         }
-        List<UUID> targets;
-        Map<UUID, List<TypedCellSnapshot>> extractedCache = null;
-        if (carriageIds != null && !carriageIds.isEmpty()) {
-            List<UUID> validTargets = new ArrayList<>(carriageIds.size());
-            for (UUID cid : carriageIds) {
-                if (cid != null && topo.containsCarriage(cid)) {
-                    validTargets.add(cid);
-                }
-            }
-            if (validTargets.isEmpty()) {
-                return ApplyResult.noTargets();
-            }
-            targets = validTargets;
-        } else {
-            List<UUID> ordered = topo.orderedCarriages();
-            if (ordered.isEmpty()) {
-                return ApplyResult.noTargets();
-            }
-            if (ordered.size() > ITrainsConsistController.MAX_WINDOW_CARRIAGES || windowStart > 0) {
-                ConsistManager consists = sim.consists();
-                boolean uiOrderReversed = false;
-                if (ordered.size() >= 2) {
-                    extractedCache = new LinkedHashMap<>(4);
-                    Map<UUID, CarriageRole> roleByCarriage = new LinkedHashMap<>(4);
-                    CarriageRole firstRole = detectEdgeCarriageRole(
-                            ordered.get(0), consists, cellExtractor, extractedCache, roleByCarriage);
-                    CarriageRole lastRole = detectEdgeCarriageRole(
-                            ordered.get(ordered.size() - 1), consists, cellExtractor, extractedCache, roleByCarriage);
-                    uiOrderReversed = ITrainsConsistController.shouldReverseUiOrder(
-                            List.of(firstRole, lastRole));
-                }
-                List<UUID> fullUiOrder = ITrainsConsistController.buildFullUiOrder(topo, uiOrderReversed);
-                int total = fullUiOrder.size();
-                int safeStart = Math.max(0, Math.min(windowStart, total));
-                int safeEnd = Math.min(total, Math.max(0, windowStart) + ITrainsConsistController.MAX_WINDOW_CARRIAGES);
-                targets = fullUiOrder.subList(safeStart, safeEnd);
-            } else {
-                targets = ordered;
-            }
-        }
-
-        Map<UUID, List<TypedCellSnapshot>> edgeCache = extractedCache;
-        Function<UUID, List<TypedCellSnapshot>> effectiveExtractor = (cellExtractor != null && edgeCache != null)
-                ? cid -> edgeCache.containsKey(cid) ? edgeCache.get(cid) : safeExtractCells(cellExtractor, cid)
-                : cellExtractor;
+        RunningCells captures = new RunningCells(sim.consists(), cellExtractor);
+        List<UUID> targets = captures.targets(topo, carriageIds, windowStart);
+        if (targets.isEmpty()) return ApplyResult.noTargets();
+        Function<UUID, List<TypedCellSnapshot>> extract = cellExtractor == null ? null : captures::cells;
 
         int totalCells = 0;
         int maxCategories = 0;
@@ -686,7 +620,7 @@ public final class ITrainsService {
             Face forward = (resolvedForward != null && resolvedForward.dy() == 0) ? resolvedForward : Face.NORTH;
             ApplyResult r = applyToRunningCarriage(
                     cid, null, forward, draft, mask, extraDraft,
-                    sim, effectiveExtractor, patchSink, bogeyRegistry, framework);
+                    sim, extract, patchSink, bogeyRegistry, framework);
             totalCells += r.affectedCells();
             maxCategories = Math.max(maxCategories, r.appliedCategories());
             anyAttachments |= r.attachmentsMutated();
@@ -713,7 +647,7 @@ public final class ITrainsService {
     }
 
     // =========================================================================
-    // 5. Server-Authoritative 3D Drag Application (P1-34 Security Closure)
+    // Server-side drag validation
     // =========================================================================
 
     /**
@@ -1130,24 +1064,65 @@ public final class ITrainsService {
         return carriageId == null ? null : consists.consistOfCarriage(carriageId).orElse(null);
     }
 
-    private static CarriageRole detectEdgeCarriageRole(
-            UUID carriageId,
-            ConsistManager consists,
-            Function<UUID, List<TypedCellSnapshot>> cellExtractor,
-            Map<UUID, List<TypedCellSnapshot>> extractedCache,
-            Map<UUID, CarriageRole> roleByCarriage) {
-        CarriageRole role;
-        if (cellExtractor != null) {
-            List<TypedCellSnapshot> cells = safeExtractCells(cellExtractor, carriageId);
-            extractedCache.put(carriageId, cells);
-            role = cells.isEmpty()
-                    ? ITrainsConsistController.detectCarriageRole(consists.blockSpace(carriageId).orElse(null))
-                    : ITrainsConsistController.detectCarriageRole(cells);
-        } else {
-            role = ITrainsConsistController.detectCarriageRole(consists.blockSpace(carriageId).orElse(null));
+    /**
+     * Direction detection needs the two outer carriages before the visible range is known.
+     * Retain only these edge captures so scanning or applying a window can reuse them.
+     */
+    private static final class RunningCells {
+        private final ConsistManager consists;
+        private final Function<UUID, List<TypedCellSnapshot>> extractor;
+        private record Edge(List<TypedCellSnapshot> cells, CarriageRole role) {}
+        private final Map<UUID, Edge> edges = new LinkedHashMap<>(4);
+
+        RunningCells(ConsistManager consists, Function<UUID, List<TypedCellSnapshot>> extractor) {
+            this.consists = consists;
+            this.extractor = extractor;
         }
-        roleByCarriage.put(carriageId, role);
-        return role;
+
+        List<TypedCellSnapshot> cells(UUID id) {
+            Edge edge = edges.get(id);
+            if (edge != null && extractor != null) return edge.cells();
+            return extractor != null ? safeExtractCells(extractor, id)
+                    : consists.blockSpace(id).map(TypedCellSnapshot::captureSpace).orElse(List.of());
+        }
+
+        CarriageRole role(UUID id, List<TypedCellSnapshot> cells) {
+            Edge edge = edges.get(id);
+            if (edge != null) return edge.role();
+            return cells.isEmpty()
+                    ? ITrainsConsistController.detectCarriageRole(consists.blockSpace(id).orElse(null))
+                    : ITrainsConsistController.detectCarriageRole(cells);
+        }
+
+        private CarriageRole edgeRole(UUID id) {
+            List<TypedCellSnapshot> cells = extractor == null ? List.of() : safeExtractCells(extractor, id);
+            CarriageRole role = role(id, cells);
+            edges.put(id, new Edge(cells, role));
+            return role;
+        }
+
+        boolean reverseUiOrder(ConsistTopology topology) {
+            if (topology.carriageCount() < 2) return false;
+            return ITrainsConsistController.shouldReverseUiOrder(
+                    List.of(edgeRole(topology.frontCarriageId()), edgeRole(topology.rearCarriageId())));
+        }
+
+        List<UUID> targets(ConsistTopology topology, List<UUID> requested, int windowStart) {
+            if (requested != null && !requested.isEmpty()) {
+                Set<UUID> unique = new LinkedHashSet<>();
+                for (UUID id : requested) {
+                    if (id != null && topology.containsCarriage(id)) unique.add(id);
+                }
+                return List.copyOf(unique);
+            }
+            int total = topology.carriageCount();
+            if (windowStart >= total) return List.of();
+            int size = ITrainsConsistController.MAX_WINDOW_CARRIAGES;
+            if (total <= size && windowStart <= 0) return topology.orderedCarriages();
+            List<UUID> order = ITrainsConsistController.buildFullUiOrder(topology, reverseUiOrder(topology));
+            int start = Math.max(0, windowStart);
+            return order.subList(start, start + Math.min(size, total - start));
+        }
     }
 
     private static List<TypedCellSnapshot> safeExtractCells(

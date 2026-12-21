@@ -65,10 +65,10 @@ import willow.train.hexie.custom.workbench.WorkbenchModels.SceneConfig;
  *       unreferenced, unpinned {@link AssetKind#PAINT_PNG} blobs via
  *       {@link ContentAssetStore#sweepExpired(long, long, Set)}; {@code STICKER_PNG},
  *       {@code WORKBENCH_MESH}, {@code WORKBENCH_PNG}, and {@code CRH_ARCHIVE} are never evicted.</li>
- *   <li>Dir #1 verbatim upload staging limits: {@code CHUNK_SIZE = 64 KiB}, {@code MAX_CHUNKS = 256},
+ *   <li>Upload limits are {@code CHUNK_SIZE = 64 KiB}, {@code MAX_CHUNKS = 256},
  *       {@code 16 MiB} workbench / {@code 2 MiB} sticker / {@code 16 KiB} paint caps,
  *       {@code IDLE_EXPIRE_MS = 60_000L}, cleared cleanly on {@link #onPlayerDisconnect(UUID)} and
- *       {@link #onServerStopping()} — ZERO invented per-player byte/concurrency quotas.</li>
+ *       {@link #onServerStopping()}.</li>
  *   <li>Pure {@link MiniJson} presets persistence with zero Gson or Minecraft NBT dependency.</li>
  * </ul>
  */
@@ -425,7 +425,7 @@ public final class CustomAssetLifecyclePolicy {
      * (&lt;= 16 MiB) persistently in {@link ContentAssetStore}.
      */
     public Optional<String> saveWorkbenchAsset(String expectedHash, byte[] bytes) {
-        AssetKind inferred = isPngMagic(bytes) ? AssetKind.WORKBENCH_PNG : AssetKind.WORKBENCH_MESH;
+        AssetKind inferred = AssetKind.workbenchKind(bytes);
         return saveWorkbenchAsset(inferred, expectedHash, bytes);
     }
 
@@ -433,7 +433,7 @@ public final class CustomAssetLifecyclePolicy {
         if (bytes == null || bytes.length == 0 || bytes.length > MAX_WORKBENCH_BLOB_BYTES) {
             return Optional.empty();
         }
-        AssetKind resolvedKind = kind != null ? kind : (isPngMagic(bytes) ? AssetKind.WORKBENCH_PNG : AssetKind.WORKBENCH_MESH);
+        AssetKind resolvedKind = kind != null ? kind : AssetKind.workbenchKind(bytes);
         if (resolvedKind != AssetKind.WORKBENCH_MESH && resolvedKind != AssetKind.WORKBENCH_PNG) {
             return Optional.empty();
         }
@@ -1166,7 +1166,7 @@ public final class CustomAssetLifecyclePolicy {
         deserializePresetsJson(new String(bytes, StandardCharsets.UTF_8));
     }
 
-    // ---- Verbatim Chunked Upload Staging Policy (Dir #1: exact original limits) ----
+    // Chunked upload staging
 
     /**
      * Server-side in-flight chunked upload reassembler matching original
@@ -1488,18 +1488,6 @@ public final class CustomAssetLifecyclePolicy {
             return null;
         }
         return canonicalOwnerKey.substring(0, secondColon);
-    }
-
-    private static boolean isPngMagic(byte[] bytes) {
-        return bytes != null && bytes.length >= 8
-                && (bytes[0] & 0xFF) == 0x89
-                && bytes[1] == 0x50
-                && bytes[2] == 0x4E
-                && bytes[3] == 0x47
-                && bytes[4] == 0x0D
-                && bytes[5] == 0x0A
-                && bytes[6] == 0x1A
-                && bytes[7] == 0x0A;
     }
 
     private static void appendPresetJson(StringBuilder sb, PaintPresetEntry p) {

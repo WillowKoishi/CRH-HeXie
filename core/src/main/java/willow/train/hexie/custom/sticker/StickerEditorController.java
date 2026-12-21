@@ -19,7 +19,6 @@ import willow.train.hexie.custom.sticker.StickerData.WindowParams;
 import willow.train.hexie.custom.sticker.StickerPlaneMath.PrecisionSnap;
 import willow.train.hexie.custom.sticker.StickerPlaneMath.UV;
 import willow.train.hexie.custom.sticker.StickerToolState.GizmoAxis;
-import willow.train.hexie.custom.sticker.StickerToolState.LocalDecalSnapshot;
 import willow.train.hexie.render.ActionGroupFrame;
 import willow.train.hexie.render.GizmoOverlaySubmission;
 import willow.train.hexie.render.GizmoOverlaySubmission.GizmoPrimitive;
@@ -36,9 +35,9 @@ import willow.train.hexie.render.RenderSubmission;
  * {@code StickerEditorScreen}, and {@code StickerWorldRenderer} (gizmo &amp; 16x16 grid overlays)
  * with zero Minecraft, NeoForge, JOML, or LWJGL dependencies:
  * <ul>
- *   <li><strong>Strict Tool Parity (Override #4)</strong>: White Brush ({@code hexie:brush}) REMOVES stickers ONLY
- *       (never opens settings/editor or places); {@code window_sticker} places/edits parametric windows;
- *       {@code custom_sticker} places decals with deferred client-side PNG upload on right-click confirm;</li>
+ *   <li>The white brush ({@code hexie:brush}) removes stickers.
+ *       {@code window_sticker} places and edits parametric windows.
+ *       {@code custom_sticker} uploads the decal on confirmation.</li>
  *   <li><strong>9 Window Fields &amp; Exact Steps</strong>: frame/glass hex colors, glass opacity ({@code 0.05}),
  *       frame thickness ({@code 0.015625}), corner radius ({@code 0.03125}), width/height/offsetU/offsetV ({@code 0.0625});</li>
  *   <li><strong>Free-Camera Editor</strong>: WASD + Space/Shift free-cam at {@code 0.22} blocks/tick,
@@ -104,7 +103,7 @@ public final class StickerEditorController {
     public static final String SOURCE_EDITOR_GIZMO = "hexie:sticker_editor_gizmo";
     public static final UUID PREVIEW_ID = new UUID(0L, 0L);
 
-    // ---- Exact H:\hexie localization keys ----
+    // ---- Legacy HeXie localization keys ----
     public static final String KEY_WINDOW_TITLE = "gui.hexie.sticker.window_title";
     public static final String KEY_DECAL_TITLE = "gui.hexie.sticker.decal_title";
     public static final String KEY_CONFIRM = "gui.hexie.sticker.confirm";
@@ -119,7 +118,7 @@ public final class StickerEditorController {
     public static final String KEY_DONE_ESC = "gui.hexie.sticker.done_esc";
 
     /**
-     * Exact tool classification enforcing Override #4:
+     * Maps brushes to sticker editing actions.
      * <ul>
      *   <li>{@link #WHITE_BRUSH} ({@code hexie:brush}): REMOVES stickers ONLY;</li>
      *   <li>{@link #WINDOW_STICKER} ({@code hexie:window_sticker}): places &amp; edits parametric windows;</li>
@@ -402,7 +401,7 @@ public final class StickerEditorController {
         return cutoutEpoch.get();
     }
 
-    // ==================== Tool Interaction Dispatch (Override #4) ====================
+    // Tool interactions
 
     /**
      * Dispatches a block right-click by held item identifier, enforcing strict tool behavior parity:
@@ -451,55 +450,57 @@ public final class StickerEditorController {
         return handleRightClickBlock(pos, facing, hitLocation, mode, ctrlDown);
     }
 
-    /**
-     * Direct 1-click placement or Free-Camera window edit entry verbatim to
-     * {@code H:\hexie}'s {@code StickerClientController.handleRightClickBlock}.
-     */
+    /** Only an exact world anchor starts a free-camera edit. Carriage cells live in a separate space. */
     public InteractionOutcome handleRightClickBlock(Cell pos, Face facing, Vec hitLocation,
-                                                    StickerMode mode, boolean ctrlDown) {
-        if (pos == null || facing == null || mode == null) {
-            return InteractionOutcome.Pass.INSTANCE;
-        }
-        Vec hit = isFiniteVec(hitLocation) ? hitLocation : StickerPlaneMath.faceCenter(pos, facing);
+                                                     StickerMode mode, boolean ctrlDown) {
+        if (pos == null || facing == null || mode == null) return InteractionOutcome.Pass.INSTANCE;
         if (mode == StickerMode.WINDOW) {
-            // Exact anchor match ONLY (verbatim to H:\hexie L71-76) so adjacent windows can be placed next to each other
-            Optional<StickerEntry> existing = index.findExact(pos, facing);
-            if (existing.isPresent() && existing.get().mode() == StickerMode.WINDOW) {
-                startFreeCam(existing.get());
-                return new InteractionOutcome.StartFreeCamEdit(existing.get());
+            var existing = index.findExact(pos, facing).orElse(null);
+            if (existing != null && existing.mode() == StickerMode.WINDOW) {
+                startFreeCam(existing);
+                return new InteractionOutcome.StartFreeCamEdit(existing);
             }
-            WindowParams base = state.windowParams();
-            WindowParams placed;
-            if (ctrlDown) {
-                PrecisionSnap snap = StickerPlaneMath.snap16(pos, facing, hit, base.width(), base.height());
-                placed = base.withOffset(snap.snappedOffsetU(), snap.snappedOffsetV());
-            } else {
-                placed = base;
-            }
-            StickerEntry entry = new StickerEntry(
-                    UUID.randomUUID(), pos, facing, StickerMode.WINDOW,
-                    placed, DecalParams.DEFAULT, 1L);
-            return new InteractionOutcome.PlaceWindow(entry);
-        } else {
-            // DECAL mode: atomically snapshot local image + params and confirm deferred PNG upload & placement
-            Optional<LocalDecalSnapshot> localOpt = state.snapshotLocalDecal();
-            if (localOpt.isEmpty()) {
-                return new InteractionOutcome.RequireLocalImage(KEY_SELECT_IMAGE_FIRST);
-            }
-            LocalDecalSnapshot local = localOpt.get();
-            DecalParams base = local.decalParams();
-            DecalParams placed;
-            if (ctrlDown) {
-                PrecisionSnap snap = StickerPlaneMath.snap16(pos, facing, hit, base.width(), base.height());
-                placed = base.withOffset(snap.snappedOffsetU(), snap.snappedOffsetV());
-            } else {
-                placed = base.withOffset(0f, 0f);
-            }
-            StickerEntry entry = new StickerEntry(
-                    UUID.randomUUID(), pos, facing, StickerMode.DECAL,
-                    WindowParams.DEFAULT, placed, 1L);
-            return new InteractionOutcome.PlaceDecal(entry, local.pngBytes(), local.hash(), local.alreadyUploadedInSession());
         }
+        return preparePlacement(pos, facing, hitLocation, mode, ctrlDown, 1L);
+    }
+
+    /** Shared placement for a world block or a carriage-local hit. The caller chooses its revision. */
+    public InteractionOutcome preparePlacement(Cell cell, Face face, Vec hit, StickerMode mode,
+                                               boolean snap, long revision) {
+        if (cell == null || face == null || mode == null) return InteractionOutcome.Pass.INSTANCE;
+        if (mode == StickerMode.WINDOW) {
+            return new InteractionOutcome.PlaceWindow(window(UUID.randomUUID(), cell, face, hit, snap, revision));
+        }
+        var image = state.snapshotLocalDecal().orElse(null);
+        if (image == null) return new InteractionOutcome.RequireLocalImage(KEY_SELECT_IMAGE_FIRST);
+        var entry = decal(UUID.randomUUID(), cell, face, hit, snap, revision, image.decalParams());
+        return new InteractionOutcome.PlaceDecal(entry, image.pngBytes(), image.hash(), image.alreadyUploadedInSession());
+    }
+
+    private StickerEntry window(UUID id, Cell cell, Face face, Vec hit, boolean snap, long revision) {
+        WindowParams params = state.windowParams();
+        if (snap) {
+            var offset = precisionSnap(cell, face, hit, params.width(), params.height());
+            params = params.withOffset(offset.snappedOffsetU(), offset.snappedOffsetV());
+        }
+        return new StickerEntry(id, cell, face, StickerMode.WINDOW, params, DecalParams.DEFAULT, revision);
+    }
+
+    private static StickerEntry decal(UUID id, Cell cell, Face face, Vec hit, boolean snap,
+                                      long revision, DecalParams params) {
+        // Unsnapped decals centre on the face. Windows retain their configured offset.
+        if (snap) {
+            var offset = precisionSnap(cell, face, hit, params.width(), params.height());
+            params = params.withOffset(offset.snappedOffsetU(), offset.snappedOffsetV());
+        } else {
+            params = params.withOffset(0f, 0f);
+        }
+        return new StickerEntry(id, cell, face, StickerMode.DECAL, WindowParams.DEFAULT, params, revision);
+    }
+
+    private static PrecisionSnap precisionSnap(Cell cell, Face face, Vec hit, float width, float height) {
+        Vec point = isFiniteVec(hit) ? hit : StickerPlaneMath.faceCenter(cell, face);
+        return StickerPlaneMath.snap16(cell, face, point, width, height);
     }
 
     /**
@@ -547,32 +548,9 @@ public final class StickerEditorController {
         if (screenOpen || heldMode == null || hitCell == null || hitFace == null) {
             return null;
         }
-        Vec hit = isFiniteVec(hitLocation) ? hitLocation : StickerPlaneMath.faceCenter(hitCell, hitFace);
-        if (heldMode == StickerMode.WINDOW) {
-            WindowParams base = state.windowParams();
-            WindowParams p;
-            if (ctrlDown) {
-                PrecisionSnap snap = StickerPlaneMath.snap16(hitCell, hitFace, hit, base.width(), base.height());
-                p = base.withOffset(snap.snappedOffsetU(), snap.snappedOffsetV());
-            } else {
-                p = base;
-            }
-            return new StickerEntry(PREVIEW_ID, hitCell, hitFace, StickerMode.WINDOW, p, DecalParams.DEFAULT, 0L);
-        } else {
-            Optional<LocalDecalSnapshot> localOpt = state.snapshotLocalDecal();
-            if (localOpt.isEmpty()) {
-                return null;
-            }
-            DecalParams base = localOpt.get().decalParams();
-            DecalParams p;
-            if (ctrlDown) {
-                PrecisionSnap snap = StickerPlaneMath.snap16(hitCell, hitFace, hit, base.width(), base.height());
-                p = base.withOffset(snap.snappedOffsetU(), snap.snappedOffsetV());
-            } else {
-                p = base.withOffset(0f, 0f);
-            }
-            return new StickerEntry(PREVIEW_ID, hitCell, hitFace, StickerMode.DECAL, WindowParams.DEFAULT, p, 0L);
-        }
+        if (heldMode == StickerMode.WINDOW) return window(PREVIEW_ID, hitCell, hitFace, hitLocation, ctrlDown, 0L);
+        var params = state.localDecalParams();
+        return params == null ? null : decal(PREVIEW_ID, hitCell, hitFace, hitLocation, ctrlDown, 0L, params);
     }
 
     /**
@@ -585,9 +563,8 @@ public final class StickerEditorController {
                 || hitCell == null || hitFace == null) {
             return null;
         }
-        Vec hit = isFiniteVec(hitLocation) ? hitLocation : StickerPlaneMath.faceCenter(hitCell, hitFace);
         WindowParams w = state.windowParams();
-        return StickerPlaneMath.snap16(hitCell, hitFace, hit, w.width(), w.height());
+        return precisionSnap(hitCell, hitFace, hitLocation, w.width(), w.height());
     }
 
     /** Computes the crosshair HUD status pill specification verbatim to {@code StickerWorldRenderer.onRenderGui}. */

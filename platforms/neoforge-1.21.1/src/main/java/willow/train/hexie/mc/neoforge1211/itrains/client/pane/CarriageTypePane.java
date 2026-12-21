@@ -37,11 +37,11 @@ public final class CarriageTypePane implements ITrainsCategoryPane {
         int row4 = y0 + (compact ? 77 : 82);
         int row5 = y0 + (compact ? 94 : 101);
 
-        ctChs = ctx.addBox(x, row1, half, boxH, draft.carriageType.typeChs(), 64);
-        ctPinyin = ctx.addBox(x + half + 6, row1, half, boxH, draft.carriageType.typePinyin(), 64);
-        ctAbbr = ctx.addBox(x, row2, half / 2, boxH, draft.carriageType.typeAbbr(), 32);
-        ctSub = ctx.addBox(x + half / 2 + 4, row2, half / 2 - 4, boxH, draft.carriageType.subType(), 32);
-        ctNum = ctx.addBox(x + half + 6, row2, half - 46, boxH, draft.carriageType.number(), 32);
+        ctChs = ctx.addTextBox(x, row1, half, boxH, draft.carriageType.typeChs(), 64);
+        ctPinyin = ctx.addTextBox(x + half + 6, row1, half, boxH, draft.carriageType.typePinyin(), 64);
+        ctAbbr = ctx.addTextBox(x, row2, half / 2, boxH, draft.carriageType.typeAbbr(), 32);
+        ctSub = ctx.addTextBox(x + half / 2 + 4, row2, half / 2 - 4, boxH, draft.carriageType.subType(), 32);
+        ctNum = ctx.addTextBox(x + half + 6, row2, half - 46, boxH, draft.carriageType.number(), 32);
 
         ctx.addWidget(AquaButton.silver(x + w - 40, row2, 40, boxH, Component.translatable("gui.hexie.itrains.random_btn"), b -> {
             ctx.flushActive();

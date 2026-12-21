@@ -22,6 +22,7 @@ import willow.train.hexie.base.collision.CarriageCollisionVolume;
 import willow.train.hexie.base.collision.SeatDismountSolver;
 import willow.train.hexie.base.collision.SupportFrame;
 import willow.train.hexie.base.space.BlockSpace;
+import willow.train.hexie.base.space.payload.FreePlaceCellData;
 import willow.train.hexie.base.spatial.model.Cell;
 import willow.train.hexie.base.spatial.model.Pose;
 import willow.train.hexie.base.spatial.model.Vec;
@@ -453,8 +454,7 @@ public final class HexieSeatEntity extends Entity {
             clearPendingServerDismount();
             return;
         }
-        // Turn 83 Iron Law: ZERO server-side CarriageCollisionVolume / collision baking;
-        // SeatDismountSolver runs in pure BlockSpace-only mode on the server.
+        // Server dismounts use the block space directly, without baking the carriage collision mesh.
         Vec safeLocalFeet = SeatDismountSolver.resolveSafeDismountLocalFeet(
                 spaceOpt.get(),
                 null,
@@ -759,14 +759,17 @@ public final class HexieSeatEntity extends Entity {
             return null;
         }
         Cell candidate = NeoForgeLevelBlockSpace.toCell(anchorPos);
-        boolean matchesConsole = consoleCellOptional().map(candidate::equals).orElse(false);
-        if (matchesConsole) {
-            return null;
-        }
-        double dx = (candidate.x() + 0.5) - localPos.x();
-        double dy = candidate.y() - localPos.y();
-        double dz = (candidate.z() + 0.5) - localPos.z();
-        return (dx * dx + dy * dy + dz * dz <= 4.0) ? candidate : null;
+        if (consoleCellOptional().filter(candidate::equals).isPresent()) return null;
+        // Free-place offsets apply independently on each axis. The rotated seat itself can
+        // extend a little farther than the offset box. Still reject legacy world anchors.
+        double dx = beyondOffset(candidate.x(), localPos.x());
+        double dy = beyondOffset(candidate.y(), localPos.y());
+        double dz = beyondOffset(candidate.z(), localPos.z());
+        return dx * dx + dy * dy + dz * dz <= 0.5 ? candidate : null;
+    }
+
+    private static double beyondOffset(int coordinate, double position) {
+        return Math.max(0, Math.abs(coordinate + 0.5 - position) - FreePlaceCellData.MAX_OFFSET);
     }
 
     private static UUID resolveLiveTrainId(TrainSimulationWorld sim, UUID carriageId) {

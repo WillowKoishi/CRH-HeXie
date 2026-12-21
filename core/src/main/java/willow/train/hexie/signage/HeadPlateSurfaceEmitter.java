@@ -19,7 +19,7 @@ import willow.train.hexie.render.VectorTextSurface.TextRun;
 
 /**
  * Pure-Java API-6 Channel B ({@link VectorTextSurface}) emitter for rolling-stock head number
- * plates and 25G DC600V end-face markings, migrated verbatim from {@code H:\hexie}:
+ * plates and 25G DC600V end-face markings, migrated from legacy HeXie:
  * <ul>
  *   <li><b>CRH2A nose/head number plate</b> ({@code HeadNumberRenderer.java}, {@code MarkingGroups.java:790-823}):
  *       authored 4-triangle tapered lower side panel projection on both left and right sides,
@@ -37,7 +37,7 @@ import willow.train.hexie.render.VectorTextSurface.TextRun;
  *       4 socket captions, 4 {@code DC600V} power labels, and dual bottom corner end numbers.</li>
  * </ul>
  *
- * <p>Intentionally omits CR200J head plates (original {@code H:\hexie} {@code CR200jFrontRenderer}
+ * <p>Intentionally omits CR200J head plates (legacy HeXie {@code CR200jFrontRenderer}
  * has no head number plates). Zero Minecraft, NeoForge, JOML, AWT, or Gson dependencies.
  */
 public final class HeadPlateSurfaceEmitter {

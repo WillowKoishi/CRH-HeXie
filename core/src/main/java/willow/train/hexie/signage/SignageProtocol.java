@@ -26,7 +26,7 @@ import willow.train.hexie.base.spatial.model.Vec;
 
 /**
  * Pure-Java API-1 unified binary C2S protocol for ALL 10 carriage signage editors plus moving-carriage
- * editor-open requests ({@code D3-16}), replacing all 10 legacy {@code H:\hexie} C2S sign packets and
+ * editor-open requests ({@code D3-16}), replacing all 10 legacy HeXie C2S sign packets and
  * {@code CreatePanelEditorOpenPacket} with strong-typed records, sealed {@link EditTarget}
  * ({@link StaticTarget} | {@link MovingTarget}), container-ID validation, strict UTF-8 &amp; length
  * bounds, and zero raw SNBT strings.
@@ -38,7 +38,7 @@ public final class SignageProtocol {
     private static final int TARGET_STATIC = 1;
     private static final int TARGET_MOVING = 2;
 
-    // Exact code-point & wire-byte upper bounds matching original H:\hexie packets
+    // Exact code-point & wire-byte upper bounds matching legacy HeXie packets
     public static final int MAX_SIGN_TEXT_CP     = SignTypography.MAX_SIGN_TEXT;      // 384
     public static final int MAX_MARKING_TEXT_CP  = SignTypography.MAX_MARKING_TEXT;   // 128
     public static final int MAX_PANEL_TEXT_WIRE  = 128;                               // PanelText(FriendlyByteBuf): 128

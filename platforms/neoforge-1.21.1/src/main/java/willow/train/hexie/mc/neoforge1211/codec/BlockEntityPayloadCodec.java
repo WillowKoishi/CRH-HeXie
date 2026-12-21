@@ -116,7 +116,7 @@ public final class BlockEntityPayloadCodec {
     public static final BlockId BE_ELECTRIC_FENCE_DOOR = BlockId.hexie("electric_fence_door");
     public static final BlockId BE_OBJ_RENDERABLE_END_FACE = BlockId.hexie("obj_renderable_end_face_block_entity");
 
-    // ---- Exact original H:\hexie NBT keys ----
+    // Legacy NBT keys
 
     public static final String KEY_BOGEY_DATA = BogeyTuning.KEY_BOGEY_DATA;
     public static final String KEY_BOGEY_TYPE_ID = "HexieBogeyTypeId";
@@ -1105,7 +1105,7 @@ public final class BlockEntityPayloadCodec {
     }
 
     // =========================================================================
-    // Internal Helper Implementations (100% H:\hexie Parity)
+    // Payload conversions
     // =========================================================================
 
     private static @Nullable BlockId resolveBeId(

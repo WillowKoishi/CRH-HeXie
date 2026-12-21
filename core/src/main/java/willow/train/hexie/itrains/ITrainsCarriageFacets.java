@@ -61,12 +61,12 @@ import willow.train.hexie.signage.PanelMarkingStyle;
  * <p>Preserves 100% parity with original {@code StaticiTrainsTargets}, {@code StaticiTrainsScanner},
  * {@code StaticiTrainsApplier}, {@code CreateiTrainsScanner}, and {@code CreateiTrainsApplier}:
  * <ul>
- *   <li><b>P0-2</b>: Handles all standalone bogeys AND {@code crh2a_head} integrated DT206 head
+ *   <li>Handles all standalone bogeys AND {@code crh2a_head} integrated DT206 head
  *       bogeys ({@code bogeyEnabled == true}), sorting static bogeys by {@link #BOGEY_ORDER} and
  *       aligning running bogeys with {@link CarriageDefinition#baseBogeys()}.</li>
- *   <li><b>P1-1.2</b>: Reads/writes authoritative {@link SignageCellData.CarriageNoSign#leftSide()}
+ *   <li>Reads/writes authoritative {@link SignageCellData.CarriageNoSign#leftSide()}
  *       (never touching blockstate {@code "open"}).</li>
- *   <li><b>P2-1.8</b>: Clears stale non-sticker attachments on edited signage cells (preserving all
+ *   <li>Clears stale non-sticker attachments on edited signage cells (preserving all
  *       stickers) and reports {@link ApplyPlan#attachmentsMutated()} so callers broadcast updates.</li>
  *   <li><b>AMEND-4</b>: Never auto-converts legacy panels; {@code PanelText} skips blank drafts and
  *       blank slots while preserving {@code x/y}; {@code ModernMarking} falls back only to
@@ -88,7 +88,7 @@ public final class ITrainsCarriageFacets {
             .thenComparingInt(Cell::z)
             .thenComparingInt(Cell::y);
 
-    // Exact H:\hexie block IDs
+    // Legacy HeXie block IDs
     public static final BlockId TRAIN_BOTTOM_PANEL_BLOCK = BlockId.hexie("train_bottom_panel_block");
     public static final BlockId LAQUERED_BOARD_BLOCK = BlockId.hexie("laquered_board_block");
     public static final BlockId TRAIN_NO_BLOCK = BlockId.hexie("train_no_block");
@@ -622,37 +622,73 @@ public final class ITrainsCarriageFacets {
         ITrainsTemplateModel draft = (rawDraft == null ? ITrainsTemplateModel.DEFAULT : rawDraft).sanitized();
         CollectedTargets targets = collectTargets(index, clickedCell, running, runningBogeys, bogeyRegistry);
 
-        // Per-cell working accumulator so multiple categories targeting the same cell
-        // (e.g. ModernMarking + PanelText + ElectronicNumber, or HeadNumber + Bogey on crh2a_head)
-        // compose cleanly without overwriting each other.
-        Map<Cell, WorkingCell> working = new LinkedHashMap<>();
-        int appliedCategories = 0;
+        int floorHeight = resolveCurrentFloorHeight(targets.bogeys, running, runningFloorHeight);
+        var planner = new ApplyPlanner(targets, running, floorHeight);
+        int applied = planner.applyBuiltIns(cleanMask, draft);
+        return planner.finish(applied, index, ITrainsCategory.EXTRA_FACETS.inMask(cleanMask) ? framework : null, extraDraft);
+    }
 
-        // 1. CARRIAGE_TYPE (bit 0)
-        if (ITrainsCategory.CARRIAGE_TYPE.inMask(cleanMask) && !targets.carriageTypes.isEmpty()) {
-            CarriageTypeData cfg = draft.carriageType();
-            boolean catMutated = false;
-            for (TypedCellSnapshot snap : targets.carriageTypes) {
-                WorkingCell wc = workingCell(working, snap);
-                SignageCellData.CarriageTypeSign nextPayload =
-                        new SignageCellData.CarriageTypeSign(cfg.toFieldsList(), cfg.color());
-                boolean cellChanged = wc.setPayload(nextPayload);
-                if (cfg.applyMirror() && TRAIN_BOTTOM_PANEL_BLOCK.equals(snap.blockId())) {
-                    cellChanged |= wc.setProperty("open", Boolean.toString(cfg.mirror()));
-                }
-                cellChanged |= wc.clearNonStickersIfPresent();
-                if (cellChanged) catMutated = true;
-            }
-            if (catMutated) appliedCategories++;
+    /** One working copy per cell. Later categories see earlier edits to the same
+     * panel, including integrated bogeys on CRH2 heads. */
+    private static final class ApplyPlanner {
+        private final CollectedTargets targets;
+        private final boolean running;
+        private final Map<Cell, WorkingCell> working = new LinkedHashMap<>();
+        private final Map<Cell, BogeyEditDelta> bogeyDeltas = new LinkedHashMap<>();
+        private final int prevFloorHeight;
+        private int newFloorHeight;
+
+        ApplyPlanner(CollectedTargets targets, boolean running, int floorHeight) {
+            this.targets = targets;
+            this.running = running;
+            prevFloorHeight = newFloorHeight = floorHeight;
         }
 
-        // 2. LACQUERED_BOARD (bit 1) — AMEND-4: applyXOffset gated strictly to !running
-        if (ITrainsCategory.LACQUERED_BOARD.inMask(cleanMask) && !targets.lacqueredBoards.isEmpty()) {
-            LacqueredBoardData cfg = draft.lacqueredBoard();
+        private WorkingCell edit(TypedCellSnapshot snap) {
+            return working.computeIfAbsent(snap.cell(), ignored -> new WorkingCell(snap));
+        }
+
+        int applyBuiltIns(int mask, ITrainsTemplateModel draft) {
+            int applied = 0;
+            // Declaration order is the wire order. Extra facets merge after the built-in patches.
+            for (ITrainsCategory category : ITrainsCategory.values()) {
+                if (!category.inMask(mask)) continue;
+                boolean changed = switch (category) {
+                    case CARRIAGE_TYPE -> carriageType(draft.carriageType());
+                    case LACQUERED_BOARD -> lacqueredBoard(draft.lacqueredBoard());
+                    case CARRIAGE_NO -> carriageNumber(draft.carriageNo());
+                    case TRAIN_SPEED -> trainSpeed(draft.trainSpeed());
+                    case MODERN_MARKING -> modernMarking(draft.modernMarking());
+                    case PANEL_TEXT -> panelText(draft.panelText());
+                    case ELECTRONIC_NUMBER -> electronicNumber(draft.electronicNumber().carriageNumber());
+                    case HEAD_NUMBER -> headNumber(draft.headNumber().sanitized());
+                    case ENDFACE_25G -> endFace25g(draft.endFace25g());
+                    case APPEARANCE -> appearance(draft.appearance());
+                    case BOGEY -> bogeys(draft.bogey());
+                    case EXTRA_FACETS -> false;
+                };
+                if (changed) applied++;
+            }
+            return applied;
+        }
+
+        private boolean carriageType(CarriageTypeData cfg) {
+            boolean changed = false;
+            for (TypedCellSnapshot snap : targets.carriageTypes) {
+                WorkingCell wc = edit(snap);
+                changed |= wc.replacePanel(new SignageCellData.CarriageTypeSign(cfg.toFieldsList(), cfg.color()));
+                if (cfg.applyMirror() && TRAIN_BOTTOM_PANEL_BLOCK.equals(snap.blockId())) {
+                    changed |= wc.setProperty("open", Boolean.toString(cfg.mirror()));
+                }
+            }
+            return changed;
+        }
+
+        private boolean lacqueredBoard(LacqueredBoardData cfg) {
+            boolean changed = false;
             String[] msgs = cfg.toMessages();
-            boolean catMutated = false;
             for (TypedCellSnapshot snap : targets.lacqueredBoards) {
-                WorkingCell wc = workingCell(working, snap);
+                WorkingCell wc = edit(snap);
                 SignageCellData.LacqueredBoard cur = wc.payloadAs(SignageCellData.LacqueredBoard.class)
                         .orElse(SignageCellData.LacqueredBoard.DEFAULT);
                 List<String> nextMsgs = new ArrayList<>(SignageCellData.LacqueredBoard.SLOT_COUNT);
@@ -663,197 +699,104 @@ public final class ITrainsCarriageFacets {
                 SignageCellData.LacqueredBoard nextPayload = new SignageCellData.LacqueredBoard(
                         cur.boardType(), nextMsgs, nextXOffset,
                         cfg.beltColor(), cfg.textColor(), cfg.pinyinColor());
-                boolean cellChanged = wc.setPayload(nextPayload);
-                cellChanged |= wc.clearNonStickersIfPresent();
-                if (cellChanged) catMutated = true;
+                changed |= wc.replacePanel(nextPayload);
             }
-            if (catMutated) appliedCategories++;
+            return changed;
         }
 
-        // 3. CARRIAGE_NO (bit 2) — P1-1.2 BE leftSide + AMEND-4: applySide gated strictly to !running
-        if (ITrainsCategory.CARRIAGE_NO.inMask(cleanMask) && !targets.carriageNos.isEmpty()) {
-            CarriageNoData cfg = draft.carriageNo();
-            boolean catMutated = false;
+        private boolean carriageNumber(CarriageNoData cfg) {
+            boolean changed = false;
             for (TypedCellSnapshot snap : targets.carriageNos) {
-                WorkingCell wc = workingCell(working, snap);
+                WorkingCell wc = edit(snap);
                 SignageCellData.CarriageNoSign cur = wc.payloadAs(SignageCellData.CarriageNoSign.class)
                         .orElse(SignageCellData.CarriageNoSign.DEFAULT);
                 boolean nextLeft = (!running && cfg.applySide()) ? cfg.leftSide() : cur.leftSide();
-                SignageCellData.CarriageNoSign nextPayload = new SignageCellData.CarriageNoSign(
-                        cfg.message(), nextLeft, cfg.color());
-                boolean cellChanged = wc.setPayload(nextPayload);
-                cellChanged |= wc.clearNonStickersIfPresent();
-                if (cellChanged) catMutated = true;
+                changed |= wc.replacePanel(new SignageCellData.CarriageNoSign(cfg.message(), nextLeft, cfg.color()));
             }
-            if (catMutated) appliedCategories++;
+            return changed;
         }
 
-        // 4. TRAIN_SPEED (bit 3) — AMEND-4: applyLayout gated strictly to !running
-        if (ITrainsCategory.TRAIN_SPEED.inMask(cleanMask) && !targets.trainSpeeds.isEmpty()) {
-            TrainSpeedData cfg = draft.trainSpeed();
-            boolean catMutated = false;
+        private boolean trainSpeed(TrainSpeedData cfg) {
+            boolean changed = false;
+            boolean layout = !running && cfg.applyLayout();
             for (TypedCellSnapshot snap : targets.trainSpeeds) {
-                WorkingCell wc = workingCell(working, snap);
+                WorkingCell wc = edit(snap);
                 SignageCellData.TrainSpeedSign cur = wc.payloadAs(SignageCellData.TrainSpeedSign.class)
                         .orElse(SignageCellData.TrainSpeedSign.DEFAULT);
-                float nextXOff = (!running && cfg.applyLayout()) ? cfg.xOffset() : cur.xOffset();
-                float nextYOff = (!running && cfg.applyLayout()) ? cfg.yOffset() : cur.yOffset();
-                boolean nextXRev = (!running && cfg.applyLayout()) ? cfg.xRevert() : cur.xRevert();
-                boolean nextYRev = (!running && cfg.applyLayout()) ? cfg.yRevert() : cur.yRevert();
-                SignageCellData.TrainSpeedSign nextPayload = new SignageCellData.TrainSpeedSign(
-                        cfg.content(), cfg.color(), nextXOff, nextYOff, nextXRev, nextYRev);
-                boolean cellChanged = wc.setPayload(nextPayload);
-                cellChanged |= wc.clearNonStickersIfPresent();
-                if (cellChanged) catMutated = true;
+                changed |= wc.replacePanel(new SignageCellData.TrainSpeedSign(cfg.content(), cfg.color(),
+                        layout ? cfg.xOffset() : cur.xOffset(), layout ? cfg.yOffset() : cur.yOffset(),
+                        layout ? cfg.xRevert() : cur.xRevert(), layout ? cfg.yRevert() : cur.yRevert()));
             }
-            if (catMutated) appliedCategories++;
+            return changed;
         }
 
-        // 5. MODERN_MARKING (bit 4) — AMEND-4: never auto-converts legacy panels, falls back only to clickedModernRoot
-        if (ITrainsCategory.MODERN_MARKING.inMask(cleanMask) && !targets.modernMarkings.isEmpty()) {
-            ModernMarkingData cfg = draft.modernMarking();
+        private boolean modernMarking(ModernMarkingData cfg) {
+            if (targets.modernMarkings.isEmpty()) return false;
             // The editor reads its side from the first panel. Apply a change relative to each panel's own side.
             var reference = readMarkingPanelOrDefault(targets.modernMarkings.get(0));
             boolean flipDescriptionSide = cfg.descriptionLeft() != reference.descriptionLeft();
-            boolean catMutated = false;
+            SignageCellData.MarkingStyle nextStyle = cfg.type25zMode()
+                    ? SignageCellData.MarkingStyle.SERIES_25
+                    : SignageCellData.MarkingStyle.EMU_3;
+            List<String> nextEmuFields = cfg.toLegacyFieldsList();
+            List<String> nextS25Fields = cfg.to25zFieldsList();
+            boolean changed = false;
             for (TypedCellSnapshot snap : targets.modernMarkings) {
-                WorkingCell wc = workingCell(working, snap);
+                WorkingCell wc = edit(snap);
                 SignageCellData.VehicleMarkingPanel cur = wc.payloadAs(SignageCellData.VehicleMarkingPanel.class)
                         .orElseGet(() -> defaultMarkingPanel(snap.blockId()));
-                SignageCellData.MarkingStyle nextStyle = cfg.type25zMode()
-                        ? SignageCellData.MarkingStyle.SERIES_25
-                        : SignageCellData.MarkingStyle.EMU_3;
-                List<String> nextEmuFields = cfg.toLegacyFieldsList();
-                List<String> nextS25Fields = cfg.to25zFieldsList();
-                SignageCellData.VehicleMarkingPanel nextPayload = new SignageCellData.VehicleMarkingPanel(
-                        cur.carriageNumber(),
-                        nextEmuFields,
-                        nextS25Fields,
-                        nextStyle,
-                        cfg.color(),
-                        flipDescriptionSide ? !cur.descriptionLeft() : cur.descriptionLeft(),
-                        cur.markingSlot(),
-                        cur.harmony0(),
-                        cur.harmony1(),
-                        cur.label0(),
-                        cur.label1()
-                );
-                boolean cellChanged = wc.setPayload(nextPayload);
-                cellChanged |= wc.clearNonStickersIfPresent();
-                if (cellChanged) catMutated = true;
+                changed |= wc.replacePanel(new SignageCellData.VehicleMarkingPanel(
+                        cur.carriageNumber(), nextEmuFields, nextS25Fields, nextStyle, cfg.color(),
+                        flipDescriptionSide ? !cur.descriptionLeft() : cur.descriptionLeft(), cur.markingSlot(),
+                        cur.harmony0(), cur.harmony1(), cur.label0(), cur.label1()));
             }
-            if (catMutated) appliedCategories++;
+            return changed;
         }
 
-        // 6. PANEL_TEXT (bit 5) — AMEND-4: skips blank draft & blank slot, preserves existing x/y verbatim
-        if (ITrainsCategory.PANEL_TEXT.inMask(cleanMask) && !targets.panelTextSlots.isEmpty()) {
-            PanelTextData cfg = draft.panelText();
-            if (!cfg.text().isBlank()) {
-                boolean catMutated = false;
-                for (TextSlotRef ref : targets.panelTextSlots) {
-                    WorkingCell wc = workingCell(working, ref.root);
-                    SignageCellData.VehicleMarkingPanel cur = wc.payloadAs(SignageCellData.VehicleMarkingPanel.class)
-                            .orElseGet(() -> defaultMarkingPanel(ref.root.blockId()));
-                    SignageCellData.PanelTextRecord existing = cur.label(ref.slot);
-                    if (existing.text().isBlank()) {
-                        continue;
-                    }
-                    SignageCellData.PanelTextRecord updated = new SignageCellData.PanelTextRecord(
-                            cfg.text(),
-                            cfg.fontSize(),
-                            existing.x(),
-                            existing.y(),
-                            cfg.font(),
-                            cfg.spacing()
-                    );
-                    SignageCellData.PanelTextRecord nextLabel0 = ref.slot == 0 ? updated : cur.label0();
-                    SignageCellData.PanelTextRecord nextLabel1 = ref.slot == 1 ? updated : cur.label1();
-                    SignageCellData.VehicleMarkingPanel nextPayload = new SignageCellData.VehicleMarkingPanel(
-                            cur.carriageNumber(),
-                            cur.fields(),
-                            cur.series25Fields(),
-                            cur.markingStyle(),
-                            cur.markingColor(),
-                            cur.descriptionLeft(),
-                            cur.markingSlot(),
-                            cur.harmony0(),
-                            cur.harmony1(),
-                            nextLabel0,
-                            nextLabel1
-                    );
-                    boolean cellChanged = wc.setPayload(nextPayload);
-                    cellChanged |= wc.clearNonStickersIfPresent();
-                    if (cellChanged) catMutated = true;
+        private boolean panelText(PanelTextData cfg) {
+            if (cfg.text().isBlank()) return false;
+            boolean changed = false;
+            for (TextSlotRef ref : targets.panelTextSlots) {
+                WorkingCell wc = edit(ref.root);
+                var cur = wc.payloadAs(SignageCellData.VehicleMarkingPanel.class)
+                        .orElseGet(() -> defaultMarkingPanel(ref.root.blockId()));
+                var existing = cur.label(ref.slot);
+                if (existing.text().isBlank()) continue;
+                var updated = new SignageCellData.PanelTextRecord(cfg.text(), cfg.fontSize(),
+                        existing.x(), existing.y(), cfg.font(), cfg.spacing());
+                changed |= wc.replacePanel(new SignageCellData.VehicleMarkingPanel(
+                        cur.carriageNumber(), cur.fields(), cur.series25Fields(), cur.markingStyle(),
+                        cur.markingColor(), cur.descriptionLeft(), cur.markingSlot(), cur.harmony0(), cur.harmony1(),
+                        ref.slot == 0 ? updated : cur.label0(), ref.slot == 1 ? updated : cur.label1()));
+            }
+            return changed;
+        }
+
+        private boolean electronicNumber(String number) {
+            if (!SignageCellData.isValidPassengerCarriageNumber(number)) return false;
+            boolean changed = false;
+            for (TypedCellSnapshot snap : targets.electronicNumbers) {
+                WorkingCell wc = edit(snap);
+                var panel = wc.payloadAs(SignageCellData.VehicleMarkingPanel.class).orElse(null);
+                if (panel == null && (isMarkingSurfaceBlock(snap.blockId()) || snap.markingSurface())) {
+                    panel = defaultMarkingPanel(snap.blockId());
                 }
-                if (catMutated) appliedCategories++;
+                changed |= wc.replacePanel(panel == null ? new SignageCellData.PassengerPanel(number)
+                        : new SignageCellData.VehicleMarkingPanel(number, panel.fields(), panel.series25Fields(),
+                                panel.markingStyle(), panel.markingColor(), panel.descriptionLeft(), panel.markingSlot(),
+                                panel.harmony0(), panel.harmony1(), panel.label0(), panel.label1()));
             }
+            return changed;
         }
 
-        // 7. ELECTRONIC_NUMBER (bit 6)
-        if (ITrainsCategory.ELECTRONIC_NUMBER.inMask(cleanMask) && !targets.electronicNumbers.isEmpty()) {
-            String number = draft.electronicNumber().carriageNumber();
-            if (SignageCellData.isValidPassengerCarriageNumber(number)) {
-                boolean catMutated = false;
-                for (TypedCellSnapshot snap : targets.electronicNumbers) {
-                    WorkingCell wc = workingCell(working, snap);
-                    CellPayload nextPayload;
-                    Optional<SignageCellData.VehicleMarkingPanel> curMarking =
-                            wc.payloadAs(SignageCellData.VehicleMarkingPanel.class);
-                    if (curMarking.isPresent()) {
-                        SignageCellData.VehicleMarkingPanel cur = curMarking.get();
-                        nextPayload = new SignageCellData.VehicleMarkingPanel(
-                                number,
-                                cur.fields(),
-                                cur.series25Fields(),
-                                cur.markingStyle(),
-                                cur.markingColor(),
-                                cur.descriptionLeft(),
-                                cur.markingSlot(),
-                                cur.harmony0(),
-                                cur.harmony1(),
-                                cur.label0(),
-                                cur.label1()
-                        );
-                    } else if (isMarkingSurfaceBlock(snap.blockId()) || snap.markingSurface()) {
-                        SignageCellData.VehicleMarkingPanel def = defaultMarkingPanel(snap.blockId());
-                        nextPayload = new SignageCellData.VehicleMarkingPanel(
-                                number,
-                                def.fields(),
-                                def.series25Fields(),
-                                def.markingStyle(),
-                                def.markingColor(),
-                                def.descriptionLeft(),
-                                def.markingSlot(),
-                                def.harmony0(),
-                                def.harmony1(),
-                                def.label0(),
-                                def.label1()
-                        );
-                    } else {
-                        nextPayload = new SignageCellData.PassengerPanel(number);
-                    }
-                    boolean cellChanged = wc.setPayload(nextPayload);
-                    cellChanged |= wc.clearNonStickersIfPresent();
-                    if (cellChanged) catMutated = true;
-                }
-                if (catMutated) appliedCategories++;
-            }
-        }
-
-        // 8. HEAD_NUMBER (bit 7) — CRH2A head number (preserving integrated bogey!) & SS7D 5-field head plate
-        if (ITrainsCategory.HEAD_NUMBER.inMask(cleanMask)
-                && (!targets.crh2Heads.isEmpty() || !targets.ss7dHeads.isEmpty())) {
-            HeadNumberData cfg = draft.headNumber().sanitized();
-            boolean catMutated = false;
+        private boolean headNumber(HeadNumberData cfg) {
+            boolean changed = false;
             if (cfg.applyCrh2()) {
                 for (TypedCellSnapshot snap : targets.crh2Heads) {
-                    WorkingCell wc = workingCell(working, snap);
+                    WorkingCell wc = edit(snap);
                     HeadCellData.Crh2Head cur = wc.payloadAs(HeadCellData.Crh2Head.class)
                             .orElseGet(() -> defaultCrh2Head(snap));
-                    HeadCellData.Crh2Head nextPayload = cur.withNumber(cfg.crh2Number());
-                    boolean cellChanged = wc.setPayload(nextPayload);
-                    cellChanged |= wc.clearNonStickersIfPresent();
-                    if (cellChanged) catMutated = true;
+                    changed |= wc.replacePanel(cur.withNumber(cfg.crh2Number()));
                 }
             }
             if (cfg.applySs7d()
@@ -861,199 +804,121 @@ public final class ITrainsCarriageFacets {
                     && ITrainsPresets.validSs7dUnit(cfg.ss7dBureau())
                     && ITrainsPresets.validSs7dUnit(cfg.ss7dDepot())) {
                 for (TypedCellSnapshot snap : targets.ss7dHeads) {
-                    WorkingCell wc = workingCell(working, snap);
-                    HeadCellData.Ss7dHead nextPayload = new HeadCellData.Ss7dHead(
-                            cfg.ss7dDigits(),
-                            cfg.ss7dBureau(),
-                            cfg.ss7dDepot(),
-                            cfg.ss7dDepotVisible(),
-                            cfg.ss7dSecondEnd()
-                    );
-                    boolean cellChanged = wc.setPayload(nextPayload);
-                    cellChanged |= wc.clearNonStickersIfPresent();
-                    if (cellChanged) catMutated = true;
+                    changed |= edit(snap).replacePanel(new HeadCellData.Ss7dHead(cfg.ss7dDigits(),
+                            cfg.ss7dBureau(), cfg.ss7dDepot(), cfg.ss7dDepotVisible(), cfg.ss7dSecondEnd()));
                 }
             }
-            if (catMutated) appliedCategories++;
+            return changed;
         }
 
-        // 9. ENDFACE_25G (bit 8) — preserves adapter & rescueKnuckle on CouplerCellData
-        if (ITrainsCategory.ENDFACE_25G.inMask(cleanMask) && !targets.endFace25g.isEmpty()) {
-            EndFace25gData cfg = draft.endFace25g();
-            boolean catMutated = false;
+        private boolean endFace25g(EndFace25gData cfg) {
+            boolean changed = false;
             for (int i = 0; i < targets.endFace25g.size(); i++) {
                 TypedCellSnapshot snap = targets.endFace25g.get(i);
-                WorkingCell wc = workingCell(working, snap);
+                WorkingCell wc = edit(snap);
                 CouplerCellData cur = wc.payloadAs(CouplerCellData.class).orElse(CouplerCellData.EMPTY);
-                CouplerCellData nextPayload = cur.withEndFace25g(cfg.toMarkingsData(i));
-                boolean cellChanged = wc.setPayload(nextPayload);
-                cellChanged |= wc.clearNonStickersIfPresent();
-                if (cellChanged) catMutated = true;
+                changed |= wc.replacePanel(cur.withEndFace25g(cfg.toMarkingsData(i)));
             }
-            if (catMutated) appliedCategories++;
+            return changed;
         }
 
-        // 10. APPEARANCE (bit 9) — 25Z mid (0..2), 25Z window (0..1), SS7D carport side (open)
-        if (ITrainsCategory.APPEARANCE.inMask(cleanMask)) {
-            AppearanceData cfg = draft.appearance();
-            boolean catMutated = false;
-            if (cfg.applyMid25z()) {
-                String targetVal = Integer.toString(cfg.mid25zType());
-                for (TypedCellSnapshot snap : targets.mid25z) {
-                    if (workingCell(working, snap).setProperty("type", targetVal)) {
-                        catMutated = true;
-                    }
-                }
-            }
-            if (cfg.applyWindow25z()) {
-                String targetVal = Integer.toString(cfg.window25zType());
-                for (TypedCellSnapshot snap : targets.window25z) {
-                    if (workingCell(working, snap).setProperty("type", targetVal)) {
-                        catMutated = true;
-                    }
-                }
-            }
+        private boolean appearance(AppearanceData cfg) {
+            boolean changed = false;
+            if (cfg.applyMid25z()) changed |= setTypes(targets.mid25z, cfg.mid25zType());
+            if (cfg.applyWindow25z()) changed |= setTypes(targets.window25z, cfg.window25zType());
             if (cfg.applySs7dCarport()) {
-                String targetVal = Boolean.toString(cfg.ss7dCarportAlternate());
+                String value = Boolean.toString(cfg.ss7dCarportAlternate());
                 for (TypedCellSnapshot snap : targets.ss7dCarports) {
-                    if (snap.hasProperty("open") && workingCell(working, snap).setProperty("open", targetVal)) {
-                        catMutated = true;
-                    }
+                    if (snap.hasProperty("open")) changed |= edit(snap).setProperty("open", value);
                 }
             }
-            if (catMutated) appliedCategories++;
+            return changed;
         }
 
-        // 11. BOGEY (bit 10) — standalone, floor attachment or legacy integrated head
-        int prevFloorHeight = resolveCurrentFloorHeight(targets.bogeys, running, runningFloorHeight);
-        int newFloorHeight = prevFloorHeight;
-        boolean bogeysMutated = false;
-        Map<Cell, BogeyEditDelta> bogeyDeltas = new LinkedHashMap<>();
-        if (ITrainsCategory.BOGEY.inMask(cleanMask) && !targets.bogeys.isEmpty()) {
-            BogeyData cfg = draft.bogey();
-            int targetHeight = cfg.floorHeight();
-            newFloorHeight = targetHeight;
-            boolean heightChanged = targetHeight != prevFloorHeight;
-            boolean catMutated = heightChanged;
+        private boolean setTypes(List<TypedCellSnapshot> cells, int type) {
+            boolean changed = false;
+            String value = Integer.toString(type);
+            for (TypedCellSnapshot snap : cells) changed |= edit(snap).setProperty("type", value);
+            return changed;
+        }
 
+        private boolean bogeys(BogeyData cfg) {
+            if (targets.bogeys.isEmpty()) return false;
+            newFloorHeight = cfg.floorHeight();
             for (int i = 0; i < targets.bogeys.size(); i++) {
-                ResolvedBogeyTarget bt = targets.bogeys.get(i);
-                WorkingCell wc = workingCell(working, bt.ownerSnapshot);
+                BogeyEntryData entry = i < cfg.entries().size() ? cfg.entries().get(i) : null;
+                editBogey(targets.bogeys.get(i), entry);
+            }
+            return bogeysChanged();
+        }
 
-                BogeyCellData prevBogey;
-                HeadCellData.Crh2Head curHead = null;
-                if (bt.fromCrh2Head) {
-                    curHead = wc.payloadAs(HeadCellData.Crh2Head.class).orElseGet(() -> defaultCrh2Head(bt.ownerSnapshot));
-                    prevBogey = curHead.bogey().withHeadMounted(true);
-                } else {
-                    prevBogey = bt.attachment != null ? bt.bogeyData
-                            : wc.payloadAs(BogeyCellData.class).orElse(bt.bogeyData);
-                }
+        private void editBogey(ResolvedBogeyTarget bt, BogeyEntryData entry) {
+            WorkingCell wc = edit(bt.ownerSnapshot);
 
-                int prevCellHeight = prevBogey.floorHeight();
-                int prevLong = prevBogey.longitudinal();
-                boolean prevRev = prevBogey.reversed();
-                int targetLong = i < cfg.entries().size() ? cfg.entries().get(i).longitudinal() : prevLong;
-                if (running && bt.runningBogeyIndex < 0) {
-                    targetLong = prevLong;
-                }
-                boolean targetRev = i < cfg.entries().size() ? cfg.entries().get(i).reversed() : prevRev;
+            BogeyCellData prevBogey;
+            HeadCellData.Crh2Head curHead = null;
+            if (bt.fromCrh2Head) {
+                curHead = wc.payloadAs(HeadCellData.Crh2Head.class).orElseGet(() -> defaultCrh2Head(bt.ownerSnapshot));
+                prevBogey = curHead.bogey().withHeadMounted(true);
+            } else {
+                prevBogey = bt.attachment != null ? bt.bogeyData
+                        : wc.payloadAs(BogeyCellData.class).orElse(bt.bogeyData);
+            }
 
-                BogeyCellData nextBogey = prevBogey
-                        .withFloorHeight(targetHeight)
-                        .withLongitudinal(targetLong)
-                        .withReversed(targetRev);
+            int targetLong = entry == null || (running && bt.runningBogeyIndex < 0)
+                    ? prevBogey.longitudinal() : entry.longitudinal();
+            boolean targetRev = entry == null ? prevBogey.reversed() : entry.reversed();
+            BogeyCellData nextBogey = prevBogey.withFloorHeight(newFloorHeight)
+                    .withLongitudinal(targetLong).withReversed(targetRev);
 
-                boolean cellChanged = false;
-                if (bt.fromCrh2Head) {
-                    HeadCellData.Crh2Head nextHead = curHead.withBogey(true, nextBogey.withHeadMounted(true));
-                    cellChanged = wc.setPayload(nextHead);
-                } else if (bt.attachment != null) {
-                    cellChanged = !prevBogey.equals(nextBogey);
-                    if (cellChanged) {
-                        wc.bogeyUpdate = AttachmentData.bogey(bt.attachment.withBogey(nextBogey));
+            boolean changed;
+            if (bt.fromCrh2Head) {
+                changed = wc.setPayload(curHead.withBogey(true, nextBogey.withHeadMounted(true)));
+            } else if (bt.attachment != null) {
+                changed = !prevBogey.equals(nextBogey);
+                if (changed) wc.bogeyUpdate = AttachmentData.bogey(bt.attachment.withBogey(nextBogey));
+            } else {
+                changed = wc.setPayload(nextBogey);
+            }
+            if (changed || newFloorHeight != prevBogey.floorHeight()
+                    || targetLong != prevBogey.longitudinal() || targetRev != prevBogey.reversed()) {
+                bogeyDeltas.put(bt.ownerCell, new BogeyEditDelta(bt.ownerCell, bt.mountCell, bt.runningBogeyIndex,
+                        bt.xAxis, prevBogey.longitudinal(), targetLong, prevBogey.reversed(), targetRev, bt.fromCrh2Head));
+            }
+        }
+
+        private boolean bogeysChanged() {
+            return newFloorHeight != prevFloorHeight || !bogeyDeltas.isEmpty();
+        }
+
+        ApplyPlan finish(int applied, CellIndex index, PanelFramework framework,
+                         Map<String, Map<String, String>> extraDraft) {
+            var patches = new LinkedHashMap<Cell, TypedCellPatch>();
+            boolean attachmentsMutated = false;
+            for (WorkingCell wc : working.values()) {
+                TypedCellPatch patch = wc.toPatchIfChanged();
+                if (patch == null || patch.isEmpty()) continue;
+                patches.put(patch.cell(), patch);
+                attachmentsMutated |= patch.hasAttachmentMutations();
+            }
+            if (framework != null && framework.hasRegisteredFacets() && extraDraft != null && !extraDraft.isEmpty()) {
+                var extra = framework.planApply(toCellViews(index.sorted()), extraDraft);
+                if (!extra.isEmpty()) {
+                    boolean changed = false;
+                    for (var mutation : extra.mutations()) {
+                        var patch = toTypedCellPatch(mutation);
+                        if (patch.isEmpty()) continue;
+                        patches.merge(patch.cell(), patch, TypedCellPatch::mergeWith);
+                        changed = true;
                     }
-                } else {
-                    cellChanged = wc.setPayload(nextBogey);
-                }
-
-                if (cellChanged || targetHeight != prevCellHeight || targetLong != prevLong || targetRev != prevRev) {
-                    bogeyDeltas.put(bt.ownerCell, new BogeyEditDelta(
-                            bt.ownerCell,
-                            bt.mountCell,
-                            bt.runningBogeyIndex,
-                            bt.xAxis,
-                            prevLong,
-                            targetLong,
-                            prevRev,
-                            targetRev,
-                            bt.fromCrh2Head
-                    ));
-                    bogeysMutated = true;
-                    catMutated = true;
+                    attachmentsMutated |= extra.attachmentsMutated();
+                    if (changed) applied++;
                 }
             }
-            if (heightChanged) {
-                bogeysMutated = true;
-            }
-            if (catMutated) {
-                appliedCategories++;
-            }
+            if (patches.isEmpty() && !bogeysChanged()) return ApplyPlan.EMPTY;
+            return new ApplyPlan(List.copyOf(patches.values()), applied, patches.size(),
+                    attachmentsMutated, bogeysChanged(), prevFloorHeight, newFloorHeight, bogeyDeltas);
         }
-
-        // Build per-cell merged TypedCellPatch map from built-in categories
-        Map<Cell, TypedCellPatch> patchMap = new LinkedHashMap<>();
-        boolean attachmentsMutated = false;
-        for (WorkingCell wc : working.values()) {
-            TypedCellPatch patch = wc.toPatchIfChanged();
-            if (patch != null && !patch.isEmpty()) {
-                patchMap.put(patch.cell(), patch);
-                if (patch.hasAttachmentMutations()) {
-                    attachmentsMutated = true;
-                }
-            }
-        }
-
-        // 12. EXTRA_FACETS (bit 11) — Z0 PanelFramework bridge
-        if (ITrainsCategory.EXTRA_FACETS.inMask(cleanMask)
-                && framework != null
-                && framework.hasRegisteredFacets()
-                && extraDraft != null
-                && !extraDraft.isEmpty()) {
-            PanelFramework.ApplyPlan extraPlan = framework.planApply(toCellViews(index.sorted()), extraDraft);
-            if (!extraPlan.isEmpty()) {
-                boolean extraMutated = false;
-                for (PanelFacet.CellMutation mut : extraPlan.mutations()) {
-                    TypedCellPatch patch = toTypedCellPatch(mut);
-                    if (patch.isEmpty()) continue;
-                    TypedCellPatch existing = patchMap.get(patch.cell());
-                    patchMap.put(patch.cell(), existing == null ? patch : existing.mergeWith(patch));
-                    extraMutated = true;
-                }
-                if (extraPlan.attachmentsMutated()) {
-                    attachmentsMutated = true;
-                }
-                if (extraMutated) {
-                    appliedCategories++;
-                }
-            }
-        }
-
-        if (patchMap.isEmpty() && !bogeysMutated) {
-            return ApplyPlan.EMPTY;
-        }
-
-        List<TypedCellPatch> patches = List.copyOf(patchMap.values());
-        return new ApplyPlan(
-                patches,
-                appliedCategories,
-                patches.size(),
-                attachmentsMutated,
-                bogeysMutated,
-                prevFloorHeight,
-                newFloorHeight,
-                bogeyDeltas
-        );
     }
 
     // =========================================================================
@@ -1246,7 +1111,7 @@ public final class ITrainsCarriageFacets {
             out.endFace25g.sort(Comparator.comparing(TypedCellSnapshot::cell, BOGEY_ORDER));
         }
 
-        // Order bogeys: align with runningBogeys when running (P0-2), otherwise BOGEY_ORDER (X -> Z -> Y)
+        // Order bogeys: align with runningBogeys when running, otherwise BOGEY_ORDER (X -> Z -> Y)
         orderBogeyTargets(bogeysByOwner.values(), running, runningBogeys, out.bogeys);
 
         return out;
@@ -1579,7 +1444,7 @@ public final class ITrainsCarriageFacets {
         TypedCellSnapshot snap = targets.carriageNos.get(0);
         SignageCellData.CarriageNoSign sign = snap.payloadAs(SignageCellData.CarriageNoSign.class)
                 .orElse(SignageCellData.CarriageNoSign.DEFAULT);
-        // P1-1.2: authoritative BE leftSide boolean, NEVER blockstate "open"
+        // The sign’s leftSide flag comes from the block entity, independently of the door state.
         return new CarriageNoData(sign.message(), sign.color(), false, sign.leftSide());
     }
 
@@ -1846,18 +1711,11 @@ public final class ITrainsCarriageFacets {
     }
 
     private static boolean isElectronicNumberCell(TypedCellSnapshot snap) {
-        if (snap.intProperty("part", 0) != 0) {
-            return false;
-        }
         boolean hostCapable = snap.passengerDisplay()
                 || isMarkingSurfaceBlock(snap.blockId())
                 || snap.payloadAs(SignageCellData.PassengerPanel.class).isPresent()
                 || snap.payloadAs(SignageCellData.VehicleMarkingPanel.class).isPresent();
-        if (!hostCapable) {
-            return false;
-        }
-        String displays = snap.properties().get("displays");
-        return displays != null && PanelDisplayLayout.fromName(displays).hasNumber();
+        return hostCapable && PanelDisplayLayout.numberLayout(snap.blockId(), snap.properties()).hasNumber();
     }
 
     private static boolean isStandaloneBogeyCell(TypedCellSnapshot snap, BogeyRegistry bogeyRegistry) {
@@ -1924,7 +1782,6 @@ public final class ITrainsCarriageFacets {
         final TypedCellSnapshot original;
         final Map<String, String> propUpdates = new LinkedHashMap<>();
         Optional<CellPayload> currentPayload;
-        boolean payloadWritten;
         boolean clearedNonStickers;
         AttachmentData bogeyUpdate;
 
@@ -1938,9 +1795,7 @@ public final class ITrainsCarriageFacets {
         }
 
         boolean setProperty(String key, String value) {
-            String currentVal = propUpdates.containsKey(key)
-                    ? propUpdates.get(key)
-                    : original.properties().get(key);
+            String currentVal = propUpdates.getOrDefault(key, original.properties().get(key));
             if (Objects.equals(currentVal, value)) {
                 return false;
             }
@@ -1952,27 +1807,26 @@ public final class ITrainsCarriageFacets {
             return true;
         }
 
+        boolean replacePanel(CellPayload payload) {
+            boolean changed = setPayload(payload);
+            // Removing non-sticker attachments is also an edit when the text was unchanged.
+            if (clearedNonStickers || !original.hasNonStickerAttachments()) return changed;
+            clearedNonStickers = true;
+            return true;
+        }
+
         boolean setPayload(CellPayload nextPayload) {
             Optional<CellPayload> wrapped = Optional.of(Objects.requireNonNull(nextPayload, "nextPayload"));
             if (wrapped.equals(currentPayload)) {
                 return false;
             }
             currentPayload = wrapped;
-            payloadWritten = !wrapped.equals(original.payload());
-            return true;
-        }
-
-        boolean clearNonStickersIfPresent() {
-            if (!original.hasNonStickerAttachments() || clearedNonStickers) {
-                return false;
-            }
-            clearedNonStickers = true;
             return true;
         }
 
         TypedCellPatch toPatchIfChanged() {
             boolean propsChanged = !propUpdates.isEmpty();
-            boolean payloadChanged = payloadWritten && !currentPayload.equals(original.payload());
+            boolean payloadChanged = !currentPayload.equals(original.payload());
             if (!propsChanged && !payloadChanged && !clearedNonStickers && bogeyUpdate == null) {
                 return null;
             }
@@ -1985,10 +1839,6 @@ public final class ITrainsCarriageFacets {
                     Set.of()
             );
         }
-    }
-
-    private static WorkingCell workingCell(Map<Cell, WorkingCell> map, TypedCellSnapshot snap) {
-        return map.computeIfAbsent(snap.cell(), ignored -> new WorkingCell(snap));
     }
 
     /** First non-air snapshot at a position wins. Only scans and plans need the stable position order. */

@@ -41,11 +41,11 @@ import willow.train.hexie.track.graph.TrackNetwork;
  * Harmony Floppy ({@link StorageMediaRef.MediaKind#FLOPPY}) and Harmony Magneto-Optical Disc
  * ({@link StorageMediaRef.MediaKind#MAGNETO_OPTICAL_DISC}) native MC 1.21.1 item.
  *
- * <p>Routes 100% of carriage pickup ({@code ON_TRACK} / {@code AT_TRACK_END} / {@code DERAILED})
- * and 4.5m floating-rail deployment strictly through Z0 {@link willow.train.hexie.base.picking.RayPickService}
- * and Z6 {@link DeployAndPickupService}, resolving CarriageFlow prefab floppies lazily through Z9A
- * {@link CarriageFlowPrefabBridge#resolveIfPrefab}. Strictly obeys Turn 12 Bans #1 and #6:
- * zero 36m auto-coupling and zero raw {@code .crh} bytes in item NBT.
+ * <p>Uses the same pickup path for on-track, derailed and end-of-track carriages.
+ * {@link willow.train.hexie.base.picking.RayPickService} resolves the deployment target within
+ * 4.5 metres. {@link DeployAndPickupService} handles deployment. Prefabs resolve lazily via
+ * {@link CarriageFlowPrefabBridge#resolveIfPrefab}. Deployment does not couple distant cars.
+ * The item stores an archive reference, keeping the raw {@code .crh} data on the server.
  */
 public final class HarmonyMediaItem extends Item {
     public static final String PREFAB_SCHEMATIC_TAG = "HexiePrefabSchematic";

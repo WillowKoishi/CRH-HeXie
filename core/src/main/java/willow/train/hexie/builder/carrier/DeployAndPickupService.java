@@ -24,7 +24,6 @@ import willow.train.hexie.base.math.Point3;
 import willow.train.hexie.base.space.AttachmentData;
 import willow.train.hexie.base.space.BlockId;
 import willow.train.hexie.base.space.BlockStateData;
-import willow.train.hexie.base.space.payload.ModelWorkbenchCellData;
 import willow.train.hexie.base.spatial.model.Cell;
 import willow.train.hexie.base.spatial.model.Vec;
 import willow.train.hexie.builder.archive.CrhArchive;
@@ -37,7 +36,6 @@ import willow.train.hexie.consist.model.ConsistTopology;
 import willow.train.hexie.consist.model.CouplerAdapter;
 import willow.train.hexie.consist.model.CouplingConnection;
 import willow.train.hexie.consist.model.CouplingEndpoint;
-import willow.train.hexie.consist.model.CouplingFacing;
 import willow.train.hexie.consist.model.CouplingKind;
 import willow.train.hexie.consist.model.CouplingRules;
 import willow.train.hexie.consist.model.VehicleKind;
@@ -51,8 +49,6 @@ import willow.train.hexie.running.bogey.BuiltinBogeyModel;
 import willow.train.hexie.running.bogey.BuiltinBogeyProfile;
 import willow.train.hexie.running.coupler.CouplerRegistry;
 import willow.train.hexie.running.coupler.CouplerCatalog;
-import willow.train.hexie.builder.bench.BlockStateRotator;
-import willow.train.hexie.running.coupler.CouplerType;
 import willow.train.hexie.track.engine.DirectedEdge;
 import willow.train.hexie.track.engine.Direction;
 import willow.train.hexie.track.engine.EdgeGeometry;
@@ -664,217 +660,7 @@ public final class DeployAndPickupService {
 
     private static List<CouplingEndpoint> buildCanonicalCouplings(
             CrhArchive.CarriageEntry car, CarriageBlockSpace space, CouplerRegistry couplerRegistry, boolean pickedUp) {
-        List<CouplingEndpoint> endpoints = new ArrayList<>(car.couplers().size());
-        var catalog = CouplerCatalog.instance();
-        // Archives created while the optional definitions were absent contain the blocks but no hooks.
-        var captured = new java.util.HashSet<Cell>();
-        Map<Cell, List<CouplingEndpoint>> workbenchHeads = new HashMap<>();
-        for (CrhArchive.CouplerSnapshot c : car.couplers()) {
-            Cell pivotCell = cellForPoint(c.pivotLocal());
-            boolean firstForCell = captured.add(pivotCell);
-            if (c.start() != null) {
-                // A pickup stores one entry per live endpoint, including multiple heads in the same cell.
-                endpoints.add(new CouplingEndpoint(UUID.randomUUID(), c.pivotLocal(), c.facing(),
-                        new CouplingEndpoint.Axis(c.axisX(), c.axisZ()), c.start(), c.complete(),
-                        c.couplingKind(), c.reachMeters(), c.profileId(), c.adapter(), c.visual()));
-                continue;
-            }
-            BlockStateData pivotState = space.getBlock(pivotCell);
-            Optional<ModelWorkbenchCellData> wbOpt = pivotState.payloadAs(ModelWorkbenchCellData.class);
-            if (wbOpt.isPresent() && wbOpt.get().hasCouplerRoots()) {
-                if (!pickedUp) {
-                    if (firstForCell)
-                        appendWorkbenchCouplerEndpoints(endpoints, wbOpt.get(), c.pivotLocal(), pivotState, couplerRegistry);
-                    continue;
-                }
-                // Older discs have one snapshot per endpoint, including multiple heads at a single pivot.
-                var candidates = workbenchHeads.computeIfAbsent(pivotCell, key -> {
-                    var heads = new ArrayList<CouplingEndpoint>();
-                    appendWorkbenchCouplerEndpoints(heads, wbOpt.get(), c.pivotLocal(), pivotState, couplerRegistry);
-                    return heads;
-                });
-                var head = candidates.stream().filter(ep -> ep.facing() == c.facing()
-                        && ep.model().equals(CouplerAdapter.canonicalizeModel(c.profileId()))
-                        && ep.axis().x() == c.axisX() && ep.axis().z() == c.axisZ()).findFirst().orElse(null);
-                if (head != null) {
-                    endpoints.add(head);
-                    candidates.remove(head);
-                    continue;
-                }
-            }
-            var custom = catalog.resolveExternal(pivotState).orElse(null);
-            if (custom != null && !pickedUp) {
-                endpoints.add(catalogEndpoint(custom, c.pivotLocal(), pivotState, couplerRegistry));
-                continue;
-            }
-            CouplerType regType = custom != null && CouplerAdapter.canonicalizeModel(custom.type().model())
-                    .equals(CouplerAdapter.canonicalizeModel(c.profileId()))
-                    ? custom.type() : resolveCouplerType(couplerRegistry, pivotState, c.profileId());
-            Point3 start;
-            Point3 complete;
-            CouplingEndpoint.Axis axis;
-            CouplingKind kind;
-            double maxExt;
-            String modelName;
-            if (regType != null) {
-                start = regType.start();
-                complete = regType.complete();
-                axis = (Math.abs(c.axisX()) > 1e-6 || Math.abs(c.axisZ()) > 1e-6)
-                        ? new CouplingEndpoint.Axis(c.axisX(), c.axisZ())
-                        : regType.axis();
-                kind = regType.kind();
-                boolean snapshotHasCustomReach = c.reachMeters() > 0.0
-                        && Math.abs(c.reachMeters() - CouplingEndpoint.DEFAULT_MAX_EXTENSION) > 1e-6;
-                maxExt = snapshotHasCustomReach ? c.reachMeters() : regType.maxExtension();
-                modelName = CouplerAdapter.canonicalizeModel(regType.model());
-            } else {
-                double reach = c.reachMeters() > 0.0 ? c.reachMeters() : CouplingEndpoint.DEFAULT_MAX_EXTENSION;
-                start = new Point3(0.0, 0.5, -Math.max(0.1, reach * 0.4));
-                complete = new Point3(0.0, 0.5, -reach);
-                axis = new CouplingEndpoint.Axis(c.axisX(), c.axisZ());
-                kind = c.couplingKind();
-                maxExt = reach;
-                modelName = CouplerAdapter.canonicalizeModel(c.profileId());
-            }
-            if (modelName == null || modelName.isBlank()) {
-                modelName = CouplingEndpoint.DEFAULT_MODEL;
-            }
-            if (pickedUp) {
-                // Old discs persisted these fields from the live consist. The registry only fills
-                // the start/contact geometry that was absent from the old format.
-                if (!c.profileId().isBlank()) modelName = CouplerAdapter.canonicalizeModel(c.profileId());
-                kind = c.couplingKind();
-                maxExt = c.reachMeters();
-                axis = new CouplingEndpoint.Axis(c.axisX(), c.axisZ());
-            }
-            CouplerAdapter adapter = catalog.resolveMountedAdapter(pivotState, modelName, couplerRegistry);
-            endpoints.add(new CouplingEndpoint(
-                    UUID.randomUUID(),
-                    c.pivotLocal(),
-                    c.facing(),
-                    axis,
-                    start,
-                    complete,
-                    kind,
-                    maxExt,
-                    modelName,
-                    adapter
-            ));
-        }
-        if (pickedUp && !car.couplers().isEmpty()) return endpoints;
-        for (var entry : space.cells().entrySet()) {
-            Cell cell = entry.getKey();
-            if (captured.contains(cell)) continue;
-            BlockStateData st = entry.getValue();
-            Optional<ModelWorkbenchCellData> wbOpt = st.payloadAs(ModelWorkbenchCellData.class);
-            if (wbOpt.isPresent() && wbOpt.get().hasCouplerRoots()) {
-                captured.add(cell);
-                appendWorkbenchCouplerEndpoints(endpoints, wbOpt.get(),
-                        new Point3(cell.x() + 0.5, cell.y() + 0.5, cell.z() + 0.5), st, couplerRegistry);
-                continue;
-            }
-            if (!catalog.isEmpty()) {
-                var custom = catalog.resolveExternal(st).orElse(null);
-                if (custom != null) {
-                    endpoints.add(catalogEndpoint(custom, new Point3(cell.x() + .5, cell.y() + .5, cell.z() + .5),
-                            st, couplerRegistry));
-                }
-            }
-        }
-        return endpoints;
-    }
-
-    private static void appendWorkbenchCouplerEndpoints(
-            List<CouplingEndpoint> out,
-            ModelWorkbenchCellData wb,
-            Point3 blockCenter,
-            BlockStateData state,
-            CouplerRegistry registry) {
-        for (ModelWorkbenchCellData.WorkbenchNode root : wb.couplerRoots()) {
-            if (!root.visible()) continue;
-            ModelWorkbenchCellData.CouplerSpec cs = root.couplerSpec() != null
-                    ? root.couplerSpec() : ModelWorkbenchCellData.CouplerSpec.DEFAULT;
-            CouplingFacing facing = BlockStateRotator.toCouplingFacing(cs.effectiveFacing());
-            Point3 unrotPivot = unrotateEndpointPoint(facing, cs.pivotX(), cs.pivotY() - 0.5, cs.pivotZ());
-            Point3 unrotContact = unrotateEndpointPoint(facing, cs.contactX(), cs.contactY() - 0.5, cs.contactZ());
-            String modelName = CouplerAdapter.canonicalizeModel(cs.couplerModelId());
-            if (modelName == null || modelName.isBlank()) {
-                modelName = ModelWorkbenchCellData.CouplerSpec.DEFAULT_MODEL_ID;
-            }
-            CouplerAdapter adapter = CouplerCatalog.instance().resolveMountedAdapter(state, modelName, registry);
-            out.add(new CouplingEndpoint(
-                    UUID.randomUUID(),
-                    blockCenter,
-                    facing,
-                    new CouplingEndpoint.Axis(unrotPivot.x(), unrotPivot.z()),
-                    unrotContact,
-                    unrotContact,
-                    CouplingKind.RIGID,
-                    cs.maxExtension(),
-                    modelName,
-                    adapter
-            ));
-        }
-    }
-
-    private static Point3 unrotateEndpointPoint(CouplingFacing facing, double x, double y, double z) {
-        return switch (facing) {
-            case NORTH -> new Point3(x, y, z);
-            case EAST -> new Point3(z, y, -x);
-            case SOUTH -> new Point3(-x, y, -z);
-            case WEST -> new Point3(-z, y, x);
-        };
-    }
-
-    private static CouplingEndpoint catalogEndpoint(CouplerCatalog.ResolvedDefinition def, Point3 center,
-                                                    BlockStateData state, CouplerRegistry registry) {
-        var type = def.type();
-        return new CouplingEndpoint(UUID.randomUUID(), center, BlockStateRotator.toCouplingFacing(def.direction()),
-                type.axis(), type.start(), type.complete(), type.kind(), type.maxExtension(), type.model(),
-                CouplerCatalog.instance().resolveMountedAdapter(state, type.model(), registry));
-    }
-
-    private static CouplerType resolveCouplerType(
-            CouplerRegistry registry,
-            BlockStateData pivotState,
-            String profileId) {
-        if (registry == null) {
-            return null;
-        }
-        String canonicalProfile = profileId == null ? "" : CouplerAdapter.canonicalizeModel(profileId);
-        // Prefer exact block-specific registration (e.g. carriage25g_endface_dc600 vs general_janney_coupler)
-        // when the block's registered coupler matches profileId (or profileId is blank).
-        if (pivotState != null && !pivotState.isAir()) {
-            Optional<CouplerType> byBlock = registry.findType(pivotState.blockId());
-            if (byBlock.isPresent()) {
-                CouplerType blockType = byBlock.get();
-                if (canonicalProfile.isEmpty()
-                        || canonicalProfile.equals(CouplerAdapter.canonicalizeModel(blockType.model()))
-                        || profileId.equals(blockType.id().toString())
-                        || profileId.equals(blockType.id().path())) {
-                    return blockType;
-                }
-            }
-        }
-        if (profileId == null || profileId.isBlank()) {
-            return null;
-        }
-        try {
-            Optional<CouplerType> direct = registry.findType(BlockId.parse(profileId));
-            if (direct.isPresent()) {
-                return direct.get();
-            }
-        } catch (IllegalArgumentException ignored) {
-            // Fall through to model-name match
-        }
-        for (CouplerType t : registry.allTypes()) {
-            if (canonicalProfile.equals(CouplerAdapter.canonicalizeModel(t.model()))
-                    || profileId.equals(t.model())
-                    || profileId.equals(t.id().path())) {
-                return t;
-            }
-        }
-        return null;
+        return ArchiveCouplers.restore(car.couplers(), space, couplerRegistry, pickedUp);
     }
 
     private static BogeyModel findBogeyModel(BogeyRegistry bogeyRegistry, String modelId) {
@@ -1003,7 +789,7 @@ public final class DeployAndPickupService {
             if (adapter == null) {
                 continue;
             }
-            Cell pivotCell = cellForPoint(ep.blockCenter());
+            Cell pivotCell = ArchiveCouplers.cell(ep.blockCenter());
             BlockStateData current = (updated != null ? updated : rawBlocks).get(pivotCell);
             if (current == null || current.isAir()) {
                 continue;
@@ -1047,13 +833,6 @@ public final class DeployAndPickupService {
                     "general_janney_coupler", "scharfenberg_coupler", "crh2a_auto_coupler" -> true;
             default -> false;
         };
-    }
-
-    private static Cell cellForPoint(Point3 point) {
-        return new Cell(
-                (int) Math.floor(point.x()),
-                (int) Math.floor(point.y()),
-                (int) Math.floor(point.z()));
     }
 
     private static Map<AssetHash, CrhArchive.EmbeddedAsset> gatherEmbeddedAssets(

@@ -2,7 +2,6 @@ package dev.hexie.renderer.sodium.mixin;
 
 import com.llamalad7.mixinextras.injector.wrapoperation.*;
 import com.llamalad7.mixinextras.sugar.Local;
-import dev.hexie.renderer.Vec;
 import dev.hexie.renderer.mc.*;
 import dev.hexie.renderer.sodium.TerrainPrograms;
 import net.caffeinemc.mods.sodium.client.render.chunk.vertex.format.ChunkVertexType;

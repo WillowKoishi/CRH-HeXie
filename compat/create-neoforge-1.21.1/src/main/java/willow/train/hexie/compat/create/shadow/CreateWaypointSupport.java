@@ -16,7 +16,9 @@ import java.util.ArrayList;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.regex.Pattern;
 import net.createmod.catnip.data.Couple;
+import net.createmod.catnip.data.Pair;
 import net.minecraft.resources.ResourceLocation;
 import willow.train.hexie.compat.create.railx.RailxCompat;
 
@@ -98,6 +100,77 @@ public final class CreateWaypointSupport {
             this.destinationBehindTrain = direction < 0;
             this.ticksWaitingForSignal = train.navigation.ticksWaitingForSignal;
         }
+
+        // Navigation.startNavigation also clears the live train's reservations and signal wait.
+        // A scout needs only its own list of turnout choices.
+        void select(DiscoveredPath path) {
+            destination = path.destination;
+            destinationBehindTrain = path.distance < 0;
+            distanceToDestination = Math.abs(path.distance);
+            if ((Navigation) this instanceof PathAccess access) {
+                access.hexie$previewPath(new ArrayList<>(path.path));
+            } else if (!path.path.isEmpty()) {
+                throw new IllegalStateException("Cannot preview a turnout without navigation path access");
+            }
+        }
+    }
+
+    /** Snapshot the ordered node pairs. Both the live list and individual pairs can be edited in place. */
+    static final class Turnouts {
+        private final TrackNode[] nodes;
+
+        Turnouts(List<Couple<TrackNode>> path) {
+            nodes = new TrackNode[path.size() * 2];
+            for (int i = 0; i < path.size(); i++) {
+                var pair = path.get(i);
+                if (pair == null) continue;
+                nodes[2 * i] = pair.getFirst();
+                nodes[2 * i + 1] = pair.getSecond();
+            }
+        }
+
+        boolean matches(List<Couple<TrackNode>> path) {
+            if (path.size() != nodes.length / 2) return false;
+            for (int i = 0; i < path.size(); i++) {
+                var pair = path.get(i);
+                if (nodes[2 * i] != (pair == null ? null : pair.getFirst())
+                        || nodes[2 * i + 1] != (pair == null ? null : pair.getSecond())) return false;
+            }
+            return true;
+        }
+    }
+
+    /** Reuse the search beyond a waypoint. Always start signal traversal from the live train. */
+    static final class PreviewCache {
+        private record Stop(boolean waypoint, String filter) {
+            Stop(DestinationInstruction instruction) {
+                this(isWaypointInstruction(instruction), instruction.getFilter());
+            }
+        }
+
+        private record Route(TrackGraph graph, Schedule schedule, int entry, long generation, long revision,
+                             Turnouts path, List<Stop> stops, Preview base) {}
+        private Route route;
+
+        Preview observe(Train train, long generation, long revision) {
+            if (!currentInstruction(train) || train.navigation.destination == null || train.carriages.isEmpty()) {
+                route = null;
+                return null;
+            }
+            var choices = currentPath(train.navigation);
+            var next = followingDestinations(train).stream().map(Stop::new).toList();
+            if (route != null && route.graph == train.graph && route.schedule == train.runtime.getSchedule()
+                    && route.entry == train.runtime.currentEntry && route.generation == generation
+                    && route.revision == revision && route.path.matches(choices) && route.stops.equals(next)) {
+                var moved = route.base.fromCurrentPosition(train);
+                if (moved != null) return moved;
+            }
+            var preview = preview(train);
+            route = preview == null || preview.station() == null || !preview.legs().getLast().reached() ? null
+                    : new Route(train.graph, train.runtime.getSchedule(), train.runtime.currentEntry,
+                            generation, revision, new Turnouts(choices), next, preview);
+            return preview;
+        }
     }
 
     private record Leg(
@@ -116,6 +189,25 @@ public final class CreateWaypointSupport {
             boolean blocked) {
         public double observedDistance() {
             return legs.stream().mapToDouble(Leg::distance).sum();
+        }
+
+        private Preview fromCurrentPosition(Train train) {
+            Leg first = legs.getFirst();
+            var nav = train.navigation;
+            if (nav != first.navigation() || nav.destination != first.destination()
+                    || (nav.destinationBehindTrain ? -1 : 1) != direction) return null;
+            var now = leading(train, direction);
+            var origin = first.origin();
+            if (now == null || now.edge == null || now.edge != origin.edge
+                    || now.node1 != origin.node1 || now.node2 != origin.node2) return null;
+            // Both cursors are on the same directed edge. Keep the original base to avoid accumulating drift.
+            double travelled = (now.position - origin.position) * direction;
+            if (travelled == 0) return this;
+            double remaining = first.distance() - travelled;
+            if (!(remaining >= 0 && remaining <= DISPLAY_DISTANCE)) return null;
+            var updated = new ArrayList<>(legs);
+            updated.set(0, new Leg(copyPoint(now), nav, first.destination(), remaining, true));
+            return new Preview(graph, direction, List.copyOf(updated), station, stationDistance - travelled, blocked);
         }
 
         public void traverse(double maximumDistance, TravellingPoint.IEdgePointListener listener) {
@@ -162,54 +254,61 @@ public final class CreateWaypointSupport {
         }
     }
 
+    private static TravellingPoint leading(Train train, int direction) {
+        return direction > 0 ? train.carriages.getFirst().getLeadingPoint()
+                : train.carriages.getLast().getTrailingPoint();
+    }
+
+    private static final class LegSearch implements TravellingPoint.IEdgePointListener {
+        private final GlobalStation destination;
+        private double measured = Double.NaN;
+
+        LegSearch(GlobalStation destination) {
+            this.destination = destination;
+        }
+
+        @Override
+        public boolean test(Double distance, Pair<TrackEdgePoint, Couple<TrackNode>> event) {
+            if (event.getFirst() != destination) return false;
+            measured = distance;
+            return true;
+        }
+
+        Leg measure(TravellingPoint point, TrackGraph graph, Navigation navigation, int direction, double remaining) {
+            var origin = copyPoint(point);
+            double estimate = Math.max(0.0, navigation.distanceToDestination);
+            point.travel(graph, Math.min(remaining, estimate + 50.0) * direction,
+                    navigation.controlSignalScout(), this, point.ignoreTurns());
+            boolean reached = Double.isFinite(measured);
+            return new Leg(origin, navigation, destination, reached ? measured : Math.min(remaining, estimate), reached);
+        }
+    }
+
     private static Preview buildPreview(Train train) {
         if (train == null || train.graph == null || train.carriages.isEmpty()) return null;
         if (!currentInstruction(train) || train.navigation.destination == null) return null;
         int direction = train.navigation.destinationBehindTrain ? -1 : 1;
-        TravellingPoint start = direction > 0
-                ? train.carriages.getFirst().getLeadingPoint()
-                : train.carriages.getLast().getTrailingPoint();
+        TravellingPoint start = leading(train, direction);
         if (start == null || start.edge == null) return null;
 
         TrackGraph graph = RailxCompat.connected(train.graph);
-        List<Leg> legs = new ArrayList<>();
-        GlobalStation currentDest = train.navigation.destination;
-        double totalDist = 0.0;
-
         TravellingPoint probe = copyPoint(start);
-        double[] legDist = {0.0};
-        boolean[] reached = {false};
-        double maxFirst = Math.max(0.0, train.navigation.distanceToDestination) + 50.0;
-        probe.travel(
-                graph,
-                Math.min(DISPLAY_DISTANCE, maxFirst) * direction,
-                train.navigation.controlSignalScout(),
-                (dist, ev) -> {
-                    if (ev.getFirst() == currentDest) {
-                        legDist[0] = dist;
-                        reached[0] = true;
-                        return true;
-                    }
-                    return false;
-                },
-                probe.ignoreTurns());
-        if (!reached[0]) {
-            return null;
-        }
-        legs.add(new Leg(copyPoint(start), train.navigation, currentDest, legDist[0], true));
-        totalDist += legDist[0];
-
+        var first = new LegSearch(train.navigation.destination).measure(
+                probe, graph, train.navigation, direction, DISPLAY_DISTANCE);
+        if (!first.reached()) return null;
+        List<Leg> legs = new ArrayList<>();
+        legs.add(first);
+        double totalDist = first.distance();
         GlobalStation stopStation = null;
         double stopDist = Double.NaN;
         boolean blocked = false;
-        GlobalStation prevStation = currentDest;
 
         for (DestinationInstruction nextInst : followingDestinations(train)) {
             if (totalDist >= DISPLAY_DISTANCE) break;
-            String regex = nextInst.getFilterForRegex();
+            var filter = Pattern.compile(nextInst.getFilterForRegex());
             ArrayList<GlobalStation> candidates = new ArrayList<>();
             for (GlobalStation st : graph.getPoints(EdgePointType.STATION)) {
-                if (st != null && st.name != null && st.name.matches(regex)) {
+                if (st != null && st.name != null && filter.matcher(st.name).matches()) {
                     candidates.add(st);
                 }
             }
@@ -217,41 +316,23 @@ public final class CreateWaypointSupport {
                 blocked = true;
                 break;
             }
-            PreviewNavigation previewNav = new PreviewNavigation(train, copyPoint(probe), prevStation, direction);
+            PreviewNavigation previewNav = new PreviewNavigation(train, copyPoint(probe), legs.getLast().destination(), direction);
             DiscoveredPath discovered = previewNav.findPathTo(candidates, Double.MAX_VALUE);
             if (discovered == null || discovered.destination == null) {
                 blocked = true;
                 break;
             }
-            previewNav.startNavigation(discovered);
-            double remaining = DISPLAY_DISTANCE - totalDist;
-            TravellingPoint legStart = copyPoint(probe);
-            double[] d2 = {0.0};
-            boolean[] r2 = {false};
-            GlobalStation targetSt = discovered.destination;
-            probe.travel(
-                    graph,
-                    Math.min(remaining, Math.max(0.0, discovered.distance) + 50.0) * direction,
-                    previewNav.controlSignalScout(),
-                    (dist, ev) -> {
-                        if (ev.getFirst() == targetSt) {
-                            d2[0] = dist;
-                            r2[0] = true;
-                            return true;
-                        }
-                        return false;
-                    },
-                    probe.ignoreTurns());
-            double measured = r2[0] ? d2[0] : Math.min(remaining, Math.max(0.0, discovered.distance));
-            legs.add(new Leg(legStart, previewNav, targetSt, measured, r2[0]));
-            totalDist += measured;
-            prevStation = targetSt;
+            previewNav.select(discovered);
+            var leg = new LegSearch(discovered.destination).measure(
+                    probe, graph, previewNav, direction, DISPLAY_DISTANCE - totalDist);
+            legs.add(leg);
+            totalDist += leg.distance();
             if (!isWaypointInstruction(nextInst)) {
-                stopStation = targetSt;
+                stopStation = leg.destination();
                 stopDist = totalDist;
                 break;
             }
-            if (!r2[0]) {
+            if (!leg.reached()) {
                 blocked = true;
                 break;
             }

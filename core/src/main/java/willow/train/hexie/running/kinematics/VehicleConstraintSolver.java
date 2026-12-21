@@ -140,6 +140,7 @@ public final class VehicleConstraintSolver {
         rigidSolver.clearTrackCache();
         if (definitions.isEmpty()) return new Solution(Map.of(), Map.of(), Map.of());
         if (definitions.size() == 1) {
+            if (!connections.isEmpty()) throw new IllegalArgumentException("Invalid connection topology");
             return solveCarriage(definitions.get(0), connections, proposedDistances, pinnedDistances, previous, null);
         }
         List<SolveStep> ordered = cachedTreeOrder(definitions, connections, pinnedDistances);
@@ -266,6 +267,23 @@ public final class VehicleConstraintSolver {
         double roll = Math.atan2(-sample.normal().dot(base.rotate(new Point3(1, 0, 0))),
                 sample.normal().dot(base.rotate(new Point3(0, 1, 0))));
         return new BodyPose(sample.position(), yaw, pitch, roll);
+    }
+
+    static EndpointPose endpoint(CouplingEndpoint endpoint, BodyPose pose) {
+        return new EndpointPose(pose.transform(endpoint.localPivot()), pose.transform(endpoint.localStart()),
+                pose.transform(endpoint.localComplete()));
+    }
+
+    static double checkedLinkLength(CouplingEndpoint first, CouplingEndpoint second) {
+        if (first.kind() != CouplingKind.RIGID || second.kind() != CouplingKind.RIGID) {
+            throw new ConstraintFailure("Articulated joints require their registered constraint adapter");
+        }
+        if (!first.matches(second)) throw new IllegalArgumentException("Coupler models do not match");
+        return armLength(first) + armLength(second);
+    }
+
+    private static double armLength(CouplingEndpoint endpoint) {
+        return length(vector(endpoint.effectiveComplete()).subtract(vector(endpoint.axisPoint())));
     }
 
     /** Swing about the body's vertical axis; the model's local heights do not change. */

@@ -25,7 +25,6 @@ import willow.train.hexie.base.space.payload.StickerAttachmentPayload;
 import willow.train.hexie.base.spatial.model.AABB;
 import willow.train.hexie.base.spatial.model.Cell;
 import willow.train.hexie.base.spatial.model.Face;
-import willow.train.hexie.base.spatial.model.Vec;
 
 /**
  * Pure-Java operations over unified {@link BlockSpace} (API-3), replacing legacy platform
@@ -281,10 +280,11 @@ public final class BlockSpaceOps {
         if (targetBlocks.isEmpty()) {
             return;
         }
-        space.runBulkStructureEdit(() -> writeTwoPhaseUnwrapped(space, targetBlocks, mode));
+        space.runBulkStructureEdit(() -> writeTwoPhaseUnwrapped(space, targetBlocks, mode, null));
     }
 
-    private static void writeTwoPhaseUnwrapped(BlockSpace space, Map<Cell, BlockStateData> targetBlocks, WriteMode mode) {
+    private static void writeTwoPhaseUnwrapped(BlockSpace space, Map<Cell, BlockStateData> targetBlocks,
+                                               WriteMode mode, Transaction transaction) {
         for (Map.Entry<Cell, BlockStateData> entry : targetBlocks.entrySet()) {
             Objects.requireNonNull(entry.getKey(), "cell");
             Objects.requireNonNull(entry.getValue(), "state");
@@ -293,6 +293,7 @@ public final class BlockSpaceOps {
         for (Map.Entry<Cell, BlockStateData> entry : targetBlocks.entrySet()) {
             Cell cell = entry.getKey();
             BlockStateData state = entry.getValue();
+            if (transaction != null) transaction.trackWrite(cell);
             requireStateApplied(space, cell, state.withoutPayload(), mode, "Block space refused state write");
             if (state.payload().isPresent()) {
                 withPayloads.add(entry);
@@ -464,24 +465,38 @@ public final class BlockSpaceOps {
         if (snapshot.isEmpty()) {
             return;
         }
-        space.runBulkStructureEdit(() -> {
-            for (Map.Entry<Cell, BlockStateData> entry : snapshot.blocks().entrySet()) {
-                Cell cell = entry.getKey();
-                if (preserveWaterlogged) {
-                    requireStateApplied(space, cell, vacantState(entry.getValue()), mode, "Failed to clear block");
-                } else {
-                    requireBlockRemoved(space, cell, mode, "Failed to clear block");
-                }
+        space.runBulkStructureEdit(() -> clearUnwrapped(space, snapshot, mode, preserveWaterlogged));
+    }
+
+    private static void clearUnwrapped(BlockSpace space, RegionSnapshot snapshot, WriteMode mode,
+                                       boolean preserveWaterlogged) {
+        for (Map.Entry<Cell, BlockStateData> entry : snapshot.blocks().entrySet()) {
+            Cell cell = entry.getKey();
+            if (preserveWaterlogged) {
+                requireStateApplied(space, cell, vacantState(entry.getValue()), mode, "Failed to clear block");
+            } else {
+                requireBlockRemoved(space, cell, mode, "Failed to clear block");
             }
-            for (List<AttachmentData> list : snapshot.attachments().values()) {
-                for (AttachmentData att : list) {
-                    space.removeAttachment(att.attachmentId());
-                }
+        }
+        for (List<AttachmentData> list : snapshot.attachments().values()) {
+            for (AttachmentData att : list) {
+                removeCaptured(space, att.attachmentId());
             }
-            for (TouchingAttachment ta : snapshot.outsideAttachments()) {
-                space.removeAttachment(ta.attachment().attachmentId());
-            }
-        });
+        }
+        for (TouchingAttachment ta : snapshot.outsideAttachments()) {
+            removeCaptured(space, ta.attachment().attachmentId());
+        }
+    }
+
+    private static void removeCaptured(BlockSpace space, UUID id) {
+        checkRemoval(space, id, space.removeAttachment(id));
+    }
+
+    private static boolean checkRemoval(BlockSpace space, UUID id, boolean removed) {
+        if (!removed && space.attachment(id).isPresent()) {
+            throw new IllegalStateException("Failed to remove attachment " + id);
+        }
+        return removed;
     }
 
     /**
@@ -496,7 +511,7 @@ public final class BlockSpaceOps {
             return;
         }
         space.runBulkStructureEdit(() -> {
-            writeTwoPhaseUnwrapped(space, snapshot.blocks(), mode);
+            writeTwoPhaseUnwrapped(space, snapshot.blocks(), mode, null);
             for (Map.Entry<Cell, List<AttachmentData>> entry : snapshot.attachments().entrySet()) {
                 Cell cell = entry.getKey();
                 for (AttachmentData att : entry.getValue()) {
@@ -603,6 +618,29 @@ public final class BlockSpaceOps {
             return Collections.unmodifiableMap(priorBlocks);
         }
 
+        /** Participants write through this view so failed edits also undo their changes. */
+        public BlockSpace trackedSpace() {
+            ensureOpen();
+            return new TransactionSpace(this);
+        }
+
+        /** Preserve the exact states captured before any neighbouring block or attachment changes. */
+        public void clear(RegionSnapshot snapshot) {
+            ensureOpen();
+            if (snapshot.isEmpty()) return;
+            snapshot.blocks().forEach(priorBlocks::putIfAbsent);
+            snapshot.attachments().forEach((cell, attachments) -> {
+                for (AttachmentData att : attachments) {
+                    priorAttachments.putIfAbsent(att.attachmentId(), new SavedAttachment(cell, att));
+                }
+            });
+            for (TouchingAttachment touching : snapshot.outsideAttachments()) {
+                rememberTouching(touching);
+            }
+            if (insideBulkEdit) clearUnwrapped(space, snapshot, mode, false);
+            else BlockSpaceOps.clear(space, snapshot, mode);
+        }
+
         public boolean setBlock(Cell cell, BlockStateData nextState) {
             ensureOpen();
             Objects.requireNonNull(cell, "cell");
@@ -642,28 +680,7 @@ public final class BlockSpaceOps {
             if (targetBlocks.isEmpty()) {
                 return;
             }
-            for (Map.Entry<Cell, BlockStateData> entry : targetBlocks.entrySet()) {
-                Objects.requireNonNull(entry.getKey(), "cell");
-                Objects.requireNonNull(entry.getValue(), "state");
-            }
-            Runnable installAction = () -> {
-                List<Map.Entry<Cell, BlockStateData>> withPayloads = new ArrayList<>();
-                for (Map.Entry<Cell, BlockStateData> entry : targetBlocks.entrySet()) {
-                    Cell cell = entry.getKey();
-                    BlockStateData state = entry.getValue();
-                    if (!space.inBounds(cell)) {
-                        throw new IllegalStateException("Block space refused state write (out of bounds) at " + cell);
-                    }
-                    recordBlockIfAbsent(cell);
-                    requireStateApplied(space, cell, state.withoutPayload(), mode, "Block space refused state write");
-                    if (state.payload().isPresent()) {
-                        withPayloads.add(entry);
-                    }
-                }
-                for (Map.Entry<Cell, BlockStateData> entry : withPayloads) {
-                    requireStateApplied(space, entry.getKey(), entry.getValue(), mode, "Block space refused payload write");
-                }
-            };
+            Runnable installAction = () -> writeTwoPhaseUnwrapped(space, targetBlocks, mode, this);
             if (insideBulkEdit) {
                 installAction.run();
             } else {
@@ -711,12 +728,17 @@ public final class BlockSpaceOps {
         public boolean removeTouchingAttachment(TouchingAttachment touching) {
             ensureOpen();
             Objects.requireNonNull(touching, "touching");
+            rememberTouching(touching);
+            return space.removeAttachment(touching.attachment().attachmentId());
+        }
+
+        private void rememberTouching(TouchingAttachment touching) {
             UUID id = touching.attachment().attachmentId();
-            if (!priorAttachments.containsKey(id)) {
-                AttachmentData original = reanchorAttachment(touching.attachment(), touching.originalAnchorCell());
-                priorAttachments.put(id, new SavedAttachment(touching.originalAnchorCell(), original));
-            }
-            return space.removeAttachment(id);
+            if (priorAttachments.containsKey(id)) return;
+            Cell original = touching.originalAnchorCell();
+            AttachmentData prior = space.attachment(id)
+                    .orElseGet(() -> reanchorAttachment(touching.attachment(), original));
+            priorAttachments.put(id, new SavedAttachment(original, prior));
         }
 
         public void commit() {
@@ -773,7 +795,7 @@ public final class BlockSpaceOps {
                         try {
                             SavedAttachment saved = e.getValue();
                             if (saved.prior() == null) {
-                                space.removeAttachment(e.getKey());
+                                removeCaptured(space, e.getKey());
                             } else {
                                 space.putAttachment(saved.anchorCell(), saved.prior());
                             }
@@ -824,6 +846,12 @@ public final class BlockSpaceOps {
             return Optional.empty();
         }
 
+        private void trackWrite(Cell cell) {
+            ensureOpen();
+            if (!space.inBounds(cell)) throw new IllegalStateException("Block write out of bounds at " + cell);
+            recordBlockIfAbsent(cell);
+        }
+
         private void ensureOpen() {
             if (committed) {
                 throw new IllegalStateException("Transaction already committed");
@@ -831,6 +859,70 @@ public final class BlockSpaceOps {
             if (rolledBack) {
                 throw new IllegalStateException("Transaction already rolled back");
             }
+        }
+    }
+
+    /** Reads from the original world. A refused participant write aborts the surrounding edit. */
+    private static final class TransactionSpace extends BlockSpaceView {
+        private final Transaction tx;
+        private final Map<UUID, Cell> anchors = new LinkedHashMap<>();
+
+        TransactionSpace(Transaction tx) {
+            super(tx.space);
+            this.tx = tx;
+        }
+
+        @Override
+        public boolean setBlock(Cell cell, BlockStateData state) {
+            return setBlock(cell, state, tx.mode);
+        }
+
+        @Override
+        public boolean setBlock(Cell cell, BlockStateData state, WriteMode mode) {
+            tx.trackWrite(cell);
+            requireStateApplied(delegate, cell, state, mode, "Participant block write refused");
+            return true;
+        }
+
+        @Override
+        public boolean removeBlock(Cell cell) {
+            return removeBlock(cell, tx.mode);
+        }
+
+        @Override
+        public boolean removeBlock(Cell cell, WriteMode mode) {
+            tx.trackWrite(cell);
+            requireBlockRemoved(delegate, cell, mode, "Participant block removal refused");
+            return true;
+        }
+
+        @Override
+        public Collection<AttachmentData> attachmentsAt(Cell cell) {
+            Collection<AttachmentData> found = delegate.attachmentsAt(cell);
+            if (found != null) {
+                for (AttachmentData att : found) anchors.put(att.attachmentId(), cell);
+            }
+            return found;
+        }
+
+        @Override
+        public void putAttachment(Cell cell, AttachmentData attachment) {
+            if (!inBounds(cell)) throw new IllegalStateException("Participant attachment out of bounds at " + cell);
+            tx.putAttachment(cell, attachment);
+            anchors.put(attachment.attachmentId(), cell);
+        }
+
+        @Override
+        public boolean removeAttachment(UUID id) {
+            tx.ensureOpen();
+            Cell cell = anchors.get(id);
+            if (cell == null) {
+                var attachment = delegate.attachment(id);
+                if (attachment.isEmpty()) return false;
+                cell = attachment.get().anchorCell().orElseThrow(
+                        () -> new IllegalStateException("Unknown attachment anchor for " + id));
+            }
+            return checkRemoval(delegate, id, tx.removeAttachment(cell, id));
         }
     }
 
@@ -943,26 +1035,7 @@ public final class BlockSpaceOps {
         Objects.requireNonNull(attachment, "attachment");
         Objects.requireNonNull(targetAnchorCell, "targetAnchorCell");
         if (attachment.payload() instanceof StickerAttachmentPayload s) {
-            if (s.anchorCell().equals(targetAnchorCell)) {
-                return attachment;
-            }
-            Vec delta = new Vec(
-                    s.anchorCell().x() - targetAnchorCell.x(),
-                    s.anchorCell().y() - targetAnchorCell.y(),
-                    s.anchorCell().z() - targetAnchorCell.z());
-            float du = (float) delta.dot(stickerAxisU(s.faceDir()));
-            float dv = (float) delta.dot(stickerAxisV(s.faceDir()));
-            StickerAttachmentPayload next = s.kind() == StickerAttachmentPayload.Kind.WINDOW
-                    ? new StickerAttachmentPayload(
-                            s.id(), s.kind(), s.faceDir(), targetAnchorCell,
-                            s.window().withOffset(s.window().offsetU() + du, s.window().offsetV() + dv),
-                            s.decal(), s.revision())
-                    : new StickerAttachmentPayload(
-                            s.id(), s.kind(), s.faceDir(), targetAnchorCell,
-                            s.window(),
-                            s.decal().withOffset(s.decal().offsetU() + du, s.decal().offsetV() + dv),
-                            s.revision());
-            return attachment.withPayload(next);
+            return attachment.withPayload(s.reanchor(targetAnchorCell));
         }
         return attachment;
     }
@@ -977,41 +1050,8 @@ public final class BlockSpaceOps {
             Cell targetOrigin,
             int cwSteps,
             boolean mintNewAttachmentIds) {
-        Objects.requireNonNull(source, "source");
-        Objects.requireNonNull(sourceOrigin, "sourceOrigin");
-        Objects.requireNonNull(targetOrigin, "targetOrigin");
-        if (source.isEmpty()) {
-            return RegionSnapshot.EMPTY;
-        }
-        int s = CellPayload.normalizeQuarterTurns(cwSteps);
-
-        Map<Cell, BlockStateData> outBlocks = new LinkedHashMap<>(source.blocks().size());
-        for (Map.Entry<Cell, BlockStateData> entry : source.blocks().entrySet()) {
-            Cell dstCell = mapCell(entry.getKey(), sourceOrigin, targetOrigin, s);
-            outBlocks.put(dstCell, entry.getValue().rotateCW(s));
-        }
-
-        Map<Cell, List<AttachmentData>> outAtts = new LinkedHashMap<>();
-        for (Map.Entry<Cell, List<AttachmentData>> entry : source.attachments().entrySet()) {
-            Cell dstCell = mapCell(entry.getKey(), sourceOrigin, targetOrigin, s);
-            List<AttachmentData> bucket = outAtts.computeIfAbsent(dstCell, k -> new ArrayList<>());
-            for (AttachmentData att : entry.getValue()) {
-                AttachmentData rotated = att.rotateCW(s, dstCell);
-                if (mintNewAttachmentIds) {
-                    rotated = rotated.withId(UUID.randomUUID());
-                }
-                bucket.add(rotated);
-            }
-        }
-        for (TouchingAttachment ta : source.outsideAttachments()) {
-            Cell dstHost = mapCell(ta.hostCell(), sourceOrigin, targetOrigin, s);
-            AttachmentData rotated = ta.attachment().rotateCW(s, dstHost);
-            if (mintNewAttachmentIds) {
-                rotated = rotated.withId(UUID.randomUUID());
-            }
-            outAtts.computeIfAbsent(dstHost, k -> new ArrayList<>()).add(rotated);
-        }
-        return new RegionSnapshot(outBlocks, outAtts, List.of());
+        return new RegionRotation(sourceOrigin, targetOrigin, cwSteps)
+                .apply(source, BlockStateData::rotateCW, mintNewAttachmentIds);
     }
 
     /** Captures {@code sourceWorldCells} from {@code sourceSpace} and returns a rotated copy centered at {@code targetOrigin}. */
@@ -1137,33 +1177,6 @@ public final class BlockSpaceOps {
     // =========================================================================
     // Internal Pure-Java Helpers
     // =========================================================================
-
-    private static Cell mapCell(Cell worldCell, Cell sourceOrigin, Cell targetOrigin, int cwSteps) {
-        Cell rel = new Cell(
-                worldCell.x() - sourceOrigin.x(),
-                worldCell.y() - sourceOrigin.y(),
-                worldCell.z() - sourceOrigin.z());
-        Cell rot = rotateCellCW(rel, cwSteps);
-        return new Cell(targetOrigin.x() + rot.x(), targetOrigin.y() + rot.y(), targetOrigin.z() + rot.z());
-    }
-
-    private static Vec stickerAxisU(Face face) {
-        return switch (face) {
-            case NORTH -> new Vec(-1, 0, 0);
-            case SOUTH -> new Vec(1, 0, 0);
-            case EAST -> new Vec(0, 0, -1);
-            case WEST -> new Vec(0, 0, 1);
-            case UP, DOWN -> new Vec(1, 0, 0);
-        };
-    }
-
-    private static Vec stickerAxisV(Face face) {
-        return switch (face) {
-            case UP -> new Vec(0, 0, -1);
-            case DOWN -> new Vec(0, 0, 1);
-            default -> new Vec(0, 1, 0);
-        };
-    }
 
     private static RuntimeException rethrowUnchecked(Throwable t) {
         if (t instanceof RuntimeException re) {

@@ -69,6 +69,21 @@ public record ProceduralDeform(long groupId, long instanceId, long poseRevision,
         @Override public int size() { return index.length; }
     }
 
+    /** Bounds in group-local coordinates. Shared corners contribute only once. Empty meshes have no bounds. */
+    public Bounds localBounds() {
+        if (frameVertices.isEmpty()) return null;
+        Vec[] unique = frameVertices instanceof IndexedVectors indexed ? indexed.values : null;
+        int count = unique == null ? frameVertices.size() : unique.length;
+        double x0 = Double.POSITIVE_INFINITY, y0 = x0, z0 = x0;
+        double x1 = Double.NEGATIVE_INFINITY, y1 = x1, z1 = x1;
+        for (int i = 0; i < count; i++) {
+            Vec p = unique == null ? frameVertices.get(i) : unique[i];
+            x0 = Math.min(x0, p.x()); y0 = Math.min(y0, p.y()); z0 = Math.min(z0, p.z());
+            x1 = Math.max(x1, p.x()); y1 = Math.max(y1, p.y()); z1 = Math.max(z1, p.z());
+        }
+        return new Bounds(new Vec(x0, y0, z0), new Vec(x1, y1, z1));
+    }
+
     public boolean hasFrameNormals() {
         return !frameNormals.isEmpty();
     }

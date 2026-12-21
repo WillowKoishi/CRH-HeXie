@@ -24,7 +24,6 @@ import willow.train.hexie.mc.neoforge1211.carbody.PartStructures;
 import willow.train.hexie.mc.neoforge1211.consist.NeoForgeConsistRuntimeBridge;
 import willow.train.hexie.signage.PanelConversionCatalog;
 import willow.train.hexie.signage.PassengerCarriageNumber;
-import willow.train.hexie.signage.SignagePanelEnums;
 import willow.train.hexie.signage.SignageProtocol;
 import willow.train.hexie.signage.SignageToolService;
 
@@ -157,13 +156,7 @@ public final class CarriageNumberMenu extends BlockEntityEditMenu<BlockEntity> {
 
     @Override
     protected boolean isMovingCellValid(CarriageBlockSpace space, Cell cell, BlockStateData state) {
-        if (state.isAir()) return false;
-        String mountProp = state.properties().containsKey(PanelDisplayMount.PROPERTY.getName())
-                ? state.propertyOrDefault(PanelDisplayMount.PROPERTY.getName(), "none")
-                : state.propertyOrDefault(PanelConversionCatalog.PROP_DISPLAY_MOUNT, "none");
-        if (!SignagePanelEnums.PanelDisplayMountKind.fromName(mountProp).hasNumber()) {
-            return false;
-        }
+        if (!PanelConversionCatalog.displayLayout(state).hasNumber()) return false;
         String current = state.payloadAs(SignageCellData.VehicleMarkingPanel.class)
                 .map(SignageCellData.VehicleMarkingPanel::carriageNumber)
                 .orElseGet(() -> state.payloadAs(SignageCellData.PassengerPanel.class)

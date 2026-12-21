@@ -20,36 +20,20 @@ import willow.train.hexie.base.spatial.model.Vec;
 import willow.train.hexie.base.util.MiniJson;
 
 /**
- * Pure-Java 17 coupler adapter compatibility, mount/unmount policy, triangle-accurate cover-vs-head
- * surface classification, and interaction routing rules.
+ * Mounting, removal and cover selection for automatic and knuckle couplers.
  *
- * <p>Verbatim port of {@code CouplerBlockInteract}, {@code CouplerInteraction}, {@code CouplerAdapterItem},
- * {@code RescueCouplerItem}, {@code RescueCouplerState}, {@code CouplerGeometry}, and
- * {@code CouplerAdapterGeometry} from {@code H:\hexie}, aligned with V3 Supervisor directives:
- * <ul>
- *   <li><b>Canonical Coupler ID (Dir #4):</b> {@link #KNUCKLE_MODEL} = {@code "hexie:knuckle"}, with read-only
- *       legacy alias {@link #LEGACY_KNUCKLE_MODEL} ({@code "railways:knuckle"}) normalized via
- *       {@link #canonicalizeModelId(String)}.</li>
- *   <li><b>Reversible Rescue Adapter (P1-19):</b> {@link #RESCUE_COUPLER_ID} mounts cleanly on BOTH
- *       {@link #AUTO_MODEL} ({@code "hexie:crh2_auto"}) AND {@link #KNUCKLE_MODEL} ({@code "hexie:knuckle"},
- *       including standalone Janney couplers and 25G end-faces).</li>
- *   <li><b>Unconditional Creative Unmount Refund (Dir #6):</b> Verbatim to {@code CouplerBlockInteract.java:62-68},
- *       removing a mounted adapter ALWAYS returns the removed adapter item even in Creative mode
- *       ({@link UnmountOutcome#returnItemToPlayer()} is {@code true} unconditionally when allowed).</li>
- *   <li><b>Exact Cover-vs-Head Routing (Dir #6):</b> Surface classification via {@link #classifyHit} and
- *       decision helpers ({@link #decideCouplerAction}, {@link #decideUseItemOn}, {@link #decideUseWithoutItem},
- *       {@link #decideAdapterItemUseOn}) route cover vs head hits identically to {@code CouplerBlockInteract.java}
- *       without any {@code !isShiftKeyDown} shortcut hack.</li>
- * </ul>
+ * <p>Legacy {@code railways:knuckle} models normalize to {@link #KNUCKLE_MODEL}. The
+ * reversible {@link #RESCUE_COUPLER_ID} fits both that model and {@link #AUTO_MODEL}.
+ * {@link #classifyHit} separates the adapter cover from the underlying head.
  */
 public final class CouplerAdapterRules {
 
-    // ---- Canonical coupler & adapter identifiers (Supervisor Dir #4) ----
+    // Canonical coupler and adapter identifiers
 
     public static final String RESCUE_COUPLER_ID = "hexie:crh2a_rescue_coupler";
     public static final String AUTO_MODEL = "hexie:crh2_auto";
 
-    /** Canonical V3 knuckle coupler model ID (Dir #4). */
+    /** Canonical knuckle model used when writing new data. */
     public static final String KNUCKLE_MODEL = "hexie:knuckle";
 
     /** Read-only legacy save/compat alias normalized to {@link #KNUCKLE_MODEL} via {@link #canonicalizeModelId(String)}. */
@@ -577,10 +561,10 @@ public final class CouplerAdapterRules {
 
     private CouplerAdapterRules() {}
 
-    // ---- Model canonicalization & compatibility helpers (Dir #4 & P1-19) ----
+    // Model aliases
 
     /**
-     * Normalizes a coupler model ID to its canonical V3 form (Supervisor Dir #4).
+     * Resolves a saved model ID to the canonical form.
      *
      * <p>Maps legacy {@code "railways:knuckle"} to canonical {@code "hexie:knuckle"}; trims surrounding whitespace
      * and returns {@code ""} for {@code null} or blank inputs.
@@ -677,7 +661,7 @@ public final class CouplerAdapterRules {
         return hasKnuckle && !hasCovers && KNUCKLE_MODEL.equals(canonicalizeModelId(couplerModelId));
     }
 
-    // ---- Mount & Unmount evaluation (P1-19, Dir #4, Dir #6) ----
+    // Mount and removal rules
 
     /**
      * Evaluates mounting {@code heldAdapterId} onto a coupler with {@code couplerModelId}.
@@ -738,9 +722,7 @@ public final class CouplerAdapterRules {
     /**
      * Evaluates removing a mounted adapter from a coupler.
      *
-     * <p><b>Supervisor Dir #6 (Turn 96-98 Override #4):</b> Verbatim to {@code CouplerBlockInteract.java:62-68},
-     * removing a mounted adapter <b>unconditionally</b> returns the removed adapter item even in Creative mode
-     * ({@code returnItemToPlayer == true} whenever {@code allowed == true}).
+     * <p>Removal returns the adapter even in Creative mode.
      */
     public static UnmountOutcome evaluateUnmount(String currentAdapterId, boolean creative) {
         String mounted = currentAdapterId == null ? "" : currentAdapterId.trim();
@@ -1184,7 +1166,7 @@ public final class CouplerAdapterRules {
         return actual != null && actual.point().subtract(localHitPoint).lengthSquared() <= EXTENDED_HIT_TOLERANCE_SQ;
     }
 
-    // ---- Interaction routing helpers (verbatim to CouplerBlockInteract & CouplerAdapterItem; Dir #6) ----
+    // Route clicks to the cover, head or held adapter.
 
     /**
      * Unified pure-Java interaction decision helper routing wrench pass-through, held adapter mounting,
@@ -1238,7 +1220,7 @@ public final class CouplerAdapterRules {
     /**
      * Verbatim to {@code CouplerBlockInteract.ForAbstractCouplerBlock.useWithoutItem} (lines 42-70):
      * classifies cover vs head first (NO {@code !isShiftKeyDown} shortcut hack!), then evaluates
-     * sneak + empty-hand adapter removal with unconditional Creative item refund (Dir #6).
+     * sneak + empty-hand adapter removal with unconditional Creative item refund.
      */
     public static ActionDecision decideUseWithoutItem(InteractionContext ctx) {
         Objects.requireNonNull(ctx, "ctx");

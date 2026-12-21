@@ -18,7 +18,7 @@ import willow.train.hexie.base.spatial.model.Cell;
 
 /**
  * Pure-Java API-1 network protocol for 3x3 Ground Station Sign (落地站牌) C2S edit submission,
- * replacing original {@code H:\hexie GroundStationSignUpdatePacket} with zero SNBT and strict
+ * replacing original {@code GroundStationSignUpdatePacket} with zero SNBT and strict
  * {@link GroundStationSignService#MAX_TEXT} (64) &amp; {@link GroundStationSignService#FONT_COUNT} (3) bounds.
  */
 public final class GroundStationSignProtocol {

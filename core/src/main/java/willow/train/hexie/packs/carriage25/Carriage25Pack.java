@@ -18,7 +18,7 @@ public final class Carriage25Pack implements RollingStockPack {
     public static final String PACK_ID = "carriage25";
     public static final BlockId ENDFACE_ID = BlockId.hexie("carriage25g_endface_dc600");
 
-    /** Canonical V3 coupler model &amp; flags verbatim to {@code Carriage25GEndFaceBlock} (P1-19 / Dir #4). */
+    /** Canonical V3 coupler model &amp; flags verbatim to {@code Carriage25GEndFaceBlock}. */
     public static final String ENDFACE_COUPLER_MODEL = CouplerAdapterRules.KNUCKLE_MODEL;
     public static final boolean ENDFACE_ALLOWS_ADAPTERS = true;
     public static final boolean ENDFACE_REQUIRES_READY_STATE = false;

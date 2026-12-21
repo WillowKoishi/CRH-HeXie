@@ -158,10 +158,7 @@ public final class ConsistManager {
         double brakingMultiplier;
         long revision;
         ConsistTopology cachedSnapshot;
-        long cachedCapsRevision = Long.MIN_VALUE;
-        double cachedCapsBrakingMult = Double.NaN;
-        Map<UUID, CarriageDefinition> cachedDefs;
-        ConsistCapabilities cachedCaps;
+        boolean snapshotDirty;
 
         Entry(UUID trainId, String dimensionId, List<UUID> orderedCarriages, List<Boolean> reversed,
               List<CouplingConnection> connections, VehicleKind kind) {
@@ -175,7 +172,6 @@ public final class ConsistManager {
             this.speedMps = 0.0;
             this.brakingMultiplier = 1.0;
             this.revision = 1L;
-            this.cachedSnapshot = null;
         }
     }
 
@@ -278,6 +274,17 @@ public final class ConsistManager {
                                          Map<UUID, CarriageBlockSpace> carriageSpaces,
                                          List<CouplingConnection> connections,
                                          VehicleKind kind, String trainName) {
+        return register(prepareConsist(trainId, dimensionId, orderedCarriages, reversed, carriageDefinitions,
+                carriageSpaces, connections, kind, trainName));
+    }
+
+    // World restore prepares every train before publishing the first composition or lifecycle event.
+    record Registration(ConsistTopology initial, List<CarriageBlockSpace> spaces) {}
+
+    static Registration prepareConsist(UUID trainId, String dimensionId, List<UUID> orderedCarriages,
+                                        List<Boolean> reversed, Map<UUID, CarriageDefinition> carriageDefinitions,
+                                        Map<UUID, CarriageBlockSpace> carriageSpaces, List<CouplingConnection> connections,
+                                        VehicleKind kind, String trainName) {
         Objects.requireNonNull(trainId, "trainId");
         String normDim = normalizeDimensionId(dimensionId);
         Objects.requireNonNull(orderedCarriages, "orderedCarriages");
@@ -288,30 +295,20 @@ public final class ConsistManager {
         if (orderedCarriages.isEmpty() || orderedCarriages.size() != reversed.size()) {
             throw new IllegalArgumentException("Consist requires non-empty aligned carriages and reversals");
         }
-        if (consists.containsKey(trainId)) {
-            throw new IllegalArgumentException("Duplicate trainId: " + trainId);
-        }
 
-        // Validate all inputs atomically before mutating any state.
-        Set<UUID> seenCarriages = new HashSet<>(orderedCarriages.size() * 2);
+        Map<UUID, CarriageDefinition> resolved = new LinkedHashMap<>(orderedCarriages.size() * 2);
         Set<UUID> seenBogeys = new HashSet<>();
         Set<UUID> seenEndpoints = new HashSet<>();
-        List<CarriageDefinition> resolvedDefs = new ArrayList<>(orderedCarriages.size());
         List<CarriageBlockSpace> resolvedSpaces = new ArrayList<>(orderedCarriages.size());
-        List<Boolean> cleanReversed = new ArrayList<>(reversed.size());
 
-        for (int i = 0; i < orderedCarriages.size(); i++) {
-            UUID cid = Objects.requireNonNull(orderedCarriages.get(i), "carriageId");
-            Boolean rev = Objects.requireNonNull(reversed.get(i), "reversed[" + i + "]");
-            if (!seenCarriages.add(cid)) {
-                throw new IllegalArgumentException("Duplicate carriageId in consist: " + cid);
-            }
-            if (definitions.containsKey(cid)) {
-                throw new IllegalArgumentException("Duplicate carriageId: " + cid);
-            }
+        for (UUID cid : orderedCarriages) {
+            Objects.requireNonNull(cid, "carriageId");
             CarriageDefinition def = carriageDefinitions.get(cid);
             if (def == null || !cid.equals(def.id())) {
                 throw new IllegalArgumentException("Missing or mismatched CarriageDefinition for " + cid);
+            }
+            if (resolved.put(cid, def) != null) {
+                throw new IllegalArgumentException("Duplicate carriageId in consist: " + cid);
             }
             for (BogeyDefinition b : def.baseBogeys()) {
                 if (!seenBogeys.add(b.id())) {
@@ -329,30 +326,44 @@ public final class ConsistManager {
             } else if (!cid.equals(space.spaceId())) {
                 throw new IllegalArgumentException("CarriageBlockSpace UUID mismatch for " + cid + " vs " + space.spaceId());
             }
-            resolvedDefs.add(def);
             resolvedSpaces.add(space);
-            cleanReversed.add(rev);
         }
-        List<CouplingConnection> cleanConnections = new ArrayList<>(connections.size());
-        for (CouplingConnection conn : connections) {
-            cleanConnections.add(Objects.requireNonNull(conn, "connection"));
-        }
+        // Aggregate overflow is possible even when every individual bogey is valid.
+        ConsistCapabilities caps = ConsistCapabilities.fromCarriages(resolved.values(), 1.0);
+        ConsistReadings readings = new ConsistReadings(0, caps.massKg(), caps.maximumBrakeForceN(), 0, 0, 1, caps);
+        ConsistTopology initial = new ConsistTopology(trainId, normDim, orderedCarriages, reversed, resolved,
+                connections, DerailState.ON_TRACK, 0, caps, readings, 1L, kind, trainName);
+        return new Registration(initial, List.copyOf(resolvedSpaces));
+    }
 
-        // Commit all state.
-        for (int i = 0; i < orderedCarriages.size(); i++) {
-            UUID cid = orderedCarriages.get(i);
-            // Older saves may have updated the carriage height but left the attached tops behind.
-            syncAttachedBogeyHeights(resolvedSpaces.get(i), resolvedDefs.get(i).floorHeight());
-            definitions.put(cid, resolvedDefs.get(i));
-            spaces.put(cid, resolvedSpaces.get(i));
-            commandedByCarriage.put(cid, TrainCommand.NEUTRAL);
-            carriageToTrain.put(cid, trainId);
+    void requireAvailable(Registration registration) {
+        ConsistTopology train = registration.initial();
+        if (consists.containsKey(train.trainId())) {
+            throw new IllegalArgumentException("Duplicate trainId: " + train.trainId());
         }
-        Entry entry = new Entry(trainId, normDim, orderedCarriages, cleanReversed, cleanConnections, kind);
-        entry.trainName = TrainName.normalize(trainName);
-        consists.put(trainId, entry);
+        for (UUID id : train.orderedCarriages()) {
+            if (definitions.containsKey(id)) throw new IllegalArgumentException("Duplicate carriageId: " + id);
+        }
+    }
+
+    ConsistTopology register(Registration registration) {
+        requireAvailable(registration);
+        ConsistTopology topology = registration.initial();
+        for (CarriageBlockSpace space : registration.spaces()) {
+            UUID cid = space.spaceId();
+            CarriageDefinition def = topology.definition(cid);
+            syncAttachedBogeyHeights(space, def.floorHeight());
+            definitions.put(cid, def);
+            spaces.put(cid, space);
+            commandedByCarriage.put(cid, TrainCommand.NEUTRAL);
+            carriageToTrain.put(cid, topology.trainId());
+        }
+        Entry entry = new Entry(topology.trainId(), topology.dimensionId(), topology.orderedCarriages(),
+                topology.reversed(), topology.connections(), topology.kind());
+        entry.trainName = topology.trainName();
+        entry.cachedSnapshot = topology;
+        consists.put(entry.trainId, entry);
         publishComposition(List.of(toTrainRecord(entry)), List.of());
-        ConsistTopology topology = snapshot(entry);
         for (LifecycleListener listener : List.copyOf(listeners)) {
             listener.onConsistCreated(topology);
         }
@@ -371,7 +382,7 @@ public final class ConsistManager {
         String normalized = TrainName.normalize(trainName);
         if (entry.trainName.equals(normalized)) return false;
         entry.trainName = normalized;
-        entry.cachedSnapshot = null;
+        entry.snapshotDirty = true;
         for (LifecycleListener listener : List.copyOf(listeners)) {
             listener.onTrainNameChanged(trainId, normalized);
         }
@@ -464,7 +475,7 @@ public final class ConsistManager {
             }
         }
         if (changed) {
-            entry.cachedSnapshot = null;
+            entry.snapshotDirty = true;
         }
     }
 
@@ -488,16 +499,14 @@ public final class ConsistManager {
         boolean stateChanged = !entry.derailState.equals(derailState);
         boolean scalarChanged = Double.compare(entry.speedMps, speedMps) != 0
                 || Double.compare(entry.brakingMultiplier, brakingMultiplier) != 0;
-        if (!stateChanged && !scalarChanged && entry.cachedSnapshot != null) {
-            return entry.cachedSnapshot;
-        }
+        if (!stateChanged && !scalarChanged) return snapshot(entry);
         entry.speedMps = speedMps;
         entry.brakingMultiplier = brakingMultiplier;
         entry.derailState = derailState;
         if (stateChanged) {
             entry.revision++;
         }
-        entry.cachedSnapshot = null;
+        entry.snapshotDirty = true;
         ConsistTopology topology = snapshot(entry);
         if (stateChanged) {
             for (LifecycleListener listener : List.copyOf(listeners)) {
@@ -573,7 +582,7 @@ public final class ConsistManager {
         anyCellChanged |= syncAttachedBogeyHeights(space, floorHeight);
         if (defChanged || anyCellChanged) {
             entry.revision++;
-            entry.cachedSnapshot = null;
+            entry.snapshotDirty = true;
             ConsistTopology topology = snapshot(entry);
             for (LifecycleListener listener : List.copyOf(listeners)) {
                 listener.onConsistChanged(topology);
@@ -614,7 +623,7 @@ public final class ConsistManager {
         }
         definitions.put(carriageId, updatedDefinition);
         entry.revision++;
-        entry.cachedSnapshot = null;
+        entry.snapshotDirty = true;
         ConsistTopology topology = snapshot(entry);
         for (LifecycleListener listener : List.copyOf(listeners)) {
             listener.onConsistChanged(topology);
@@ -660,7 +669,7 @@ public final class ConsistManager {
         if (defChanged) definitions.put(carriageId, updatedDef);
         if (defChanged || cellChanged) {
             entry.revision++;
-            entry.cachedSnapshot = null;
+            entry.snapshotDirty = true;
             ConsistTopology topology = snapshot(entry);
             for (LifecycleListener listener : List.copyOf(listeners)) {
                 listener.onConsistChanged(topology);
@@ -748,7 +757,7 @@ public final class ConsistManager {
         entry.speedMps = 0.0;
         resetThrottlePreservingMaxBrake(entry.orderedCarriages);
         entry.revision++;
-        entry.cachedSnapshot = null;
+        entry.snapshotDirty = true;
         publishComposition(List.of(toTrainRecord(entry)), List.of());
         ConsistTopology topology = snapshot(entry);
         for (LifecycleListener listener : List.copyOf(listeners)) {
@@ -816,7 +825,7 @@ public final class ConsistManager {
         entry.connections.clear();
         entry.connections.addAll(cleanConns);
         entry.revision++;
-        entry.cachedSnapshot = null;
+        entry.snapshotDirty = true;
         publishComposition(List.of(toTrainRecord(entry)), List.of());
         ConsistTopology topology = snapshot(entry);
         for (LifecycleListener listener : List.copyOf(listeners)) {
@@ -972,7 +981,7 @@ public final class ConsistManager {
         }
         resetThrottlePreservingMaxBrake(a.orderedCarriages);
         a.revision++;
-        a.cachedSnapshot = null;
+        a.snapshotDirty = true;
         publishComposition(List.of(toTrainRecord(a)), List.of(b.trainId));
         ConsistTopology merged = snapshot(a);
         for (LifecycleListener listener : List.copyOf(listeners)) {
@@ -1039,7 +1048,7 @@ public final class ConsistManager {
         a.connections.addAll(headConns);
         a.derailState = headDerail;
         a.revision++;
-        a.cachedSnapshot = null;
+        a.snapshotDirty = true;
 
         Entry b = new Entry(newTrainId, a.dimensionId, tailCars, tailRev, tailConns, a.kind);
         b.trainName = a.trainName;
@@ -1140,7 +1149,7 @@ public final class ConsistManager {
             entry.connections.removeIf(c -> removedEndpoints.contains(c.first()) || removedEndpoints.contains(c.second()));
             entry.derailState = entry.derailState.withoutCarriage(carriageId);
             entry.revision++;
-            entry.cachedSnapshot = null;
+            entry.snapshotDirty = true;
             ConsistTopology updated = snapshot(entry);
             for (LifecycleListener listener : List.copyOf(listeners)) {
                 listener.onConsistChanged(updated);
@@ -1180,7 +1189,7 @@ public final class ConsistManager {
         entry.connections.addAll(headConns);
         entry.derailState = headDerail;
         entry.revision++;
-        entry.cachedSnapshot = null;
+        entry.snapshotDirty = true;
 
         Entry tailEntry = new Entry(newTrainId, entry.dimensionId, tailCars, tailRev, tailConns, entry.kind);
         tailEntry.trainName = entry.trainName;
@@ -1533,55 +1542,45 @@ public final class ConsistManager {
 
     private ConsistTopology snapshot(Entry entry) {
         ConsistTopology cached = entry.cachedSnapshot;
-        if (cached != null) {
-            return cached;
+        if (cached != null && !entry.snapshotDirty) return cached;
+
+        // Structural edits advance the revision. Speed, driver input and the display name can
+        // change every tick while the same immutable order, connections and definitions remain valid.
+        boolean sameStructure = cached != null && cached.revision() == entry.revision;
+        boolean sameCaps = sameStructure && cached.capabilities().brakingMultiplier() == entry.brakingMultiplier;
+        List<UUID> cars = sameStructure ? cached.orderedCarriages() : entry.orderedCarriages;
+        Map<UUID, CarriageDefinition> defs;
+        ConsistCapabilities caps;
+        if (sameCaps) {
+            defs = cached.definitions();
+            caps = cached.capabilities();
+        } else {
+            // Sum in carriage order. Map.copyOf does not preserve that order.
+            defs = new LinkedHashMap<>(cars.size() * 2);
+            for (UUID id : cars) defs.put(id, definitions.get(id));
+            caps = ConsistCapabilities.fromCarriages(defs.values(), entry.brakingMultiplier);
         }
-        boolean reuseCaps = entry.cachedCaps != null
-                && entry.cachedDefs != null
-                && entry.cachedCapsRevision == entry.revision
-                && Double.compare(entry.cachedCapsBrakingMult, entry.brakingMultiplier) == 0
-                && entry.cachedDefs.size() == entry.orderedCarriages.size();
-        Map<UUID, CarriageDefinition> defs = reuseCaps ? entry.cachedDefs : new LinkedHashMap<>(entry.orderedCarriages.size() * 2);
-        double traction = 0.0, brake = 0.0;
-        for (int i = 0, n = entry.orderedCarriages.size(); i < n; i++) {
-            UUID id = entry.orderedCarriages.get(i);
-            CarriageDefinition def = definitions.get(id);
-            if (reuseCaps) {
-                if (defs.get(id) != def) {
-                    reuseCaps = false;
-                    defs = new LinkedHashMap<>(n * 2);
-                    for (int j = 0; j <= i; j++) {
-                        UUID prevId = entry.orderedCarriages.get(j);
-                        defs.put(prevId, definitions.get(prevId));
-                    }
-                }
-            } else {
-                defs.put(id, def);
-            }
+
+        double traction = 0, brake = 0;
+        for (UUID id : cars) {
             TrainCommand cmd = commandedByCarriage.getOrDefault(id, TrainCommand.NEUTRAL);
             brake = Math.max(brake, cmd.brake());
-            for (var bogey : def.baseBogeys()) {
+            double requested = Math.abs(cmd.throttle());
+            if (requested <= traction) continue;
+            for (BogeyDefinition bogey : defs.get(id).baseBogeys()) {
                 if (bogey.parameters().availableTractionN(entry.speedMps) > 0) {
-                    traction = Math.max(traction, Math.abs(cmd.throttle()));
+                    traction = requested;
+                    break;
                 }
             }
-        }
-        ConsistCapabilities caps;
-        if (reuseCaps) {
-            caps = entry.cachedCaps;
-        } else {
-            caps = ConsistCapabilities.fromCarriages(defs.values(), entry.brakingMultiplier);
-            entry.cachedDefs = defs;
-            entry.cachedCaps = caps;
-            entry.cachedCapsRevision = entry.revision;
-            entry.cachedCapsBrakingMult = entry.brakingMultiplier;
         }
         ConsistReadings readings = new ConsistReadings(entry.speedMps, caps.massKg(), caps.maximumBrakeForceN(),
                 traction, brake, entry.brakingMultiplier, caps);
-        ConsistTopology snap = new ConsistTopology(entry.trainId, entry.dimensionId, entry.orderedCarriages, entry.reversed, defs,
-                entry.connections, entry.derailState, entry.speedMps, caps, readings, entry.revision, entry.kind,
-                entry.trainName);
-        entry.cachedSnapshot = snap;
-        return snap;
+        entry.cachedSnapshot = new ConsistTopology(entry.trainId, entry.dimensionId, cars,
+                sameStructure ? cached.reversed() : entry.reversed, defs,
+                sameStructure ? cached.connections() : entry.connections,
+                entry.derailState, entry.speedMps, caps, readings, entry.revision, entry.kind, entry.trainName);
+        entry.snapshotDirty = false;
+        return entry.cachedSnapshot;
     }
 }

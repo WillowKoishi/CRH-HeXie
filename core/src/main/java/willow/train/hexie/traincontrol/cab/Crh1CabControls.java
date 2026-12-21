@@ -9,7 +9,7 @@ import willow.train.hexie.base.spatial.model.Face;
 import willow.train.hexie.base.text.TextSpec;
 import willow.train.hexie.consist.model.TrainCommand;
 
-/** Verbatim pure-Java port of original {@code H:\hexie} {@code Crh1CabControls}. */
+/** CRH1A driving desk controls. */
 public enum Crh1CabControls implements CabTrainControl {
     INSTANCE;
 

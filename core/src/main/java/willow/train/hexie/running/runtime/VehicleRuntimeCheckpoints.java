@@ -169,19 +169,18 @@ final class VehicleRuntimeCheckpoints {
             VehicleRuntime.finite(distance, "motion distance");
             runtime.motionDistances.put(id, distance);
         });
+        runtime.installConnections(checkpoint.connections());
         for (CouplingConnection connection : checkpoint.connections()) {
             double firstSpeed = runtime.car(runtime.owner(connection.first())).speed;
             double secondSpeed = runtime.car(runtime.owner(connection.second())).speed;
             if (Math.abs(firstSpeed - secondSpeed) > VehicleRuntime.EPSILON) {
                 throw new IllegalArgumentException("Connected checkpoint carriages have different velocities");
             }
-            runtime.validatePair(connection.first(), connection.second());
             if (VehicleRuntime.endpointGap(runtime.placement, connection.first(), connection.second())
                     > runtime.endpoint(connection.first()).maxExtension() + runtime.endpoint(connection.second()).maxExtension()
                     + VehicleRuntime.PLACEMENT_TOLERANCE) {
                 throw new IllegalArgumentException("Checkpoint connected endpoints exceed their extension range");
             }
-            runtime.connections.add(connection);
         }
         for (Car car : runtime.cars.values()) {
             var reference = car.definition.bogeys().get(0);

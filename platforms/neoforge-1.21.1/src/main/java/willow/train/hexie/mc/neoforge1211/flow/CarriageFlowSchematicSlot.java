@@ -32,7 +32,7 @@ final class CarriageFlowSchematicSlot {
             menu.slots.set(0, schematicSlot);
         }
         ItemStack schematic = view.layout == null ? ItemStack.EMPTY
-                : view.catalog.models().get(view.layout.model(view.navigation.selected)).schematic();
+                : view.catalog.models().get(view.layout.model(view.navigation.state.selected())).schematic();
         if (schematicPrototype != schematic) {
             schematicPrototype = schematic;
             schematicStack = schematic.copy();

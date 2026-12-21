@@ -5,64 +5,54 @@ import java.util.List;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.network.chat.Component;
-import net.minecraft.util.Mth;
 import org.jetbrains.annotations.Nullable;
-import willow.train.hexie.base.panel.ITrainsPresets;
 import willow.train.hexie.itrains.ITrainsCategory;
 import willow.train.hexie.itrains.ITrainsDraftState;
-import willow.train.hexie.itrains.ITrainsSnapshot;
-import willow.train.hexie.itrains.ITrainsTemplateModel.EndFace25gData;
 import willow.train.hexie.itrains.ITrainsTemplateModel.LacqueredBoardData;
 import willow.train.hexie.mc.neoforge1211.base.client.AquaTheme;
 import willow.train.hexie.mc.neoforge1211.itrains.client.ITrainsOverview3DStageAdapter;
 
-/**
- * Always-available "当前车厢总体状态" (Carriage Overview) dashboard pane.
- * Summarizes train name, carriage identity, block count, length, conversion length (换长),
- * bogeys, and other editable carriage data; renders the live 3D Overview stage and live
- * route board (水牌) when present; and jumps directly to the corresponding editing pane
- * when clicking any editable metric.
- */
-public final class OverviewPane implements ITrainsCategoryPane {
-    private static final int CARD_H = 26;
-    private static final int CARD_GAP_X = 4;
-    private static final int CARD_GAP_Y = 4;
-    private static final int SCROLL_STEP = 18;
-    private static final int VIEWPORT_GAP = 4;
+import static willow.train.hexie.mc.neoforge1211.itrains.client.pane.OverviewLayout.CARD_H;
 
-    private record StatCard(
-            Component label,
-            String value,
-            @Nullable ITrainsCategory targetCategory,
-            int targetCarriageIndex) {
-        boolean clickable() {
-            return targetCategory != null;
+/** Carriage preview, route board and shortcuts to the active draft's editable values. */
+public final class OverviewPane implements ITrainsCategoryPane {
+    private static final int SCROLL_STEP = 18;
+    private static final String PREFIX = "gui.hexie.itrains.overview.";
+    private static final String MISSING = "\u2014";
+    private static final List<ITrainsCategory> SHORTCUTS = List.of(
+            ITrainsCategory.CARRIAGE_NO, ITrainsCategory.ELECTRONIC_NUMBER, ITrainsCategory.TRAIN_SPEED,
+            ITrainsCategory.MODERN_MARKING, ITrainsCategory.HEAD_NUMBER, ITrainsCategory.ENDFACE_25G,
+            ITrainsCategory.PANEL_TEXT, ITrainsCategory.APPEARANCE, ITrainsCategory.EXTRA_FACETS);
+
+    private record Jump(int carriageIndex, ITrainsCategory category, boolean borrowed) {
+        Component tooltip() {
+            return borrowed ? Component.translatable(PREFIX + "jump_board_car", carriageIndex + 1)
+                    : Component.translatable(PREFIX + "jump_hint", Component.translatable(category.langKey()));
         }
     }
 
-    private record BoardSource(LacqueredBoardData data, int carriageIndex, boolean borrowed) {}
+    private record StatCard(Component label, String value, @Nullable Jump target) {
+        boolean clickable() { return target != null; }
+    }
 
-    private record HitTarget(int x, int y, int w, int h, int carriageIndex, ITrainsCategory category, Component tooltip) {
-        boolean contains(double mx, double my) {
-            return mx >= x && mx < x + w && my >= y && my < y + h;
-        }
+    private record BoardSource(LacqueredBoardData data, int carriageIndex, boolean borrowed) {
+        Jump jump() { return new Jump(carriageIndex, ITrainsCategory.LACQUERED_BOARD, borrowed); }
     }
 
     private final ITrainsOverview3DStageAdapter stageAdapter = new ITrainsOverview3DStageAdapter();
-    private final List<HitTarget> hitTargets = new ArrayList<>();
-    private int lastTotalContentH = 0;
-    private int lastListH = 0;
-
-    public OverviewPane() {}
+    private @Nullable OverviewLayout layout;
+    private @Nullable BoardSource board;
+    private List<StatCard> cards = List.of();
 
     @Override
-    public void build(ITrainsPaneContext ctx, int x, int y, int w) {
-        // Pure custom-rendered Aqua inspector dashboard + live 3D Overview stage.
-    }
+    public void build(ITrainsPaneContext ctx, int x, int y, int w) {}
 
     @Override
     public void clearRefs() {
-        hitTargets.clear();
+        layout = null;
+        board = null;
+        cards = List.of();
+        stageAdapter.clearFrameState();
         stageAdapter.dismissPopup();
     }
 
@@ -83,204 +73,137 @@ public final class OverviewPane implements ITrainsCategoryPane {
 
     @Override
     public void onClose() {
-        hitTargets.clear();
+        clearRefs();
         stageAdapter.close();
     }
 
     @Override
     public void renderBg(GuiGraphics gui, ITrainsPaneContext ctx, int mouseX, int mouseY) {
-        hitTargets.clear();
-        ITrainsDraftState draft = ctx.draft();
-        int cx = ctx.contentX();
-        int cy = ctx.contentY();
-        int cw = ctx.contentW();
-        int ch = ctx.contentH();
-        Font font = ctx.font();
-        boolean popupOpen = stageAdapter.hasOpenPopup();
-        boolean hoverEnabled = !ctx.isColorPickerOpen() && !popupOpen;
-
-        // 0. Live 3D Overview stage (running consist & static world carriages; expanded showcase above cards)
-        boolean hasCarriageFlow = stageAdapter.ensureLoaded(ctx);
-        int listY = cy;
-        int listH = ch;
-        if (hasCarriageFlow && ch >= 120) {
-            int viewportH = Mth.clamp((ch * 64) / 100, 100, 156);
-            stageAdapter.render(gui, ctx, cx, cy, cw, viewportH,
-                    ctx.isColorPickerOpen() ? -1 : mouseX,
-                    ctx.isColorPickerOpen() ? -1 : mouseY);
-            listY = cy + viewportH + VIEWPORT_GAP;
-            listH = Math.max(28, ch - viewportH - VIEWPORT_GAP);
+        boolean preview = stageAdapter.ensureLoaded(ctx);
+        board = findRouteBoard(ctx);
+        cards = buildCards(ctx, board);
+        int boardHeight = board == null ? 0 : (ctx.isCompact() || preview ? 30 : 38);
+        layout = new OverviewLayout(ctx.contentW(), ctx.contentH(), preview, boardHeight, cards.size(),
+                ctx.draft().visibleCategories.isEmpty());
+        int x = ctx.contentX(), y = ctx.contentY();
+        boolean picker = ctx.isColorPickerOpen();
+        if (layout.viewport > 0) {
+            stageAdapter.render(gui, ctx, x, y, layout.width, layout.viewport, picker ? -1 : mouseX, picker ? -1 : mouseY);
         } else {
             stageAdapter.clearFrameState();
         }
-        this.lastListH = listH;
 
-        BoardSource board = findRouteBoard(ctx);
-        List<StatCard> cards = buildCards(ctx, board);
-
-        int boardH = board != null ? ((ctx.isCompact() || hasCarriageFlow) ? 30 : 38) : 0;
-        int boardBlockH = board != null ? (boardH + 5) : 0;
-        int rows = (cards.size() + 1) / 2;
-        int cardsH = rows * CARD_H + Math.max(0, rows - 1) * CARD_GAP_Y;
-        int emptyHintH = draft.visibleCategories.isEmpty() ? 18 : 0;
-        int totalH = boardBlockH + cardsH + (emptyHintH > 0 ? emptyHintH + 4 : 0);
-        this.lastTotalContentH = totalH;
-
-        int maxScroll = Math.max(0, totalH - listH);
-        draft.overviewScroll = Mth.clamp(draft.overviewScroll, 0, maxScroll);
-        boolean hasScrollbar = maxScroll > 0;
-        int innerW = cw - (hasScrollbar ? 8 : 0);
-        int scrollY = draft.overviewScroll;
-
-        gui.enableScissor(cx - 1, listY - 1, cx + innerW + 1, listY + listH + 1);
-        int cursorY = listY - scrollY;
-
-        // 1. Live Route Board (水牌) preview card if present on current carriage or train
-        if (board != null) {
-            boolean hovered = hoverEnabled
-                    && mouseX >= cx && mouseX < cx + innerW
-                    && mouseY >= Math.max(listY, cursorY) && mouseY < Math.min(listY + listH, cursorY + boardH);
-            LacqueredBoardData lb = board.data();
-            CarriageSignPreviews.renderLacqueredBoardPreview(
-                    gui, font, cx, cursorY, innerW, boardH,
-                    lb.leftChs(), lb.rightChs(), lb.leftPinyin(), lb.rightPinyin(),
-                    lb.trainType(), lb.trainNo(), lb.beltColor(), lb.textColor(), lb.pinyinColor());
-
-            if (hovered) {
-                gui.renderOutline(cx, cursorY, innerW, boardH, AquaTheme.AQUA_BLUE);
-                gui.renderOutline(cx + 1, cursorY + 1, innerW - 2, boardH - 2, 0x8858B9FF);
-            }
-            if (board.borrowed()) {
-                Component tag = Component.translatable("gui.hexie.itrains.overview.board_from_car", board.carriageIndex() + 1);
-                int tagW = AquaTheme.textWidth(font, tag) + 6;
-                int tx = cx + innerW - tagW - 3;
-                int ty = cursorY + 2;
-                gui.fill(tx, ty, tx + tagW, ty + 10, 0xCC1E3A5F);
-                AquaTheme.drawText(gui, font, tag, tx + 3, ty + 1, 0xFFFFFFFF);
-            }
-            int clipTop = Math.max(listY, cursorY);
-            int clipBot = Math.min(listY + listH, cursorY + boardH);
-            if (clipBot > clipTop) {
-                Component tip = board.borrowed()
-                        ? Component.translatable("gui.hexie.itrains.overview.jump_board_car", board.carriageIndex() + 1)
-                        : Component.translatable("gui.hexie.itrains.overview.jump_hint",
-                                Component.translatable("gui.hexie.itrains.cat.lacquered_board"));
-                hitTargets.add(new HitTarget(cx, clipTop, innerW, clipBot - clipTop,
-                        board.carriageIndex(), ITrainsCategory.LACQUERED_BOARD, tip));
-            }
-            cursorY += boardBlockH;
+        int scroll = Math.clamp(ctx.draft().overviewScroll, 0, layout.maxScroll);
+        ctx.draft().overviewScroll = scroll;
+        int hover = picker || stageAdapter.hasOpenPopup() ? OverviewLayout.NONE : layout.hit(mouseX - x, mouseY - y, scroll);
+        int top = y + layout.top;
+        gui.enableScissor(x - 1, top, x + layout.innerWidth + 1, top + layout.height);
+        try {
+            drawList(gui, ctx.font(), x, top - scroll, scroll, hover);
+        } finally {
+            gui.disableScissor();
         }
+        if (layout.maxScroll > 0) {
+            AquaTheme.drawVerticalScrollbar(gui, x + layout.width - 6, top, layout.height, scroll,
+                    layout.maxScroll, layout.height, layout.totalHeight);
+        }
+    }
 
-        // 2. Two-column Aqua inspector metric grid
-        int colW = (innerW - CARD_GAP_X) / 2;
+    private void drawList(GuiGraphics gui, Font font, int x, int y, int scroll, int hover) {
+        if (board != null && scroll < layout.boardHeight) {
+            drawBoard(gui, font, x, y, layout.innerWidth, layout.boardHeight, hover == OverviewLayout.BOARD);
+        }
         for (int i = 0; i < cards.size(); i++) {
+            int row = layout.y(i);
+            if (row >= scroll + layout.height) break;
+            if (row + CARD_H < scroll) continue;
             StatCard card = cards.get(i);
-            int col = i % 2;
-            int row = i / 2;
-            int cardX = cx + col * (colW + CARD_GAP_X);
-            int cardY = cursorY + row * (CARD_H + CARD_GAP_Y);
-            int cardW = (col == 1) ? (innerW - colW - CARD_GAP_X) : colW;
-
-            if (cardY + CARD_H < listY || cardY > listY + listH) continue;
-
-            int clipTop = Math.max(listY, cardY);
-            int clipBot = Math.min(listY + listH, cardY + CARD_H);
-            boolean hovered = hoverEnabled && card.clickable()
-                    && mouseX >= cardX && mouseX < cardX + cardW
-                    && mouseY >= clipTop && mouseY < clipBot;
-
-            // Subtle Aqua inspector card
-            gui.fill(cardX + 1, cardY + 1, cardX + cardW + 1, cardY + CARD_H + 1, 0x1A000000);
-            int fillTop = hovered ? 0xFFEEF6FF : 0xFFFAFCFF;
-            int fillBot = hovered ? 0xFFE1EEFF : 0xFFF1F5FA;
-            gui.fillGradient(cardX, cardY, cardX + cardW, cardY + CARD_H, fillTop, fillBot);
-            gui.renderOutline(cardX, cardY, cardW, CARD_H, hovered ? AquaTheme.AQUA_BLUE : 0xFFBAC4D2);
-
-            if (card.clickable()) {
-                gui.fill(cardX + 1, cardY + 1, cardX + 3, cardY + CARD_H - 1,
-                        hovered ? AquaTheme.AQUA_BLUE : 0xFF6BA6E8);
-            } else {
-                gui.fill(cardX + 1, cardY + 1, cardX + 3, cardY + CARD_H - 1, 0xFFB8C2D0);
-            }
-
-            // Label line
-            int textX = cardX + 6;
-            int maxTextW = Math.max(16, cardW - (card.clickable() ? 16 : 10));
-            String lblStr = AquaTheme.trimText(font, card.label().getString(), maxTextW);
-            AquaTheme.drawText(gui, font, lblStr, textX, cardY + 3, AquaTheme.TEXT_SECONDARY);
-
-            // Value line
-            String valStr = AquaTheme.trimText(font, card.value(), maxTextW);
-            int valColor = card.clickable()
-                    ? (hovered ? AquaTheme.AQUA_BLUE : AquaTheme.TEXT_HEADER_NAVY)
-                    : AquaTheme.TEXT_PRIMARY;
-            AquaTheme.drawText(gui, font, valStr, textX, cardY + 14, valColor);
-
-            // Right chevron affordance for jumpable cards
-            if (card.clickable()) {
-                AquaTheme.drawText(gui, font, "\u203A", cardX + cardW - 9, cardY + 9,
-                        hovered ? AquaTheme.AQUA_BLUE : 0xFF7C95B4);
-                if (clipBot > clipTop) {
-                    Component tip = Component.translatable("gui.hexie.itrains.overview.jump_hint",
-                            Component.translatable(categoryKey(card.targetCategory())));
-                    hitTargets.add(new HitTarget(cardX, clipTop, cardW, clipBot - clipTop,
-                            card.targetCarriageIndex(), card.targetCategory(), tip));
-                }
-            }
+            drawCard(gui, font, card, x + layout.x(i), y + row, layout.width(i), card.clickable() && hover == i);
         }
+        if (layout.hintTop >= 0) drawHint(gui, font, x, y + layout.hintTop, layout.innerWidth);
+    }
 
-        // 3. Gentle hint when the carriage currently has zero editable sign/variant targets
-        if (emptyHintH > 0) {
-            int hintY = cursorY + cardsH + 5;
-            gui.fill(cx, hintY, cx + innerW, hintY + 16, 0xFFFFF8E6);
-            gui.renderOutline(cx, hintY, innerW, 16, 0xFFD8BE7A);
-            String hint = AquaTheme.trimText(font,
-                    Component.translatable("gui.hexie.itrains.no_targets").getString(), innerW - 8);
-            AquaTheme.drawText(gui, font, hint, cx + 4, hintY + 4, 0xFF8A5A14);
+    private void drawBoard(GuiGraphics gui, Font font, int cx, int cursorY, int innerW, int boardH, boolean hovered) {
+        LacqueredBoardData lb = board.data();
+        CarriageSignPreviews.renderLacqueredBoardPreview(
+                gui, font, cx, cursorY, innerW, boardH,
+                lb.leftChs(), lb.rightChs(), lb.leftPinyin(), lb.rightPinyin(),
+                lb.trainType(), lb.trainNo(), lb.beltColor(), lb.textColor(), lb.pinyinColor());
+
+        if (hovered) {
+            gui.renderOutline(cx, cursorY, innerW, boardH, AquaTheme.AQUA_BLUE);
+            gui.renderOutline(cx + 1, cursorY + 1, innerW - 2, boardH - 2, 0x8858B9FF);
         }
-
-        gui.disableScissor();
-
-        if (hasScrollbar) {
-            AquaTheme.drawVerticalScrollbar(
-                    gui, cx + cw - 6, listY, listH,
-                    scrollY, maxScroll, listH, totalH);
+        if (board.borrowed()) {
+            Component tag = Component.translatable("gui.hexie.itrains.overview.board_from_car", board.carriageIndex() + 1);
+            int tagW = AquaTheme.textWidth(font, tag) + 6;
+            int tx = cx + innerW - tagW - 3;
+            int ty = cursorY + 2;
+            gui.fill(tx, ty, tx + tagW, ty + 10, 0xCC1E3A5F);
+            AquaTheme.drawText(gui, font, tag, tx + 3, ty + 1, 0xFFFFFFFF);
         }
+    }
+
+    private static void drawCard(GuiGraphics gui, Font font, StatCard card, int cardX, int cardY, int cardW, boolean hovered) {
+        gui.fill(cardX + 1, cardY + 1, cardX + cardW + 1, cardY + CARD_H + 1, 0x1A000000);
+        int fillTop = hovered ? 0xFFEEF6FF : 0xFFFAFCFF;
+        int fillBot = hovered ? 0xFFE1EEFF : 0xFFF1F5FA;
+        gui.fillGradient(cardX, cardY, cardX + cardW, cardY + CARD_H, fillTop, fillBot);
+        gui.renderOutline(cardX, cardY, cardW, CARD_H, hovered ? AquaTheme.AQUA_BLUE : 0xFFBAC4D2);
+        int accent = !card.clickable() ? 0xFFB8C2D0 : hovered ? AquaTheme.AQUA_BLUE : 0xFF6BA6E8;
+        gui.fill(cardX + 1, cardY + 1, cardX + 3, cardY + CARD_H - 1, accent);
+
+        int textX = cardX + 6;
+        int maxTextW = Math.max(16, cardW - (card.clickable() ? 16 : 10));
+        String lblStr = AquaTheme.trimText(font, card.label().getString(), maxTextW);
+        AquaTheme.drawText(gui, font, lblStr, textX, cardY + 3, AquaTheme.TEXT_SECONDARY);
+
+        // Value line
+        String valStr = AquaTheme.trimText(font, card.value(), maxTextW);
+        int valColor = card.clickable()
+                ? (hovered ? AquaTheme.AQUA_BLUE : AquaTheme.TEXT_HEADER_NAVY)
+                : AquaTheme.TEXT_PRIMARY;
+        AquaTheme.drawText(gui, font, valStr, textX, cardY + 14, valColor);
+        if (card.clickable()) {
+            AquaTheme.drawText(gui, font, "\u203A", cardX + cardW - 9, cardY + 9,
+                    hovered ? AquaTheme.AQUA_BLUE : 0xFF7C95B4);
+        }
+    }
+
+    private static void drawHint(GuiGraphics gui, Font font, int cx, int hintY, int innerW) {
+        gui.fill(cx, hintY, cx + innerW, hintY + 16, 0xFFFFF8E6);
+        gui.renderOutline(cx, hintY, innerW, 16, 0xFFD8BE7A);
+        String hint = AquaTheme.trimText(font,
+                Component.translatable("gui.hexie.itrains.no_targets").getString(), innerW - 8);
+        AquaTheme.drawText(gui, font, hint, cx + 4, hintY + 4, 0xFF8A5A14);
+    }
+
+    private @Nullable Jump target(ITrainsPaneContext ctx, double x, double y) {
+        if (layout == null) return null;
+        int hit = layout.hit(x - ctx.contentX(), y - ctx.contentY(), ctx.draft().overviewScroll);
+        if (hit == OverviewLayout.BOARD && board != null) return board.jump();
+        return hit < 0 ? null : cards.get(hit).target;
     }
 
     @Override
     public void renderOverlay(GuiGraphics gui, ITrainsPaneContext ctx, int mouseX, int mouseY) {
         if (ctx.isColorPickerOpen()) return;
-        if (stageAdapter.hasOpenPopup()) {
+        if (stageAdapter.hasOpenPopup() || stageAdapter.isInsideViewport(mouseX, mouseY)) {
             stageAdapter.renderOverlay(gui, ctx, mouseX, mouseY);
             return;
         }
-        if (stageAdapter.isInsideViewport(mouseX, mouseY)) {
-            stageAdapter.renderOverlay(gui, ctx, mouseX, mouseY);
-            return;
-        }
-        for (HitTarget target : hitTargets) {
-            if (target.contains(mouseX, mouseY)) {
-                gui.renderTooltip(ctx.font(), target.tooltip(), mouseX, mouseY);
-                return;
-            }
-        }
+        Jump jump = target(ctx, mouseX, mouseY);
+        if (jump != null) gui.renderTooltip(ctx.font(), jump.tooltip(), mouseX, mouseY);
     }
 
     @Override
     public boolean mouseClicked(ITrainsPaneContext ctx, double mouseX, double mouseY, int button) {
         if (ctx.isColorPickerOpen()) return false;
-        if (stageAdapter.mouseClicked(ctx, mouseX, mouseY, button)) {
-            return true;
-        }
-        if (button != 0) return false;
-        for (HitTarget target : hitTargets) {
-            if (target.contains(mouseX, mouseY)) {
-                ctx.jumpToCarriageCategory(target.carriageIndex(), target.category());
-                return true;
-            }
-        }
-        return false;
+        if (stageAdapter.mouseClicked(ctx, mouseX, mouseY, button)) return true;
+        Jump jump = button == 0 ? target(ctx, mouseX, mouseY) : null;
+        if (jump == null) return false;
+        ctx.jumpToCarriageCategory(jump.carriageIndex, jump.category);
+        return true;
     }
 
     @Override
@@ -301,19 +224,12 @@ public final class OverviewPane implements ITrainsCategoryPane {
 
     @Override
     public boolean mouseScrolled(ITrainsPaneContext ctx, double mouseX, double mouseY, double scrollY) {
-        if (scrollY == 0.0) return false;
-        if (stageAdapter.mouseScrolled(mouseX, mouseY, scrollY)) {
-            return true;
-        }
-        int visibleH = lastListH > 0 ? lastListH : ctx.contentH();
-        int maxScroll = Math.max(0, lastTotalContentH - visibleH);
-        if (maxScroll <= 0) return false;
+        if (layout == null || scrollY == 0.0 || ctx.isColorPickerOpen()) return false;
+        if (stageAdapter.mouseScrolled(mouseX, mouseY, scrollY)) return true;
+        if (layout.maxScroll == 0 || !layout.inList(mouseX - ctx.contentX(), mouseY - ctx.contentY())) return false;
         ITrainsDraftState draft = ctx.draft();
         int delta = scrollY > 0.0 ? -SCROLL_STEP : SCROLL_STEP;
-        int next = Mth.clamp(draft.overviewScroll + delta, 0, maxScroll);
-        if (next != draft.overviewScroll) {
-            draft.overviewScroll = next;
-        }
+        draft.overviewScroll = Math.clamp(draft.overviewScroll + delta, 0, layout.maxScroll);
         return true;
     }
 
@@ -333,166 +249,75 @@ public final class OverviewPane implements ITrainsCategoryPane {
 
     private static List<StatCard> buildCards(ITrainsPaneContext ctx, @Nullable BoardSource board) {
         ITrainsDraftState draft = ctx.draft();
-        ITrainsSnapshot.CarriageStructure struct = draft.structure;
-        ITrainsSnapshot.TargetCounts counts = draft.counts;
-        int activeIdx = ctx.activeCarriageIndex();
-        int totalCars = ctx.allDrafts().length;
-        List<StatCard> cards = new ArrayList<>();
-
-        // 1. Train name / mode
-        String trainDisplay;
-        if (ctx.isAssembledTrain()) {
-            String tn = ctx.trainName();
-            if (!tn.isEmpty()) {
-                trainDisplay = totalCars > 1
-                        ? Component.translatable("gui.hexie.itrains.overview.train_with_count", tn, totalCars).getString()
-                        : tn;
-            } else {
-                trainDisplay = Component.translatable("gui.hexie.itrains.overview.unnamed_train", totalCars).getString();
-            }
-        } else {
-            trainDisplay = Component.translatable("gui.hexie.itrains.overview.static_bench").getString();
+        var counts = draft.counts;
+        int index = ctx.activeCarriageIndex();
+        int length = draft.structure.lengthBlocks();
+        var identity = draft.identity();
+        var end = counts.endFace25g() > 0 ? new Jump(index, ITrainsCategory.ENDFACE_25G, false) : null;
+        List<StatCard> cards = new ArrayList<>(6 + SHORTCUTS.size());
+        cards.add(new StatCard(Component.translatable(PREFIX + "train_name"), trainName(ctx),
+                board == null ? null : new Jump(board.carriageIndex, ITrainsCategory.LACQUERED_BOARD, false)));
+        cards.add(new StatCard(Component.translatable(PREFIX + "carriage_name"),
+                identity.label().isEmpty() ? roleName(ctx) : identity.label(),
+                identity.category() == null ? null : new Jump(index, identity.category(), false)));
+        cards.add(new StatCard(Component.translatable(PREFIX + "block_count"),
+                text("blocks_val", draft.structure.scannedBlocks(), counts.totalEditableTargets()), null));
+        cards.add(new StatCard(Component.translatable(PREFIX + "length"), length(draft), end));
+        String conversion = end != null && !draft.endFace25g.conversionLength().isBlank()
+                ? draft.endFace25g.conversionLength() : length > 0 ? draft.structure.formattedConversionLength() : MISSING;
+        cards.add(new StatCard(Component.translatable(PREFIX + "conversion_length"), conversion, end));
+        boolean bogey = counts.bogey() > 0;
+        cards.add(new StatCard(Component.translatable(ITrainsCategory.BOGEY.langKey()),
+                bogey ? text("bogey_val", counts.bogey(), BogeyPane.formatFloorHeight(draft.bogey.floorHeight()).getString())
+                        : text("none"), bogey ? new Jump(index, ITrainsCategory.BOGEY, false) : null));
+        for (ITrainsCategory category : SHORTCUTS) {
+            int hits = counts.countFor(category);
+            if (hits == 0) continue;
+            cards.add(new StatCard(Component.translatable(category.langKey()), shortcut(draft, category, hits),
+                    new Jump(index, category, false)));
         }
-        ITrainsCategory trainTarget = board != null ? ITrainsCategory.LACQUERED_BOARD : null;
-        int trainTargetCar = board != null ? board.carriageIndex() : activeIdx;
-        cards.add(new StatCard(
-                Component.translatable("gui.hexie.itrains.overview.train_name"),
-                trainDisplay, trainTarget, trainTargetCar));
-
-        // 2. Current carriage name / identity
-        String carName = draft.summarizeIdentity();
-        if (carName.isEmpty()) {
-            String roleStr = roleLabel(draft.role);
-            carName = totalCars > 1
-                    ? Component.translatable("gui.hexie.itrains.overview.car_index_role", activeIdx + 1, roleStr).getString()
-                    : roleStr;
-        }
-        cards.add(new StatCard(
-                Component.translatable("gui.hexie.itrains.overview.carriage_name"),
-                carName, draft.primaryIdentityCategory(), activeIdx));
-
-        // 3. Block count & editable target count
-        String blockVal = Component.translatable("gui.hexie.itrains.overview.blocks_val",
-                struct.scannedBlocks(), counts.totalEditableTargets()).getString();
-        cards.add(new StatCard(
-                Component.translatable("gui.hexie.itrains.overview.block_count"),
-                blockVal, null, activeIdx));
-
-        // 4. Physical length & dimensions (plus 25G endface totalLength if configured)
-        boolean hasEndFace = counts.endFace25g() > 0;
-        EndFace25gData ef = draft.endFace25g;
-        String lengthVal;
-        if (hasEndFace && !ef.totalLength().isBlank()) {
-            lengthVal = struct.lengthBlocks() > 0
-                    ? ef.totalLength() + " (" + struct.lengthBlocks() + "m)"
-                    : ef.totalLength();
-        } else if (struct.lengthBlocks() > 0) {
-            lengthVal = struct.lengthBlocks() + " m (" + struct.lengthBlocks()
-                    + "\u00D7" + struct.widthBlocks() + "\u00D7" + struct.heightBlocks() + ")";
-        } else {
-            lengthVal = "\u2014";
-        }
-        cards.add(new StatCard(
-                Component.translatable("gui.hexie.itrains.overview.length"),
-                lengthVal, hasEndFace ? ITrainsCategory.ENDFACE_25G : null, activeIdx));
-
-        // 5. Conversion length (换长 = 全长 / 11m, or 25G endface configured value)
-        String convVal;
-        if (hasEndFace && !ef.conversionLength().isBlank()) {
-            convVal = ef.conversionLength();
-        } else if (struct.lengthBlocks() > 0) {
-            convVal = ITrainsPresets.formatConversionLength(struct.lengthBlocks());
-        } else {
-            convVal = "\u2014";
-        }
-        cards.add(new StatCard(
-                Component.translatable("gui.hexie.itrains.overview.conversion_length"),
-                convVal, hasEndFace ? ITrainsCategory.ENDFACE_25G : null, activeIdx));
-
-        // 6. Bogeys & floor height
-        String bogeyVal = counts.bogey() > 0
-                ? Component.translatable("gui.hexie.itrains.overview.bogey_val",
-                        counts.bogey(), BogeyPane.formatFloorHeight(draft.bogey.floorHeight()).getString()).getString()
-                : Component.translatable("gui.hexie.itrains.overview.none").getString();
-        cards.add(new StatCard(
-                Component.translatable("gui.hexie.itrains.cat.bogey"),
-                bogeyVal, counts.bogey() > 0 ? ITrainsCategory.BOGEY : null, activeIdx));
-
-        // 7. Quick-jump cards for additional present editable categories on this carriage
-        if (counts.carriageNo() > 0) {
-            String val = draft.carriageNo.message().isBlank() ? "\u2014" : draft.carriageNo.message();
-            cards.add(new StatCard(Component.translatable("gui.hexie.itrains.cat.carriage_no"),
-                    val, ITrainsCategory.CARRIAGE_NO, activeIdx));
-        }
-        if (counts.electronicNumber() > 0) {
-            String val = draft.electronicNumber.carriageNumber().isBlank() ? "\u2014" : draft.electronicNumber.carriageNumber();
-            cards.add(new StatCard(Component.translatable("gui.hexie.itrains.cat.electronic_number"),
-                    val, ITrainsCategory.ELECTRONIC_NUMBER, activeIdx));
-        }
-        if (counts.trainSpeed() > 0) {
-            String val = draft.trainSpeed.content().isBlank() ? "\u2014" : draft.trainSpeed.content();
-            cards.add(new StatCard(Component.translatable("gui.hexie.itrains.cat.train_speed"),
-                    val, ITrainsCategory.TRAIN_SPEED, activeIdx));
-        }
-        if (counts.modernMarking() > 0) {
-            String val = draft.modernMarking.type25zMode()
-                    ? firstNonBlank(draft.modernMarking.typeAbbr() + draft.modernMarking.subType(), draft.modernMarking.typeChs())
-                    : firstNonBlank(draft.modernMarking.legacyNumber(), draft.modernMarking.legacyChinese());
-            cards.add(new StatCard(Component.translatable("gui.hexie.itrains.cat.modern_marking"),
-                    val.isEmpty() ? Component.translatable("gui.hexie.itrains.hits", counts.modernMarking()).getString() : val,
-                    ITrainsCategory.MODERN_MARKING, activeIdx));
-        }
-        if (counts.headTotal() > 0) {
-            String val = counts.crh2Head() > 0 && !draft.headNumber.crh2Number().isBlank()
-                    ? draft.headNumber.crh2Number()
-                    : (counts.ss7dHead() > 0 ? "SS7D-" + draft.headNumber.ss7dDigits() : "\u2014");
-            cards.add(new StatCard(Component.translatable("gui.hexie.itrains.cat.head_number"),
-                    val, ITrainsCategory.HEAD_NUMBER, activeIdx));
-        }
-        if (hasEndFace) {
-            String val = firstNonBlank(ef.depot(), ef.capacity());
-            if (val.isEmpty()) {
-                val = Component.translatable("gui.hexie.itrains.hits", counts.endFace25g()).getString();
-            }
-            cards.add(new StatCard(Component.translatable("gui.hexie.itrains.cat.endface_25g"),
-                    val, ITrainsCategory.ENDFACE_25G, activeIdx));
-        }
-        if (counts.panelText() > 0) {
-            String val = draft.panelText.text().isBlank()
-                    ? Component.translatable("gui.hexie.itrains.hits", counts.panelText()).getString()
-                    : draft.panelText.text();
-            cards.add(new StatCard(Component.translatable("gui.hexie.itrains.cat.panel_text"),
-                    val, ITrainsCategory.PANEL_TEXT, activeIdx));
-        }
-        if (counts.appearanceTotal() > 0) {
-            cards.add(new StatCard(Component.translatable("gui.hexie.itrains.cat.appearance"),
-                    Component.translatable("gui.hexie.itrains.hits", counts.appearanceTotal()).getString(),
-                    ITrainsCategory.APPEARANCE, activeIdx));
-        }
-        if (draft.initial.hasExtraFacets() && counts.extraFacets() > 0) {
-            String val = draft.categoryPreviewSummary(ITrainsCategory.EXTRA_FACETS);
-            if (val.isEmpty()) {
-                val = Component.translatable("gui.hexie.itrains.hits", counts.extraFacets()).getString();
-            }
-            cards.add(new StatCard(Component.translatable(ITrainsCategory.EXTRA_FACETS.langKey()),
-                    val, ITrainsCategory.EXTRA_FACETS, activeIdx));
-        }
-
         return cards;
     }
 
-    private static String roleLabel(ITrainsSnapshot.CarriageRole role) {
-        return switch (role) {
-            case LOCOMOTIVE -> Component.translatable("gui.hexie.itrains.role.locomotive").getString();
-            case HEAD -> Component.translatable("gui.hexie.itrains.role.head").getString();
-            case COACH -> Component.translatable("gui.hexie.itrains.overview.role_coach").getString();
-        };
+    private static String text(String key, Object... args) {
+        return Component.translatable(PREFIX + key, args).getString();
     }
 
-    private static String firstNonBlank(String a, String b) {
-        if (a != null && !a.isBlank()) return a.trim();
-        if (b != null && !b.isBlank()) return b.trim();
-        return "";
+    private static String trainName(ITrainsPaneContext ctx) {
+        if (!ctx.isAssembledTrain()) return text("static_bench");
+        int cars = ctx.totalConsistSize();
+        String name = ctx.trainName();
+        if (name.isEmpty()) return text("unnamed_train", cars);
+        return cars > 1 ? text("train_with_count", name, cars) : name;
+    }
+
+    private static String roleName(ITrainsPaneContext ctx) {
+        String label = switch (ctx.draft().role) {
+            case LOCOMOTIVE -> Component.translatable("gui.hexie.itrains.role.locomotive").getString();
+            case HEAD -> Component.translatable("gui.hexie.itrains.role.head").getString();
+            case COACH -> text("role_coach");
+        };
+        return ctx.allDrafts().length > 1 ? text("car_index_role", ctx.activeCarriageIndex() + 1, label) : label;
+    }
+
+    private static String length(ITrainsDraftState draft) {
+        var structure = draft.structure;
+        int meters = structure.lengthBlocks();
+        String printed = draft.endFace25g.totalLength();
+        if (draft.counts.endFace25g() > 0 && !printed.isBlank()) {
+            return meters > 0 ? printed + " (" + meters + "m)" : printed;
+        }
+        return meters <= 0 ? MISSING : meters + " m (" + meters + "\u00D7" + structure.widthBlocks()
+                + "\u00D7" + structure.heightBlocks() + ")";
+    }
+
+    private static String shortcut(ITrainsDraftState draft, ITrainsCategory category, int hits) {
+        String label = draft.categoryPreviewSummary(category);
+        if (!label.isEmpty()) return label;
+        return switch (category) {
+            case CARRIAGE_NO, ELECTRONIC_NUMBER, TRAIN_SPEED, HEAD_NUMBER -> MISSING;
+            default -> Component.translatable("gui.hexie.itrains.hits", hits).getString();
+        };
     }
 
     public static String categoryKey(ITrainsCategory category) {

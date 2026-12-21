@@ -17,12 +17,12 @@ import willow.train.hexie.signage.SignTypography;
  * Built-in Z11 {@code ss7d} pack (Shaoshan 7D Bo-Bo-Bo electric locomotive), preserving verbatim:
  * <ul>
  *   <li>6-part head layout delegated to {@link HeadLayoutMath#offset6}.</li>
- *   <li>Integrated knuckle coupler using canonical {@code "hexie:knuckle"} (Dir #4),
+ *   <li>Integrated knuckle coupler using canonical {@code "hexie:knuckle"},
  *       {@code allowsAdapters=false}, and {@code maxExtension=0.0} ({@code SS7DHeadBlock.java:131-132}).</li>
  *   <li>Independent 5-field head plate model ({@code digits, bureau, depot, depotVisible, secondEnd})
  *       verbatim to {@code SS7DHeadEntity.java:17-68}.</li>
  *   <li>Bo-Bo-Bo 3-truck arrangement backed by the sole authored SS7D bogey model
- *       {@link BuiltinBogeyModel#SS7D_FRONT} (no separate {@code SS7D_MIDDLE} bogey exists in {@code H:\hexie}).</li>
+ *       {@link BuiltinBogeyModel#SS7D_FRONT} (no separate {@code SS7D_MIDDLE} bogey exists in legacy HeXie).</li>
  * </ul>
  */
 public final class Ss7dPack implements RollingStockPack {
@@ -33,7 +33,7 @@ public final class Ss7dPack implements RollingStockPack {
     public static final String WHEEL_ARRANGEMENT = "Bo-Bo-Bo";
     public static final int BOGEY_TRUCK_COUNT = 3;
 
-    /** Canonical V3 coupler model &amp; flags verbatim to {@code SS7DHeadBlock.java:123-132} (Dir #4). */
+    /** Canonical V3 coupler model &amp; flags verbatim to {@code SS7DHeadBlock.java:123-132}. */
     public static final String HEAD_COUPLER_MODEL = CouplerAdapterRules.KNUCKLE_MODEL;
     public static final boolean HEAD_ALLOWS_ADAPTERS = false;
     public static final boolean HEAD_REQUIRES_READY_STATE = false;

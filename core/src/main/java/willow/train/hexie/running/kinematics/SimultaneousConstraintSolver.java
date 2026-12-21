@@ -1,6 +1,7 @@
 package willow.train.hexie.running.kinematics;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -13,7 +14,6 @@ import willow.train.hexie.consist.model.BogeyDefinition;
 import willow.train.hexie.consist.model.CarriageDefinition;
 import willow.train.hexie.consist.model.CouplingConnection;
 import willow.train.hexie.consist.model.CouplingEndpoint;
-import willow.train.hexie.consist.model.CouplingKind;
 import willow.train.hexie.consist.model.MountType;
 import willow.train.hexie.running.kinematics.VehicleConstraintSolver.BodyPose;
 import willow.train.hexie.running.kinematics.VehicleConstraintSolver.BogeyPosition;
@@ -40,56 +40,33 @@ final class SimultaneousConstraintSolver {
 
     private Solution solve(Problem problem) {
         double[] x = problem.initial();
-        double[] residual = problem.residual(x);
+        double[] residual = new double[problem.rows];
+        problem.evaluate(x, residual);
+        if (maxAbs(residual) <= VehicleConstraintSolver.POSITION_TOLERANCE) return problem.solution();
+
+        var equations = new NormalEquations(x.length, residual.length);
+        double[] candidate = new double[x.length];
+        double[] next = new double[residual.length];
         double damping = 1e-4;
         for (int iteration = 0; iteration < MAX_ITERATIONS; iteration++) {
-            if (maxAbs(residual) <= VehicleConstraintSolver.POSITION_TOLERANCE) return problem.solution(x);
-            int n = x.length, m = residual.length;
-            double[][] jacobian = new double[n][m];
-            for (int column = 0; column < n; column++) {
-                double h = problem.angular(column) ? 1e-6 : 1e-5;
-                double[] shifted = x.clone();
-                shifted[column] += h;
-                problem.clamp(shifted);
-                if (shifted[column] == x[column]) { shifted[column] -= h; problem.clamp(shifted); }
-                double actualStep = shifted[column] - x[column];
-                if (actualStep == 0) continue;
-                double[] changed = problem.residual(shifted);
-                for (int row = 0; row < m; row++) jacobian[column][row] = (changed[row] - residual[row]) / actualStep;
-            }
-            double[][] normal = new double[n][n];
-            double[] rhs = new double[n];
-            for (int i = 0; i < n; i++) {
-                for (int row = 0; row < m; row++) rhs[i] -= jacobian[i][row] * residual[row];
-                for (int j = 0; j <= i; j++) {
-                    double value = 0;
-                    for (int row = 0; row < m; row++) value += jacobian[i][row] * jacobian[j][row];
-                    normal[i][j] = normal[j][i] = value;
-                }
-            }
-            boolean accepted = false;
+            problem.differentiate(x, residual, equations.columns);
+            equations.assemble(residual);
             double oldError = squared(residual);
+            boolean accepted = false;
             for (int trial = 0; trial < 12; trial++) {
-                double[][] regularized = new double[n][];
-                for (int i = 0; i < n; i++) {
-                    regularized[i] = normal[i].clone();
-                    regularized[i][i] += damping * (1 + normal[i][i]);
-                }
-                double[] step = linearSolve(regularized, rhs);
-                double scale = 1;
-                for (int i = 0; i < n; i++) {
-                    scale = Math.min(scale, (problem.angular(i) ? .3 : 1) / Math.max(1e-30, Math.abs(step[i])));
-                }
-                double[] candidate = x.clone();
-                for (int i = 0; i < n; i++) candidate[i] += step[i] * scale;
-                problem.clamp(candidate);
-                double[] next = problem.residual(candidate);
+                problem.propose(x, equations.solve(damping), candidate);
+                problem.evaluate(candidate, next);
                 if (squared(next) < oldError) {
-                    x = candidate; residual = next; damping = Math.max(1e-10, damping * .3); accepted = true; break;
+                    System.arraycopy(candidate, 0, x, 0, x.length);
+                    System.arraycopy(next, 0, residual, 0, next.length);
+                    damping = Math.max(1e-10, damping * .3);
+                    accepted = true;
+                    break;
                 }
                 damping *= 10;
             }
             if (!accepted) break;
+            if (maxAbs(residual) <= VehicleConstraintSolver.POSITION_TOLERANCE) return problem.solution();
         }
         throw new ConstraintFailure("Position constraints are incompatible or exceed the solve budget; "
                 + problem.worst(residual) + ". No position was committed.");
@@ -101,78 +78,107 @@ final class SimultaneousConstraintSolver {
         final List<Link> links = new ArrayList<>();
         final Map<UUID, Body> owners = new HashMap<>();
         final Map<UUID, CouplingEndpoint> endpoints = new HashMap<>();
-        final List<Double> initial = new ArrayList<>();
-        final List<String> labels = new ArrayList<>();
         final Map<Double, TrackReference> trackReferences = new HashMap<>();
-        final boolean[] angularColumns;
         final FixedEndpoint fixedEndpoint;
+        final BodyPose[] bodyPoses;
+        final BogeyPosition[] bogeyPositions;
+        final double[] values;
+        final boolean[] angular;
+        int variables;
+        int rows;
 
         Problem(List<CarriageDefinition> definitions, List<CouplingConnection> connections,
                 Map<UUID, Double> proposed, Map<UUID, Double> pinned, Solution previous, FixedEndpoint fixedEndpoint) {
             this.fixedEndpoint = fixedEndpoint;
             if (fixedEndpoint != null) endpoints.put(fixedEndpoint.definition().id(), fixedEndpoint.definition());
-            var known = new HashSet<UUID>();
+            int supportCount = 0;
+            for (var definition : definitions) supportCount += definition.bogeys().size();
+            bodyPoses = new BodyPose[definitions.size()];
+            bogeyPositions = new BogeyPosition[supportCount];
+            values = new double[6 * definitions.size() + 3 * supportCount];
+            angular = new boolean[values.length];
+
+            var knownBodies = new HashSet<UUID>();
+            var knownSupports = new HashSet<UUID>();
             for (var definition : definitions) {
+                if (!knownBodies.add(definition.id())) throw new IllegalArgumentException("Duplicate carriage");
                 for (var bogey : definition.bogeys()) {
-                    if (!known.add(bogey.id())) throw new IllegalArgumentException("Duplicate support");
+                    if (!knownSupports.add(bogey.id())) throw new IllegalArgumentException("Duplicate support");
                     Double distance = proposed.get(bogey.id());
                     if (distance == null || !Double.isFinite(distance)) {
                         throw new IllegalArgumentException("Missing proposed support cursor");
                     }
                     sample(distance);
                 }
-                BodyPose pose = seed(definition, proposed, previous);
-                Body body = new Body(definition, initial.size(), bodies.size());
-                bodies.add(body);
-                initial.addAll(List.of(pose.position().x(), pose.position().y(), pose.position().z(),
-                        pose.yaw(), pose.pitch(), pose.roll()));
-                for (var endpoint : definition.couplings()) {
-                    if (endpoints.putIfAbsent(endpoint.id(), endpoint) != null) {
-                        throw new IllegalArgumentException("Duplicate endpoint");
-                    }
-                    owners.put(endpoint.id(), body);
-                }
+                Body body = addBody(definition, seed(definition, proposed, previous));
                 for (var bogey : definition.bogeys()) {
                     boolean fixed = pinned.containsKey(bogey.id());
-                    double distance = fixed ? pinned.get(bogey.id()) : proposed.get(bogey.id());
-                    sample(distance);
-                    int distanceIndex = fixed ? -1 : initial.size();
-                    if (!fixed) initial.add(distance);
-                    BogeyPosition old = previous == null ? null : previous.bogeyPositions().get(bogey.id());
-                    boolean slidingAnchor = fixed && bogey.mount().type() == MountType.BOLSTERLESS
-                            && bogey.mount().lateralLimit() > 0;
-                    int lateralIndex = !fixed || slidingAnchor ? initial.size() : -1;
-                    if (lateralIndex >= 0) {
-                        double lateral = old == null ? 0 : old.lateral();
-                        initial.add(fixed
-                                ? MathClamp.clamp(lateral, -bogey.mount().lateralLimit(), bogey.mount().lateralLimit())
-                                : lateral);
-                    }
-                    int verticalIndex = fixed ? -1 : initial.size();
-                    if (!fixed) initial.add(old == null ? 0 : old.vertical());
-                    Support support = new Support(body, bogey, distanceIndex, distance, lateralIndex, verticalIndex, supports.size());
-                    supports.add(support);
-                    body.supports.add(support);
-                    if (fixed && body.reference == null) body.reference = support;
-                    for (String axis : List.of("X", "Y", "Z")) labels.add("support " + bogey.id() + " " + axis);
+                    Double distance = (fixed ? pinned : proposed).get(bogey.id());
+                    if (distance == null) throw new IllegalArgumentException("Missing pinned support cursor");
+                    var old = previous == null ? null : previous.bogeyPositions().get(bogey.id());
+                    addSupport(body, bogey, fixed, distance, old);
                 }
             }
-            if (!known.containsAll(pinned.keySet()) || (pinned.isEmpty() && fixedEndpoint == null)) {
-                throw new IllegalArgumentException("Each moving assembly needs a known reference support");
+            if (!knownSupports.containsAll(pinned.keySet()) || (pinned.isEmpty() && fixedEndpoint == null)) {
+                throw missingReference();
             }
+            // Keep residuals in support, body, coupling order for stable diagnostics and accumulation.
+            rows = 3 * supports.size();
             for (Body body : bodies) {
                 body.prepare();
-                Support reference = body.reference;
-                if (reference == null) {
-                    labels.add("body " + body.definition.id() + " side centre");
-                    labels.add("body " + body.definition.id() + " height centre");
-                } else if (reference.lateralIndex() >= 0) {
-                    labels.add("body " + body.definition.id() + " anchor suspension fit");
-                }
-                for (String constraint : List.of("pitch fit", "yaw fit", "upright")) {
-                    labels.add("body " + body.definition.id() + " " + constraint);
-                }
+                body.fitRow = rows;
+                rows += body.fitRows();
             }
+            addConnections(connections);
+            checkReferences();
+        }
+
+        private int variable(double value) {
+            values[variables] = value;
+            return variables++;
+        }
+
+        double[] initial() {
+            return variables == values.length ? values : Arrays.copyOf(values, variables);
+        }
+
+        private Body addBody(CarriageDefinition definition, BodyPose pose) {
+            Body body = new Body(definition, variables, bodies.size());
+            bodies.add(body);
+            variable(pose.position().x());
+            variable(pose.position().y());
+            variable(pose.position().z());
+            angular[variable(pose.yaw())] = true;
+            angular[variable(pose.pitch())] = true;
+            angular[variable(pose.roll())] = true;
+            for (var endpoint : definition.couplings()) {
+                if (endpoints.putIfAbsent(endpoint.id(), endpoint) != null) {
+                    throw new IllegalArgumentException("Duplicate endpoint");
+                }
+                owners.put(endpoint.id(), body);
+            }
+            return body;
+        }
+
+        private void addSupport(Body body, BogeyDefinition bogey, boolean fixed, double distance, BogeyPosition old) {
+            if (fixed) sample(distance);
+            int cursor = fixed ? -1 : variable(distance);
+            int lateral = -1;
+            double previous = old == null ? 0 : old.lateral();
+            double limit = bogey.mount().lateralLimit();
+            if (!fixed) {
+                lateral = variable(previous);
+            } else if (bogey.mount().type() == MountType.BOLSTERLESS && limit > 0) {
+                lateral = variable(MathClamp.clamp(previous, -limit, limit));
+            }
+            int vertical = fixed ? -1 : variable(old == null ? 0 : old.vertical());
+            var support = new Support(body, bogey, cursor, distance, lateral, vertical, supports.size());
+            supports.add(support);
+            body.supports.add(support);
+            if (fixed && body.reference == null) body.reference = support;
+        }
+
+        private void addConnections(List<CouplingConnection> connections) {
             var used = new HashSet<UUID>();
             for (var connection : connections) {
                 CouplingEndpoint a = endpoints.get(connection.first()), b = endpoints.get(connection.second());
@@ -180,150 +186,244 @@ final class SimultaneousConstraintSolver {
                         || !used.add(a.id()) || !used.add(b.id())) {
                     throw new IllegalArgumentException("Invalid connection topology");
                 }
-                if (a.kind() != CouplingKind.RIGID || b.kind() != CouplingKind.RIGID) {
-                    throw new ConstraintFailure("Articulated joints require their registered constraint adapter");
-                }
-                if (!a.matches(b)) throw new IllegalArgumentException("Coupler models do not match");
-                double firstLength = VehicleConstraintSolver.length(
-                        VehicleConstraintSolver.vector(a.effectiveComplete()).subtract(VehicleConstraintSolver.vector(a.axisPoint())));
-                double secondLength = VehicleConstraintSolver.length(
-                        VehicleConstraintSolver.vector(b.effectiveComplete()).subtract(VehicleConstraintSolver.vector(b.axisPoint())));
-                links.add(new Link(a, b, firstLength, secondLength));
-                int rows = firstLength + secondLength + a.maxExtension() + b.maxExtension() < 1e-12 ? 3 : 1;
-                for (int i = 0; i < rows; i++) labels.add("coupler " + a.id() + " / " + b.id());
+                Link link = new Link(a, b, VehicleConstraintSolver.checkedLinkLength(a, b), rows);
+                links.add(link);
+                attach(owners.get(a.id()), owners.get(b.id()), link);
+                attach(owners.get(b.id()), owners.get(a.id()), link);
+                rows += link.rowCount();
             }
-            angularColumns = new boolean[initial.size()];
+        }
+
+        private void attach(Body body, Body other, Link link) {
+            if (body == null) return;
+            body.links.add(link);
+            if (other == null) body.anchored = true;
+        }
+
+        private void checkReferences() {
+            var queue = new ArrayList<Body>();
             for (Body body : bodies) {
-                for (int i = body.index + 3; i < body.index + 6; i++) angularColumns[i] = true;
+                if (body.reference != null) body.anchored = true;
+                if (body.anchored) queue.add(body);
             }
-        }
-
-        double[] initial() { return initial.stream().mapToDouble(Double::doubleValue).toArray(); }
-        boolean angular(int column) { return angularColumns[column]; }
-
-        void clamp(double[] x) {
-            for (Support support : supports) {
-                if (support.distanceIndex() >= 0) {
-                    x[support.distanceIndex()] = MathClamp.clamp(x[support.distanceIndex()],
-                            solver.path.minimumDistance(), solver.path.maximumDistance());
-                } else if (support.lateralIndex() >= 0) {
-                    x[support.lateralIndex()] = MathClamp.clamp(x[support.lateralIndex()],
-                            -support.definition().mount().lateralLimit(), support.definition().mount().lateralLimit());
+            for (int i = 0; i < queue.size(); i++) {
+                Body current = queue.get(i);
+                for (Link link : current.links) {
+                    Body other = owners.get(link.first().id());
+                    if (other == current) other = owners.get(link.second().id());
+                    if (other != null && !other.anchored) {
+                        other.anchored = true;
+                        queue.add(other);
+                    }
                 }
             }
+            if (queue.size() != bodies.size()) throw missingReference();
         }
 
-        double[] residual(double[] x) {
-            double[] result = new double[labels.size()];
-            BodyPose[] bodyPoses = new BodyPose[bodies.size()];
-            BogeyPosition[] bogeyPositions = new BogeyPosition[supports.size()];
-            for (Body body : bodies) bodyPoses[body.slot] = pose(body, x);
-            for (Support support : supports) bogeyPositions[support.slot()] = bogey(support, x);
-            int row = 0;
+        void propose(double[] x, double[] step, double[] candidate) {
+            double scale = 1;
+            for (int i = 0; i < x.length; i++) {
+                scale = Math.min(scale, (angular[i] ? .3 : 1) / Math.max(1e-30, Math.abs(step[i])));
+            }
+            for (int i = 0; i < x.length; i++) candidate[i] = x[i] + step[i] * scale;
             for (Support support : supports) {
-                Vector difference = bodyPoses[support.body().slot].transform(support.definition().mount().bodyPoint())
-                        .subtract(bogeyPositions[support.slot()].attachment());
+                int i = support.distanceIndex() >= 0 ? support.distanceIndex() : support.lateralIndex();
+                if (i >= 0) candidate[i] = bounded(support, i, candidate[i]);
+            }
+        }
+
+        private double bounded(Support support, int column, double value) {
+            if (support == null) return value;
+            if (column == support.distanceIndex()) {
+                return MathClamp.clamp(value, solver.path.minimumDistance(), solver.path.maximumDistance());
+            }
+            if (support.distanceIndex() < 0 && column == support.lateralIndex()) {
+                double limit = support.definition().mount().lateralLimit();
+                return MathClamp.clamp(value, -limit, limit);
+            }
+            return value;
+        }
+
+        void evaluate(double[] x, double[] residual) {
+            for (Body body : bodies) bodyPoses[body.slot] = pose(body, x);
+            for (Support support : supports) {
+                bogeyPositions[support.slot()] = bogey(support, x);
+                supportError(support, residual);
+            }
+            for (Body body : bodies) bodyError(body, x, residual);
+            for (Link link : links) couplingError(link, residual);
+        }
+
+        void differentiate(double[] x, double[] residual, double[][] columns) {
+            for (Body body : bodies) {
+                for (int i = body.index; i < body.index + 6; i++) {
+                    derivative(x, residual, columns, i, body, null);
+                }
+            }
+            for (Support support : supports) {
+                derivative(x, residual, columns, support.distanceIndex(), support.body(), support);
+                derivative(x, residual, columns, support.lateralIndex(), support.body(), support);
+                derivative(x, residual, columns, support.verticalIndex(), support.body(), support);
+            }
+        }
+
+        // Reuse the poses from the last accepted evaluation. A body variable affects its own
+        // mounts and connected couplers. A support variable affects only that mount and body fit.
+        private void derivative(double[] x, double[] residual, double[][] columns, int index,
+                                Body body, Support support) {
+            if (index < 0) return;
+            double[] column = columns[index];
+            double value = x[index];
+            double h = angular[index] ? 1e-6 : 1e-5;
+            double shifted = bounded(support, index, value + h);
+            if (shifted == value) shifted = bounded(support, index, value - h);
+            double step = shifted - value;
+            if (step == 0) {
+                Arrays.fill(column, 0);
+                return;
+            }
+            System.arraycopy(residual, 0, column, 0, residual.length);
+            x[index] = shifted;
+            if (support == null) {
+                BodyPose before = bodyPoses[body.slot];
+                bodyPoses[body.slot] = pose(body, x);
+                for (Support mount : body.supports) supportError(mount, column);
+                for (Link link : body.links) couplingError(link, column);
+                bodyError(body, x, column);
+                bodyPoses[body.slot] = before;
+            } else {
+                BogeyPosition before = bogeyPositions[support.slot()];
+                bogeyPositions[support.slot()] = bogey(support, x);
+                supportError(support, column);
+                bodyError(body, x, column);
+                bogeyPositions[support.slot()] = before;
+            }
+            x[index] = value;
+            for (int row = 0; row < column.length; row++) column[row] = (column[row] - residual[row]) / step;
+        }
+
+        private void supportError(Support support, double[] result) {
+            int row = 3 * support.slot();
+            Vector difference = bodyPoses[support.body().slot].transform(support.definition().mount().bodyPoint())
+                    .subtract(bogeyPositions[support.slot()].attachment());
+            result[row++] = difference.x();
+            result[row++] = difference.y();
+            result[row++] = difference.z();
+        }
+
+        private void bodyError(Body body, double[] x, double[] result) {
+            int row = body.fitRow;
+            BodyPose pose = bodyPoses[body.slot];
+            Support reference = body.reference;
+            Vector right = pose.rotate(new Point3(1, 0, 0)), up = pose.rotate(new Point3(0, 1, 0));
+            int count = body.supports.size();
+            Vector sum = new Vector(0, 0, 0), moment = new Vector(0, 0, 0), normal = new Vector(0, 0, 0);
+            Vector tangent = new Vector(0, 0, 0);
+            for (Support support : body.supports) {
+                BogeyPosition bogey = bogeyPositions[support.slot()];
+                Vector basePivot = bogey.pivot().subtract(bogey.offRailOffset());
+                Vector difference = pose.transform(support.definition().mount().bodyPoint()).subtract(basePivot);
+                Vector local = VehicleConstraintSolver.vector(support.definition().mount().bodyPoint()).subtract(body.localOrigin);
+                Vector lever = pose.rotate(new Point3(local.x(), local.y(), local.z()));
+                sum = VehicleConstraintSolver.add(sum, difference);
+                moment = VehicleConstraintSolver.add(moment, VehicleConstraintSolver.cross(lever, difference));
+                normal = VehicleConstraintSolver.add(normal, bogey.track().normal());
+                tangent = VehicleConstraintSolver.add(tangent, bogey.track().tangent());
+            }
+            if (reference == null) {
+                result[row++] = sum.dot(right) / count;
+                result[row++] = sum.dot(up) / count;
+            } else if (reference.lateralIndex() >= 0) {
+                Vector slideDirection = track(bogeyPositions[reference.slot()].distance()).frame().rotate(new Point3(1, 0, 0));
+                double gradient = sum.dot(slideDirection) / count;
+                double lateral = x[reference.lateralIndex()], limit = reference.definition().mount().lateralLimit();
+                result[row++] = lateral - MathClamp.clamp(lateral - gradient, -limit, limit);
+            }
+            if (body.spanSquared > 1e-10) {
+                double scale = Math.sqrt(body.spanSquared / count) * count;
+                result[row++] = moment.dot(right) / scale;
+                result[row++] = moment.dot(up) / scale;
+            } else {
+                tangent = tangent.normalized();
+                result[row++] = tangent.dot(up);
+                result[row++] = tangent.dot(right);
+            }
+            result[row++] = normal.normalized().dot(right);
+        }
+
+        private void couplingError(Link link, double[] result) {
+            int row = link.row();
+            Vector a = endpointBody(link.first()).transform(link.first().localPivot());
+            Vector b = endpointBody(link.second()).transform(link.second().localPivot());
+            Vector difference = b.subtract(a);
+            if (link.rowCount() == 3) {
                 result[row++] = difference.x();
                 result[row++] = difference.y();
                 result[row++] = difference.z();
+            } else {
+                double distance = VehicleConstraintSolver.length(difference);
+                result[row++] = distance - MathClamp.clamp(distance, link.length(), link.maximumLength());
             }
-            for (Body body : bodies) {
-                BodyPose pose = bodyPoses[body.slot];
-                Support reference = body.reference;
-                Vector right = pose.rotate(new Point3(1, 0, 0)), up = pose.rotate(new Point3(0, 1, 0));
-                int count = body.supports.size();
-                Vector sum = new Vector(0, 0, 0), moment = new Vector(0, 0, 0), normal = new Vector(0, 0, 0);
-                Vector tangent = new Vector(0, 0, 0);
-                for (Support support : body.supports) {
-                    BogeyPosition bogey = bogeyPositions[support.slot()];
-                    Vector basePivot = bogey.pivot().subtract(bogey.offRailOffset());
-                    Vector difference = pose.transform(support.definition().mount().bodyPoint()).subtract(basePivot);
-                    Vector local = VehicleConstraintSolver.vector(support.definition().mount().bodyPoint()).subtract(body.localOrigin);
-                    Vector lever = pose.rotate(new Point3(local.x(), local.y(), local.z()));
-                    sum = VehicleConstraintSolver.add(sum, difference);
-                    moment = VehicleConstraintSolver.add(moment, VehicleConstraintSolver.cross(lever, difference));
-                    normal = VehicleConstraintSolver.add(normal, bogey.track().normal());
-                    tangent = VehicleConstraintSolver.add(tangent, bogey.track().tangent());
-                }
-                if (reference == null) {
-                    result[row++] = sum.dot(right) / count;
-                    result[row++] = sum.dot(up) / count;
-                } else if (reference.lateralIndex() >= 0) {
-                    Vector slideDirection = track(bogeyPositions[reference.slot()].distance()).frame().rotate(new Point3(1, 0, 0));
-                    double gradient = sum.dot(slideDirection) / count;
-                    double lateral = x[reference.lateralIndex()], limit = reference.definition().mount().lateralLimit();
-                    result[row++] = lateral - MathClamp.clamp(lateral - gradient, -limit, limit);
-                }
-                if (body.spanSquared > 1e-10) {
-                    double scale = Math.sqrt(body.spanSquared / count) * count;
-                    result[row++] = moment.dot(right) / scale;
-                    result[row++] = moment.dot(up) / scale;
-                } else {
-                    tangent = tangent.normalized();
-                    result[row++] = tangent.dot(up);
-                    result[row++] = tangent.dot(right);
-                }
-                result[row++] = normal.normalized().dot(right);
-            }
-            for (Link link : links) {
-                Vector a = endpointBody(link.first(), bodyPoses).transform(link.first().localPivot());
-                Vector b = endpointBody(link.second(), bodyPoses).transform(link.second().localPivot());
-                Vector difference = b.subtract(a);
-                if (link.maximumLength() < 1e-12) {
-                    result[row++] = difference.x();
-                    result[row++] = difference.y();
-                    result[row++] = difference.z();
-                } else {
-                    double distance = VehicleConstraintSolver.length(difference);
-                    result[row++] = distance - MathClamp.clamp(distance, link.length(), link.maximumLength());
-                }
-            }
-            return result;
         }
 
         String worst(double[] residual) {
             int at = 0;
             for (int i = 1; i < residual.length; i++) if (Math.abs(residual[i]) > Math.abs(residual[at])) at = i;
-            return labels.get(at) + " residual=" + Math.abs(residual[at]);
+            return label(at) + " residual=" + Math.abs(residual[at]);
         }
 
-        Solution solution(double[] x) {
-            var bodyPoses = new LinkedHashMap<UUID, BodyPose>();
-            var bogeyPositions = new LinkedHashMap<UUID, BogeyPosition>();
+        private String label(int row) {
+            if (row < supports.size() * 3) {
+                return "support " + supports.get(row / 3).definition().id() + " " + "XYZ".charAt(row % 3);
+            }
+            for (Body body : bodies) {
+                if (row < body.fitRow + body.fitRows()) return body.label(row - body.fitRow);
+            }
+            for (Link link : links) {
+                if (row < link.row() + link.rowCount()) return "coupler " + link.first().id() + " / " + link.second().id();
+            }
+            throw new IndexOutOfBoundsException(row);
+        }
+
+        Solution solution() {
+            var poses = new LinkedHashMap<UUID, BodyPose>();
+            var positions = new LinkedHashMap<UUID, BogeyPosition>();
             var endpointPoses = new LinkedHashMap<UUID, EndpointPose>();
             if (fixedEndpoint != null) {
                 var endpoint = fixedEndpoint.definition();
-                BodyPose pose = fixedEndpoint.body();
-                endpointPoses.put(endpoint.id(), new EndpointPose(pose.transform(endpoint.localPivot()),
-                        pose.transform(endpoint.localStart()), pose.transform(endpoint.localComplete())));
+                endpointPoses.put(endpoint.id(), VehicleConstraintSolver.endpoint(endpoint, fixedEndpoint.body()));
             }
             for (Body body : bodies) {
-                BodyPose pose = pose(body, x);
-                bodyPoses.put(body.definition.id(), pose);
+                BodyPose pose = bodyPoses[body.slot];
+                poses.put(body.definition.id(), pose);
                 for (var endpoint : body.definition.couplings()) {
-                    endpointPoses.put(endpoint.id(), new EndpointPose(
-                            pose.transform(endpoint.localPivot()), pose.transform(endpoint.localStart()),
-                            pose.transform(endpoint.localComplete())));
+                    endpointPoses.put(endpoint.id(), VehicleConstraintSolver.endpoint(endpoint, pose));
                 }
             }
-            for (Support support : supports) bogeyPositions.put(support.definition().id(), bogey(support, x));
-            for (Link link : links) {
-                var a = endpointPoses.get(link.first().id());
-                var b = endpointPoses.get(link.second().id());
-                if (VehicleConstraintSolver.length(b.pivot().subtract(a.pivot())) > 1e-12) {
-                    Vector direction = b.pivot().subtract(a.pivot()).normalized();
-                    endpointPoses.put(link.first().id(), VehicleConstraintSolver.orientedEndpoint(a, direction,
-                            endpointBody(link.first(), bodyPoses)));
-                    endpointPoses.put(link.second().id(), VehicleConstraintSolver.orientedEndpoint(b, direction.scale(-1),
-                            endpointBody(link.second(), bodyPoses)));
-                }
-                if (VehicleConstraintSolver.length(endpointPoses.get(link.first().id()).complete()
-                        .subtract(endpointPoses.get(link.second().id()).complete()))
-                        > link.first().maxExtension() + link.second().maxExtension() + VehicleConstraintSolver.POSITION_TOLERANCE) {
-                    throw new ConstraintFailure("Coupled heads exceed their extension after vertical-axis rotation");
-                }
+            for (Support support : supports) {
+                positions.put(support.definition().id(), bogeyPositions[support.slot()]);
             }
-            return new Solution(bodyPoses, bogeyPositions, endpointPoses);
+            for (Link link : links) alignCouplers(link, endpointPoses);
+            return new Solution(poses, positions, endpointPoses);
+        }
+
+        private void alignCouplers(Link link, Map<UUID, EndpointPose> endpoints) {
+            UUID first = link.first().id();
+            UUID second = link.second().id();
+            EndpointPose a = endpoints.get(first);
+            EndpointPose b = endpoints.get(second);
+            Vector separation = b.pivot().subtract(a.pivot());
+            if (VehicleConstraintSolver.length(separation) > 1e-12) {
+                Vector direction = separation.normalized();
+                a = VehicleConstraintSolver.orientedEndpoint(a, direction, endpointBody(link.first()));
+                b = VehicleConstraintSolver.orientedEndpoint(b, direction.scale(-1), endpointBody(link.second()));
+                endpoints.put(first, a);
+                endpoints.put(second, b);
+            }
+            if (VehicleConstraintSolver.length(a.complete().subtract(b.complete()))
+                    > link.first().maxExtension() + link.second().maxExtension() + VehicleConstraintSolver.POSITION_TOLERANCE) {
+                throw new ConstraintFailure("Coupled heads exceed their extension after vertical-axis rotation");
+            }
         }
 
         BogeyPosition bogey(Support support, double[] x) {
@@ -349,14 +449,9 @@ final class SimultaneousConstraintSolver {
             return new BodyPose(new Vector(x[i], x[i + 1], x[i + 2]), x[i + 3], x[i + 4], x[i + 5]);
         }
 
-        BodyPose endpointBody(CouplingEndpoint endpoint, BodyPose[] poses) {
+        private BodyPose endpointBody(CouplingEndpoint endpoint) {
             Body owner = owners.get(endpoint.id());
-            return owner == null ? fixedEndpoint.body() : poses[owner.slot];
-        }
-
-        BodyPose endpointBody(CouplingEndpoint endpoint, Map<UUID, BodyPose> poses) {
-            Body owner = owners.get(endpoint.id());
-            return owner == null ? fixedEndpoint.body() : poses.get(owner.definition.id());
+            return owner == null ? fixedEndpoint.body() : bodyPoses[owner.slot];
         }
 
         TrackReference track(double distance) {
@@ -411,16 +506,41 @@ final class SimultaneousConstraintSolver {
         return solver.path.sample(distance);
     }
 
+    private static IllegalArgumentException missingReference() {
+        return new IllegalArgumentException("Each moving assembly needs a known reference support");
+    }
+
     static final class Body {
         final CarriageDefinition definition;
         final int index, slot;
         final List<Support> supports = new ArrayList<>();
+        final List<Link> links = new ArrayList<>();
+        int fitRow;
+        boolean anchored;
         Support reference;
         Vector localOrigin;
         double spanSquared;
 
         Body(CarriageDefinition definition, int index, int slot) {
-            this.definition = definition; this.index = index; this.slot = slot;
+            this.definition = definition;
+            this.index = index;
+            this.slot = slot;
+        }
+
+        int fitRows() {
+            if (reference == null) return 5;
+            return reference.lateralIndex() < 0 ? 3 : 4;
+        }
+
+        String label(int row) {
+            int fit = row - (fitRows() - 3);
+            String name = switch (fit) {
+                case 0 -> "pitch fit";
+                case 1 -> "yaw fit";
+                case 2 -> "upright";
+                default -> reference != null ? "anchor suspension fit" : row == 0 ? "side centre" : "height centre";
+            };
+            return "body " + definition.id() + " " + name;
         }
 
         void prepare() {
@@ -442,34 +562,20 @@ final class SimultaneousConstraintSolver {
                    int lateralIndex, int verticalIndex, int slot) {}
     record TrackReference(TrackGeometry.Sample sample, BodyPose frame) {}
 
-    record Link(CouplingEndpoint first, CouplingEndpoint second, double firstLength, double secondLength) {
-        double length() { return firstLength + secondLength; }
+    record Link(CouplingEndpoint first, CouplingEndpoint second, double length, int row) {
         double maximumLength() { return length() + first.maxExtension() + second.maxExtension(); }
+        int rowCount() { return maximumLength() < 1e-12 ? 3 : 1; }
     }
 
-    private static double squared(double[] values) { double result = 0; for (double v : values) result += v * v; return result; }
-    private static double maxAbs(double[] values) { double result = 0; for (double v : values) result = Math.max(result, Math.abs(v)); return result; }
+    private static double squared(double[] values) {
+        double result = 0;
+        for (double v : values) result += v * v;
+        return result;
+    }
 
-    private static double[] linearSolve(double[][] a, double[] rhs) {
-        int n = rhs.length;
-        double[][] lower = new double[n][n];
-        for (int i = 0; i < n; i++) {
-            for (int j = 0; j <= i; j++) {
-                double value = a[i][j];
-                for (int k = 0; k < j; k++) value -= lower[i][k] * lower[j][k];
-                if (i == j) lower[i][j] = Math.sqrt(Math.max(1e-20, value));
-                else lower[i][j] = value / lower[j][j];
-            }
-        }
-        double[] result = rhs.clone();
-        for (int i = 0; i < n; i++) {
-            for (int j = 0; j < i; j++) result[i] -= lower[i][j] * result[j];
-            result[i] /= lower[i][i];
-        }
-        for (int i = n - 1; i >= 0; i--) {
-            for (int j = i + 1; j < n; j++) result[i] -= lower[j][i] * result[j];
-            result[i] /= lower[i][i];
-        }
+    private static double maxAbs(double[] values) {
+        double result = 0;
+        for (double v : values) result = Math.max(result, Math.abs(v));
         return result;
     }
 }

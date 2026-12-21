@@ -2,7 +2,7 @@ package willow.train.hexie.mc.neoforge1211.base;
 
 import net.neoforged.neoforge.common.ModConfigSpec;
 
-/** Verbatim port of original {@code H:\hexie} {@code VehicleConfig}: world/server gameplay tuning. */
+/** World and server gameplay settings. */
 public final class VehicleConfig {
     public static final ModConfigSpec SPEC;
     public static final ModConfigSpec.DoubleValue ACCELERATION_MULTIPLIER;

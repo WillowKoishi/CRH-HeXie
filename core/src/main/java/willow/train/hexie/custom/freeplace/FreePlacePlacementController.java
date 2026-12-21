@@ -7,27 +7,18 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.function.Function;
 import java.util.function.Predicate;
-import willow.train.hexie.base.math.Quat;
 import willow.train.hexie.base.spatial.model.AABB;
 import willow.train.hexie.base.spatial.model.Cell;
 import willow.train.hexie.base.spatial.model.Face;
 import willow.train.hexie.base.spatial.model.Vec;
+import willow.train.hexie.custom.CustomSceneEmitter;
+import willow.train.hexie.custom.paint.FreePaintRoofGeometry;
 import willow.train.hexie.custom.sticker.StickerPlaneMath;
 import willow.train.hexie.render.ActionGroupFrame;
 import willow.train.hexie.render.GizmoOverlaySubmission;
-import willow.train.hexie.render.InstanceParams;
-import willow.train.hexie.render.ModelPartRef;
 import willow.train.hexie.render.RenderPose;
 
-/**
- * Pure-Java Free Place (随心放) placement preview solver, overhanging {@code FreePaintRoof}
- * ray-hit finder, API-6 Channel E 16×16 fine-grid gizmo builder, ghost preview frame builder,
- * and crosshair HUD status formatter.
- *
- * <p>Migrated verbatim from {@code willow.train.hexie.ui.freeplace.FreePlaceClientController} and
- * {@code willow.train.hexie.render.freeplace.FreePlacePreviewRenderer} with zero Minecraft,
- * NeoForge, JOML, or OpenGL dependencies.
- */
+/** Resolves surfaces, placement, grid lines and HUD values for 随心放 without a game client. */
 public final class FreePlacePlacementController {
     public static final String DEFAULT_GIZMO_CHANNEL_ID = "hexie:freeplace_grid";
     public static final int GRID_STEPS = 16;
@@ -44,6 +35,8 @@ public final class FreePlacePlacementController {
     /** Exact selection ray extension past block interaction range ({@code FreePlaceClientController:138}). */
     public static final double RAY_EXTEND_EPSILON = 1e-3;
     private static final double BOX_CLIP_EPSILON = 1e-7;
+    // Minecraft allows 64 blocks. Include the rounding error in the float view vector.
+    private static final double MAX_ROOF_SEGMENT = 64.0 + RAY_EXTEND_EPSILON;
 
     /** Exact ARGB colors from {@code FreePlacePreviewRenderer}. */
     public static final int COLOR_GRID_MAJOR = 0xCC66D9FF;
@@ -148,21 +141,19 @@ public final class FreePlacePlacementController {
         }
     }
 
-    /**
-     * Exact search radius around the player's eye cell for overhanging {@code FreePaintRoof} decks
-     * ({@code r = (int) Math.ceil(reach) + 1}, verbatim to {@code FreePlaceClientController:100}).
-     */
+    /** Largest cell distance at which an overhanging roof anchor can affect this reach. */
     public static int overhangingRoofSearchRadius(double blockInteractionRange) {
         if (!Double.isFinite(blockInteractionRange) || blockInteractionRange <= 0.0) {
             return 1;
         }
-        return (int) Math.ceil(blockInteractionRange) + 1;
+        return (int) Math.floor(blockInteractionRange + FreePaintRoofGeometry.COLLISION_ENVELOPE.maxY()
+                + BOX_CLIP_EPSILON);
     }
 
     /**
      * Returns {@code true} when aiming at an already-placed {@code FreePlace} block without sneaking,
      * in which case right-click opens the live editor instead of placing a new block
-     * (verbatim to {@code FreePlaceClientController:87-89}).
+     *.
      */
     public boolean shouldSuppressPreviewForEdit(boolean sneaking, boolean targetIsFreePlaceBlock) {
         return !sneaking && targetIsFreePlaceBlock;
@@ -188,7 +179,7 @@ public final class FreePlacePlacementController {
 
     /**
      * Solves a placement preview with explicit replaceability flags for the clicked cell and target
-     * placement cell, matching {@code FreePlaceClientController:155-175} verbatim.
+     * placement cell.
      */
     public Optional<PlacementPreview> solvePreview(
             String modelId,
@@ -209,16 +200,13 @@ public final class FreePlacePlacementController {
             return Optional.empty();
         }
         FreePlaceSurfaceMath surface = FreePlaceSurfaceMath.find(validBoxes, clickedCell, clickedFace, hitPos);
-        if (surface == null) {
-            return Optional.empty();
-        }
         return finalizePreview(modelId, clickedCell, surface, clickedCellReplaceable,
-                placeCellReplaceable, playerFacing, ctrlHeld);
+                ignored -> placeCellReplaceable, playerFacing, ctrlHeld);
     }
 
     /**
      * Full placement preview solver with collision-first ray clipping and outline/fallback resolution,
-     * matching {@code FreePlaceClientController.computePreview} (L127-176) verbatim:
+     * using the same surface and placement checks as the direct preview.
      * <ol>
      *   <li>Follows the exact selection ray {@code dir = |hit - eye|^2 > 1e-10 ? norm(hit - eye) : viewDir}
      *       extended to {@code blockInteractionRange + 1e-3}.</li>
@@ -263,87 +251,82 @@ public final class FreePlacePlacementController {
             return Optional.empty();
         }
 
-        List<AABB> validCollision = filterFiniteBoxes(collisionBoxes);
-        List<AABB> validOutline = filterFiniteBoxes(outlineBoxes);
-
-        List<AABB> activeBoxes = validCollision;
-        BlockRayHit activeHit = activeBoxes.isEmpty()
-                ? null
-                : clipBoxes(eyePos, end, clickedCell, activeBoxes).orElse(null);
-
-        if (activeHit == null && !validOutline.isEmpty()) {
-            activeBoxes = validOutline;
-            activeHit = clipBoxes(eyePos, end, clickedCell, validOutline).orElse(null);
-        }
-        if (activeHit == null && fallbackFace != null) {
-            if (activeBoxes.isEmpty()) {
-                activeBoxes = validOutline;
-            }
-            if (!activeBoxes.isEmpty()) {
-                activeHit = new BlockRayHit(
-                        clickedCell, fallbackFace, hitLocation, Double.isFinite(deltaLenSq) ? deltaLenSq : 0.0);
+        List<AABB> activeBoxes = filterFiniteBoxes(collisionBoxes);
+        BlockRayHit hit = clipBoxes(eyePos, end, clickedCell, activeBoxes).orElse(null);
+        if (hit == null) {
+            List<AABB> outline = filterFiniteBoxes(outlineBoxes);
+            if (!outline.isEmpty()) {
+                activeBoxes = outline;
+                hit = clipBoxes(eyePos, end, clickedCell, outline).orElse(null);
             }
         }
-        if (activeHit == null || activeBoxes.isEmpty()) {
-            return Optional.empty();
-        }
+        Face face = hit == null ? fallbackFace : hit.face();
+        if (face == null || activeBoxes.isEmpty()) return Optional.empty();
         FreePlaceSurfaceMath surface = FreePlaceSurfaceMath.find(
-                activeBoxes, clickedCell, activeHit.face(), activeHit.hitPos());
-        if (surface == null) {
-            return Optional.empty();
-        }
-        Cell placeCell = clickedCellReplaceable ? clickedCell : offsetCell(clickedCell, surface.face());
-        if (!isReplaceable.test(placeCell)) {
-            return Optional.empty();
-        }
-        return finalizePreview(modelId, clickedCell, surface, clickedCellReplaceable, true, playerFacing, ctrlHeld);
+                activeBoxes, clickedCell, face, hit == null ? hitLocation : hit.hitPos());
+        return finalizePreview(modelId, clickedCell, surface, clickedCellReplaceable, isReplaceable, playerFacing, ctrlHeld);
     }
 
     /**
-     * Sweeps all cells within {@code r = ceil(blockInteractionRange) + 1} around {@code containingCell(eyePos)}
-     * and ray-clips any overhanging {@code FreePaintRoof} collision boxes returned by {@code roofCollisionLookup},
-     * returning the closest intersection to {@code eyePos} (verbatim to {@code FreePlaceClientController:94-125}).
+     * A roof can reach across a horizontal neighbour and over two blocks above its anchor.
+     * Intersect the finite segment with each possible X slab, then Y. Only the remaining
+     * Z range needs world lookups. Ascending X/Y/Z keeps ties stable at shared edges.
      */
     public Optional<BlockRayHit> findOverhangingRoofHit(
-            Vec eyePos,
-            Vec viewDir,
-            double blockInteractionRange,
-            Function<Cell, List<AABB>> roofCollisionLookup
-    ) {
-        if (eyePos == null || viewDir == null || roofCollisionLookup == null
-                || !isFinite(eyePos) || !isFinite(viewDir)
-                || !Double.isFinite(blockInteractionRange) || blockInteractionRange <= 0.0) {
-            return Optional.empty();
-        }
-        Vec end = eyePos.add(viewDir.scale(blockInteractionRange));
-        if (!isFinite(end)) {
-            return Optional.empty();
-        }
-        Cell base = containingCell(eyePos);
-        int r = overhangingRoofSearchRadius(blockInteractionRange);
+            Vec eye, Vec viewDir, double reach, Function<Cell, List<AABB>> roofCollisionLookup) {
+        if (roofCollisionLookup == null || !isFinite(eye) || !isFinite(viewDir)
+                || !Double.isFinite(reach) || reach <= 0.0) return Optional.empty();
+        Vec end = eye.add(viewDir.scale(reach));
+        if (!isFinite(end)) return Optional.empty();
+        Vec delta = end.sub(eye);
+        if (delta.lengthSquared() > MAX_ROOF_SEGMENT * MAX_ROOF_SEGMENT) return Optional.empty();
 
+        AABB bounds = FreePaintRoofGeometry.COLLISION_ENVELOPE;
         BlockRayHit best = null;
-        double bestDistSq = Double.MAX_VALUE;
-        for (int dx = -r; dx <= r; dx++) {
-            for (int dy = -r; dy <= r; dy++) {
-                for (int dz = -r; dz <= r; dz++) {
-                    Cell p = new Cell(base.x() + dx, base.y() + dy, base.z() + dz);
-                    List<AABB> boxes = roofCollisionLookup.apply(p);
-                    if (boxes == null || boxes.isEmpty()) {
-                        continue;
-                    }
-                    Optional<BlockRayHit> hitOpt = clipBoxes(eyePos, end, p, boxes);
-                    if (hitOpt.isPresent()) {
-                        BlockRayHit hit = hitOpt.get();
-                        if (hit.distanceSquared() < bestDistSq) {
-                            bestDistSq = hit.distanceSquared();
-                            best = hit;
-                        }
-                    }
+        RayWindow ray = new RayWindow(0.0, 1.0);
+        long minX = ray.first(eye.x(), delta.x(), bounds.maxX());
+        long maxX = ray.last(eye.x(), delta.x(), bounds.minX());
+        for (long x = minX; x <= maxX; x++) {
+            RayWindow xs = ray.clip(eye.x(), delta.x(), x + bounds.minX(), x + bounds.maxX());
+            if (xs == null) continue;
+            long minY = xs.first(eye.y(), delta.y(), bounds.maxY());
+            long maxY = xs.last(eye.y(), delta.y(), bounds.minY());
+            for (long y = minY; y <= maxY; y++) {
+                RayWindow ys = xs.clip(eye.y(), delta.y(), y + bounds.minY(), y + bounds.maxY());
+                if (ys == null) continue;
+                long minZ = ys.first(eye.z(), delta.z(), bounds.maxZ());
+                long maxZ = ys.last(eye.z(), delta.z(), bounds.minZ());
+                for (long z = minZ; z <= maxZ; z++) {
+                    Cell anchor = new Cell((int) x, (int) y, (int) z);
+                    List<AABB> boxes = roofCollisionLookup.apply(anchor);
+                    if (boxes == null || boxes.isEmpty()) continue;
+                    var hit = clipBoxes(eye, end, anchor, boxes).orElse(null);
+                    if (hit != null && (best == null || hit.distanceSquared() < best.distanceSquared())) best = hit;
                 }
             }
         }
         return Optional.ofNullable(best);
+    }
+
+    private record RayWindow(double from, double to) {
+        long first(double origin, double delta, double high) {
+            double lowEdge = origin + (delta < 0 ? to : from) * delta;
+            return Math.max(Integer.MIN_VALUE, (long) Math.ceil(lowEdge - high - BOX_CLIP_EPSILON));
+        }
+
+        long last(double origin, double delta, double low) {
+            double highEdge = origin + (delta < 0 ? from : to) * delta;
+            return Math.min(Integer.MAX_VALUE, (long) Math.floor(highEdge - low + BOX_CLIP_EPSILON));
+        }
+
+        RayWindow clip(double origin, double delta, double low, double high) {
+            if (delta == 0) return this;
+            double a = (low - origin - BOX_CLIP_EPSILON) / delta;
+            double b = (high - origin + BOX_CLIP_EPSILON) / delta;
+            double start = Math.max(from, Math.min(a, b));
+            double end = Math.min(to, Math.max(a, b));
+            return start > end ? null : new RayWindow(start, end);
+        }
     }
 
     /**
@@ -379,76 +362,27 @@ public final class FreePlacePlacementController {
                     && sz > box.minZ() && sz < box.maxZ()) {
                 return Optional.of(new BlockRayHit(cell, nearestOppositeFace(dx, dy, dz), rayStart, 0.0));
             }
-            if (dx > BOX_CLIP_EPSILON) {
-                double t = (box.minX() - sx) / dx;
-                if (t >= 0.0 && (bestFace == null ? t <= bestT : t < bestT)) {
-                    double py = sy + t * dy;
-                    double pz = sz + t * dz;
-                    if (py >= box.minY() - BOX_CLIP_EPSILON && py <= box.maxY() + BOX_CLIP_EPSILON
-                            && pz >= box.minZ() - BOX_CLIP_EPSILON && pz <= box.maxZ() + BOX_CLIP_EPSILON) {
-                        bestT = t;
-                        bestFace = Face.WEST;
-                    }
-                }
-            } else if (dx < -BOX_CLIP_EPSILON) {
-                double t = (box.maxX() - sx) / dx;
-                if (t >= 0.0 && (bestFace == null ? t <= bestT : t < bestT)) {
-                    double py = sy + t * dy;
-                    double pz = sz + t * dz;
-                    if (py >= box.minY() - BOX_CLIP_EPSILON && py <= box.maxY() + BOX_CLIP_EPSILON
-                            && pz >= box.minZ() - BOX_CLIP_EPSILON && pz <= box.maxZ() + BOX_CLIP_EPSILON) {
-                        bestT = t;
-                        bestFace = Face.EAST;
-                    }
-                }
+            // Test entering faces in X/Y/Z order. At a corner the first hit wins.
+            double tx = entrance(sx, dx, box.minX(), box.maxX());
+            if (nearer(tx, bestT, bestFace)
+                    && within(sy + tx * dy, box.minY(), box.maxY())
+                    && within(sz + tx * dz, box.minZ(), box.maxZ())) {
+                bestT = tx;
+                bestFace = dx > 0 ? Face.WEST : Face.EAST;
             }
-
-            if (dy > BOX_CLIP_EPSILON) {
-                double t = (box.minY() - sy) / dy;
-                if (t >= 0.0 && (bestFace == null ? t <= bestT : t < bestT)) {
-                    double px = sx + t * dx;
-                    double pz = sz + t * dz;
-                    if (px >= box.minX() - BOX_CLIP_EPSILON && px <= box.maxX() + BOX_CLIP_EPSILON
-                            && pz >= box.minZ() - BOX_CLIP_EPSILON && pz <= box.maxZ() + BOX_CLIP_EPSILON) {
-                        bestT = t;
-                        bestFace = Face.DOWN;
-                    }
-                }
-            } else if (dy < -BOX_CLIP_EPSILON) {
-                double t = (box.maxY() - sy) / dy;
-                if (t >= 0.0 && (bestFace == null ? t <= bestT : t < bestT)) {
-                    double px = sx + t * dx;
-                    double pz = sz + t * dz;
-                    if (px >= box.minX() - BOX_CLIP_EPSILON && px <= box.maxX() + BOX_CLIP_EPSILON
-                            && pz >= box.minZ() - BOX_CLIP_EPSILON && pz <= box.maxZ() + BOX_CLIP_EPSILON) {
-                        bestT = t;
-                        bestFace = Face.UP;
-                    }
-                }
+            double ty = entrance(sy, dy, box.minY(), box.maxY());
+            if (nearer(ty, bestT, bestFace)
+                    && within(sx + ty * dx, box.minX(), box.maxX())
+                    && within(sz + ty * dz, box.minZ(), box.maxZ())) {
+                bestT = ty;
+                bestFace = dy > 0 ? Face.DOWN : Face.UP;
             }
-
-            if (dz > BOX_CLIP_EPSILON) {
-                double t = (box.minZ() - sz) / dz;
-                if (t >= 0.0 && (bestFace == null ? t <= bestT : t < bestT)) {
-                    double px = sx + t * dx;
-                    double py = sy + t * dy;
-                    if (px >= box.minX() - BOX_CLIP_EPSILON && px <= box.maxX() + BOX_CLIP_EPSILON
-                            && py >= box.minY() - BOX_CLIP_EPSILON && py <= box.maxY() + BOX_CLIP_EPSILON) {
-                        bestT = t;
-                        bestFace = Face.NORTH;
-                    }
-                }
-            } else if (dz < -BOX_CLIP_EPSILON) {
-                double t = (box.maxZ() - sz) / dz;
-                if (t >= 0.0 && (bestFace == null ? t <= bestT : t < bestT)) {
-                    double px = sx + t * dx;
-                    double py = sy + t * dy;
-                    if (px >= box.minX() - BOX_CLIP_EPSILON && px <= box.maxX() + BOX_CLIP_EPSILON
-                            && py >= box.minY() - BOX_CLIP_EPSILON && py <= box.maxY() + BOX_CLIP_EPSILON) {
-                        bestT = t;
-                        bestFace = Face.SOUTH;
-                    }
-                }
+            double tz = entrance(sz, dz, box.minZ(), box.maxZ());
+            if (nearer(tz, bestT, bestFace)
+                    && within(sx + tz * dx, box.minX(), box.maxX())
+                    && within(sy + tz * dy, box.minY(), box.maxY())) {
+                bestT = tz;
+                bestFace = dz > 0 ? Face.NORTH : Face.SOUTH;
             }
         }
 
@@ -466,6 +400,19 @@ public final class FreePlacePlacementController {
             return Optional.empty();
         }
         return Optional.of(new BlockRayHit(cell, bestFace, new Vec(hx, hy, hz), distSq));
+    }
+
+    private static double entrance(double start, double delta, double min, double max) {
+        if (Math.abs(delta) <= BOX_CLIP_EPSILON) return Double.POSITIVE_INFINITY;
+        return ((delta > 0 ? min : max) - start) / delta;
+    }
+
+    private static boolean nearer(double t, double closest, Face face) {
+        return t >= 0 && (face == null ? t <= closest : t < closest);
+    }
+
+    private static boolean within(double coordinate, double min, double max) {
+        return coordinate >= min - BOX_CLIP_EPSILON && coordinate <= max + BOX_CLIP_EPSILON;
     }
 
     /**
@@ -574,23 +521,8 @@ public final class FreePlacePlacementController {
      */
     public ActionGroupFrame buildGhostPreviewFrame(long groupId, long revision, PlacementPreview preview) {
         Objects.requireNonNull(preview, "preview");
-        FreePlaceConfig cfg = preview.config();
-        Cell cell = preview.placeCell();
-        Quat rot = cfg.rotationQuat();
-        Vec rotCenter = rot.rotate(new Vec(-0.5, -0.5, -0.5));
-        Vec translation = new Vec(
-                cell.x() + 0.5 + cfg.offsetX() + rotCenter.x(),
-                cell.y() + 0.5 + cfg.offsetY() + rotCenter.y(),
-                cell.z() + 0.5 + cfg.offsetZ() + rotCenter.z());
-        return new ActionGroupFrame(
-                groupId,
-                ActionGroupFrame.ROOT_PARENT,
-                ActionGroupFrame.GroupKind.STATIC_WORLD,
-                revision,
-                RenderPose.rigid(translation, rot),
-                Optional.empty(),
-                List.of(ModelPartRef.of("block:" + cfg.model().blockId(), "atlas:blocks")),
-                InstanceParams.DEFAULT.withTint(GHOST_TINT_ARGB));
+        return CustomSceneEmitter.buildFreePlaceGhostFrame(groupId, revision, preview.placeCell(),
+                preview.config(), "block:" + preview.config().model().blockId());
     }
 
     /**
@@ -641,18 +573,14 @@ public final class FreePlacePlacementController {
             Cell clickedCell,
             FreePlaceSurfaceMath surface,
             boolean clickedCellReplaceable,
-            boolean placeCellReplaceable,
+            Predicate<Cell> isReplaceable,
             Face playerFacing,
             boolean ctrlHeld
     ) {
-        if (!isFinite(surface.hit()) || !isFiniteBox(surface.bounds())) {
-            return Optional.empty();
-        }
+        if (surface == null || !isFinite(surface.hit()) || !isFiniteBox(surface.bounds())) return Optional.empty();
         Face surfaceFace = surface.face();
         Cell placeCell = clickedCellReplaceable ? clickedCell : offsetCell(clickedCell, surfaceFace);
-        if (!placeCellReplaceable) {
-            return Optional.empty();
-        }
+        if (placeCell == null || !isReplaceable.test(placeCell)) return Optional.empty();
         String resolvedModelId = FreePlaceModel.fromId(modelId).id();
         float yaw = FreePlaceConfig.initialYawForPlacement(surfaceFace, playerFacing);
         Vec offset = surface.offset(placeCell, ctrlHeld);
@@ -670,14 +598,12 @@ public final class FreePlacePlacementController {
     }
 
     private static Cell offsetCell(Cell cell, Face face) {
-        return new Cell(cell.x() + face.dx(), cell.y() + face.dy(), cell.z() + face.dz());
-    }
-
-    private static Cell containingCell(Vec pos) {
-        return new Cell(
-                (int) Math.floor(pos.x()),
-                (int) Math.floor(pos.y()),
-                (int) Math.floor(pos.z()));
+        try {
+            return new Cell(Math.addExact(cell.x(), face.dx()), Math.addExact(cell.y(), face.dy()),
+                    Math.addExact(cell.z(), face.dz()));
+        } catch (ArithmeticException outsideWorld) {
+            return null;
+        }
     }
 
     private static Vec normalize(Vec v) {
@@ -699,16 +625,11 @@ public final class FreePlacePlacementController {
     }
 
     private static List<AABB> filterFiniteBoxes(List<AABB> boxes) {
-        if (boxes == null || boxes.isEmpty()) {
-            return List.of();
-        }
-        List<AABB> filtered = new ArrayList<>(boxes.size());
+        if (boxes == null || boxes.isEmpty()) return List.of();
         for (AABB box : boxes) {
-            if (isFiniteBox(box)) {
-                filtered.add(box);
-            }
+            if (!isFiniteBox(box)) return boxes.stream().filter(FreePlacePlacementController::isFiniteBox).toList();
         }
-        return filtered;
+        return boxes;
     }
 
     private static boolean isFiniteBox(AABB box) {

@@ -10,7 +10,7 @@ import willow.train.hexie.mc.neoforge1211.running.NeoForgeRunningRegistries;
 import willow.train.hexie.mc.neoforge1211.signage.NeoForgeSignageRegistries;
 
 /**
- * Pack 1: {@code carriage25} (10 P0-4 no-tool blocks — 25G DC600V high-detail passenger coach series,
+ * Pack 1: {@code carriage25} (10 no-tool blocks — 25G DC600V high-detail passenger coach series,
  * aligned 1:1 with {@code Carriage25Blocks}).
  */
 public final class Carriage25PackRegistries {

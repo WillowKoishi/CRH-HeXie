@@ -2,7 +2,7 @@ package willow.train.hexie.running.runtime;
 
 import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -12,9 +12,9 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.function.DoubleUnaryOperator;
 import java.util.function.Predicate;
+import java.util.stream.Collectors;
 import willow.train.hexie.base.math.Point3;
 import willow.train.hexie.consist.model.BogeyDefinition;
-import willow.train.hexie.consist.model.BogeyMount;
 import willow.train.hexie.consist.model.CarriageDefinition;
 import willow.train.hexie.consist.model.ConsistCapabilities;
 import willow.train.hexie.consist.model.ConsistReadings;
@@ -69,11 +69,7 @@ public final class VehicleRuntime {
 
     private long capabilityRevision = -1;
     private final Map<UUID, ConsistCapabilities> capabilities = new HashMap<>();
-    private long groupsCacheRevision = Long.MIN_VALUE;
-    private int groupsCacheCarCount = -1;
-    private int groupsCacheConnCount = -1;
-    private List<Group> cachedGroups = List.of();
-    private final Map<UUID, Group> cachedGroupByCar = new HashMap<>();
+    private ConsistIndex consistIndex;
 
     public VehicleRuntime() { this(TrackPath.straight()); }
 
@@ -87,6 +83,13 @@ public final class VehicleRuntime {
     public CarriageDefinition definition(UUID id) { return car(id).definition; }
     public List<CouplingConnection> connections() { return List.copyOf(connections); }
     public List<CouplingApproach> approaches() { return List.copyOf(approaches); }
+
+    public boolean isCouplingInProgress(UUID endpointId) {
+        for (CouplingApproach approach : approaches) {
+            if (approach.first().equals(endpointId) || approach.second().equals(endpointId)) return true;
+        }
+        return false;
+    }
 
     public void captureCouplerVisual(UUID id, CouplingEndpoint.Visual visual) {
         couplings.captureCouplerVisual(id, visual);
@@ -102,7 +105,9 @@ public final class VehicleRuntime {
     public boolean collisionEnabled() { return dynamics.collisionEnabled(); }
 
     public void dynamicsMultipliers(double acceleration, double braking) {
+        double previous = dynamics.brakingMultiplier();
         dynamics.dynamicsMultipliers(acceleration, braking);
+        if (previous != braking) capabilityRevision = -1;
     }
 
     public double brakingMultiplier() { return dynamics.brakingMultiplier(); }
@@ -118,7 +123,12 @@ public final class VehicleRuntime {
     public void constraintFailurePolicy(ConstraintFailurePolicy policy) { dynamics.constraintFailurePolicy(policy); }
     public long consistRevision() { return consistRevision; }
 
-    public UUID couplingPartner(UUID endpoint) { return couplings.couplingPartner(endpoint); }
+    public UUID couplingPartner(UUID endpoint) { return index().partner(endpoint); }
+
+    void copySettingsTo(VehicleRuntime target) {
+        dynamics.copySettingsTo(target.dynamics);
+        target.couplingAvailability(couplings.availability());
+    }
 
     public static final class RouteMismatchException extends RuntimeException {
         RouteMismatchException(RuntimeException cause) {
@@ -177,21 +187,7 @@ public final class VehicleRuntime {
     }
 
     public void addCarriage(CarriageDefinition definition, double distance, double speed) {
-        installCarriage(definition, distance, speed);
-        var proposed = distances(placement);
-        for (BogeyDefinition bogey : definition.bogeys()) {
-            proposed.put(bogey.id(), distance + bogey.offset() + bogey.mount().trackPivot().z());
-        }
-        try {
-            commit(solver.solve(definitions(), connections, proposed, pins(proposed), placement));
-            definition.bogeys().forEach(b -> bogeySpeeds.put(b.id(), speed));
-            consistRevision++;
-        } catch (RuntimeException failure) {
-            cars.remove(definition.id());
-            definition.bogeys().forEach(b -> bogeyOwners.remove(b.id()));
-            definition.couplings().forEach(e -> endpointOwners.remove(e.id()));
-            throw failure;
-        }
+        consistOps.install(List.of(definition), new double[] {distance}, speed, List.of());
     }
 
     /**
@@ -204,57 +200,11 @@ public final class VehicleRuntime {
             double[] carDistances,
             double speed,
             List<CouplingConnection> conns) {
-        if (defs == null || defs.isEmpty() || carDistances == null || carDistances.length != defs.size()) {
-            return false;
-        }
-        var proposed = new LinkedHashMap<UUID, Double>();
-        var validConns = new ArrayList<CouplingConnection>();
+        if (defs == null || defs.isEmpty() || carDistances == null || carDistances.length != defs.size()) return false;
         try {
-            for (int i = 0; i < defs.size(); i++) {
-                CarriageDefinition def = defs.get(i);
-                double dist = carDistances[i];
-                installCarriage(def, dist, speed);
-                for (BogeyDefinition bogey : def.bogeys()) {
-                    double bDist = dist + bogey.offset() + bogey.mount().trackPivot().z();
-                    proposed.put(bogey.id(), bDist);
-                    bogeySpeeds.put(bogey.id(), speed);
-                }
-            }
-            if (conns != null) {
-                for (CouplingConnection conn : conns) {
-                    if (conn == null) continue;
-                    if (!endpointOwners.containsKey(conn.first()) || !endpointOwners.containsKey(conn.second())) {
-                        continue;
-                    }
-                    UUID o1 = endpointOwners.get(conn.first());
-                    UUID o2 = endpointOwners.get(conn.second());
-                    if (o1 == null || o2 == null || o1.equals(o2)) continue;
-                    validConns.add(conn);
-                }
-            }
-            connections.addAll(validConns);
-            UUID anchorBogey = defs.get(0).referenceBogey().id();
-            Solution solved = solver.solve(
-                    definitions(),
-                    connections,
-                    proposed,
-                    Map.of(anchorBogey, proposed.get(anchorBogey)),
-                    null);
-            if (!solved.brokenConnections().isEmpty()) {
-                throw new IllegalStateException("Atomic consist solve reported broken connections");
-            }
-            commit(solved);
-            solved.bogeyPositions().forEach((bId, pos) -> motionDistances.put(bId, pos.distance()));
-            consistRevision++;
+            consistOps.install(defs, carDistances, speed, conns == null ? List.of() : conns);
             return true;
         } catch (RuntimeException failure) {
-            connections.clear();
-            cars.clear();
-            bogeyOwners.clear();
-            endpointOwners.clear();
-            bogeySpeeds.clear();
-            motionDistances.clear();
-            placement = new Solution(Map.of(), Map.of(), Map.of());
             return false;
         }
     }
@@ -374,9 +324,11 @@ public final class VehicleRuntime {
     }
 
     public CarriageState state(UUID id) {
-        Car car = car(id);
         Group group = group(id);
-        var forces = forces(group);
+        return state(car(id), group, forces(group));
+    }
+
+    private CarriageState state(Car car, Group group, Map<UUID, Force> forces) {
         var bogeys = new ArrayList<BogeyState>();
         for (BogeyDefinition bogey : car.definition.bogeys()) {
             Force force = forces.get(bogey.id());
@@ -385,11 +337,18 @@ public final class VehicleRuntime {
                     bogey.parameters().loadKg(), force.traction(), force.brake(), force.resistance(),
                     rpm, Math.abs(rpm) * bogey.parameters().driveRatio(), force.load(), force.mode()));
         }
-        return new CarriageState(id, car.distance, car.speed, car.definition.massKg(), bogeys,
-                group.cars().stream().map(c -> c.definition.id()).toList());
+        return new CarriageState(car.definition.id(), car.distance, car.speed, car.definition.massKg(), bogeys, group.ids());
     }
 
-    public List<CarriageState> states() { return cars.keySet().stream().map(this::state).toList(); }
+    public List<CarriageState> states() {
+        var forces = new IdentityHashMap<Group, Map<UUID, Force>>();
+        var states = new ArrayList<CarriageState>(cars.size());
+        for (var car : cars.values()) {
+            Group group = group(car.definition.id());
+            states.add(state(car, group, forces.computeIfAbsent(group, this::forces)));
+        }
+        return List.copyOf(states);
+    }
 
     public record CouplingControlReset(List<UUID> carriages, double brake) {
         public CouplingControlReset { carriages = List.copyOf(carriages); }
@@ -408,13 +367,21 @@ public final class VehicleRuntime {
     public void installCouplerAdapter(UUID endpointId, CouplerAdapter adapter) { couplings.installCouplerAdapter(endpointId, adapter); }
     public CouplerAdapter removeCouplerAdapter(UUID endpointId) { return couplings.removeCouplerAdapter(endpointId); }
 
+    /** Applies the authoritative adapter stack even after a runtime has been reconstructed. */
+    public void syncCouplerAdapter(UUID endpointId, CouplerAdapter adapter) {
+        if (!endpointOwners.containsKey(endpointId)) return;
+        if (!Objects.equals(endpoint(endpointId).adapter(), adapter)) {
+            couplings.replaceCouplerAdapter(endpointId, adapter);
+        }
+    }
+
     public void setFloorOffset(UUID carriageId, double offset) {
         Car car = car(carriageId);
         CarriageDefinition old = car.definition;
         CarriageDefinition adjusted = old.withFloorOffset(offset);
         if (adjusted == old) return;
         var body = placement.bodyPoses().get(carriageId);
-        var shift = body.rotate(new Point3(0, offset - old.floorOffset(), 0));
+        var shift = body.rotate(new Point3(0, adjusted.floorOffset() - old.floorOffset(), 0));
         var bodies = new LinkedHashMap<>(placement.bodyPoses());
         bodies.put(carriageId, new BodyPose(body.position().subtract(shift.scale(-1)),
                 body.yaw(), body.pitch(), body.roll()));
@@ -425,26 +392,17 @@ public final class VehicleRuntime {
     public void shiftBogeyMount(UUID carriageId, int index, Point3 shift) {
         var car = car(carriageId);
         var old = car.definition;
-        var bogeys = new ArrayList<>(old.bogeys());
-        var previous = bogeys.get(index);
-        var mount = previous.mount();
-        var point = mount.bodyPoint().plus(shift);
-        bogeys.set(index, new BogeyDefinition(previous.id(), previous.modelId(), -point.z(),
-                previous.geometry(), previous.parameters(),
-                new BogeyMount(point, mount.trackPivot(), mount.type(), mount.lateralLimit()),
-                previous.reversed()));
-        var updated = new CarriageDefinition(old.id(), bogeys, old.couplings(), old.rearExtent(), old.frontExtent(), old.floorOffset());
+        var previous = old.baseBogeys().get(index);
+        var updated = old.withShiftedBogeyMount(index, shift);
         var proposed = distances(placement);
         proposed.compute(previous.id(), (id, distance) -> distance - shift.z());
         car.definition = updated;
         try {
-            var solved = solver.solve(definitions(), connections, proposed, pins(proposed), placement);
+            var solved = solveGroups(List.of(group(carriageId)), proposed);
             if (!solved.brokenConnections().isEmpty()) {
                 throw new IllegalArgumentException("Mount adjustment would break a coupling");
             }
-            commit(solved);
-            motionDistances.clear();
-            motionDistances.putAll(distances(solved));
+            commitGroup(solved);
             consistRevision++;
         } catch (RuntimeException failure) {
             car.definition = old;
@@ -524,8 +482,12 @@ public final class VehicleRuntime {
     static Solution overlay(Solution base, Solution update) { return VehicleRuntimeDynamics.overlay(base, update); }
 
     Map<UUID, Double> pins(Map<UUID, Double> proposed) {
+        return pins(groups(), proposed);
+    }
+
+    static Map<UUID, Double> pins(List<Group> selected, Map<UUID, Double> proposed) {
         var pins = new LinkedHashMap<UUID, Double>();
-        for (Group group : groups()) {
+        for (Group group : selected) {
             UUID reference = group.cars().get(0).definition.referenceBogey().id();
             pins.put(reference, proposed.get(reference));
         }
@@ -537,8 +499,20 @@ public final class VehicleRuntime {
             if (connections.removeAll(solved.brokenConnections())) consistRevision++;
             placement = new Solution(solved.bodyPoses(), solved.bogeyPositions(), solved.endpointPoses());
         } else placement = solved;
+        updateDistances(solved);
+    }
+
+    /** Publish a local solve without resetting the motion cursors of other consists on this route. */
+    void commitGroup(Solution solved) {
+        if (!solved.brokenConnections().isEmpty()) throw new IllegalArgumentException("Broken coupling in local solve");
+        placement = overlay(placement, solved);
+        updateDistances(solved);
+    }
+
+    private void updateDistances(Solution solved) {
         solved.bogeyPositions().forEach((id, position) -> motionDistances.put(id, position.distance()));
-        for (Car car : cars.values()) {
+        for (UUID id : solved.bodyPoses().keySet()) {
+            var car = car(id);
             var reference = car.definition.bogeys().get(0);
             car.distance = solved.bogeyPositions().get(reference.id()).distance() - reference.offset()
                     - reference.mount().trackPivot().z();
@@ -558,80 +532,27 @@ public final class VehicleRuntime {
     boolean manualPair(Group a, Group b) { return couplings.manualPair(a, b); }
     boolean involved(CouplingApproach approach, UUID car) { return couplings.involved(approach, car); }
 
-    private void ensureGroupsCache() {
-        if (groupsCacheRevision == consistRevision
-                && groupsCacheCarCount == cars.size()
-                && groupsCacheConnCount == connections.size()) {
-            return;
+    private ConsistIndex index() {
+        if (consistIndex == null || !consistIndex.current(this)) {
+            consistIndex = new ConsistIndex(this, connections, false);
         }
-        cachedGroupByCar.clear();
-        if (cars.isEmpty()) {
-            cachedGroups = List.of();
-        } else if (connections.isEmpty()) {
-            List<Group> list = new ArrayList<>(cars.size());
-            for (Car c : cars.values()) {
-                Group g = new Group(List.of(c));
-                list.add(g);
-                cachedGroupByCar.put(c.definition.id(), g);
-            }
-            cachedGroups = List.copyOf(list);
-        } else {
-            var result = new ArrayList<Group>();
-            var assigned = new HashSet<UUID>(cars.size() * 2);
-            for (UUID id : cars.keySet()) {
-                if (assigned.contains(id)) continue;
-                Group group = computeGroup(id);
-                for (Car c : group.cars()) {
-                    UUID cid = c.definition.id();
-                    assigned.add(cid);
-                    cachedGroupByCar.put(cid, group);
-                }
-                result.add(group);
-            }
-            cachedGroups = List.copyOf(result);
-        }
-        groupsCacheRevision = consistRevision;
-        groupsCacheCarCount = cars.size();
-        groupsCacheConnCount = connections.size();
+        return consistIndex;
     }
 
-    List<Group> groups() {
-        ensureGroupsCache();
-        return cachedGroups;
+    /** Validate the entire topology in one pass while restoring a detached runtime. */
+    void installConnections(List<CouplingConnection> links) {
+        if (!connections.isEmpty()) throw new IllegalStateException("Connections already installed");
+        var checked = new ConsistIndex(this, links, true);
+        connections.addAll(links);
+        consistIndex = checked;
     }
 
-    Group group(UUID id) {
-        car(id);
-        ensureGroupsCache();
-        Group g = cachedGroupByCar.get(id);
-        return g != null ? g : computeGroup(id);
-    }
+    List<Group> groups() { return index().groups; }
 
-    private Group computeGroup(UUID id) {
-        Set<UUID> ids = new HashSet<>();
-        ids.add(id);
-        boolean changed;
-        do {
-            changed = false;
-            for (CouplingConnection c : connections) {
-                UUID first = owner(c.first()), second = owner(c.second());
-                if (ids.contains(first) || ids.contains(second)) {
-                    changed |= ids.add(first);
-                    changed |= ids.add(second);
-                }
-            }
-        } while (changed);
-        List<Car> members = new ArrayList<>(ids.size());
-        for (Car c : cars.values()) {
-            if (ids.contains(c.definition.id())) {
-                members.add(c);
-            }
-        }
-        return new Group(List.copyOf(members));
-    }
+    Group group(UUID id) { return index().group(id); }
 
     public List<List<UUID>> consistGroups() {
-        return groups().stream().map(g -> g.cars().stream().map(c -> c.definition.id()).toList()).toList();
+        return groups().stream().map(Group::ids).toList();
     }
 
     UUID owner(UUID endpoint) { return couplings.owner(endpoint); }
@@ -649,11 +570,21 @@ public final class VehicleRuntime {
         if (!Double.isFinite(value)) throw new IllegalArgumentException(name);
     }
 
-    record Group(List<Car> cars) {
-        double mass() { return cars.stream().mapToDouble(c -> c.definition.massKg()).sum(); }
+    record Group(List<Car> cars, List<UUID> ids, double mass) {
+        Group(List<Car> cars) {
+            this(cars, cars.stream().map(car -> car.definition.id()).collect(Collectors.toUnmodifiableList()),
+                    cars.stream().mapToDouble(c -> c.definition.massKg()).sum());
+        }
+
+        boolean intersects(Set<UUID> selected) {
+            if (selected.isEmpty()) return false;
+            for (UUID id : ids) if (selected.contains(id)) return true;
+            return false;
+        }
+
         double speed() { return cars.get(0).speed; }
         void velocity(double velocity) { cars.forEach(c -> c.speed = velocity); }
-        boolean contains(UUID id) { return cars.stream().anyMatch(c -> c.definition.id().equals(id)); }
+        boolean contains(UUID id) { return id != null && ids.contains(id); }
     }
 
     static final class Car {

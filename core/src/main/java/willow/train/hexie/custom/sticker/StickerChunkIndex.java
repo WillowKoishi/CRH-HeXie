@@ -43,6 +43,10 @@ public final class StickerChunkIndex {
     private final Map<AnchorKey, Long> entryChunkKeys = new HashMap<>();
     private final Map<String, Integer> decalReferences = new HashMap<>();
 
+    // Entries and their parameters are immutable. Keep the same view until that mode changes.
+    private List<StickerEntry> windows = List.of();
+    private List<StickerEntry> decals = List.of();
+
     /** Packs integer chunk coordinates into a single deterministic 64-bit key. */
     public static long packChunk(int chunkX, int chunkZ) {
         return (((long) chunkX) << 32) | (chunkZ & 0xFFFFFFFFL);
@@ -74,29 +78,31 @@ public final class StickerChunkIndex {
 
     /** Returns all indexed {@link StickerMode#WINDOW} stickers. */
     public synchronized List<StickerEntry> allWindows() {
-        if (entries.isEmpty()) return List.of();
-        List<StickerEntry> out = new ArrayList<>();
-        for (StickerEntry e : entries.values()) {
-            if (e.mode() == StickerMode.WINDOW) out.add(e);
-        }
-        return out.isEmpty() ? List.of() : List.copyOf(out);
+        if (windows == null) windows = matching(StickerMode.WINDOW);
+        return windows;
     }
 
     /** Returns all indexed {@link StickerMode#DECAL} stickers that carry a non-empty image hash. */
     public synchronized List<StickerEntry> allDecals() {
-        if (entries.isEmpty()) return List.of();
+        if (decals == null) decals = decalReferences.isEmpty() ? List.of() : matching(StickerMode.DECAL);
+        return decals;
+    }
+
+    private List<StickerEntry> matching(StickerMode mode) {
         List<StickerEntry> out = new ArrayList<>();
         for (StickerEntry e : entries.values()) {
-            if (e.mode() == StickerMode.DECAL && e.decal().hasImage()) out.add(e);
+            if (e.mode() == mode && (mode != StickerMode.DECAL || e.decal().hasImage())) out.add(e);
         }
-        return out.isEmpty() ? List.of() : List.copyOf(out);
+        return List.copyOf(out);
     }
 
     public synchronized boolean hasAnyWindows() {
-        for (StickerEntry e : entries.values()) {
-            if (e.mode() == StickerMode.WINDOW) return true;
-        }
-        return false;
+        return !allWindows().isEmpty();
+    }
+
+    private void invalidateView(StickerEntry entry) {
+        if (entry.mode() == StickerMode.WINDOW) windows = null;
+        if (entry.mode() == StickerMode.DECAL && entry.decal().hasImage()) decals = null;
     }
 
     /** Returns all entries stored in chunk {@code (chunkX, chunkZ)} (both WINDOW and DECAL). */
@@ -158,7 +164,7 @@ public final class StickerChunkIndex {
             }
         }
         if (liveOverride != null && (filterMode == null || liveOverride.mode() == filterMode)) {
-            if (pos.equals(liveOverride.anchorCell()) || liveOverride.affectedCells().contains(pos)) {
+            if (pos.equals(liveOverride.anchorCell()) || liveOverride.footprint().contains(pos)) {
                 if (out == null) out = new ArrayList<>(2);
                 out.add(liveOverride);
             }
@@ -220,7 +226,7 @@ public final class StickerChunkIndex {
                     || (long) anchor.z() < (long) minZ - reach || (long) anchor.z() > (long) maxZ + reach) {
                 continue;
             }
-            for (Cell aff : e.affectedCells()) {
+            for (Cell aff : e.footprint()) {
                 if (inside(aff, minX, minY, minZ, maxX, maxY, maxZ)) {
                     out.add(e);
                     break;
@@ -311,19 +317,10 @@ public final class StickerChunkIndex {
      * Replaces the entire contents of this index with {@code next}, returning the previous entries.
      */
     public synchronized List<StickerEntry> replaceAll(Collection<StickerEntry> next) {
-        List<StickerEntry> previous = entries.isEmpty() ? List.of() : List.copyOf(entries.values());
-        entries.clear();
-        reverseIndex.clear();
-        chunkIndex.clear();
-        entryChunkKeys.clear();
-        decalReferences.clear();
+        List<StickerEntry> previous = clear();
         if (next != null) {
             for (StickerEntry e : next) {
-                if (e == null) continue;
-                AnchorKey key = e.anchorKey();
-                StickerEntry dup = entries.put(key, e);
-                if (dup != null) unindexReverseAndChunk(dup);
-                indexReverseAndChunk(e, chunkKeyForCell(e.anchorCell()));
+                if (e != null) upsert(e);
             }
         }
         return previous;
@@ -369,6 +366,8 @@ public final class StickerChunkIndex {
         chunkIndex.clear();
         entryChunkKeys.clear();
         decalReferences.clear();
+        windows = List.of();
+        decals = List.of();
         return previous;
     }
 
@@ -428,12 +427,13 @@ public final class StickerChunkIndex {
     }
 
     private void indexReverseAndChunk(StickerEntry entry, long ck) {
+        invalidateView(entry);
         if (entry.mode() == StickerMode.DECAL && entry.decal().hasImage()) {
             decalReferences.merge(entry.decal().imageHash().toLowerCase(Locale.ROOT), 1, Integer::sum);
         }
         AnchorKey key = entry.anchorKey();
         reverseIndex.computeIfAbsent(entry.anchorCell(), c -> new LinkedHashSet<>()).add(key);
-        for (Cell affected : entry.affectedCells()) {
+        for (Cell affected : entry.footprint()) {
             reverseIndex.computeIfAbsent(affected, c -> new LinkedHashSet<>()).add(key);
         }
         chunkIndex.computeIfAbsent(ck, k -> new LinkedHashSet<>()).add(key);
@@ -454,13 +454,14 @@ public final class StickerChunkIndex {
     }
 
     private void unindexReverseOnly(StickerEntry entry) {
+        invalidateView(entry);
         if (entry.mode() == StickerMode.DECAL && entry.decal().hasImage()) {
             decalReferences.computeIfPresent(entry.decal().imageHash().toLowerCase(Locale.ROOT),
                     (hash, count) -> count == 1 ? null : count - 1);
         }
         AnchorKey key = entry.anchorKey();
         removeReverse(entry.anchorCell(), key);
-        for (Cell affected : entry.affectedCells()) {
+        for (Cell affected : entry.footprint()) {
             removeReverse(affected, key);
         }
     }

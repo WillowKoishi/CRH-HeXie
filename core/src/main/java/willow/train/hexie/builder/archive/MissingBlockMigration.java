@@ -23,7 +23,7 @@ import willow.train.hexie.base.space.payload.SignageCellData;
 import willow.train.hexie.base.spatial.model.Cell;
 
 /**
- * Pure-Java 17 port of {@code H:\hexie} {@code MissingBlockMigration} for {@code .crh} archives
+ * Pure-Java 17 port of legacy HeXie {@code MissingBlockMigration} for {@code .crh} archives
  * and legacy world/snapshot imports.
  *
  * <p>Handles all four original migration responsibilities without any Minecraft or NBT dependency:
@@ -87,7 +87,7 @@ public final class MissingBlockMigration {
     );
 
     /**
-     * Exact 9 CRH2PanelBlock subclasses in {@code H:\hexie} ({@code CRH2PanelBlock},
+     * Exact 9 CRH2PanelBlock subclasses in legacy HeXie ({@code CRH2PanelBlock},
      * {@code CRH1PanelBlock}, {@code CRH1PlainPanelBlock}, {@code Carriage25GPanelBlock}).
      * All 9 require {@code hinge} and own live {@code hexie:crh2a_part} marking block entities.
      */
@@ -104,7 +104,7 @@ public final class MissingBlockMigration {
     );
 
     /**
-     * Exact 9 non-panel CRH2PartBlock blocks in {@code H:\hexie} ({@code CRH2PartBlock},
+     * Exact 9 non-panel CRH2PartBlock blocks in legacy HeXie ({@code CRH2PartBlock},
      * {@code CRH1FloorBlock}, {@code VariantPartBlock}). None of these own a block entity, so
      * legacy {@code hexie:crh2a_part} render-entity payloads attached to them must be stripped.
      */
@@ -123,7 +123,7 @@ public final class MissingBlockMigration {
     /**
      * Exact 197 {@code hexie:*} blocks inheriting {@code LegacyPartLayout.OCCUPIED}
      * ({@code HorizontalBlockBase} and {@code VehicleWindowBlock} hierarchies from
-     * {@code H:\hexie} {@code BlockInit} [193] and {@code Carriage25Blocks} [4]).
+     * legacy HeXie {@code BlockInit} [193] and {@code Carriage25Blocks} [4]).
      */
     private static final Set<String> OCCUPIED_PROPERTY_PATHS = Set.of(
             "air_condition_bsp25t",
@@ -440,7 +440,7 @@ public final class MissingBlockMigration {
     }
 
     /**
-     * Migrates a single {@link BlockStateData} according to all {@code H:\hexie}
+     * Migrates a single {@link BlockStateData} according to all legacy HeXie
      * {@code MissingBlockMigration} rules and V3 block renames.
      *
      * <p>When no change is needed, returns {@link MigrationReport#unchanged(BlockStateData)}
@@ -599,7 +599,7 @@ public final class MissingBlockMigration {
     /**
      * Migrates all cells in {@code blocks} using {@link BlockCapabilities#DEFAULT}, preserving
      * replaced cells as {@link BlockStateData#AIR} so local positions and support indices remain
-     * aligned (matching {@code H:\hexie} snapshot {@code Blocks} semantics).
+     * aligned (matching legacy HeXie snapshot {@code Blocks} semantics).
      */
     public static BatchMigrationReport migrateBlocks(Map<Cell, BlockStateData> blocks) {
         return migrateBlocks(blocks, BlockCapabilities.DEFAULT, true);

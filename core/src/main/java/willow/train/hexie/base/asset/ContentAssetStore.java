@@ -1,16 +1,23 @@
 package willow.train.hexie.base.asset;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.BasicFileAttributes;
+import java.security.DigestInputStream;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.Comparator;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -27,18 +34,13 @@ import java.util.function.LongSupplier;
 import java.util.stream.Stream;
 
 /**
- * Z0 unified, lease-guarded, append-only content-addressed dynamic asset store merging FreePaint,
- * FreeSticker, ModelWorkbench, and {@code .crh} archives:
+ * Content-addressed storage shared by paint, stickers, workbench models and train archives.
  * <ul>
  *   <li>SHA-256 64-hex deduplication and verification on both write and disk read.</li>
- *   <li>Strictly append-only disk blob writes via temp file + atomic move ({@code CREATE_NEW} / skip-if-exists;
- *       ZERO {@code REPLACE_EXISTING} on content-addressed blobs).</li>
+ *   <li>Immutable content is staged locally and published only under its digest.</li>
  *   <li>Idempotent owner-keyed leases ({@link #upsertOwnerLeases(String, Set)}, {@link #releaseOwner(String)})
  *       persisted atomically in {@code manifest.v2} with clean fallback from {@code manifest.v1} / {@code manifest.idx}.</li>
- *   <li>Critical Dir #2 / Turn 89-90 GC protection: {@link #sweepExpired} NEVER deletes {@link AssetKind#CRH_ARCHIVE},
- *       {@link AssetKind#STICKER_PNG}, {@link AssetKind#WORKBENCH_MESH}, {@link AssetKind#WORKBENCH_PNG},
- *       or any pinned/unreleased blob — 5-minute ({@value #DEFAULT_GC_GRACE_MS} ms) GC is restricted strictly to
- *       explicitly released, unreferenced, unpinned {@link AssetKind#PAINT_PNG} entries.</li>
+ *   <li>Only explicitly released paint with no owners or pins may be removed after the grace period.</li>
  *   <li>Bounded {@value #DEFAULT_MEMORY_CACHE_ENTRIES}-entry access-order LRU disk read-through cache
  *       (evicting from RAM ONLY when {@code rootDir != null} so in-memory stores never lose bytes).</li>
  *   <li>Lifecycle {@link #close()} guard that flushes {@code manifest.v2} synchronously and rejects subsequent operations.</li>
@@ -59,19 +61,9 @@ public final class ContentAssetStore implements AutoCloseable {
 
     private static AssetKind[] buildDiskScanOrder() {
         AssetKind[] all = AssetKind.values();
-        AssetKind[] ordered = new AssetKind[all.length];
-        int idx = 0;
-        for (AssetKind kind : all) {
-            if (!kind.gcEligible()) {
-                ordered[idx++] = kind;
-            }
-        }
-        for (AssetKind kind : all) {
-            if (kind.gcEligible()) {
-                ordered[idx++] = kind;
-            }
-        }
-        return ordered;
+        // Persistent kinds win when identical content was also used as paint.
+        Arrays.sort(all, Comparator.comparing(AssetKind::gcEligible));
+        return all;
     }
 
     /**
@@ -100,30 +92,66 @@ public final class ContentAssetStore implements AutoCloseable {
         }
     }
 
+    // Keep file stamps inside the bounded read cache, never in the permanent asset index.
+    private record CachedBlob(byte[] bytes, FileStamp stamp) {}
+
+    private record FileStamp(Path path, BasicFileAttributes attributes) {
+        static FileStamp read(Path path) throws IOException {
+            return new FileStamp(path, Files.readAttributes(path, BasicFileAttributes.class));
+        }
+
+        boolean unchanged() throws IOException {
+            try {
+                BasicFileAttributes current = Files.readAttributes(path, BasicFileAttributes.class);
+                return current.isRegularFile() && current.size() == attributes.size()
+                        && current.lastModifiedTime().equals(attributes.lastModifiedTime())
+                        && current.creationTime().equals(attributes.creationTime())
+                        && Objects.equals(current.fileKey(), attributes.fileKey());
+            } catch (NoSuchFileException removed) {
+                return false;
+            }
+        }
+    }
+
     private static final class MutableMeta {
         AssetKind kind;
         final int sizeBytes;
         int legacyRefCount;
         long unreferencedSinceMs;
-        long lastTouchedMs;
         boolean explicitlyReleased;
         boolean gcEligible;
 
-        MutableMeta(AssetKind kind, int sizeBytes, long nowMs) {
+        MutableMeta(AssetKind kind, int sizeBytes) {
             this.kind = kind;
             this.sizeBytes = sizeBytes;
-            this.legacyRefCount = 0;
-            this.unreferencedSinceMs = 0L;
-            this.lastTouchedMs = nowMs;
-            this.explicitlyReleased = false;
             this.gcEligible = kind.gcEligible();
+        }
+
+        void markActive() {
+            explicitlyReleased = false;
+            unreferencedSinceMs = 0L;
+        }
+
+        void markReleased(long now) {
+            explicitlyReleased = true;
+            unreferencedSinceMs = gcEligible ? now : 0L;
+        }
+
+        boolean promotedBy(AssetKind next) {
+            return kind.gcEligible() && !next.gcEligible();
+        }
+
+        void promote(AssetKind next) {
+            kind = next;
+            gcEligible = false;
+            unreferencedSinceMs = 0L;
         }
     }
 
     private final Path rootDir; // nullable for pure in-memory store (tests / ephemeral)
     private final LongSupplier clockMs;
     private final int maxCacheEntries;
-    private final Map<AssetHash, byte[]> memCache;
+    private final Map<AssetHash, CachedBlob> memCache;
     private final Map<AssetHash, MutableMeta> metadata = new LinkedHashMap<>();
     private final Map<String, Set<AssetHash>> leasesByOwner = new LinkedHashMap<>();
     private final Map<AssetHash, Set<String>> ownersByHash = new LinkedHashMap<>();
@@ -161,7 +189,7 @@ public final class ContentAssetStore implements AutoCloseable {
         }) : null;
         this.memCache = new LinkedHashMap<>(64, 0.75f, true) {
             @Override
-            protected boolean removeEldestEntry(Map.Entry<AssetHash, byte[]> eldest) {
+            protected boolean removeEldestEntry(Map.Entry<AssetHash, CachedBlob> eldest) {
                 return ContentAssetStore.this.rootDir != null
                         && size() > ContentAssetStore.this.maxCacheEntries;
             }
@@ -266,73 +294,34 @@ public final class ContentAssetStore implements AutoCloseable {
     /** Store bytes under their verified SHA-256 digest; returns the digest. */
     public synchronized AssetHash put(AssetKind kind, byte[] bytes) throws IOException {
         requireOpen();
-        Objects.requireNonNull(kind, "kind");
-        Objects.requireNonNull(bytes, "bytes");
-        if (bytes.length == 0 || bytes.length > kind.maxBytes()) {
-            throw new IllegalArgumentException(
-                    "Asset size " + bytes.length + " outside (0, " + kind.maxBytes() + "] for " + kind);
-        }
-        AssetHash hash = AssetHash.ofBytes(bytes);
-        putVerified(kind, hash, bytes);
-        return hash;
+        return putBytes(kind, null, bytes);
     }
 
     /** Store bytes verifying they match {@code expectedHash}; throws {@link IllegalArgumentException} on mismatch. */
     public synchronized void putVerified(AssetKind kind, AssetHash expectedHash, byte[] bytes) throws IOException {
         requireOpen();
+        putBytes(kind, Objects.requireNonNull(expectedHash, "expectedHash"), bytes);
+    }
+
+    private AssetHash putBytes(AssetKind kind, AssetHash expected, byte[] bytes) throws IOException {
+        checkSize(kind, bytes.length);
+        AssetHash hash = AssetHash.ofBytes(bytes);
+        checkHash(expected, hash);
+        return install(kind, hash, bytes.length, bytes, null);
+    }
+
+    private static void checkSize(AssetKind kind, long size) {
         Objects.requireNonNull(kind, "kind");
-        Objects.requireNonNull(expectedHash, "expectedHash");
-        Objects.requireNonNull(bytes, "bytes");
-        if (bytes.length == 0 || bytes.length > kind.maxBytes()) {
+        if (size <= 0 || size > kind.maxBytes()) {
             throw new IllegalArgumentException(
-                    "Asset size " + bytes.length + " outside (0, " + kind.maxBytes() + "] for " + kind);
+                    "Asset size " + size + " outside (0, " + kind.maxBytes() + "] for " + kind);
         }
-        AssetHash actual = AssetHash.ofBytes(bytes);
-        if (!actual.equals(expectedHash)) {
-            throw new IllegalArgumentException("SHA-256 mismatch: expected " + expectedHash + ", got " + actual);
+    }
+
+    private static void checkHash(AssetHash expected, AssetHash actual) {
+        if (expected != null && !actual.equals(expected)) {
+            throw new IllegalArgumentException("SHA-256 mismatch: expected " + expected + ", got " + actual);
         }
-        long now = clockMs.getAsLong();
-        MutableMeta existing = metadata.get(actual);
-        if (existing != null) {
-            boolean stateChanged = false;
-            existing.lastTouchedMs = now;
-            // Re-putting under a persistent kind promotes any PAINT_PNG entry, materializes the
-            // persistent-kind blob append-only on disk, and permanently protects the hash from GC.
-            if (!kind.gcEligible() && (existing.kind.gcEligible() || existing.gcEligible)) {
-                if (existing.kind.gcEligible()) {
-                    if (rootDir != null) {
-                        writeBlobAppendOnly(blobPath(kind, actual), bytes);
-                    }
-                    existing.kind = kind;
-                }
-                existing.gcEligible = false;
-                existing.unreferencedSinceMs = 0L;
-                stateChanged = true;
-            }
-            // Re-uploading a previously released blob refreshes it back to unreleased state.
-            if (existing.explicitlyReleased || existing.unreferencedSinceMs != 0L) {
-                existing.explicitlyReleased = false;
-                existing.unreferencedSinceMs = 0L;
-                stateChanged = true;
-            }
-            if (!memCache.containsKey(actual) && shouldCacheInMemory(bytes.length)) {
-                memCache.put(actual, bytes.clone());
-            }
-            if (stateChanged) {
-                persistManifestBestEffort();
-            }
-            return;
-        }
-        if (rootDir != null) {
-            writeBlobAppendOnly(blobPath(kind, actual), bytes);
-        }
-        if (shouldCacheInMemory(bytes.length)) {
-            memCache.put(actual, bytes.clone());
-        }
-        MutableMeta created = new MutableMeta(kind, bytes.length, now);
-        metadata.put(actual, created);
-        manifestVersion++;
-        persistManifestBestEffort();
     }
 
     /**
@@ -345,53 +334,56 @@ public final class ContentAssetStore implements AutoCloseable {
         Objects.requireNonNull(kind, "kind");
         Objects.requireNonNull(sourceFile, "sourceFile");
         long size = Files.size(sourceFile);
-        if (size <= 0L || size > kind.maxBytes()) {
-            throw new IllegalArgumentException(
-                    "Asset size " + size + " outside (0, " + kind.maxBytes() + "] for " + kind);
-        }
-        if (rootDir == null) {
-            byte[] bytes = Files.readAllBytes(sourceFile);
-            AssetHash actual = AssetHash.ofBytes(bytes);
-            if (expectedHash != null && !actual.equals(expectedHash)) {
-                throw new IllegalArgumentException("SHA-256 mismatch: expected " + expectedHash + ", got " + actual);
+        checkSize(kind, size);
+        if (rootDir == null) return putBytes(kind, expectedHash, Files.readAllBytes(sourceFile));
+
+        // Hash the bytes being staged. Reopening a source after hashing could copy a different file.
+        Path staged = createBlobTemp(rootDir.resolve(kind.subDir()));
+        try {
+            var digest = AssetHash.newSha256();
+            try (var in = new DigestInputStream(Files.newInputStream(sourceFile), digest);
+                 var out = Files.newOutputStream(staged)) {
+                if (in.transferTo(out) != size) throw new IOException("Asset size changed during import");
             }
-            putVerified(kind, actual, bytes);
-            return actual;
+            AssetHash hash = AssetHash.ofDigest(digest);
+            checkHash(expectedHash, hash);
+            return install(kind, hash, (int) size, null, staged);
+        } finally {
+            Files.deleteIfExists(staged);
         }
-        AssetHash actual = AssetHash.ofFile(sourceFile);
-        if (expectedHash != null && !actual.equals(expectedHash)) {
-            throw new IllegalArgumentException("SHA-256 mismatch: expected " + expectedHash + ", got " + actual);
+    }
+
+    /** Publish the blob before changing the index, cache or release status. */
+    private AssetHash install(AssetKind kind, AssetHash hash, int size, byte[] bytes, Path staged) throws IOException {
+        MutableMeta existing = metadata.get(hash);
+        if (existing != null && existing.sizeBytes != size) {
+            throw new IOException("Stored asset size does not match content for " + hash);
         }
-        long now = clockMs.getAsLong();
-        MutableMeta existing = metadata.get(actual);
-        if (existing != null) {
-            boolean stateChanged = false;
-            existing.lastTouchedMs = now;
-            if (!kind.gcEligible() && (existing.kind.gcEligible() || existing.gcEligible)) {
-                if (existing.kind.gcEligible()) {
-                    copyBlobAppendOnly(blobPath(kind, actual), sourceFile);
-                    existing.kind = kind;
-                }
-                existing.gcEligible = false;
-                existing.unreferencedSinceMs = 0L;
-                stateChanged = true;
-            }
-            if (existing.explicitlyReleased || existing.unreferencedSinceMs != 0L) {
-                existing.explicitlyReleased = false;
-                existing.unreferencedSinceMs = 0L;
-                stateChanged = true;
-            }
-            if (stateChanged) {
-                persistManifestBestEffort();
-            }
-            return actual;
+        boolean promote = existing != null && existing.promotedBy(kind);
+        AssetKind destination = existing == null || promote ? kind : existing.kind;
+        CachedBlob cached = memCache.get(hash);
+        boolean cache = cached != null || bytes != null && shouldCacheInMemory(size);
+        FileStamp stamp = cached == null || promote ? null : cached.stamp();
+        if (rootDir != null && (staged != null || stamp == null || !stamp.unchanged())) {
+            Path path = blobPath(destination, hash);
+            if (staged != null) publishBlob(staged, path, hash, size);
+            else if (Files.exists(path)) requireMatchingBlob(path, hash, size);
+            else writeBlob(path, hash, bytes);
+            if (cache) stamp = FileStamp.read(path);
         }
-        copyBlobAppendOnly(blobPath(kind, actual), sourceFile);
-        MutableMeta created = new MutableMeta(kind, (int) size, now);
-        metadata.put(actual, created);
-        manifestVersion++;
+        if (cache && (cached == null || cached.stamp() != stamp)) {
+            memCache.put(hash, new CachedBlob(cached == null ? bytes.clone() : cached.bytes(), stamp));
+        }
+        if (existing == null) {
+            metadata.put(hash, new MutableMeta(kind, size));
+            manifestVersion++;
+        } else {
+            if (!promote && !existing.explicitlyReleased && existing.unreferencedSinceMs == 0L) return hash;
+            if (promote) existing.promote(kind);
+            existing.markActive();
+        }
         persistManifestBestEffort();
-        return actual;
+        return hash;
     }
 
     /** Returns the immutable on-disk blob path for {@code hash} when backed by disk storage. */
@@ -438,7 +430,7 @@ public final class ContentAssetStore implements AutoCloseable {
         }
     }
 
-    /** Alias for {@link #exists(AssetHash)} matching Z0-C05 Contract 3 naming. */
+    /** Alias for {@link #exists(AssetHash)}. */
     public synchronized boolean has(AssetHash hash) {
         return exists(hash);
     }
@@ -448,10 +440,8 @@ public final class ContentAssetStore implements AutoCloseable {
         if (hash == null) {
             return Optional.empty();
         }
-        byte[] cached = memCache.get(hash);
-        if (cached != null) {
-            return Optional.of(cached.clone());
-        }
+        CachedBlob cached = memCache.get(hash);
+        if (cached != null) return Optional.of(cached.bytes().clone());
         MutableMeta m = metadata.get(hash);
         if (m == null) {
             m = probeDiskForHashLocked(hash, true);
@@ -460,24 +450,26 @@ public final class ContentAssetStore implements AutoCloseable {
             return Optional.empty();
         }
         Path path = blobPath(m.kind, hash);
-        if (!Files.isRegularFile(path)) {
+        FileStamp stamp;
+        try {
+            stamp = FileStamp.read(path);
+        } catch (NoSuchFileException removed) {
             return Optional.empty();
         }
+        if (!stamp.attributes().isRegularFile()) return Optional.empty();
+        if (stamp.attributes().size() != m.sizeBytes) throw new IOException("Corrupt asset size on disk for hash " + hash);
         byte[] diskBytes = Files.readAllBytes(path);
-        if (diskBytes.length == 0 || diskBytes.length > m.kind.maxBytes()) {
-            return Optional.empty();
-        }
-        if (!AssetHash.ofBytes(diskBytes).equals(hash)) {
+        if (diskBytes.length != m.sizeBytes || !AssetHash.ofBytes(diskBytes).equals(hash)) {
             throw new IOException("Corrupt asset blob on disk for hash " + hash);
         }
         if (shouldCacheInMemory(diskBytes.length)) {
-            memCache.put(hash, diskBytes);
+            memCache.put(hash, new CachedBlob(diskBytes, stamp));
             return Optional.of(diskBytes.clone());
         }
         return Optional.of(diskBytes);
     }
 
-    /** Alias for {@link #get(AssetHash)} matching Z0-C05 Contract 3 naming. */
+    /** Alias for {@link #get(AssetHash)}. */
     public synchronized Optional<byte[]> read(AssetHash hash) throws IOException {
         return get(hash);
     }
@@ -531,31 +523,23 @@ public final class ContentAssetStore implements AutoCloseable {
                 if (m == null && discoverFiles) {
                     m = probeDiskForHashLocked(h, false);
                 }
-                if (m != null) {
-                    m.explicitlyReleased = false;
-                    m.unreferencedSinceMs = 0L;
-                    m.lastTouchedMs = now;
-                }
+                if (m != null) m.markActive();
             }
         }
 
         // Release hashes previously owned by this ownerKey that are no longer in next.
         if (prev != null) {
             for (AssetHash h : prev) {
-                if (!next.contains(h)) {
-                    Set<String> owners = ownersByHash.get(h);
-                    if (owners != null) {
-                        owners.remove(validatedOwner);
-                        if (owners.isEmpty()) {
-                            ownersByHash.remove(h);
-                        }
-                    }
-                    MutableMeta m = metadata.get(h);
-                    if (m != null && effectiveRefCountLocked(h, m) == 0) {
-                        m.explicitlyReleased = true;
-                        m.unreferencedSinceMs = m.gcEligible ? now : 0L;
-                        newlyUnreferenced.add(h);
-                    }
+                if (next.contains(h)) continue;
+                Set<String> owners = ownersByHash.get(h);
+                if (owners != null) {
+                    owners.remove(validatedOwner);
+                    if (owners.isEmpty()) ownersByHash.remove(h);
+                }
+                MutableMeta m = metadata.get(h);
+                if (m != null && effectiveRefCountLocked(h, m) == 0) {
+                    m.markReleased(now);
+                    newlyUnreferenced.add(h);
                 }
             }
         }
@@ -583,28 +567,30 @@ public final class ContentAssetStore implements AutoCloseable {
     }
 
     /**
-     * Legacy non-idempotent refcount retain retained for backward compatibility with pre-lease callers.
+     * Retain one legacy reference, including repeated references from the same caller.
      * New code should prefer idempotent owner-keyed {@link #upsertOwnerLeases(String, Set)}.
      */
     public synchronized void retain(AssetHash hash) {
         requireOpen();
-        Objects.requireNonNull(hash, "hash");
-        MutableMeta m = metadata.get(hash);
-        if (m == null) {
-            m = probeDiskForHashLocked(hash, false);
-        }
-        if (m == null) {
-            throw new IllegalStateException("Cannot retain unknown asset: " + hash);
-        }
-        m.legacyRefCount = Math.max(0, m.legacyRefCount) + 1;
-        m.explicitlyReleased = false;
-        m.unreferencedSinceMs = 0L;
-        m.lastTouchedMs = clockMs.getAsLong();
+        MutableMeta target = retainTarget(hash);
+        target.legacyRefCount++;
+        target.markActive();
         persistManifestBestEffort();
     }
 
+    private MutableMeta retainTarget(AssetHash hash) {
+        Objects.requireNonNull(hash, "hash");
+        MutableMeta target = metadata.get(hash);
+        if (target == null) target = probeDiskForHashLocked(hash, false);
+        if (target == null) throw new IllegalStateException("Cannot retain unknown asset: " + hash);
+        if (target.legacyRefCount == Integer.MAX_VALUE) {
+            throw new IllegalStateException("Too many references to asset: " + hash);
+        }
+        return target;
+    }
+
     /**
-     * Legacy non-idempotent batch refcount retain retained for backward compatibility.
+     * Retain all legacy references, including duplicate hashes.
      * Validates all hashes before mutating state so partial failures never drift refcounts.
      */
     public synchronized void retainAll(Collection<AssetHash> hashes) {
@@ -612,51 +598,40 @@ public final class ContentAssetStore implements AutoCloseable {
         if (hashes == null || hashes.isEmpty()) {
             return;
         }
-        List<MutableMeta> targets = new ArrayList<>(hashes.size());
-        for (AssetHash h : hashes) {
-            Objects.requireNonNull(h, "hash");
-            MutableMeta m = metadata.get(h);
-            if (m == null) {
-                m = probeDiskForHashLocked(h, false);
+        // A batch can refer to the same image more than once. Check totals before retaining any.
+        Map<MutableMeta, Integer> increments = new IdentityHashMap<>();
+        for (AssetHash hash : hashes) {
+            MutableMeta target = retainTarget(hash);
+            int count = increments.merge(target, 1, Integer::sum);
+            if (count > Integer.MAX_VALUE - target.legacyRefCount) {
+                throw new IllegalStateException("Too many references to asset: " + hash);
             }
-            if (m == null) {
-                throw new IllegalStateException("Cannot retain unknown asset: " + h);
-            }
-            targets.add(m);
         }
-        long now = clockMs.getAsLong();
-        for (MutableMeta m : targets) {
-            m.legacyRefCount = Math.max(0, m.legacyRefCount) + 1;
-            m.explicitlyReleased = false;
-            m.unreferencedSinceMs = 0L;
-            m.lastTouchedMs = now;
-        }
+        increments.forEach((target, count) -> {
+            target.legacyRefCount += count;
+            target.markActive();
+        });
         persistManifestBestEffort();
     }
 
     /**
-     * Legacy non-idempotent refcount release retained for backward compatibility.
+     * Release one legacy reference.
      * New code should prefer idempotent owner-keyed {@link #releaseOwner(String)}.
      */
     public synchronized void release(AssetHash hash) {
         requireOpen();
-        if (hash == null) {
-            return;
-        }
-        MutableMeta m = metadata.get(hash);
-        if (m == null) {
-            return;
-        }
-        long now = clockMs.getAsLong();
-        m.legacyRefCount = Math.max(0, m.legacyRefCount - 1);
-        if (effectiveRefCountLocked(hash, m) == 0) {
-            m.explicitlyReleased = true;
-            m.unreferencedSinceMs = m.gcEligible ? now : 0L;
-        }
-        persistManifestBestEffort();
+        if (releaseReference(hash, clockMs.getAsLong())) persistManifestBestEffort();
     }
 
-    /** Legacy non-idempotent batch refcount release retained for backward compatibility. */
+    private boolean releaseReference(AssetHash hash, long now) {
+        MutableMeta m = metadata.get(hash);
+        if (m == null) return false;
+        if (m.legacyRefCount > 0) m.legacyRefCount--;
+        if (effectiveRefCountLocked(hash, m) == 0) m.markReleased(now);
+        return true;
+    }
+
+    /** Release all matching legacy references, including duplicate hashes. */
     public synchronized void releaseAll(Collection<AssetHash> hashes) {
         requireOpen();
         if (hashes == null || hashes.isEmpty()) {
@@ -664,21 +639,7 @@ public final class ContentAssetStore implements AutoCloseable {
         }
         boolean any = false;
         long now = clockMs.getAsLong();
-        for (AssetHash h : hashes) {
-            if (h == null) {
-                continue;
-            }
-            MutableMeta m = metadata.get(h);
-            if (m == null) {
-                continue;
-            }
-            m.legacyRefCount = Math.max(0, m.legacyRefCount - 1);
-            if (effectiveRefCountLocked(h, m) == 0) {
-                m.explicitlyReleased = true;
-                m.unreferencedSinceMs = m.gcEligible ? now : 0L;
-            }
-            any = true;
-        }
+        for (AssetHash hash : hashes) any |= releaseReference(hash, now);
         if (any) {
             persistManifestBestEffort();
         }
@@ -724,7 +685,6 @@ public final class ContentAssetStore implements AutoCloseable {
             AssetHash hash = entry.getKey();
             MutableMeta m = entry.getValue();
 
-            // Dir #2 / Turn 89-90 hard rule: ONLY PAINT_PNG is GC-eligible.
             if (!m.gcEligible || !m.kind.gcEligible()) {
                 continue;
             }
@@ -736,7 +696,6 @@ public final class ContentAssetStore implements AutoCloseable {
                 }
                 continue;
             }
-            // Dir #2 hard rule: NEVER sweep unreleased PAINT_PNG blobs.
             if (!m.explicitlyReleased) {
                 continue;
             }
@@ -747,21 +706,17 @@ public final class ContentAssetStore implements AutoCloseable {
                 continue;
             }
             if (nowMs - m.unreferencedSinceMs >= graceMs) {
-                evicted.add(hash);
-                memCache.remove(hash);
                 if (rootDir != null) {
                     Files.deleteIfExists(blobPath(m.kind, hash));
                 }
+                evicted.add(hash);
+                memCache.remove(hash);
                 it.remove();
                 mutated = true;
             }
         }
-        if (!evicted.isEmpty()) {
-            manifestVersion++;
-            persistManifestBestEffort();
-        } else if (mutated) {
-            persistManifestBestEffort();
-        }
+        if (!evicted.isEmpty()) manifestVersion++;
+        if (mutated) persistManifestBestEffort();
         return List.copyOf(evicted);
     }
 
@@ -848,7 +803,7 @@ public final class ContentAssetStore implements AutoCloseable {
     private int effectiveRefCountLocked(AssetHash hash, MutableMeta meta) {
         Set<String> owners = ownersByHash.get(hash);
         int ownerRefs = owners == null ? 0 : owners.size();
-        return ownerRefs + Math.max(0, meta.legacyRefCount);
+        return (int) Math.min(Integer.MAX_VALUE, (long) ownerRefs + meta.legacyRefCount);
     }
 
     private static String validateOwnerKey(String ownerKey) {
@@ -900,65 +855,58 @@ public final class ContentAssetStore implements AutoCloseable {
                 m.unreferencedSinceMs = 0L;
             }
             if (effectiveRefCountLocked(hash, m) > 0) {
-                m.explicitlyReleased = false;
-                m.unreferencedSinceMs = 0L;
+                m.markActive();
             }
         }
 
         boolean discoveredNew = false;
         for (AssetKind kind : DISK_SCAN_ORDER) {
             Path sub = rootDir.resolve(kind.subDir());
-            if (!Files.isDirectory(sub)) {
-                continue;
-            }
-            String ext = kind.extension();
+            if (!Files.isDirectory(sub)) continue;
             try (Stream<Path> files = Files.list(sub)) {
-                for (Path p : (Iterable<Path>) files::iterator) {
-                    if (!Files.isRegularFile(p)) {
-                        continue;
-                    }
-                    String name = p.getFileName().toString();
-                    if (!name.endsWith(ext)) {
-                        continue;
-                    }
-                    String hex = name.substring(0, name.length() - ext.length());
-                    if (hex.length() != 64) {
-                        continue;
-                    }
-                    try {
-                        AssetHash hash = new AssetHash(hex);
-                        MutableMeta existing = metadata.get(hash);
-                        if (existing != null) {
-                            if (!kind.gcEligible() && (existing.kind.gcEligible() || existing.gcEligible)) {
-                                long size = Files.size(p);
-                                if (size > 0L && size <= kind.maxBytes() && size == existing.sizeBytes) {
-                                    existing.kind = kind;
-                                    existing.gcEligible = false;
-                                    existing.unreferencedSinceMs = 0L;
-                                    discoveredNew = true;
-                                }
-                            }
-                            continue;
-                        }
-                        long size = Files.size(p);
-                        if (size <= 0L || size > kind.maxBytes()) {
-                            continue;
-                        }
-                        // Unindexed pre-existing disk assets start unreleased so GC never wipes live/upgraded saves.
-                        MutableMeta m = new MutableMeta(kind, (int) size, now);
-                        metadata.put(hash, m);
-                        discoveredNew = true;
-                    } catch (IllegalArgumentException | IOException ignored) {
-                        // Ignore stray non-hash files
-                    }
+                for (Path path : (Iterable<Path>) files::iterator) {
+                    discoveredNew |= discoverBlob(kind, path);
                 }
-            } catch (IOException ignored) {
-                // Best-effort scan
+            } catch (IOException | UncheckedIOException ignored) {
+                // Other asset folders and the manifest can still be loaded.
             }
         }
         if (migratedFromLegacy || discoveredNew) {
             persistManifestBestEffort();
         }
+    }
+
+    private boolean discoverBlob(AssetKind kind, Path path) {
+        String name = path.getFileName().toString();
+        String ext = kind.extension();
+        if (name.length() != 64 + ext.length() || !name.endsWith(ext)) return false;
+        String hex = name.substring(0, 64);
+        if (!AssetHash.isValidHex(hex)) return false;
+        AssetHash hash = new AssetHash(hex);
+        MutableMeta existing = metadata.get(hash);
+        if (existing != null && !existing.promotedBy(kind)) return false;
+        int size = blobSize(path, kind);
+        if (size == 0) return false;
+        if (existing == null) {
+            // Discovered files have no release history. Keep them until an explicit release.
+            metadata.put(hash, new MutableMeta(kind, size));
+        } else {
+            if (existing.sizeBytes != size) return false;
+            existing.promote(kind);
+        }
+        return true;
+    }
+
+    private static int blobSize(Path file, AssetKind kind) {
+        try {
+            if (Files.isRegularFile(file)) {
+                long size = Files.size(file);
+                if (size > 0 && size <= kind.maxBytes()) return (int) size;
+            }
+        } catch (IOException ignored) {
+            // A file may disappear while the directory is being indexed.
+        }
+        return 0;
     }
 
     private void loadManifestFile(Path file, long now) {
@@ -987,47 +935,35 @@ public final class ContentAssetStore implements AutoCloseable {
             }
             try {
                 String[] parts = line.split("\\|", -1);
-                if (parts.length == 0) {
-                    continue;
-                }
-                if ("B".equals(parts[0])) {
-                    parseBlobLineV2(parts, now);
-                } else if ("L".equals(parts[0])) {
+                if ("L".equals(parts[0])) {
                     parseLeaseLineV2(parts);
-                } else if (parts.length >= 5) {
-                    parseLegacyBlobLine(parts, now);
+                } else {
+                    parseBlobLine(parts, now);
                 }
-            } catch (Exception ignored) {
-                // Isolate malformed manifest line without discarding subsequent valid lines
+            } catch (IllegalArgumentException ignored) {
+                // Keep the other records if a line is malformed.
             }
         }
     }
 
-    private void parseBlobLineV2(String[] parts, long now) throws IOException {
-        if (parts.length < 7) {
-            return;
+    private void parseBlobLine(String[] parts, long now) {
+        boolean v2 = "B".equals(parts[0]);
+        if (parts.length < (v2 ? 7 : 5)) return;
+        int start = v2 ? 1 : 0;
+        AssetKind kind = AssetKind.valueOf(parts[start]);
+        AssetHash hash = new AssetHash(parts[start + 1]);
+        int size = Integer.parseInt(parts[start + 2]);
+        if (size <= 0 || size != blobSize(blobPath(kind, hash), kind)) return;
+
+        MutableMeta m = new MutableMeta(kind, size);
+        m.legacyRefCount = Math.max(0, Integer.parseInt(parts[start + 3]));
+        if (v2) {
+            long unrefSince = Long.parseLong(parts[5]);
+            m.gcEligible = kind.gcEligible() && (parts.length < 8 || "1".equals(parts[7]));
+            if ("1".equals(parts[6]) && m.legacyRefCount == 0) {
+                m.markReleased(unrefSince > 0L ? unrefSince : now);
+            }
         }
-        AssetKind kind = AssetKind.valueOf(parts[1]);
-        AssetHash hash = new AssetHash(parts[2]);
-        int size = Integer.parseInt(parts[3]);
-        int legacyRefs = Math.max(0, Integer.parseInt(parts[4]));
-        long unrefSince = Long.parseLong(parts[5]);
-        boolean released = "1".equals(parts[6]);
-        boolean gcEligible = kind.gcEligible() && (parts.length < 8 || "1".equals(parts[7]));
-        if (size <= 0 || size > kind.maxBytes()) {
-            return;
-        }
-        Path blob = blobPath(kind, hash);
-        if (!Files.isRegularFile(blob) || Files.size(blob) != size) {
-            return;
-        }
-        MutableMeta m = new MutableMeta(kind, size, now);
-        m.legacyRefCount = legacyRefs;
-        m.gcEligible = gcEligible;
-        m.explicitlyReleased = released && legacyRefs == 0;
-        m.unreferencedSinceMs = (m.gcEligible && m.explicitlyReleased)
-                ? (unrefSince > 0L ? unrefSince : now)
-                : 0L;
         metadata.put(hash, m);
     }
 
@@ -1044,49 +980,17 @@ public final class ContentAssetStore implements AutoCloseable {
         ownersByHash.computeIfAbsent(hash, k -> new LinkedHashSet<>()).add(ownerKey);
     }
 
-    private void parseLegacyBlobLine(String[] parts, long now) throws IOException {
-        AssetKind kind = AssetKind.valueOf(parts[0]);
-        AssetHash hash = new AssetHash(parts[1]);
-        int size = Integer.parseInt(parts[2]);
-        int refs = Math.max(0, Integer.parseInt(parts[3]));
-        if (size <= 0 || size > kind.maxBytes()) {
-            return;
-        }
-        Path blob = blobPath(kind, hash);
-        if (!Files.isRegularFile(blob) || Files.size(blob) != size) {
-            return;
-        }
-        MutableMeta m = new MutableMeta(kind, size, now);
-        m.legacyRefCount = refs;
-        m.gcEligible = kind.gcEligible();
-        // Legacy v1 manifests did not distinguish unreleased vs explicitly released blobs; default safe (unreleased).
-        m.explicitlyReleased = false;
-        m.unreferencedSinceMs = 0L;
-        metadata.put(hash, m);
-    }
-
     private MutableMeta probeDiskForHashLocked(AssetHash hash, boolean persist) {
         if (rootDir == null || hash == null) {
             return null;
         }
-        long now = clockMs.getAsLong();
         for (AssetKind kind : DISK_SCAN_ORDER) {
-            Path p = blobPath(kind, hash);
-            if (Files.isRegularFile(p)) {
-                try {
-                    long size = Files.size(p);
-                    if (size > 0L && size <= kind.maxBytes()) {
-                        MutableMeta m = new MutableMeta(kind, (int) size, now);
-                        metadata.put(hash, m);
-                        if (persist) {
-                            persistManifestBestEffort();
-                        }
-                        return m;
-                    }
-                } catch (IOException ignored) {
-                    // Continue probing
-                }
-            }
+            int size = blobSize(blobPath(kind, hash), kind);
+            if (size == 0) continue;
+            MutableMeta m = new MutableMeta(kind, size);
+            metadata.put(hash, m);
+            if (persist) persistManifestBestEffort();
+            return m;
         }
         return null;
     }
@@ -1152,61 +1056,43 @@ public final class ContentAssetStore implements AutoCloseable {
         return resolved;
     }
 
-    /**
-     * Strictly append-only blob write: temp file ({@code CREATE_NEW}) + atomic move WITHOUT
-     * {@code REPLACE_EXISTING}. Existing immutable content-addressed blobs are NEVER overwritten.
-     */
-    private static void writeBlobAppendOnly(Path target, byte[] bytes) throws IOException {
-        if (Files.exists(target)) {
-            return;
+    private static Path createBlobTemp(Path directory) throws IOException {
+        if (!Files.isDirectory(directory)) Files.createDirectories(directory);
+        return Files.createTempFile(directory, ".tmp-", ".blob");
+    }
+
+    private static void requireMatchingBlob(Path target, AssetHash hash, int size) throws IOException {
+        if (!Files.isRegularFile(target) || Files.size(target) != size || !AssetHash.ofFile(target, size).equals(hash)) {
+            throw new IOException("Existing asset does not match its content address: " + hash);
         }
+    }
+
+    private static void writeBlob(Path target, AssetHash hash, byte[] bytes) throws IOException {
         Path parent = target.getParent();
-        if (parent != null) {
-            Files.createDirectories(parent);
-        }
-        Path tmpDir = parent != null ? parent : Path.of(".");
-        Path tmp = tmpDir.resolve(".tmp-" + UUID.randomUUID() + ".blob");
+        if (!Files.isDirectory(parent)) Files.createDirectories(parent);
+        Path tmp = parent.resolve(".tmp-" + UUID.randomUUID() + ".blob");
         try {
             Files.write(tmp, bytes, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
-            if (Files.exists(target)) {
-                return;
-            }
-            try {
-                Files.move(tmp, target, StandardCopyOption.ATOMIC_MOVE);
-            } catch (AtomicMoveNotSupportedException ignored) {
-                Files.move(tmp, target);
-            }
-        } catch (FileAlreadyExistsException ignored) {
-            // Strictly append-only: concurrent creator already materialized this immutable digest.
+            publishBlob(tmp, target, hash, bytes.length);
         } finally {
             Files.deleteIfExists(tmp);
         }
     }
 
-    private static void copyBlobAppendOnly(Path target, Path source) throws IOException {
+    /** Immutable blobs can be created or reused, never replaced. */
+    private static void publishBlob(Path tmp, Path target, AssetHash hash, int size) throws IOException {
         if (Files.exists(target)) {
+            requireMatchingBlob(target, hash, size);
             return;
         }
-        Path parent = target.getParent();
-        if (parent != null) {
-            Files.createDirectories(parent);
-        }
-        Path tmpDir = parent != null ? parent : Path.of(".");
-        Path tmp = tmpDir.resolve(".tmp-" + UUID.randomUUID() + ".blob");
         try {
-            Files.copy(source, tmp);
-            if (Files.exists(target)) {
-                return;
-            }
             try {
                 Files.move(tmp, target, StandardCopyOption.ATOMIC_MOVE);
             } catch (AtomicMoveNotSupportedException ignored) {
                 Files.move(tmp, target);
             }
-        } catch (FileAlreadyExistsException ignored) {
-            // Strictly append-only
-        } finally {
-            Files.deleteIfExists(tmp);
+        } catch (FileAlreadyExistsException race) {
+            requireMatchingBlob(target, hash, size);
         }
     }
 

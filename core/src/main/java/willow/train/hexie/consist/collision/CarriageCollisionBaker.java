@@ -1,5 +1,8 @@
 package willow.train.hexie.consist.collision;
 
+import static willow.train.hexie.consist.CarriagePartGeometry.isRightHinge;
+import static willow.train.hexie.consist.CarriagePartGeometry.isUpperHalf;
+
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
@@ -12,7 +15,6 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import willow.train.hexie.base.collision.CarriageCollisionShapeCatalog;
-import willow.train.hexie.base.collision.CarriageCollisionShapeCatalog.CellShape;
 import willow.train.hexie.base.collision.CarriageCollisionShapeCatalog.DirectionalShape;
 import willow.train.hexie.base.collision.CarriageCollisionShapeCatalog.PlayerCollisionShell;
 import willow.train.hexie.base.collision.CarriageCollisionShapeCatalog.PlayerCollisionShells;
@@ -21,9 +23,7 @@ import willow.train.hexie.base.collision.ConvexShape;
 import willow.train.hexie.base.space.BlockId;
 import willow.train.hexie.base.space.BlockStateData;
 import willow.train.hexie.base.space.payload.DoorCellData;
-import willow.train.hexie.base.space.payload.ModelWorkbenchCellData;
 import willow.train.hexie.base.space.payload.StationDeviceCellData;
-import willow.train.hexie.base.space.payload.WorkbenchColliderCellData;
 import willow.train.hexie.base.spatial.model.AABB;
 import willow.train.hexie.base.spatial.model.Cell;
 import willow.train.hexie.base.spatial.model.Face;
@@ -36,6 +36,7 @@ import willow.train.hexie.carbody.geometry.PackHeadGeometryCatalog;
 import willow.train.hexie.carbody.geometry.PackHeadGeometryCatalog.HeadShellKind;
 import willow.train.hexie.carbody.geometry.PackShapeCatalog;
 import willow.train.hexie.carbody.geometry.PackShapeCatalog.BuiltinShape;
+import willow.train.hexie.consist.CarriagePartGeometry;
 import willow.train.hexie.consist.sync.CarriageBlockSpace;
 import willow.train.hexie.consist.sync.CarriageBody;
 import willow.train.hexie.consist.sync.CarriageInteractionProtocol.CarriageAttachmentsMsg;
@@ -48,7 +49,7 @@ import willow.train.hexie.consist.sync.CarriageInteractionProtocol.CarriageAttac
  * greedy-merged, flat-grid-indexed {@link CarriageCollisionVolume} ready for arbitrary-angle 3D SAT
  * carriage-entity physics.
  *
- * <p>Preserves all verbatim {@code H:\hexie} collision contracts:
+ * <p>Preserves all legacy HeXie collision contracts:
  * <ul>
  *   <li>All 6 multi-block player collision shells ({@code crh2a_head}, {@code crh2a_endface},
  *       {@code crh1a_head}, {@code crh1a_endface}, {@code ss7d_head}, {@code carriage25g_endface_dc600}
@@ -87,26 +88,6 @@ public final class CarriageCollisionBaker {
     private static final AABB COUPLER_FALLBACK_BOX = boxPx(3, 5, 0, 13, 13, 16);
     private static final Map<String, CouplerBoxTable> COUPLER_CACHE = new ConcurrentHashMap<>();
 
-    /** 16-part modular CRH2A / CRH1A / 25G carbody blocks resolved via {@link PartCellLayoutCatalog}. */
-    private static final Set<String> PART16_MODULAR_PATHS = Set.of(
-            "carriage25g_panel_bottom",
-            "carriage25g_panel_upper",
-            "crh1a_carport_mid",
-            "crh1a_carport_side",
-            "crh1a_skirt",
-            "crh1a_panel_nowindow",
-            "crh1a_panel_small_window",
-            "crh1a_panel_wide_window",
-            "crh2a_carport_side",
-            "crh2a_carport_mid_antenna",
-            "crh2a_skirt_forbogey",
-            "crh2a_skirt_normal",
-            "crh2a_panel_nowindow",
-            "crh2a_panel_nowindow_thick",
-            "crh2a_panel_small_window",
-            "crh2a_panel_wide_window"
-    );
-
     private static final Set<String> LADDER_25_PATHS = Set.of(
             "ladder_25b_original",
             "ladder_25g_original",
@@ -114,12 +95,6 @@ public final class CarriageCollisionBaker {
             "ladder_25t_original_sliding",
             "ladder_25z_original",
             "ladder_marshalled_cr200j"
-    );
-
-    private static final Set<String> CUSTOM_SLIDE_DOOR_PATHS = Set.of(
-            "original_25k_sliding_door",
-            "original_25t_sliding_door",
-            "marshalled_cr200j_door_2"
     );
 
     private static final Set<String> STANDARD_TRAIN_DOOR_PATHS = Set.of(
@@ -439,362 +414,176 @@ public final class CarriageCollisionBaker {
         Objects.requireNonNull(state, "state");
         if (state.isAir()) return List.of();
         Map<Cell, BlockStateData> context = cells == null ? Map.of() : cells;
-        return resolveCellShapesInternal(cell, state, context, forPlayer, true);
+        List<ConvexShape> shell = resolveRegisteredPlayerShell(state.blockId(), state, cell, forPlayer);
+        return combineShapes(primaryShapes(cell, state, context, forPlayer), shell);
     }
 
-    // =========================================================================
-    // 2. Per-Block Collision Resolution (All 9 Packs + Carbody + Z0 + Vanilla)
-    // =========================================================================
-
-    private static List<ConvexShape> resolveCellShapesInternal(Cell cell, BlockStateData state,
-                                                               Map<Cell, BlockStateData> cells,
-                                                               boolean forPlayer,
-                                                               boolean allowMemberRecursion) {
-        BlockId id = state.blockId();
-        List<ConvexShape> extraShell = resolveRegisteredPlayerShell(id, state, cell, forPlayer);
-
-        if (!id.isHexie()) {
-            CellShape vanilla = CarriageCollisionShapeCatalog.resolveVanillaOrFallback(state, cell);
-            return combineShapes(vanilla.shapes(), extraShell);
+    private static List<ConvexShape> primaryShapes(Cell cell, BlockStateData state,
+                                                   Map<Cell, BlockStateData> cells, boolean forPlayer) {
+        if (!state.blockId().isHexie()) {
+            return CarriageCollisionShapeCatalog.resolveVanillaOrFallback(state, cell).shapes();
         }
+        var base = CarriageCollisionShapeCatalog.resolveBaseHexieCollision(state, cell, forPlayer);
+        if (base.isPresent()) return base.get();
 
-        String path = id.path();
-
-        // 1. Z0 base-handled HeXie blocks (seats, FreePaint, FreePlace, ModelWorkbench, facilities, signs, bogeys)
-        Optional<List<ConvexShape>> base = CarriageCollisionShapeCatalog.resolveBaseHexieCollision(state, cell, forPlayer);
-        if (base.isPresent()) {
-            return combineShapes(base.get(), extraShell);
-        }
-
-        // 2. Multi-cell member proxies
-        if ("crh1a_psg_door_member".equals(path)) {
-            return combineShapes(resolveCrh1DoorMemberCollision(cell, state, cells), extraShell);
-        }
-        if ("vehicle_part_member".equals(path)) {
-            if (!allowMemberRecursion) return List.of();
-            return combineShapes(resolveVehiclePartMemberCollision(cell, state, cells, forPlayer), extraShell);
-        }
-
+        String path = state.blockId().path();
         Face facing = CarriageCollisionShapeCatalog.horizontalFacing(state, Face.NORTH);
-
-        // 3. All 6 multi-block head & end-face player collision shells + head floors
-        switch (path) {
+        return switch (path) {
+            case "crh1a_psg_door_member" -> resolveCrh1DoorMemberCollision(cell, state, cells);
+            case "vehicle_part_member" -> resolveVehiclePartMemberCollision(cell, state, cells, forPlayer);
+            case "crh1a_psg_door" -> {
+                boolean upper = isUpperHalf(state);
+                boolean open = isEmuDoorFullyOpen(cells, cell, state, upper);
+                List<AABB> boxes = EmuDoorKinematics.crh1CollisionCellBoxes(0, facing, isRightHinge(state), upper, open);
+                yield CarriageCollisionShapeCatalog.translateToConvex(boxes, cell);
+            }
+            case "crh2a_passenger_door" -> resolveCrh2DoorCollision(Crh2DoorType.PASSENGER, cell, state, cells, facing);
+            case "crh2a_passenger_door_wide" -> resolveCrh2DoorCollision(Crh2DoorType.WIDE_PASSENGER, cell, state, cells, facing);
+            case "crh2a_cab_door" -> resolveCrh2DoorCollision(Crh2DoorType.CAB, cell, state, cells, facing);
             case "crh2a_head", "crh2a_physical_head" -> {
+                // The CRH2A player shell already includes the root floor.
                 List<AABB> boxes = forPlayer
                         ? PackHeadGeometryCatalog.playerShellBoxes(HeadShellKind.CRH2A_HEAD, facing)
                         : PackHeadGeometryCatalog.crh2aFloorBoxes(HeadLayoutMath.HEAD45_ROOT_PART, facing);
-                return combineShapes(CarriageCollisionShapeCatalog.translateToConvex(boxes, cell), extraShell);
+                yield CarriageCollisionShapeCatalog.translateToConvex(boxes, cell);
             }
-            case "crh2a_head_floor" -> {
-                int part = state.intProperty("part", 0);
-                List<AABB> boxes = PackHeadGeometryCatalog.crh2aFloorBoxes(part, facing);
-                return combineShapes(CarriageCollisionShapeCatalog.translateToConvex(boxes, cell), extraShell);
-            }
-            case "crh2a_endface" -> {
-                return combineShapes(translateFloorAndOptionalShell(
-                        UNIT_CUBE_LIST,
-                        forPlayer ? PackHeadGeometryCatalog.playerShellBoxes(HeadShellKind.CRH2A_ENDFACE, facing) : List.of(),
-                        cell), extraShell);
-            }
-            case "crh1a_head" -> {
-                return combineShapes(translateFloorAndOptionalShell(
-                        PackHeadGeometryCatalog.crh1aFloorBoxes(HeadLayoutMath.HEAD6_ROOT_PART, facing),
-                        forPlayer ? PackHeadGeometryCatalog.playerShellBoxes(HeadShellKind.CRH1A_HEAD, facing) : List.of(),
-                        cell), extraShell);
-            }
-            case "crh1a_head_floor" -> {
-                int part = state.intProperty("part", 0);
-                List<AABB> boxes = PackHeadGeometryCatalog.crh1aFloorBoxes(part, facing);
-                return combineShapes(CarriageCollisionShapeCatalog.translateToConvex(boxes, cell), extraShell);
-            }
-            case "crh1a_endface" -> {
-                return combineShapes(translateFloorAndOptionalShell(
-                        UNIT_CUBE_LIST,
-                        forPlayer ? PackHeadGeometryCatalog.playerShellBoxes(HeadShellKind.CRH1A_ENDFACE, facing) : List.of(),
-                        cell), extraShell);
-            }
-            case "ss7d_head" -> {
-                return combineShapes(translateFloorAndOptionalShell(
-                        PackHeadGeometryCatalog.ss7dFloorBoxes(HeadLayoutMath.HEAD6_ROOT_PART, facing),
-                        forPlayer ? PackHeadGeometryCatalog.playerShellBoxes(HeadShellKind.SS7D_HEAD, facing) : List.of(),
-                        cell), extraShell);
-            }
-            case "ss7d_head_floor" -> {
-                int part = state.intProperty("part", 0);
-                List<AABB> boxes = PackHeadGeometryCatalog.ss7dFloorBoxes(part, facing);
-                return combineShapes(CarriageCollisionShapeCatalog.translateToConvex(boxes, cell), extraShell);
-            }
+            case "crh2a_endface" -> floorWithShell(cell, UNIT_CUBE_LIST, HeadShellKind.CRH2A_ENDFACE, facing, forPlayer);
+            case "crh1a_endface" -> floorWithShell(cell, UNIT_CUBE_LIST, HeadShellKind.CRH1A_ENDFACE, facing, forPlayer);
+            case "crh1a_head" -> floorWithShell(cell,
+                    PackHeadGeometryCatalog.crh1aFloorBoxes(HeadLayoutMath.HEAD6_ROOT_PART, facing),
+                    HeadShellKind.CRH1A_HEAD, facing, forPlayer);
+            case "ss7d_head" -> floorWithShell(cell,
+                    PackHeadGeometryCatalog.ss7dFloorBoxes(HeadLayoutMath.HEAD6_ROOT_PART, facing),
+                    HeadShellKind.SS7D_HEAD, facing, forPlayer);
             case "carriage25g_endface_dc600" -> {
                 boolean open = state.booleanProperty("open", false);
                 boolean ac = !"no_ac".equalsIgnoreCase(state.propertyOrDefault("variant", "ac"));
-                return combineShapes(translateFloorAndOptionalShell(
-                        PackHeadGeometryCatalog.carriage25gEndFaceFloorBoxes(facing),
-                        forPlayer ? PackHeadGeometryCatalog.carriage25gEndFaceShellBoxes(facing, open, ac) : List.of(),
-                        cell), extraShell);
+                yield translateFloorAndOptionalShell(PackHeadGeometryCatalog.carriage25gEndFaceFloorBoxes(facing),
+                        forPlayer ? PackHeadGeometryCatalog.carriage25gEndFaceShellBoxes(facing, open, ac) : List.of(), cell);
             }
+            default -> resolvePackShapes(cell, path, state, facing);
+        };
+    }
 
-            // 4. EMU & custom locomotive/carriage doors
-            case "crh1a_psg_door" -> {
-                boolean mirrored = isRightHinge(state);
-                boolean upper = isUpperHalf(state);
-                boolean fullyOpen = isEmuDoorFullyOpen(cells, cell, state, upper);
-                List<AABB> boxes = EmuDoorKinematics.crh1CollisionCellBoxes(0, facing, mirrored, upper, fullyOpen);
-                return combineShapes(CarriageCollisionShapeCatalog.translateToConvex(boxes, cell), extraShell);
-            }
-            case "crh2a_passenger_door" -> {
-                return combineShapes(resolveCrh2DoorCollision(Crh2DoorType.PASSENGER, cell, state, cells, facing), extraShell);
-            }
-            case "crh2a_passenger_door_wide" -> {
-                return combineShapes(resolveCrh2DoorCollision(Crh2DoorType.WIDE_PASSENGER, cell, state, cells, facing), extraShell);
-            }
-            case "crh2a_cab_door" -> {
-                return combineShapes(resolveCrh2DoorCollision(Crh2DoorType.CAB, cell, state, cells, facing), extraShell);
-            }
-            case "ss7d_door" -> {
-                if (state.booleanProperty("open", false)) {
-                    return extraShell;
-                }
-                List<AABB> closed = PackShapeCatalog.ss7dDoorShape(isRightHinge(state), false, isUpperHalf(state), facing);
-                return combineShapes(CarriageCollisionShapeCatalog.translateToConvex(closed, cell), extraShell);
-            }
-            case "hxd3d_cab_door", "df11g_equip_room_door" -> {
-                boolean open = state.booleanProperty("open", false);
-                BuiltinShape shape = open ? BuiltinShape.HXD3D_CAB_DOOR_OPEN_COLLISION : BuiltinShape.HXD3D_CAB_DOOR_CLOSED;
-                return combineShapes(CarriageCollisionShapeCatalog.translateToConvex(PackShapeCatalog.builtin(shape, facing), cell), extraShell);
-            }
-            case "carriage25g_folding_door" -> {
-                if (state.booleanProperty("open", false)) {
-                    return extraShell;
-                }
-                List<AABB> boxes = PackShapeCatalog.builtin(BuiltinShape.CARRIAGE25G_FOLDING_DOOR_PLATE, facing);
-                return combineShapes(CarriageCollisionShapeCatalog.translateToConvex(boxes, cell), extraShell);
-            }
-            case "isolation_door_25bg" -> {
-                boolean open = state.booleanProperty("open", false);
-                BuiltinShape shape = open ? BuiltinShape.ISOLATION_DOOR_25BG_OPEN : BuiltinShape.ISOLATION_DOOR_25BG;
-                return combineShapes(CarriageCollisionShapeCatalog.translateToConvex(PackShapeCatalog.builtin(shape, facing), cell), extraShell);
-            }
+    private static List<ConvexShape> floorWithShell(Cell cell, List<AABB> floor, HeadShellKind kind,
+                                                    Face facing, boolean forPlayer) {
+        if (!forPlayer) return CarriageCollisionShapeCatalog.translateToConvex(floor, cell);
+        return translateFloorAndOptionalShell(floor, PackHeadGeometryCatalog.playerShellBoxes(kind, facing), cell);
+    }
 
-            // 5. Carriage25G folding-door boarding ladder (NON-climbable!)
-            case "carriage25g_foldingdoor_ladder" -> {
-                boolean open = state.booleanProperty("open", false);
-                List<AABB> boxes = open ? PackShapeCatalog.carriage25LadderShape(0, facing) : UNIT_CUBE_LIST;
-                return combineShapes(CarriageCollisionShapeCatalog.translateToConvex(boxes, cell), extraShell);
-            }
+    private static List<ConvexShape> resolvePackShapes(Cell cell, String path, BlockStateData state, Face facing) {
+        List<AABB> boxes = packBoxes(path, state, facing);
+        if (boxes == null) {
+            // A platform shape takes precedence over the solid cube fallback for unlisted blocks.
+            var external = CarriageCollisionShapeCatalog.resolveExternalCollision(state, cell);
+            if (external.isPresent()) return external.get().shapes();
+            boxes = UNIT_CUBE_LIST;
+        }
+        return CarriageCollisionShapeCatalog.translateToConvex(boxes, cell);
+    }
 
-            // 6. Modular floors & 25G floors/carports
+    /** Null means unlisted. An empty list is an authored passable block, e.g. an open door. */
+    private static List<AABB> packBoxes(String path, BlockStateData state, Face facing) {
+        return switch (path) {
+            case "crh2a_head_floor" -> PackHeadGeometryCatalog.crh2aFloorBoxes(state.intProperty("part", 0), facing);
+            case "crh1a_head_floor" -> PackHeadGeometryCatalog.crh1aFloorBoxes(state.intProperty("part", 0), facing);
+            case "ss7d_head_floor" -> PackHeadGeometryCatalog.ss7dFloorBoxes(state.intProperty("part", 0), facing);
+            case "ss7d_door" -> state.booleanProperty("open", false) ? List.of()
+                    : PackShapeCatalog.ss7dDoorShape(isRightHinge(state), false, isUpperHalf(state), facing);
+            case "hxd3d_cab_door", "df11g_equip_room_door" -> PackShapeCatalog.builtin(state.booleanProperty("open", false)
+                    ? BuiltinShape.HXD3D_CAB_DOOR_OPEN_COLLISION : BuiltinShape.HXD3D_CAB_DOOR_CLOSED, facing);
+            case "carriage25g_folding_door" -> state.booleanProperty("open", false) ? List.of()
+                    : PackShapeCatalog.builtin(BuiltinShape.CARRIAGE25G_FOLDING_DOOR_PLATE, facing);
+            case "isolation_door_25bg" -> PackShapeCatalog.builtin(state.booleanProperty("open", false)
+                    ? BuiltinShape.ISOLATION_DOOR_25BG_OPEN : BuiltinShape.ISOLATION_DOOR_25BG, facing);
+            case "carriage25g_foldingdoor_ladder" -> state.booleanProperty("open", false)
+                    ? PackShapeCatalog.carriage25LadderShape(0, facing) : UNIT_CUBE_LIST;
             case "crh2a_floor", "crh1a_floor" -> {
                 int part = state.intProperty("part", 0);
-                List<AABB> boxes = part == 0
-                        ? PackShapeCatalog.builtin(BuiltinShape.FLOOR_COLLISION, facing)
+                yield part == 0 ? PackShapeCatalog.builtin(BuiltinShape.FLOOR_COLLISION, facing)
                         : PartCellLayoutCatalog.load(path).pieceBoxes(part, facing, isRightHinge(state));
-                return combineShapes(CarriageCollisionShapeCatalog.translateToConvex(boxes, cell), extraShell);
             }
-            case "carriage25g_floor_dc600" -> {
-                List<AABB> boxes = PackShapeCatalog.builtin(BuiltinShape.FLOOR_COLLISION, facing);
-                return combineShapes(CarriageCollisionShapeCatalog.translateToConvex(boxes, cell), extraShell);
-            }
-            case "carriage25g_carport_mid", "carriage25g_carport_side" -> {
-                String variant = state.booleanProperty("open", false) ? "skeleton" : "full";
-                List<AABB> boxes = PackShapeCatalog.carriage25Boxes(path, variant, facing);
-                return combineShapes(CarriageCollisionShapeCatalog.translateToConvex(boxes, cell), extraShell);
-            }
-
-            // 7. Driving consoles
-            case "crh1a_driving_console" -> {
-                return combineShapes(CarriageCollisionShapeCatalog.translateToConvex(
-                        PackShapeCatalog.builtin(BuiltinShape.CRH1A_DRIVING_CONSOLE, facing), cell), extraShell);
-            }
-            case "crh2a_driving_console", "crh2a_nonstandard_driving_console" -> {
-                return combineShapes(CarriageCollisionShapeCatalog.translateToConvex(
-                        PackShapeCatalog.builtin(BuiltinShape.CRH2A_DRIVING_CONSOLE, facing), cell), extraShell);
-            }
-            case "test_driving_console" -> {
-                return combineShapes(CarriageCollisionShapeCatalog.translateToConvex(
-                        TEST_DRIVING_CONSOLE.get(facing), cell), extraShell);
-            }
-
-            // 8. Pantograph, AC, cowcatcher, DF11G/SS7D/CR200J specific parts
+            case "carriage25g_floor_dc600" -> PackShapeCatalog.builtin(BuiltinShape.FLOOR_COLLISION, facing);
+            case "carriage25g_carport_mid", "carriage25g_carport_side" -> PackShapeCatalog.carriage25Boxes(
+                    path, state.booleanProperty("open", false) ? "skeleton" : "full", facing);
+            case "universal_coupler", "general_janney_coupler" ->
+                    loadCouplerBoxes(JANNEY_COUPLER_RESOURCE).get(facing, state.booleanProperty("open", true));
+            case "scharfenberg_coupler" -> loadCouplerBoxes(SCHARFENBERG_COUPLER_RESOURCE).get(facing, false);
+            case "crh2a_auto_coupler" ->
+                    loadCouplerBoxes(CRH2A_AUTO_COUPLER_RESOURCE).get(facing, state.booleanProperty("open", false));
             case "pantograph" -> {
                 boolean raised = state.properties().containsKey("raised")
                         ? state.booleanProperty("raised", false)
                         : state.booleanProperty("open", false);
-                BuiltinShape shape = raised ? BuiltinShape.PANTOGRAPH_RAISED : BuiltinShape.PANTOGRAPH_LOWERED;
-                return combineShapes(CarriageCollisionShapeCatalog.translateToConvex(PackShapeCatalog.builtin(shape, facing), cell), extraShell);
+                yield PackShapeCatalog.builtin(raised ? BuiltinShape.PANTOGRAPH_RAISED : BuiltinShape.PANTOGRAPH_LOWERED, facing);
             }
-            case "air_condition_bsp25t" -> {
-                return combineShapes(CarriageCollisionShapeCatalog.translateToConvex(
-                        PackShapeCatalog.builtin(BuiltinShape.BSP25T_AC, facing), cell), extraShell);
-            }
-            case "df11g_cowcatcher" -> {
-                return combineShapes(CarriageCollisionShapeCatalog.translateToConvex(
-                        PackShapeCatalog.builtin(BuiltinShape.DF11G_COWCATCHER, facing), cell), extraShell);
-            }
-            case "df11g_end_face" -> {
-                return combineShapes(CarriageCollisionShapeCatalog.translateToConvex(
-                        PackShapeCatalog.builtin(BuiltinShape.DF11G_ENDFACE_COLLISION, facing), cell), extraShell);
-            }
-            case "df11g_carport_hexie" -> {
-                return combineShapes(CarriageCollisionShapeCatalog.translateToConvex(
-                        PackShapeCatalog.jsonPartShape("df11g_wide_roof", facing), cell), extraShell);
-            }
-            case "df11g_panel_hexie", "df11g_panel_cr" -> {
-                return combineShapes(CarriageCollisionShapeCatalog.translateToConvex(
-                        PackShapeCatalog.jsonPartShape("df11g_wide_panel", facing), cell), extraShell);
-            }
-            case "df11g_panel_mid_front_2" -> {
-                return combineShapes(CarriageCollisionShapeCatalog.translateToConvex(
-                        PackShapeCatalog.jsonPartShape("df11g_mirrored_tall_panel", facing), cell), extraShell);
-            }
-            case "ss7d_floor" -> {
-                return combineShapes(CarriageCollisionShapeCatalog.translateToConvex(
-                        PackShapeCatalog.builtin(BuiltinShape.SS7D_FLOOR_COLLISION, facing), cell), extraShell);
-            }
-            case "ss7d_carport_mid" -> {
-                return combineShapes(CarriageCollisionShapeCatalog.translateToConvex(
-                        PackShapeCatalog.builtin(BuiltinShape.SS7D_CARPORT_MID, facing), cell), extraShell);
-            }
-            case "ss7d_carport_side" -> {
-                return combineShapes(CarriageCollisionShapeCatalog.translateToConvex(
-                        PackShapeCatalog.builtin(BuiltinShape.SS7D_CARPORT_SIDE, facing), cell), extraShell);
-            }
-            case "original_color_window_25z_level" -> {
-                return combineShapes(CarriageCollisionShapeCatalog.translateToConvex(
-                        PackShapeCatalog.builtin(BuiltinShape.WINDOW_25Z_LEVEL, facing), cell), extraShell);
-            }
-            case "panel_cr200j_marshalled_middle", "panel_cr200j_marshalled_top_2", "hxd3d_panel_red" -> {
-                return combineShapes(CarriageCollisionShapeCatalog.translateToConvex(
-                        PackShapeCatalog.jsonPartShape("centered_panel", facing), cell), extraShell);
-            }
-            case "widepanel_marshalled_cr200j", "widepanel_marshalled_cr200j_logo_cr", "hxd3d_panel_hexie" -> {
-                return combineShapes(CarriageCollisionShapeCatalog.translateToConvex(
-                        PackShapeCatalog.jsonPartShape("centered_wide_panel", facing), cell), extraShell);
-            }
-            case "widepanel_marshalled_cr200j_fu_xing" -> {
-                return combineShapes(CarriageCollisionShapeCatalog.translateToConvex(
-                        PackShapeCatalog.jsonPartShape("centered_wide_single_panel", facing), cell), extraShell);
-            }
+            case "crh1a_driving_console" -> PackShapeCatalog.builtin(BuiltinShape.CRH1A_DRIVING_CONSOLE, facing);
+            case "crh2a_driving_console", "crh2a_nonstandard_driving_console" ->
+                    PackShapeCatalog.builtin(BuiltinShape.CRH2A_DRIVING_CONSOLE, facing);
+            case "test_driving_console" -> TEST_DRIVING_CONSOLE.get(facing);
+            case "air_condition_bsp25t" -> PackShapeCatalog.builtin(BuiltinShape.BSP25T_AC, facing);
+            case "df11g_cowcatcher" -> PackShapeCatalog.builtin(BuiltinShape.DF11G_COWCATCHER, facing);
+            case "df11g_end_face" -> PackShapeCatalog.builtin(BuiltinShape.DF11G_ENDFACE_COLLISION, facing);
+            case "df11g_carport_hexie" -> PackShapeCatalog.jsonPartShape("df11g_wide_roof", facing);
+            case "df11g_panel_hexie", "df11g_panel_cr" -> PackShapeCatalog.jsonPartShape("df11g_wide_panel", facing);
+            case "df11g_panel_mid_front_2" -> PackShapeCatalog.jsonPartShape("df11g_mirrored_tall_panel", facing);
+            case "ss7d_floor" -> PackShapeCatalog.builtin(BuiltinShape.SS7D_FLOOR_COLLISION, facing);
+            case "ss7d_carport_mid" -> PackShapeCatalog.builtin(BuiltinShape.SS7D_CARPORT_MID, facing);
+            case "ss7d_carport_side" -> PackShapeCatalog.builtin(BuiltinShape.SS7D_CARPORT_SIDE, facing);
+            case "original_color_window_25z_level" ->
+                    PackShapeCatalog.builtin(BuiltinShape.WINDOW_25Z_LEVEL, facing);
+            case "panel_cr200j_marshalled_middle", "panel_cr200j_marshalled_top_2", "hxd3d_panel_red" ->
+                    PackShapeCatalog.jsonPartShape("centered_panel", facing);
+            case "widepanel_marshalled_cr200j", "widepanel_marshalled_cr200j_logo_cr", "hxd3d_panel_hexie" ->
+                    PackShapeCatalog.jsonPartShape("centered_wide_panel", facing);
+            case "widepanel_marshalled_cr200j_fu_xing" ->
+                    PackShapeCatalog.jsonPartShape("centered_wide_single_panel", facing);
+            default -> familyBoxes(path, state, facing);
+        };
+    }
 
-            // 9. Standalone couplers (exact authored JSON geometry boxes via MiniJson)
-            case "universal_coupler", "general_janney_coupler" -> {
-                boolean open = state.booleanProperty("open", true);
-                List<AABB> boxes = loadCouplerBoxes(JANNEY_COUPLER_RESOURCE).get(facing, open);
-                return combineShapes(CarriageCollisionShapeCatalog.translateToConvex(boxes, cell), extraShell);
-            }
-            case "scharfenberg_coupler" -> {
-                List<AABB> boxes = loadCouplerBoxes(SCHARFENBERG_COUPLER_RESOURCE).get(facing, false);
-                return combineShapes(CarriageCollisionShapeCatalog.translateToConvex(boxes, cell), extraShell);
-            }
-            case "crh2a_auto_coupler" -> {
-                boolean open = state.booleanProperty("open", false);
-                List<AABB> boxes = loadCouplerBoxes(CRH2A_AUTO_COUPLER_RESOURCE).get(facing, open);
-                return combineShapes(CarriageCollisionShapeCatalog.translateToConvex(boxes, cell), extraShell);
-            }
-            default -> {
-                // Handled by set-based dispatches below
-            }
-        }
-
-        // 10. Set-based rolling-stock pack dispatches
-        if (PART16_MODULAR_PATHS.contains(path)) {
-            int part = state.intProperty("part", 0);
-            List<AABB> boxes = PartCellLayoutCatalog.load(path).pieceBoxes(part, facing, isRightHinge(state));
-            return combineShapes(CarriageCollisionShapeCatalog.translateToConvex(boxes, cell), extraShell);
+    private static List<AABB> familyBoxes(String path, BlockStateData state, Face facing) {
+        if (CarriagePartGeometry.isModularBodyPart(path)) {
+            return PartCellLayoutCatalog.load(path).pieceBoxes(state.intProperty("part", 0), facing, isRightHinge(state));
         }
         if (LADDER_25_PATHS.contains(path)) {
-            // All 6 Series-25 / CR200J ladders are walkable staircases and explicitly NON-climbable.
-            boolean open = state.booleanProperty("open", false);
-            BuiltinShape shape = open ? BuiltinShape.LADDER_25_OPEN : BuiltinShape.LADDER_25_CLOSED;
-            return combineShapes(CarriageCollisionShapeCatalog.translateToConvex(PackShapeCatalog.builtin(shape, facing), cell), extraShell);
+            // Series 25 and CR200J boarding ladders are walkable stairs.
+            return PackShapeCatalog.builtin(state.booleanProperty("open", false)
+                    ? BuiltinShape.LADDER_25_OPEN : BuiltinShape.LADDER_25_CLOSED, facing);
         }
-        if (CUSTOM_SLIDE_DOOR_PATHS.contains(path)) {
-            boolean open = state.booleanProperty("open", false);
-            List<AABB> boxes = open
-                    ? PackShapeCatalog.builtin(isRightHinge(state)
-                            ? BuiltinShape.CUSTOM_SLIDE_DOOR_OPEN_RIGHT : BuiltinShape.CUSTOM_SLIDE_DOOR_OPEN_LEFT, facing)
-                    : CarriageCollisionShapeCatalog.vanillaDoorBoxes(state);
-            return combineShapes(CarriageCollisionShapeCatalog.translateToConvex(boxes, cell), extraShell);
+        if (CarriagePartGeometry.isCustomSlideDoor(path)) {
+            return CarriagePartGeometry.customSlideDoorBoxes(state, facing);
         }
-        if (STANDARD_TRAIN_DOOR_PATHS.contains(path)) {
-            return combineShapes(CarriageCollisionShapeCatalog.translateToConvex(
-                    CarriageCollisionShapeCatalog.vanillaDoorBoxes(state), cell), extraShell);
-        }
+        if (STANDARD_TRAIN_DOOR_PATHS.contains(path)) return CarriageCollisionShapeCatalog.vanillaDoorBoxes(state);
         if (ENDFACE_25BG_PATHS.contains(path)) {
-            boolean open = state.booleanProperty("open", false);
-            BuiltinShape shape = open ? BuiltinShape.ENDFACE_25BG_OPEN : BuiltinShape.ENDFACE_25BG_CLOSED;
-            return combineShapes(CarriageCollisionShapeCatalog.translateToConvex(PackShapeCatalog.builtin(shape, facing), cell), extraShell);
+            return PackShapeCatalog.builtin(state.booleanProperty("open", false)
+                    ? BuiltinShape.ENDFACE_25BG_OPEN : BuiltinShape.ENDFACE_25BG_CLOSED, facing);
         }
         if (ENDFACE_25KT_PATHS.contains(path)) {
-            boolean defaultOpen = state.payloadAs(StationDeviceCellData.class)
-                    .map(StationDeviceCellData::isDoorOpen)
-                    .orElse(false);
-            boolean open = state.booleanProperty("open", defaultOpen);
-            BuiltinShape shape = open ? BuiltinShape.ENDFACE_25KT_OPEN : BuiltinShape.ENDFACE_25KT_CLOSED;
-            return combineShapes(CarriageCollisionShapeCatalog.translateToConvex(PackShapeCatalog.builtin(shape, facing), cell), extraShell);
+            boolean defaultOpen = state.payloadAs(StationDeviceCellData.class).map(StationDeviceCellData::isDoorOpen).orElse(false);
+            return PackShapeCatalog.builtin(state.booleanProperty("open", defaultOpen)
+                    ? BuiltinShape.ENDFACE_25KT_OPEN : BuiltinShape.ENDFACE_25KT_CLOSED, facing);
         }
-        if (CARPORT_25BGKZ_PATHS.contains(path)) {
-            return combineShapes(CarriageCollisionShapeCatalog.translateToConvex(
-                    PackShapeCatalog.builtin(BuiltinShape.CARPORT_25BGKZ, facing), cell), extraShell);
-        }
-        if (LOWER_HALF_SLAB_PATHS.contains(path)) {
-            return combineShapes(CarriageCollisionShapeCatalog.translateToConvex(
-                    PackShapeCatalog.jsonPartShape("lower_half_slab", facing), cell), extraShell);
-        }
-        if (TOP_PANEL_SLAB_PATHS.contains(path)) {
-            return combineShapes(CarriageCollisionShapeCatalog.translateToConvex(
-                    PackShapeCatalog.builtin(BuiltinShape.TOP_PANEL_SLAB, facing), cell), extraShell);
-        }
-        if (PANEL_THIN_PATHS.contains(path)) {
-            return combineShapes(CarriageCollisionShapeCatalog.translateToConvex(
-                    PackShapeCatalog.builtin(BuiltinShape.PANEL_THIN, facing), cell), extraShell);
-        }
-        if (EDGE_PANEL_1_PATHS.contains(path)) {
-            return combineShapes(CarriageCollisionShapeCatalog.translateToConvex(
-                    PackShapeCatalog.jsonPartShape("edge_panel_1", facing), cell), extraShell);
-        }
-        if (BOUNDARY_PANEL_2_PATHS.contains(path)) {
-            return combineShapes(CarriageCollisionShapeCatalog.translateToConvex(
-                    PackShapeCatalog.jsonPartShape("boundary_panel_2", facing), cell), extraShell);
-        }
-        if (WINDOW_SINGLE_PATHS.contains(path)) {
-            return combineShapes(CarriageCollisionShapeCatalog.translateToConvex(
-                    PackShapeCatalog.jsonPartShape("window_single", facing), cell), extraShell);
-        }
+        if (CARPORT_25BGKZ_PATHS.contains(path)) return PackShapeCatalog.builtin(BuiltinShape.CARPORT_25BGKZ, facing);
+        if (LOWER_HALF_SLAB_PATHS.contains(path)) return PackShapeCatalog.jsonPartShape("lower_half_slab", facing);
+        if (TOP_PANEL_SLAB_PATHS.contains(path)) return PackShapeCatalog.builtin(BuiltinShape.TOP_PANEL_SLAB, facing);
+        if (PANEL_THIN_PATHS.contains(path)) return PackShapeCatalog.builtin(BuiltinShape.PANEL_THIN, facing);
+        if (EDGE_PANEL_1_PATHS.contains(path)) return PackShapeCatalog.jsonPartShape("edge_panel_1", facing);
+        if (BOUNDARY_PANEL_2_PATHS.contains(path)) return PackShapeCatalog.jsonPartShape("boundary_panel_2", facing);
+        if (WINDOW_SINGLE_PATHS.contains(path)) return PackShapeCatalog.jsonPartShape("window_single", facing);
         if (WINDOW_DOUBLE_HALF_PATHS.contains(path)) {
             String key = "top".equalsIgnoreCase(state.propertyOrDefault("half", "bottom"))
                     ? "window_double_right" : "window_double_left";
-            return combineShapes(CarriageCollisionShapeCatalog.translateToConvex(
-                    PackShapeCatalog.jsonPartShape(key, facing), cell), extraShell);
+            return PackShapeCatalog.jsonPartShape(key, facing);
         }
         if (SEALED_WIDE_WINDOW_PATHS.contains(path)) {
-            BuiltinShape shape = isRightHinge(state)
-                    ? BuiltinShape.SEALED_WIDE_WINDOW_RIGHT : BuiltinShape.SEALED_WIDE_WINDOW_LEFT;
-            return combineShapes(CarriageCollisionShapeCatalog.translateToConvex(
-                    PackShapeCatalog.builtin(shape, facing), cell), extraShell);
+            return PackShapeCatalog.builtin(isRightHinge(state)
+                    ? BuiltinShape.SEALED_WIDE_WINDOW_RIGHT : BuiltinShape.SEALED_WIDE_WINDOW_LEFT, facing);
         }
-        if (DF11G_ROOF_PATHS.contains(path)) {
-            return combineShapes(CarriageCollisionShapeCatalog.translateToConvex(
-                    PackShapeCatalog.jsonPartShape("df11g_roof", facing), cell), extraShell);
-        }
-        if (DF11G_MIRRORED_ROOF_PATHS.contains(path)) {
-            return combineShapes(CarriageCollisionShapeCatalog.translateToConvex(
-                    PackShapeCatalog.jsonPartShape("df11g_mirrored_roof", facing), cell), extraShell);
-        }
-        if (DF11G_PANEL_2PX_PATHS.contains(path)) {
-            return combineShapes(CarriageCollisionShapeCatalog.translateToConvex(
-                    PackShapeCatalog.builtin(BuiltinShape.PANEL_2PX, facing), cell), extraShell);
-        }
-
-        // Fallback to real platform BlockState.getCollisionShape() when available so unlisted HeXie blocks
-        // (e.g. decorative/passable/thin blocks) never falsely become solid 1x1x1 cubes.
-        Optional<CellShape> externalHexie = CarriageCollisionShapeCatalog.resolveExternalCollision(state, cell);
-        if (externalHexie.isPresent()) {
-            return combineShapes(externalHexie.get().shapes(), extraShell);
-        }
-
-        // Solid full-cube HeXie blocks (cr200j_front, df11g_front2, hxd3d_front, qj_pot_carcass,
-        // fake_df11g_bogey, marshalled_window_cr200j_wide_sealed, and unknown solid blocks)
-        return combineShapes(CarriageCollisionShapeCatalog.translateToConvex(UNIT_CUBE_LIST, cell), extraShell);
+        if (DF11G_ROOF_PATHS.contains(path)) return PackShapeCatalog.jsonPartShape("df11g_roof", facing);
+        if (DF11G_MIRRORED_ROOF_PATHS.contains(path)) return PackShapeCatalog.jsonPartShape("df11g_mirrored_roof", facing);
+        if (DF11G_PANEL_2PX_PATHS.contains(path)) return PackShapeCatalog.builtin(BuiltinShape.PANEL_2PX, facing);
+        return null;
     }
 
     // =========================================================================
@@ -809,23 +598,10 @@ public final class CarriageCollisionBaker {
         }
         String path = id.path();
         if ("model_workbench_collider".equals(path)) {
-            Optional<WorkbenchColliderCellData> opt = state.payloadAs(WorkbenchColliderCellData.class);
-            if (opt.isPresent() && opt.get().hasAnchor()) {
-                Cell off = opt.get().anchorOffset().get();
-                Cell anchorCell = new Cell(cell.x() + off.x(), cell.y() + off.y(), cell.z() + off.z());
-                BlockStateData anchorState = cells.get(anchorCell);
-                if (anchorState != null
-                        && anchorState.blockId().isHexie()
-                        && "model_workbench".equals(anchorState.blockId().path())
-                        && anchorState.payloadAs(ModelWorkbenchCellData.class).isPresent()) {
-                    // Anchor cell already emits the unclipped anchor-space collision boxes for the whole assembly.
-                    return true;
-                }
-            }
-            return false;
+            return CarriagePartGeometry.hasWorkbenchAnchor(cells, cell, state);
         }
         if ("vehicle_part_member".equals(path)) {
-            Cell ownerCell = resolveMemberOwnerCell(cell, state);
+            Cell ownerCell = CarriagePartGeometry.memberOwner(cell, state);
             if (ownerCell == null) return true;
             BlockStateData ownerState = cells.get(ownerCell);
             if (ownerState == null || ownerState.isAir()) return true;
@@ -838,13 +614,13 @@ public final class CarriageCollisionBaker {
     private static List<ConvexShape> resolveVehiclePartMemberCollision(Cell cell, BlockStateData state,
                                                                        Map<Cell, BlockStateData> cells,
                                                                        boolean forPlayer) {
-        Cell ownerCell = resolveMemberOwnerCell(cell, state);
+        Cell ownerCell = CarriagePartGeometry.memberOwner(cell, state);
         if (ownerCell == null) return List.of();
         BlockStateData ownerState = cells.get(ownerCell);
         if (ownerState == null || ownerState.isAir() || isPartMemberBlock(ownerState.blockId())) {
             return List.of();
         }
-        List<ConvexShape> ownerShapes = resolveCellShapesInternal(ownerCell, ownerState, cells, forPlayer, false);
+        List<ConvexShape> ownerShapes = resolveCellShapes(ownerCell, ownerState, cells, forPlayer);
         if (ownerShapes.isEmpty()) return List.of();
         AABB memberBounds = new AABB(cell.x(), cell.y(), cell.z(), cell.x() + 1.0, cell.y() + 1.0, cell.z() + 1.0);
         List<ConvexShape> clipped = new ArrayList<>(ownerShapes.size());
@@ -859,7 +635,7 @@ public final class CarriageCollisionBaker {
 
     private static List<ConvexShape> resolveCrh1DoorMemberCollision(Cell cell, BlockStateData state,
                                                                     Map<Cell, BlockStateData> cells) {
-        Cell ownerCell = resolveMemberOwnerCell(cell, state);
+        Cell ownerCell = CarriagePartGeometry.memberOwner(cell, state);
         if (ownerCell == null) return List.of();
         BlockStateData ownerState = cells.get(ownerCell);
         if (ownerState == null
@@ -903,16 +679,6 @@ public final class CarriageCollisionBaker {
         Cell lowerCell = upper ? new Cell(cell.x(), cell.y() - 1, cell.z()) : cell;
         BlockStateData rootState = cells.getOrDefault(lowerCell, state);
         return state.booleanProperty("open", rootState.booleanProperty("open", false));
-    }
-
-    private static Cell resolveMemberOwnerCell(Cell cell, BlockStateData state) {
-        int dx = state.intProperty("owner_x", BlockStateData.OWNER_OFFSET_BIAS) - BlockStateData.OWNER_OFFSET_BIAS;
-        int dy = state.intProperty("owner_y", BlockStateData.OWNER_OFFSET_BIAS) - BlockStateData.OWNER_OFFSET_BIAS;
-        int dz = state.intProperty("owner_z", BlockStateData.OWNER_OFFSET_BIAS) - BlockStateData.OWNER_OFFSET_BIAS;
-        if (dx == 0 && dy == 0 && dz == 0) {
-            return null;
-        }
-        return new Cell(cell.x() + dx, cell.y() + dy, cell.z() + dz);
     }
 
     private static boolean isPartMemberBlock(BlockId id) {
@@ -1100,14 +866,6 @@ public final class CarriageCollisionBaker {
     // =========================================================================
     // 5. Small Property & Geometry Utilities
     // =========================================================================
-
-    private static boolean isRightHinge(BlockStateData state) {
-        return "right".equalsIgnoreCase(state.propertyOrDefault("hinge", "left"));
-    }
-
-    private static boolean isUpperHalf(BlockStateData state) {
-        return "upper".equalsIgnoreCase(state.propertyOrDefault("half", "lower"));
-    }
 
     private static AABB intersectBox(AABB a, AABB b) {
         double minX = Math.max(a.minX(), b.minX());

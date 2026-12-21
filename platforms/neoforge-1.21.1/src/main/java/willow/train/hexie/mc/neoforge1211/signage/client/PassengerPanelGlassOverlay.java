@@ -1,11 +1,12 @@
 package willow.train.hexie.mc.neoforge1211.signage.client;
 
 import dev.hexie.renderer.GroupPose;
-import dev.hexie.renderer.InstanceStyle;
 import dev.hexie.renderer.LightState;
 import dev.hexie.renderer.Pose;
 import dev.hexie.renderer.ProceduralDeform;
 import dev.hexie.renderer.StructureRevision;
+import dev.hexie.renderer.StructureRevision.ModelRef;
+import dev.hexie.renderer.StructureRevision.SurfaceHostId;
 import dev.hexie.renderer.Vec;
 import dev.hexie.renderer.mc.ClientRenderState;
 import dev.hexie.renderer.mc.HexieRenderEngine;
@@ -13,22 +14,18 @@ import dev.hexie.renderer.neoforge.PanelGlassRenderType;
 import dev.hexie.renderer.parse.CompiledMesh;
 import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.Set;
 import java.util.UUID;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
-import net.minecraft.client.renderer.block.model.BakedQuad;
+import net.minecraft.client.Minecraft;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.state.BlockState;
+import willow.train.hexie.animation.graph.ActionGroupId;
 import willow.train.hexie.base.spatial.model.Cell;
-import willow.train.hexie.mc.neoforge1211.render.HexieV3NeoForgeRenderConsumer;
 import willow.train.hexie.mc.neoforge1211.render.NeoForgeModelMeshCompiler;
-import willow.train.hexie.render.RenderPose;
 
 /**
  * Static and moving passenger displays share one cover mesh per block state. The dedicated
@@ -37,58 +34,22 @@ import willow.train.hexie.render.RenderPose;
 public final class PassengerPanelGlassOverlay {
     private static final String HOST_PROVIDER_ID = "hexie:panel_glass_mdi";
     private static final long GROUP_STATIC_GLASS = 0x48585047_00000001L;
-    private static final long GROUP_MOVING_PREFIX = 0x48585048_00000000L;
+    private static final StructureRevision.Cell ORIGIN = new StructureRevision.Cell(0, 0, 0);
 
-    public record StaticEntry(BlockPos pos, BlockState state) {}
+    public record StaticEntry(BlockPos pos, BlockState state) {
+        public StaticEntry { pos = pos.immutable(); }
+    }
 
     public record MovingCell(Cell cell, BlockState state) {}
 
-    public record MovingCarriage(UUID carriageId, long bodyGroupId, List<MovingCell> cells) {}
-
-    private static final class CachedGlassModel {
-        final String modelKey;
-        final CompiledMesh mesh;
-        long registeredClearGen = Long.MIN_VALUE;
-
-        CachedGlassModel(String modelKey, CompiledMesh mesh) {
-            this.modelKey = modelKey;
-            this.mesh = mesh;
-        }
+    public record MovingCarriage(UUID carriageId, long bodyGroupId, List<MovingCell> cells) {
+        public MovingCarriage { cells = cells == null ? List.of() : List.copyOf(cells); }
     }
 
     private static volatile List<StaticEntry> staticEntries = List.of();
     private static volatile Function<Float, List<MovingCarriage>> movingSupplier = pt -> List.of();
-    private static volatile boolean registered;
-
-    // Shared compiled glass mesh per BlockState (compiled ONCE per unique state across world + all trains).
-    private static final Map<BlockState, CachedGlassModel> GLASS_MESH_CACHE = new ConcurrentHashMap<>(64);
-    private static long lastEngineClearGen = Long.MIN_VALUE;
-
-    // Uploaded static world glass group tracking (zero per-frame rebuild when staticEntries unchanged).
-    private static List<StaticEntry> uploadedStaticRef;
-    private static boolean staticGroupUploaded;
-    private static long staticRevCounter = 1L;
-    private static final GroupPose STATIC_IDENTITY_POSE = new GroupPose(
-            GROUP_STATIC_GLASS, GroupPose.ROOT, Pose.IDENTITY, Optional.empty(), InstanceStyle.DEFAULT);
-
-    // Uploaded moving carriage glass groups keyed by carriage UUID (rebuilt ONLY when cell list ref changes).
-    private static final class UploadedCarGlass {
-        final long groupId;
-        final long bodyGroupId;
-        final GroupPose childIdentityPose;
-        List<MovingCell> lastCellsRef;
-        long rev = 1L;
-
-        UploadedCarGlass(long groupId, long bodyGroupId) {
-            this.groupId = groupId;
-            this.bodyGroupId = bodyGroupId;
-            this.childIdentityPose = new GroupPose(
-                    groupId, bodyGroupId, Pose.IDENTITY, Optional.empty(), InstanceStyle.DEFAULT);
-        }
-    }
-
-    private static final Map<UUID, UploadedCarGlass> MOVING_GROUPS = new HashMap<>(32);
-    private static final Set<UUID> SEEN_MOVING_SCRATCH = new HashSet<>(32);
+    private static boolean registered;
+    private static Scene scene;
 
     private PassengerPanelGlassOverlay() {}
 
@@ -99,7 +60,7 @@ public final class PassengerPanelGlassOverlay {
     }
 
     public static void updateStaticEntries(List<StaticEntry> entries) {
-        staticEntries = entries == null || entries.isEmpty() ? List.of() : List.copyOf(entries);
+        staticEntries = entries == null ? List.of() : List.copyOf(entries);
     }
 
     public static void setMovingSupplier(Function<Float, List<MovingCarriage>> supplier) {
@@ -107,174 +68,148 @@ public final class PassengerPanelGlassOverlay {
     }
 
     public static void onResourceReload() {
-        GLASS_MESH_CACHE.clear();
-        uploadedStaticRef = null;
-        for (UploadedCarGlass u : MOVING_GROUPS.values()) {
-            u.lastCellsRef = null;
-        }
+        if (scene != null) scene.release();
+        scene = null;
     }
 
     public static void clear() {
         staticEntries = List.of();
-        GLASS_MESH_CACHE.clear();
-        HexieRenderEngine eng = ClientRenderState.demo != null ? ClientRenderState.engine() : null;
-        if (eng != null) {
-            if (staticGroupUploaded) {
-                eng.removeGroup(GROUP_STATIC_GLASS);
-            }
-            for (UploadedCarGlass u : MOVING_GROUPS.values()) {
-                eng.removeGroup(u.groupId);
-            }
-        }
-        uploadedStaticRef = null;
-        staticGroupUploaded = false;
-        MOVING_GROUPS.clear();
+        onResourceReload();
     }
 
-    private static String ensureGlassModelRegistered(HexieRenderEngine engine, long clearGen, BlockState state) {
-        if (state == null) return null;
-        CachedGlassModel cached = GLASS_MESH_CACHE.get(state);
-        if (cached == null) {
-            List<BakedQuad> quads = PassengerPanelModels.glass(state);
-            CompiledMesh built = quads.isEmpty()
-                    ? CompiledMesh.EMPTY
+    private static void collectHostFrame(long frameId, float partialTick, List<GroupPose> poses,
+                                         List<ProceduralDeform> deforms, List<LightState> lights) {
+        var demo = ClientRenderState.demo;
+        if (demo == null) return;
+        var engine = demo.engine();
+        if (scene == null || scene.engine != engine || scene.generation != engine.clearGeneration()) {
+            if (scene != null) scene.release();
+            scene = new Scene(engine);
+        }
+        scene.fixed.collect(staticEntries, GroupPose.ROOT, poses);
+        scene.collectMoving(movingSupplier.apply(partialTick), poses);
+    }
+
+    private record Model(String key, CompiledMesh mesh) {}
+
+    /** One engine owns the uploaded groups and model bindings until a clear or a resource reload. */
+    private static final class Scene {
+        final HexieRenderEngine engine;
+        final long generation;
+        final GlassGroup<StaticEntry> fixed;
+        private final Map<BlockState, Model> models = new HashMap<>();
+        private final Map<UUID, GlassGroup<MovingCell>> moving = new HashMap<>();
+        private long pass;
+
+        Scene(HexieRenderEngine engine) {
+            this.engine = engine;
+            generation = engine.clearGeneration();
+            var level = Minecraft.getInstance().level;
+            String dimension = level == null ? "minecraft:overworld" : level.dimension().location().toString();
+            fixed = new GlassGroup<>(GROUP_STATIC_GLASS, new SurfaceHostId.World(dimension, ORIGIN), entry -> {
+                var p = entry.pos();
+                return model(entry.state(), p.getX(), p.getY(), p.getZ());
+            });
+        }
+
+        private GlassGroup<MovingCell> newCarriage(UUID id) {
+            long groupId = ActionGroupId.forMovingPart(id, "passenger_panel_glass");
+            return new GlassGroup<>(groupId, new SurfaceHostId.Carriage(id, ORIGIN), entry -> {
+                var cell = entry.cell();
+                return model(entry.state(), cell.x(), cell.y(), cell.z());
+            });
+        }
+
+        void collectMoving(List<MovingCarriage> cars, List<GroupPose> poses) {
+            pass++;
+            int count = 0;
+            if (cars != null) {
+                for (var car : cars) {
+                    if (car.cells().isEmpty()) continue;
+                    var group = moving.computeIfAbsent(car.carriageId(), this::newCarriage);
+                    if (group.seen == pass) continue;
+                    group.seen = pass;
+                    group.collect(car.cells(), car.bodyGroupId(), poses);
+                    count++;
+                }
+            }
+            if (count == moving.size()) return;
+            moving.values().removeIf(group -> {
+                if (group.seen == pass) return false;
+                group.remove();
+                return true;
+            });
+        }
+
+        private ModelRef model(BlockState state, int x, int y, int z) {
+            if (state == null) return null;
+            var model = models.computeIfAbsent(state, this::compile);
+            if (model.mesh.isEmpty()) return null;
+            return new ModelRef(model.key, PanelGlassRenderType.MATERIAL, new Pose(new Vec(x, y, z), 0, 0, 0, 1));
+        }
+
+        private Model compile(BlockState state) {
+            var quads = PassengerPanelModels.glass(state);
+            var mesh = quads.isEmpty() ? CompiledMesh.EMPTY
                     : NeoForgeModelMeshCompiler.compileBakedQuads(quads, PanelGlassRenderType.MATERIAL, true);
             String key = "hexie:panel_glass:" + Block.getId(state);
-            cached = new CachedGlassModel(key, built);
-            GLASS_MESH_CACHE.put(state, cached);
+            if (!mesh.isEmpty()) engine.registerCompiledModel(key, mesh);
+            return new Model(key, mesh);
         }
-        if (cached.mesh.isEmpty()) return null;
-        if (cached.registeredClearGen != clearGen) {
-            engine.registerCompiledModel(cached.modelKey, cached.mesh);
-            cached.registeredClearGen = clearGen;
-        }
-        return cached.modelKey;
-    }
 
-    private static long movingGroupId(UUID carId) {
-        long h = carId.getMostSignificantBits() ^ Long.rotateLeft(carId.getLeastSignificantBits(), 17);
-        return GROUP_MOVING_PREFIX | (h & 0x0000_0000_FFFF_FFFFL);
-    }
-
-    private static void collectHostFrame(long frameId, float partialTick,
-                                         List<GroupPose> outPoses,
-                                         List<ProceduralDeform> outDeforms,
-                                         List<LightState> outLights) {
-        if (ClientRenderState.demo == null) return;
-        HexieRenderEngine engine = ClientRenderState.engine();
-        if (engine == null) return;
-
-        long clearGen = engine.clearGeneration();
-        if (clearGen != lastEngineClearGen) {
-            lastEngineClearGen = clearGen;
-            uploadedStaticRef = null;
-            staticGroupUploaded = false;
-            for (UploadedCarGlass u : MOVING_GROUPS.values()) {
-                u.lastCellsRef = null;
+        void release() {
+            fixed.remove();
+            moving.values().forEach(GlassGroup::remove);
+            for (var model : models.values()) {
+                if (engine.compiledModel(model.key).orElse(null) == model.mesh) {
+                    engine.registerCompiledModel(model.key, null);
+                }
             }
         }
 
-        // 1. Static world display cover glass (uploaded ONCE per staticEntries change; zero per-frame work!)
-        List<StaticEntry> statics = staticEntries;
-        if (statics != uploadedStaticRef) {
-            uploadedStaticRef = statics;
-            if (statics.isEmpty()) {
-                if (staticGroupUploaded) {
-                    engine.removeGroup(GROUP_STATIC_GLASS);
-                    staticGroupUploaded = false;
-                }
-            } else {
-                List<StructureRevision.ModelRef> refs = new ArrayList<>(statics.size());
-                for (int i = 0, n = statics.size(); i < n; i++) {
-                    StaticEntry e = statics.get(i);
-                    String modelKey = ensureGlassModelRegistered(engine, clearGen, e.state());
-                    if (modelKey == null) continue;
-                    BlockPos p = e.pos();
-                    refs.add(new StructureRevision.ModelRef(
-                            modelKey,
-                            PanelGlassRenderType.MATERIAL,
-                            new Pose(new Vec(p.getX(), p.getY(), p.getZ()), 0, 0, 0, 1),
-                            InstanceStyle.DEFAULT));
-                }
-                if (refs.isEmpty()) {
-                    if (staticGroupUploaded) {
-                        engine.removeGroup(GROUP_STATIC_GLASS);
-                        staticGroupUploaded = false;
-                    }
-                } else {
-                    var rev = new StructureRevision(
-                            GROUP_STATIC_GLASS,
-                            ++staticRevCounter,
-                            new StructureRevision.SurfaceHostId.World(
-                                    "minecraft:overworld", new StructureRevision.Cell(0, 0, 0)),
-                            refs,
-                            List.of(),
-                            true);
-                    engine.structure(rev);
-                    staticGroupUploaded = true;
-                }
-            }
-        }
-        if (staticGroupUploaded) {
-            outPoses.add(STATIC_IDENTITY_POSE);
-        }
+        /** A parent change only moves the cover. A geometry change must replace or remove it. */
+        private final class GlassGroup<T> {
+            private final long id;
+            private final SurfaceHostId host;
+            private final Function<T, ModelRef> toModel;
+            private List<T> uploaded;
+            private long revision;
+            private GroupPose pose;
+            private boolean present;
+            private long seen;
 
-        // 2. Moving carriage display cover glass (structure uploaded ONCE per carriage contentRevision; 1 GroupPose/carriage/frame!)
-        List<MovingCarriage> movings = movingSupplier.apply(partialTick);
-        SEEN_MOVING_SCRATCH.clear();
-        if (movings != null && !movings.isEmpty()) {
-            for (int c = 0, cn = movings.size(); c < cn; c++) {
-                MovingCarriage car = movings.get(c);
-                List<MovingCell> cells = car.cells();
-                if (cells == null || cells.isEmpty()) continue;
-                UUID carId = car.carriageId();
-                SEEN_MOVING_SCRATCH.add(carId);
-                UploadedCarGlass ug = MOVING_GROUPS.get(carId);
-                if (ug == null) {
-                    ug = new UploadedCarGlass(movingGroupId(carId), car.bodyGroupId());
-                    MOVING_GROUPS.put(carId, ug);
-                }
-                if (ug.lastCellsRef != cells) {
-                    List<StructureRevision.ModelRef> refs = new ArrayList<>(cells.size());
-                    for (int i = 0, n = cells.size(); i < n; i++) {
-                        MovingCell mc = cells.get(i);
-                        String modelKey = ensureGlassModelRegistered(engine, clearGen, mc.state());
-                        if (modelKey == null) continue;
-                        Cell cell = mc.cell();
-                        refs.add(new StructureRevision.ModelRef(
-                                modelKey,
-                                PanelGlassRenderType.MATERIAL,
-                                new Pose(new Vec(cell.x(), cell.y(), cell.z()), 0, 0, 0, 1),
-                                InstanceStyle.DEFAULT));
-                    }
-                    ug.lastCellsRef = cells;
-                    if (!refs.isEmpty()) {
-                        var rev = new StructureRevision(
-                                ug.groupId,
-                                ++ug.rev,
-                                new StructureRevision.SurfaceHostId.Carriage(
-                                        carId, new StructureRevision.Cell(0, 0, 0)),
-                                refs,
-                                List.of(),
-                                false);
-                        engine.structure(rev);
-                    }
-                }
-                // Attached directly as a rigid child of bodyGroupId so HexieRenderEngine interpolates
-                // the carriage ONCE (zero 240FPS ORCHESTRATOR_LOCK / pose re-interpolation / GroupPose alloc)!
-                if (engine.hasGroup(ug.bodyGroupId)) {
-                    outPoses.add(ug.childIdentityPose);
-                }
+            GlassGroup(long id, SurfaceHostId host, Function<T, ModelRef> toModel) {
+                this.id = id;
+                this.host = host;
+                this.toModel = toModel;
             }
-        }
-        if (!MOVING_GROUPS.isEmpty() && SEEN_MOVING_SCRATCH.size() < MOVING_GROUPS.size()) {
-            var it = MOVING_GROUPS.entrySet().iterator();
-            while (it.hasNext()) {
-                var e = it.next();
-                if (!SEEN_MOVING_SCRATCH.contains(e.getKey())) {
-                    engine.removeGroup(e.getValue().groupId);
-                    it.remove();
+
+            void collect(List<T> cells, long parent, List<GroupPose> poses) {
+                if (uploaded != cells || present && !engine.hasGroup(id)) {
+                    var refs = new ArrayList<ModelRef>(cells.size());
+                    for (T cell : cells) {
+                        ModelRef ref = toModel.apply(cell);
+                        if (ref != null) refs.add(ref);
+                    }
+                    if (refs.isEmpty()) {
+                        remove();
+                    } else {
+                        engine.structure(new StructureRevision(id, ++revision, host, refs, List.of(),
+                                host instanceof SurfaceHostId.World));
+                        present = true;
+                    }
+                    uploaded = cells;
                 }
+                if (!present || host instanceof SurfaceHostId.Carriage && !engine.hasGroup(parent)) return;
+                if (pose == null || pose.attachParentId() != parent) {
+                    pose = new GroupPose(id, parent, Pose.IDENTITY, Optional.empty());
+                }
+                poses.add(pose);
+            }
+
+            void remove() {
+                if (present) engine.removeGroup(id);
+                present = false;
             }
         }
     }

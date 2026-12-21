@@ -641,10 +641,14 @@ public final class CreateOccupancyBridge {
             if (nodeRefOpt.isEmpty()) {
                 return false;
             }
-            SWITCH_PREFS_BY_DIM
+            DirectedEdge previous = SWITCH_PREFS_BY_DIM
                     .computeIfAbsent(dimensionId, k -> new ConcurrentHashMap<>())
                     .computeIfAbsent(nodeId, k -> new ConcurrentHashMap<>())
                     .put(incoming, desiredOutgoing);
+            if (!desiredOutgoing.equals(previous)) {
+                TrackNetwork network = NeoForgeHexieServerState.trackNetwork(dimensionId);
+                if (network != null) network.invalidateConnections();
+            }
             return true;
         }
 

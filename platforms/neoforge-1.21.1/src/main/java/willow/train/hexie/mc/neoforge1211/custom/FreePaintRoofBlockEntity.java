@@ -5,7 +5,7 @@ import net.minecraft.world.level.block.state.BlockState;
 import willow.train.hexie.custom.paint.FreePaintConfigs.RoofConfig;
 
 public class FreePaintRoofBlockEntity extends FreePaintBlockEntity<RoofConfig> {
-    private static final Format<RoofConfig> FORMAT = new Format<>(
+    static final Format<RoofConfig> FORMAT = new Format<>(
             FreePaintNbtCodec.ROOF_NBT_KEY, RoofConfig.DEFAULT,
             FreePaintNbtCodec::readRoof, FreePaintNbtCodec::writeRoof);
 

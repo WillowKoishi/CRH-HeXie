@@ -21,7 +21,7 @@ import willow.train.hexie.mc.neoforge1211.world.NeoForgeLevelBlockSpace;
 
 /**
  * Outer-boundary save-compatible MC 1.21.1 NBT, item, buffer, and seat-tag codecs for `:core`
- * {@link FreePlaceConfig} / {@link FreePlaceCellData}, preserving all {@code H:\hexie} keys verbatim.
+ * {@link FreePlaceConfig} / {@link FreePlaceCellData}, preserving all legacy HeXie keys verbatim.
  */
 public final class FreePlaceNbtCodec {
     public static final String ITEM_MODEL_TAG = FreePlaceConfig.ITEM_MODEL_TAG;

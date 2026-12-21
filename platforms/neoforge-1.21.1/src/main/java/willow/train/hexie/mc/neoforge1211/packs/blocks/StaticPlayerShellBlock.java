@@ -14,7 +14,7 @@ import willow.train.hexie.mc.neoforge1211.world.NeoForgeLevelBlockSpace;
 
 /**
  * Pure-V3 contract for the exact 6 static world head/end-face blocks exposing oversized player
- * collision shells (verbatim to {@code PlayerCollisionShell} in {@code H:\hexie}):
+ * collision shells (verbatim to {@code PlayerCollisionShell} in legacy HeXie):
  * {@link HeadShellKind#CRH2A_HEAD}, {@link HeadShellKind#CRH2A_ENDFACE},
  * {@link HeadShellKind#CRH1A_HEAD}, {@link HeadShellKind#CRH1A_ENDFACE},
  * {@link HeadShellKind#SS7D_HEAD}, and {@link HeadShellKind#CARRIAGE25G_ENDFACE}.

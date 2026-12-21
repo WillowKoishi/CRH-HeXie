@@ -6,7 +6,9 @@ import java.util.Objects;
 import java.util.Random;
 import willow.train.hexie.base.space.BlockId;
 import willow.train.hexie.base.space.payload.BogeyCellData;
+import willow.train.hexie.base.space.payload.HeadCellData;
 import willow.train.hexie.base.space.payload.SignageCellData;
+import willow.train.hexie.base.text.DisplayText;
 
 /**
  * Pure Z0 ({@code base}) iTrains constants, railway color presets, real panel-text font IDs,
@@ -83,8 +85,8 @@ public final class ITrainsPresets {
 
     public static final int MAX_SIGN_TEXT = 384;
     public static final int MAX_MARKING_TEXT = 128;
-    public static final int MAX_HEAD_NUMBER = 32;
-    public static final int MAX_SS7D_UNIT = 12;
+    public static final int MAX_HEAD_NUMBER = HeadCellData.Crh2Head.MAX_LENGTH;
+    public static final int MAX_SS7D_UNIT = HeadCellData.Ss7dHead.MAX_UNIT_LENGTH;
     public static final int MAX_PANEL_TEXT = 64;
     public static final int MAX_FONT_ID = 128;
     public static final int MAX_PASSENGER_CARRIAGE_DIGITS = SignageCellData.PASSENGER_CARRIAGE_NUMBER_MAX_DIGITS;
@@ -102,45 +104,12 @@ public final class ITrainsPresets {
      * code points, capping at {@code maxCodePoints}.
      */
     public static String clean(String value, int maxCodePoints) {
-        if (value == null || value.isEmpty() || maxCodePoints <= 0) return "";
-        StringBuilder out = new StringBuilder();
-        value.codePoints()
-                .filter(c -> !Character.isISOControl(c) && c != 0xA7 && Character.getType(c) != Character.FORMAT)
-                .limit(maxCodePoints)
-                .forEach(out::appendCodePoint);
-        return out.toString();
+        return DisplayText.clean(value, maxCodePoints);
     }
 
     /** Validates a lowercase resource identifier ({@code namespace:path} or bare {@code path}, max 128 chars). */
     public static boolean isValidResourceId(String id) {
-        if (id == null || id.isEmpty() || id.length() > MAX_FONT_ID) return false;
-        int colon = id.indexOf(':');
-        if (colon == 0 || colon == id.length() - 1) return false;
-        if (colon > 0) {
-            if (id.indexOf(':', colon + 1) >= 0) return false;
-            return isValidNamespace(id, 0, colon) && isValidPath(id, colon + 1, id.length());
-        }
-        return isValidPath(id, 0, id.length());
-    }
-
-    private static boolean isValidNamespace(String s, int start, int end) {
-        for (int i = start; i < end; i++) {
-            char c = s.charAt(i);
-            if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '.' || c == '-')) {
-                return false;
-            }
-        }
-        return end > start;
-    }
-
-    private static boolean isValidPath(String s, int start, int end) {
-        for (int i = start; i < end; i++) {
-            char c = s.charAt(i);
-            if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '.' || c == '-' || c == '/')) {
-                return false;
-            }
-        }
-        return end > start;
+        return DisplayText.isValidResourceLocation(id, MAX_FONT_ID);
     }
 
     public static String cleanFont(String font) {
@@ -152,13 +121,11 @@ public final class ITrainsPresets {
     }
 
     public static boolean validSs7dDigits(String value) {
-        return value != null && value.length() == 4 && value.chars().allMatch(c -> c >= '0' && c <= '9');
+        return HeadCellData.Ss7dHead.validDigits(value);
     }
 
     public static boolean validSs7dUnit(String value) {
-        return value != null && value.length() <= MAX_SS7D_UNIT
-                && value.codePoints().noneMatch(c -> Character.isISOControl(c)
-                        || Character.getType(c) == Character.FORMAT || c == 0xA7);
+        return HeadCellData.Ss7dHead.validUnit(value);
     }
 
     public static boolean validPassengerCarriageNumber(String value) {

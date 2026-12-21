@@ -1,7 +1,6 @@
 package willow.train.hexie.mc.neoforge1211.builder;
 
 import com.mojang.blaze3d.systems.RenderSystem;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -27,6 +26,7 @@ import net.minecraft.world.level.block.state.BlockState;
 import org.jetbrains.annotations.Nullable;
 import org.lwjgl.glfw.GLFW;
 import org.lwjgl.opengl.GL11;
+import willow.train.hexie.base.asset.AssetHash;
 import willow.train.hexie.builder.archive.CrhArchive;
 import willow.train.hexie.builder.archive.CrhArchiveCodec;
 import willow.train.hexie.builder.blueprint.BlueprintTableService;
@@ -102,7 +102,7 @@ public final class McIntosh128KScreen extends TextInputScreen<McIntosh128KMenu> 
     private String prefabTitle;
 
     // Shared network sink & status
-    private BuilderNetworkHandlers.ClientSink sink;
+    private final BuilderNetworkHandlers.ClientSink sink = new MenuEvents();
     private Component blueprintStatus = Component.empty();
     private boolean blueprintStatusOk = true;
     private long blueprintStatusExpiresAtMs = 0L;
@@ -191,10 +191,19 @@ public final class McIntosh128KScreen extends TextInputScreen<McIntosh128KMenu> 
     protected void init() {
         super.init();
         closeVariantPopup();
-        int x = leftPos;
-        int y = topPos;
+        var draft = mode == Mode.MEDIA_APPEARANCE ? currentEdit() : null;
+        initChooser(leftPos, topPos);
+        initBlueprints(leftPos, topPos);
+        initMedia(leftPos, topPos);
+        BuilderNetworkHandlers.setClientSink(sink);
+        refreshLocalList();
+        if (draft == null) loadMediaDraft();
+        else restoreDraft(draft);
+        applyModeVisibility();
+        BuilderNetworkHandlers.requestBlueprintList();
+    }
 
-        // ---- Mode Chooser widgets ----
+    private void initChooser(int x, int y) {
         openBlueprintBtn = addRenderableWidget(new MacOs7Ui.Mac7Button(
                 x + LEFT_CARD_X + 34, y + CARD_Y + 84, 108, 16,
                 macText("mode_blueprint"),
@@ -205,48 +214,19 @@ public final class McIntosh128KScreen extends TextInputScreen<McIntosh128KMenu> 
                 macText("mode_media"),
                 b -> setMode(Mode.MEDIA_APPEARANCE),
                 false));
+    }
 
-        // ---- Blueprint Mode widgets (top row: 44 + 2 + 32 + 2 + 38 = 118px exact fit) ----
+    private void initBlueprints(int x, int y) {
         sourceToggleBtn = addRenderableWidget(new MacOs7Ui.Mac7Button(
                 x + LIST_X, y + 40, 44, 14,
                 sourceToggleLabel(),
-                b -> {
-                    closeVariantPopup();
-                    showLocalTab = !showLocalTab;
-                    selectedRowIndex = -1;
-                    scrollOffset = 0;
-                    pendingServerPreviewFile = null;
-                    flowWidget.clearModels();
-                    flowWidget.setEmptyMessage(macText("no_pack_selected"));
-                    if (showLocalTab) {
-                        refreshLocalList();
-                        autoSelectInitialPackIfEmpty();
-                    } else {
-                        BuilderNetworkHandlers.requestBlueprintList();
-                        autoSelectInitialPackIfEmpty();
-                    }
-                    b.setMessage(sourceToggleLabel());
-                    b.setTooltip(Tooltip.create(sourceToggleLabel()));
-                    refreshBlueprintButtons();
-                },
-                false));
+                b -> switchSource(), false));
         sourceToggleBtn.setTooltip(Tooltip.create(sourceToggleLabel()));
 
         refreshBtn = addRenderableWidget(new MacOs7Ui.Mac7Button(
                 x + LIST_X + 46, y + 40, 32, 14,
                 Component.translatable("gui.hexie.blueprint_table.refresh"),
-                b -> {
-                    closeVariantPopup();
-                    serverPreviewCache.clear();
-                    refreshLocalList();
-                    BuilderNetworkHandlers.requestBlueprintList();
-                    if (selectedRowIndex >= 0) {
-                        loadPreviewForSelectedRow();
-                    } else {
-                        autoSelectInitialPackIfEmpty();
-                    }
-                },
-                false));
+                b -> refreshBlueprints(), false));
         refreshBtn.setTooltip(Tooltip.create(Component.translatable("gui.hexie.blueprint_table.refresh")));
 
         openFolderBtn = addRenderableWidget(new MacOs7Ui.Mac7Button(
@@ -258,7 +238,7 @@ public final class McIntosh128KScreen extends TextInputScreen<McIntosh128KMenu> 
 
         exportNameBox = new MacOs7Ui.Mac7EditBox(font, x + LIST_X, y + 121, LIST_W, 14,
                 Component.translatable("gui.hexie.blueprint_table.file_name"));
-        exportNameBox.setMaxLength(64);
+        exportNameBox.limitText(3 * 64, 64);
         exportNameBox.setValue(draftExportName);
         exportNameBox.setResponder(val -> draftExportName = val);
         exportNameBox.setHint(Component.translatable("gui.hexie.blueprint_table.export_hint"));
@@ -279,13 +259,13 @@ public final class McIntosh128KScreen extends TextInputScreen<McIntosh128KMenu> 
         flowWidget.setBounds(x + FLOW_X, y + FLOW_Y, FLOW_W, FLOW_H);
         flowWidget.setOnBlockClicked((state, variants, clickX, clickY) -> openVariantPopup(variants, clickX, clickY));
         flowWidget.setOnBlockPicked(this::onCarriageFlowBlockPicked);
+    }
 
-        // ---- Media Appearance Mode widgets ----
+    private void initMedia(int x, int y) {
         mediaSwatches.clear();
         mediaNameBox = createMediaField("name", 162, 41, 146, 256);
         mediaWorkBox = createMediaField("title", 162, 59, 236, CrhArchiveCodec.MAX_TITLE_BYTES);
-        mediaTrainNameBox = createMediaField("train_name", 168, 77, 91, TrainName.MAX_UTF8_BYTES);
-        mediaTrainNameBox.setMaxLength(TrainName.MAX_LENGTH);
+        mediaTrainNameBox = createMediaField("train_name", 168, 77, 91, TrainName.MAX_UTF8_BYTES, TrainName.MAX_LENGTH);
         mediaTrainNameBox.setHint(mediaText("unnamed_train"));
         mediaAuthorBox = createMediaField("author", 305, 77, 93, CrhArchiveCodec.MAX_AUTHOR_BYTES);
         mediaAuthorBox.setHint(mediaText("nickname"));
@@ -328,78 +308,89 @@ public final class McIntosh128KScreen extends TextInputScreen<McIntosh128KMenu> 
                 mediaText("apply"),
                 b -> saveMediaEdit(),
                 true));
+    }
 
-        // ---- Network ClientSink ----
-        sink = new BuilderNetworkHandlers.ClientSink() {
-            @Override
-            public void onBlueprintList(List<BlueprintEntry> next) {
-                serverEntries.clear();
-                serverEntries.addAll(next);
-                if (!showLocalTab) {
-                    clampSelection();
-                    refreshBlueprintButtons();
-                    if (mode == Mode.BLUEPRINT) {
-                        autoSelectInitialPackIfEmpty();
-                    }
-                }
-            }
+    private void switchSource() {
+        showLocalTab = !showLocalTab;
+        selectedRowIndex = -1;
+        scrollOffset = 0;
+        clearPreview();
+        if (showLocalTab) refreshLocalList();
+        else BuilderNetworkHandlers.requestBlueprintList();
+        autoSelectInitialPackIfEmpty();
+        sourceToggleBtn.setMessage(sourceToggleLabel());
+        sourceToggleBtn.setTooltip(Tooltip.create(sourceToggleLabel()));
+        refreshBlueprintButtons();
+    }
 
-            @Override
-            public void onStatusMessage(boolean success, Component message) {
-                showStatus(success, message);
-                if (mode == Mode.MEDIA_APPEARANCE) {
-                    if (success && mediaRevision != menu.revision()) {
-                        loadMediaDraft();
-                    }
-                    mediaStatus = message == null ? Component.empty() : message;
-                    mediaStatusOk = success;
-                }
-            }
-
-            @Override
-            public void onBlueprintDownloadedFile(String fileName) {
-                refreshLocalList();
-                refreshBlueprintButtons();
-            }
-
-            @Override
-            public void onBlueprintDownloaded(String fileName, byte[] rawCrhBytes) {
-                try {
-                    BlueprintTableService local = localBlueprintService();
-                    Files.createDirectories(local.blueprintsDirectory());
-                    Path out = local.resolveSafeFile(fileName);
-                    Files.write(out, rawCrhBytes);
-                    refreshLocalList();
-                    refreshBlueprintButtons();
-                } catch (Exception ex) {
-                    showStatus(false, Component.translatable("message.hexie.builder.local_save_failed",
-                            ex.getMessage() == null ? "" : ex.getMessage()));
-                }
-            }
-
-            @Override
-            public void onServerBlueprintPreviewReady(String fileName, Path file) {
-                if (fileName == null || file == null) return;
-                serverPreviewCache.put(fileName, file);
-                if (!showLocalTab && fileName.equals(pendingServerPreviewFile)) {
-                    pendingServerPreviewFile = null;
-                    flowWidget.setEmptyMessage(macText("no_pack_selected"));
-                    flowWidget.loadFile(file);
-                }
-            }
-        };
-        BuilderNetworkHandlers.setClientSink(sink);
-
+    private void refreshBlueprints() {
+        serverPreviewCache.clear();
+        clearPreview();
         refreshLocalList();
-        loadMediaDraft();
-        applyModeVisibility();
         BuilderNetworkHandlers.requestBlueprintList();
+        autoSelectInitialPackIfEmpty();
+    }
+
+    private final class MenuEvents implements BuilderNetworkHandlers.ClientSink {
+        @Override
+        public void onBlueprintList(List<BlueprintEntry> next) {
+            replaceEntries(serverEntries, next);
+        }
+
+        @Override
+        public void onStatusMessage(boolean success, Component message) {
+            showStatus(success, message);
+            if (mode == Mode.MEDIA_APPEARANCE) {
+                if (success && mediaRevision != menu.revision()) {
+                    loadMediaDraft();
+                }
+                mediaStatus = message == null ? Component.empty() : message;
+                mediaStatusOk = success;
+            }
+        }
+
+        @Override
+        public void onBlueprintDownloadedFile(String fileName) {
+            // Replacing a file may leave its name, title, author, size and carriage count unchanged.
+            var selected = selectedBlueprintEntry();
+            boolean affected = showLocalTab && (isAllBlueprintsSelected()
+                    || selected != null && selected.fileName().equalsIgnoreCase(fileName));
+            if (affected) clearPreview();
+            refreshLocalList();
+            if (showLocalTab && mode == Mode.BLUEPRINT && (affected || selectedRowIndex < 0)) {
+                autoSelectInitialPackIfEmpty();
+            }
+        }
+
+        @Override
+        public void onBlueprintDownloaded(String fileName, byte[] rawCrhBytes) {
+            try (var file = localBlueprintService().beginWrite(fileName)) {
+                Files.write(file.path(), rawCrhBytes);
+                file.publish(AssetHash.ofBytes(rawCrhBytes));
+                onBlueprintDownloadedFile(fileName);
+            } catch (Exception ex) {
+                showStatus(false, Component.translatable("message.hexie.builder.local_save_failed",
+                        ex.getMessage() == null ? "" : ex.getMessage()));
+            }
+        }
+
+        @Override
+        public void onServerBlueprintPreviewReady(String fileName, Path file) {
+            if (file == null || fileName == null || showLocalTab || !fileName.equals(pendingServerPreviewFile)) return;
+            pendingServerPreviewFile = null;
+            serverPreviewCache.put(fileName, file);
+            flowWidget.setEmptyMessage(macText("no_pack_selected"));
+            flowWidget.loadFile(file);
+        }
     }
 
     private MacOs7Ui.Mac7EditBox createMediaField(String key, int relX, int relY, int w, int byteLimit) {
-        MacOs7Ui.Mac7EditBox box = new MacOs7Ui.Mac7EditBox(font, leftPos + relX, topPos + relY, w, 14, mediaText(key));
-        box.setMaxLength(byteLimit);
-        box.setFilter(value -> value.getBytes(StandardCharsets.UTF_8).length <= byteLimit);
+        return createMediaField(key, relX, relY, w, byteLimit, byteLimit);
+    }
+
+    private MacOs7Ui.Mac7EditBox createMediaField(String key, int relX, int relY, int w, int byteLimit, int unitLimit) {
+        var box = new MacOs7Ui.Mac7EditBox(font, leftPos + relX, topPos + relY, w, 14, mediaText(key));
+        box.limitText(byteLimit, unitLimit);
         return addRenderableWidget(box);
     }
 
@@ -520,22 +511,48 @@ public final class McIntosh128KScreen extends TextInputScreen<McIntosh128KMenu> 
     }
 
     private void refreshLocalList() {
-        localEntries.clear();
         try {
-            localEntries.addAll(localBlueprintService().listBlueprints());
-        } catch (Exception ex) {
+            replaceEntries(localEntries, localBlueprintService().listBlueprints());
+        } catch (java.io.IOException ex) {
             HexieNeoForgeMod.LOGGER.debug("Failed to refresh local blueprint list", ex);
         }
-        clampSelection();
     }
 
-    private void clampSelection() {
-        int rows = totalListRows();
-        if (selectedRowIndex >= rows) {
-            selectedRowIndex = rows - 1;
+    private void replaceEntries(List<BlueprintEntry> entries, List<BlueprintEntry> next) {
+        if (entries.equals(next)) return;
+        var previous = selectedBlueprintEntry();
+        boolean all = isAllBlueprintsSelected();
+        int oldRow = selectedRowIndex;
+        entries.clear();
+        entries.addAll(next);
+        if (entries == serverEntries) serverPreviewCache.clear();
+        if (entries != activeEntries()) return;
+
+        // File names survive sorting, insertion and the local "all files" header coming and going.
+        if (previous != null) selectedRowIndex = rowOf(previous.fileName());
+        else selectedRowIndex = all && !entries.isEmpty() ? 0 : -1;
+        if (selectedRowIndex >= 0 && oldRow >= scrollOffset && oldRow < scrollOffset + visibleRows()) {
+            scrollOffset += selectedRowIndex - oldRow;
         }
-        int maxScroll = Math.max(0, rows - visibleRows());
-        scrollOffset = Math.max(0, Math.min(scrollOffset, maxScroll));
+        scrollList(0);
+        if (all || previous != null && !previous.equals(selectedBlueprintEntry())) clearPreview();
+        if (mode == Mode.BLUEPRINT && (previous == null || selectedRowIndex >= 0)) autoSelectInitialPackIfEmpty();
+        refreshBlueprintButtons();
+    }
+
+    private int rowOf(String fileName) {
+        var entries = activeEntries();
+        for (int i = 0; i < entries.size(); i++) {
+            if (entries.get(i).fileName().equals(fileName)) return i + (hasAllBlueprintsRow() ? 1 : 0);
+        }
+        return -1;
+    }
+
+    private void clearPreview() {
+        closeVariantPopup();
+        pendingServerPreviewFile = null;
+        flowWidget.clearModels();
+        flowWidget.setEmptyMessage(macText("no_pack_selected"));
     }
 
     private void autoSelectInitialPackIfEmpty() {
@@ -551,8 +568,7 @@ public final class McIntosh128KScreen extends TextInputScreen<McIntosh128KMenu> 
             refreshBlueprintButtons();
         } else {
             selectedRowIndex = -1;
-            flowWidget.clearModels();
-            flowWidget.setEmptyMessage(macText("no_pack_selected"));
+            clearPreview();
         }
     }
 
@@ -566,8 +582,7 @@ public final class McIntosh128KScreen extends TextInputScreen<McIntosh128KMenu> 
         }
         BlueprintEntry entry = selectedBlueprintEntry();
         if (entry == null) {
-            flowWidget.clearModels();
-            flowWidget.setEmptyMessage(macText("no_pack_selected"));
+            clearPreview();
             return;
         }
         if (showLocalTab) {
@@ -774,9 +789,9 @@ public final class McIntosh128KScreen extends TextInputScreen<McIntosh128KMenu> 
         mediaIsDisc = kind == StorageMediaRef.MediaKind.MAGNETO_OPTICAL_DISC;
         mediaRef = NeoForgeMediaItemCodec.read(mediaInput, kind);
 
-        if (mediaNameBox != null) mediaNameBox.setValue(McIntosh128KMenu.baseName(mediaInput, kind));
-        if (mediaAuthorBox != null) mediaAuthorBox.setValue(mediaRef.author());
-        if (mediaWorkBox != null) mediaWorkBox.setValue(mediaRef.title());
+        if (mediaNameBox != null) mediaNameBox.setValue(MediaText.limit(McIntosh128KMenu.baseName(mediaInput, kind), 256));
+        if (mediaAuthorBox != null) mediaAuthorBox.setValue(MediaText.limit(mediaRef.author(), CrhArchiveCodec.MAX_AUTHOR_BYTES));
+        if (mediaWorkBox != null) mediaWorkBox.setValue(MediaText.limit(mediaRef.title(), CrhArchiveCodec.MAX_TITLE_BYTES));
         if (mediaTrainNameBox != null) mediaTrainNameBox.setValue(mediaRef.trainName());
         if (mediaSuffixBox != null) mediaSuffixBox.setSelected(McIntosh128KMenu.hasSuffix(mediaInput, kind));
 
@@ -832,18 +847,27 @@ public final class McIntosh128KScreen extends TextInputScreen<McIntosh128KMenu> 
         NeoForgeMediaItemCodec.setStyle(mediaPreview, mediaRef, style);
     }
 
+    private @Nullable McIntosh128KMenu.MediaEdit currentEdit() {
+        if (!mediaEditable || mediaInput != menu.mediaStack() || mediaRevision != menu.revision()
+                || mediaInput.isEmpty() || mediaNameBox == null) return null;
+        return new McIntosh128KMenu.MediaEdit(mediaRevision, mediaNameBox.getValue(), mediaSuffixBox.selected(),
+                mediaWorkBox.getValue(), mediaAuthorBox.getValue(), mediaSelection[0], mediaSelection[1],
+                mediaSelection[2], mediaTrainNameBox.getValue());
+    }
+
+    private void restoreDraft(McIntosh128KMenu.MediaEdit draft) {
+        mediaSuffixBox.setSelected(draft.suffix());
+        mediaNameBox.setValue(draft.name());
+        mediaWorkBox.setValue(draft.title());
+        mediaTrainNameBox.setValue(draft.trainName());
+        mediaAuthorBox.setValue(draft.author());
+        for (var swatch : mediaSwatches) swatch.updateLabel();
+        updateMediaPreviewName();
+    }
+
     private void saveMediaEdit() {
-        if (mediaInput != menu.mediaStack() || mediaRevision != menu.revision() || mediaInput.isEmpty()) return;
-        BuilderNetworkHandlers.sendMediaEdit(menu, new McIntosh128KMenu.MediaEdit(
-                mediaRevision,
-                mediaNameBox.getValue(),
-                mediaSuffixBox.selected(),
-                mediaWorkBox.getValue(),
-                mediaAuthorBox.getValue(),
-                mediaSelection[0],
-                mediaSelection[1],
-                mediaSelection[2],
-                mediaTrainNameBox.getValue()));
+        var edit = currentEdit();
+        if (edit != null) BuilderNetworkHandlers.sendMediaEdit(menu, edit);
     }
 
     // =========================================================================
@@ -921,129 +945,105 @@ public final class McIntosh128KScreen extends TextInputScreen<McIntosh128KMenu> 
 
     @Override
     public boolean mouseClicked(double mouseX, double mouseY, int button) {
-        double relX = mouseX - leftPos;
-        double relY = mouseY - topPos;
+        double x = mouseX - leftPos;
+        double y = mouseY - topPos;
+        if (button == 0 && clickNavigation(x, y)) return true;
+        if (mode == Mode.BLUEPRINT && clickBlueprint(mouseX, mouseY, button)) return true;
+        if (clickDrive(mouseX, mouseY, button)) return true;
+        return super.mouseClicked(mouseX, mouseY, button);
+    }
 
-        // 1. System 7 Menu Bar mode tabs (jump between Home / Blueprint / Media anytime)
-        if (button == 0) {
-            MacOs7Ui.MenuTabRect[] tabs = buildMenuTabs();
-            for (int i = 0; i < tabs.length; i++) {
-                if (tabs[i].contains(mouseX, mouseY)) {
-                    playUiClick();
-                    setMode(Mode.values()[i]);
-                    return true;
-                }
-            }
-
-            // 2. Classic Mac OS 7 window close box -> return to Mode Chooser
-            if (mode != Mode.CHOOSER && MacOs7Ui.isInCloseBox(relX, relY)) {
-                playUiClick();
-                setMode(Mode.CHOOSER);
-                return true;
-            }
+    private boolean clickNavigation(double x, double y) {
+        var tabs = buildMenuTabs();
+        for (int i = 0; i < tabs.length; i++) {
+            if (tabs[i].contains(x + leftPos, y + topPos)) return openMode(Mode.values()[i]);
         }
+        if (mode != Mode.CHOOSER) return MacOs7Ui.isInCloseBox(x, y) && openMode(Mode.CHOOSER);
+        if (isOverCard(x, y, LEFT_CARD_X)) return openMode(Mode.BLUEPRINT);
+        if (isOverCard(x, y, RIGHT_CARD_X)) return openMode(Mode.MEDIA_APPEARANCE);
+        return false;
+    }
 
-        // 3. Mode-specific interactive areas inside the upper App Window
-        if (mode == Mode.CHOOSER && button == 0) {
-            if (isOverCard(relX, relY, LEFT_CARD_X)) {
-                playUiClick();
-                setMode(Mode.BLUEPRINT);
-                return true;
-            }
-            if (isOverCard(relX, relY, RIGHT_CARD_X)) {
-                playUiClick();
-                setMode(Mode.MEDIA_APPEARANCE);
-                return true;
-            }
-        } else if (mode == Mode.BLUEPRINT) {
-            // 3a. Anchored Mac OS 9 variant picker popup (takes priority when open)
-            if (isVariantPopupOpen()) {
-                if (isInsideVariantPopup(mouseX, mouseY)) {
-                    if (button == 0) {
-                        int idx = variantPopupSlotAt(mouseX, mouseY);
-                        if (idx >= 0) {
-                            pickVariantStack(popupVariants.get(idx), hasShiftDown());
-                        }
-                    }
-                    return true;
-                }
-                // Clicking inside player inventory/hotbar keeps the popup open so picked items can be placed
-                if (!isOverInventoryArea(relX, relY)) {
-                    if (button == 0 && isCreativeDestroyReady() && flowWidget.isOverCarriageFlowArea(mouseX, mouseY)) {
-                        destroyCarriedInCreative();
-                        return true;
-                    }
-                    closeVariantPopup();
-                    return true;
-                }
-            }
+    private boolean openMode(Mode next) {
+        playUiClick();
+        if (next != mode) setMode(next);
+        return true;
+    }
 
-            // 3b. Creative mode: clicking CarriageFlow viewport with a carried item destroys it
-            if (button == 0 && isCreativeDestroyReady() && flowWidget.isOverCarriageFlowArea(mouseX, mouseY)) {
-                destroyCarriedInCreative();
-                return true;
-            }
-
-            // 3c. Left scrollable blueprint pack list
-            int lx = leftPos + LIST_X;
-            int ly = topPos + LIST_Y;
-            int rows = totalListRows();
-            if (button == 0 && mouseX >= lx && mouseX < lx + LIST_W && mouseY >= ly && mouseY < ly + LIST_H) {
-                clearAllTextFocus();
-                closeVariantPopup();
-                if (mouseX >= lx + LIST_W - SCROLLBAR_W) {
-                    int maxScroll = Math.max(0, rows - visibleRows());
-                    if (mouseY < ly + 10) {
-                        scrollOffset = Math.max(0, scrollOffset - 1);
-                    } else if (mouseY >= ly + LIST_H - 10) {
-                        scrollOffset = Math.min(maxScroll, scrollOffset + 1);
-                    }
-                    playUiClick();
-                    return true;
-                }
-                int row = (int) ((mouseY - ly - 1) / ROW_H) + scrollOffset;
-                if (row >= 0 && row < rows) {
-                    selectedRowIndex = row;
-                    playUiClick();
-                    loadPreviewForSelectedRow();
-                    refreshBlueprintButtons();
-                    return true;
-                }
-            }
-
-            // 3d. Right embedded 3D CarriageFlow widget
-            if (flowWidget.contains(mouseX, mouseY)) {
-                clearAllTextFocus();
-                if (flowWidget.mouseClicked(mouseX, mouseY, button)) {
-                    return true;
-                }
-            }
+    private boolean clickBlueprint(double x, double y, int button) {
+        if (isInsideVariantPopup(x, y)) {
+            if (button == 0) pickVariantStack(hoveredVariantPopupItem(x, y), hasShiftDown());
+            return true;
         }
+        if (button == 0 && isCreativeDestroyReady() && flowWidget.isOverCarriageFlowArea(x, y)) {
+            destroyCarriedInCreative();
+            return true;
+        }
+        if (isVariantPopupOpen() && !isOverInventoryArea(x - leftPos, y - topPos)) {
+            closeVariantPopup();
+            return true;
+        }
+        if (button == 0 && insideList(x, y)) {
+            clearAllTextFocus();
+            clickList(x, y);
+            return true;
+        }
+        if (!flowWidget.contains(x, y)) return false;
+        clearAllTextFocus();
+        return flowWidget.mouseClicked(x, y, button);
+    }
 
-        // 4. Lower-right 3.5"/MO drive bay eject pinhole
-        if (button == 0 && MacOs7Ui.isInEjectPinhole(relX, relY)) {
+    private boolean insideList(double x, double y) {
+        double left = leftPos + LIST_X, top = topPos + LIST_Y;
+        return x >= left && x < left + LIST_W && y >= top && y < top + LIST_H;
+    }
+
+    /** Drawing, tooltips and clicks use exactly the same visible rows, excluding the one-pixel frame. */
+    private int listRowAt(double x, double y) {
+        double dx = x - leftPos - LIST_X, dy = y - topPos - LIST_Y - 1;
+        if (dx < 1 || dx >= LIST_W - SCROLLBAR_W || dy < 0 || dy >= visibleRows() * ROW_H) return -1;
+        int row = scrollOffset + (int) (dy / ROW_H);
+        return row < totalListRows() ? row : -1;
+    }
+
+    private void clickList(double x, double y) {
+        if (x >= leftPos + LIST_X + LIST_W - SCROLLBAR_W) {
+            double dy = y - topPos - LIST_Y;
+            if (dy < 10) scrollList(-1);
+            else if (dy >= LIST_H - 10) scrollList(1);
+            playUiClick();
+            return;
+        }
+        int row = listRowAt(x, y);
+        if (row < 0) return;
+        selectedRowIndex = row;
+        playUiClick();
+        loadPreviewForSelectedRow();
+        refreshBlueprintButtons();
+    }
+
+    private void scrollList(int change) {
+        scrollOffset = Math.clamp(scrollOffset + change, 0, Math.max(0, totalListRows() - visibleRows()));
+    }
+
+    private boolean clickDrive(double x, double y, int button) {
+        if (button != 0 && button != 1) return false;
+        double localX = x - leftPos, localY = y - topPos;
+        if (button == 0 && MacOs7Ui.isInEjectPinhole(localX, localY)) {
             if (!menu.mediaStack().isEmpty() && !menu.slots.isEmpty()) {
-                slotClicked(menu.slots.get(0), 0, 0, ClickType.QUICK_MOVE);
+                slotClicked(menu.slots.getFirst(), 0, 0, ClickType.QUICK_MOVE);
             }
             return true;
         }
-
-        // 5. Slot 0 / Drive Bay unsupported item guard & convenient bay-click insert
-        boolean overDriveSlot = hoveredSlot != null && hoveredSlot.index == 0;
-        boolean overDriveBay = MacOs7Ui.isInDriveBay(relX, relY);
-        if ((overDriveSlot || overDriveBay) && (button == 0 || button == 1)) {
-            ItemStack carried = menu.getCarried();
-            if (!carried.isEmpty() && !isSupportedMedia(carried)) {
-                rejectUnsupportedItem();
-                return true;
-            }
-            if (!overDriveSlot && overDriveBay && !menu.slots.isEmpty()) {
-                slotClicked(menu.slots.get(0), 0, button, hasShiftDown() ? ClickType.QUICK_MOVE : ClickType.PICKUP);
-                return true;
-            }
+        if (!MacOs7Ui.isInDriveBay(localX, localY) || menu.slots.isEmpty()) return false;
+        if (!menu.getCarried().isEmpty() && !isSupportedMedia(menu.getCarried())) {
+            rejectUnsupportedItem();
+            return true;
         }
-
-        return super.mouseClicked(mouseX, mouseY, button);
+        Slot slot = menu.slots.getFirst();
+        if (isHovering(slot.x, slot.y, 16, 16, x, y)) return false;
+        slotClicked(slot, 0, button, hasShiftDown() ? ClickType.QUICK_MOVE : ClickType.PICKUP);
+        return true;
     }
 
     @Override
@@ -1075,11 +1075,8 @@ public final class McIntosh128KScreen extends TextInputScreen<McIntosh128KMenu> 
                 }
                 return true;
             }
-            int lx = leftPos + LIST_X;
-            int ly = topPos + LIST_Y;
-            if (mouseX >= lx && mouseX < lx + LIST_W && mouseY >= ly && mouseY < ly + LIST_H) {
-                int maxScroll = Math.max(0, totalListRows() - visibleRows());
-                scrollOffset = Math.max(0, Math.min(maxScroll, scrollOffset + (scrollY > 0 ? -1 : 1)));
+            if (insideList(mouseX, mouseY)) {
+                scrollList((int) -Math.signum(scrollY));
                 return true;
             }
             if (flowWidget.mouseScrolled(mouseX, mouseY, scrollX, scrollY)) {
@@ -1247,12 +1244,12 @@ public final class McIntosh128KScreen extends TextInputScreen<McIntosh128KMenu> 
         int rows = totalListRows();
         int maxRows = visibleRows();
         boolean hasAllRow = hasAllBlueprintsRow();
-
+        int hovered = listRowAt(mouseX, mouseY);
         for (int i = 0; i < maxRows && scrollOffset + i < rows; i++) {
             int row = scrollOffset + i;
             int ry = ly + 1 + i * ROW_H;
             boolean sel = row == selectedRowIndex;
-            boolean hover = mouseX >= lx + 1 && mouseX < lx + contentW && mouseY >= ry && mouseY < ry + ROW_H;
+            boolean hover = row == hovered;
 
             if (sel || hover) {
                 gui.fill(lx + 1, ry, lx + contentW, ry + ROW_H,
@@ -1477,23 +1474,17 @@ public final class McIntosh128KScreen extends TextInputScreen<McIntosh128KMenu> 
                 gui.renderTooltip(font, macText("destroy_item_hint"), mouseX, mouseY);
                 return;
             }
-            int rowY = mouseY - topPos - LIST_Y - 1;
-            int contentW = LIST_W - SCROLLBAR_W;
-            if (rowY >= 0 && rowY < ROW_H * visibleRows()
-                    && mouseX >= leftPos + LIST_X && mouseX < leftPos + LIST_X + contentW) {
-                int row = scrollOffset + rowY / ROW_H;
-                BlueprintEntry entry = entryForRow(row);
-                if (entry != null) {
-                    String sizeKb = Math.max(1L, entry.fileSizeBytes() / 1024L) + " KB";
-                    gui.renderComponentTooltip(font, List.of(
-                            Component.literal(entry.fileName() + " (" + sizeKb + ")"),
-                            Component.translatable("tooltip.hexie.media.title", entry.title().isBlank()
-                                    ? Component.translatable("gui.hexie.media.untitled") : entry.title()),
-                            Component.translatable("tooltip.hexie.media.author", entry.author().isBlank()
-                                    ? Component.translatable("gui.hexie.media.unknown") : entry.author())
-                    ), mouseX, mouseY);
-                    return;
-                }
+            BlueprintEntry entry = entryForRow(listRowAt(mouseX, mouseY));
+            if (entry != null) {
+                String sizeKb = Math.max(1L, entry.fileSizeBytes() / 1024L) + " KB";
+                gui.renderComponentTooltip(font, List.of(
+                        Component.literal(entry.fileName() + " (" + sizeKb + ")"),
+                        Component.translatable("tooltip.hexie.media.title", entry.title().isBlank()
+                                ? Component.translatable("gui.hexie.media.untitled") : entry.title()),
+                        Component.translatable("tooltip.hexie.media.author", entry.author().isBlank()
+                                ? Component.translatable("gui.hexie.media.unknown") : entry.author())
+                ), mouseX, mouseY);
+                return;
             }
         }
 

@@ -120,9 +120,7 @@ public final class Ctcs2TrainControlSystem implements TrainControlSystem {
             finalCommand = new TrainCommand(0.0, finalCommand.brake());
         }
 
-        // 5. Project DMI readings, braking envelope guidance, and speedometer thresholds
-        // (verbatim H:\hexie CreateCabDisplaySource: reflect the active/latest operated desk's
-        // automatic/manual mode directly on the DMI even before reverser/traction is engaged).
+        // Show the selected desk’s mode before the reverser or traction is engaged.
         int dmiDeskIdx = lastEnabledIdx >= 0 ? lastEnabledIdx : (input.desks().size() - 1);
         DmiState.Mode dmiMode;
         if (selection.conflicting() || dmiDeskIdx < 0) {

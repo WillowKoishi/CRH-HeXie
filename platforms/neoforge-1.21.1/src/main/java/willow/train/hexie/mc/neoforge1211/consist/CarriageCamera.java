@@ -30,7 +30,7 @@ import willow.train.hexie.render.RenderPose;
  * One carriage-local 3-axis quaternion look direction ({@link CabViewRotation}) for the local player,
  * whether standing, seated in a passenger seat, or driving in a cab.
  *
- * <p>Preserves exact {@code H:\hexie} priorities: {@link RenderFrameEvent.Pre},
+ * <p>Preserves legacy HeXie priorities: {@link RenderFrameEvent.Pre},
  * {@link ViewportEvent.ComputeCameraAngles} ({@code LOWEST}), and {@link ViewportEvent.ComputeFov}
  * ({@code HIGHEST} — strictly standing offset, 3D {@code cabEye}, panorama 90°, and fluid
  * {@code 0.85714287F} correction; NEVER applies cab zoom FOV, which runs at {@code LOWEST} priority

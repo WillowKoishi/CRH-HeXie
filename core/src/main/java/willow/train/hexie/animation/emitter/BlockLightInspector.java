@@ -1,30 +1,15 @@
 package willow.train.hexie.animation.emitter;
 
-import java.util.Objects;
 import willow.train.hexie.base.space.BlockId;
 import willow.train.hexie.base.space.BlockStateData;
 import willow.train.hexie.base.spatial.model.Face;
 import willow.train.hexie.base.spatial.model.Vec;
 
-/**
- * Pure-Java SPI for authentic blockstate-aware lighting inspection inside running carriages.
- *
- * <p>Runtime platform adapters (e.g. {@code NeoForgeBlockLightInspector}) reconstruct the real
- * Minecraft {@code BlockState} from {@link BlockStateData#properties()} (honoring {@code lit=true},
- * candle counts, hanging lanterns, wall-torch facing, and {@code BakedModelMeshCompiler.ceilingEmitterOffsetY})
- * instead of inspecting {@code defaultBlockState()}.
- *
- * <p>Direct 1:1 contract port of original {@code H:\hexie}
- * {@code CreateContraptionCasters.java:312-319, 548-607} and
- * {@code BakedModelMeshCompiler.java:51-76}.
- */
+/** Inspects a carriage cell's light output, mounting point, colour and occlusion. */
 @FunctionalInterface
 public interface BlockLightInspector {
 
-    /**
-     * Exact 5-tier moving-carriage linear RGB color categories verbatim from
-     * {@code CreateContraptionCasters.java:596-602}.
-     */
+    /** Linear RGB palette shared by the platform and the headless inspector. */
     enum LightColorKind {
         /** Soul torch / wall torch / lantern / campfire / fire. */
         SOUL(new Vec(0.22, 0.72, 1.0)),
@@ -47,25 +32,16 @@ public interface BlockLightInspector {
             return linearRgb;
         }
 
-        /**
-         * Classifies a block into the exact 5-tier priority table from
-         * {@code CreateContraptionCasters.java:597-602}:
-         * {@code SOUL -> COOL_SEA_END -> REDSTONE -> CEILING_ROOF -> WARM_DEFAULT}.
-         */
+        /** Named vanilla lamps take priority over the ceiling material. */
         public static LightColorKind classify(BlockId blockId, boolean isCeilingRoof) {
-            if (blockId != null && "minecraft".equals(blockId.namespace())) {
-                switch (blockId.path()) {
-                    case "soul_torch", "soul_wall_torch", "soul_lantern", "soul_campfire", "soul_fire":
-                        return SOUL;
-                    case "sea_lantern", "end_rod", "beacon":
-                        return COOL_SEA_END;
-                    case "redstone_torch", "redstone_wall_torch":
-                        return REDSTONE;
-                    default:
-                        break;
-                }
-            }
-            return isCeilingRoof ? CEILING_ROOF : WARM_DEFAULT;
+            LightColorKind fallback = isCeilingRoof ? CEILING_ROOF : WARM_DEFAULT;
+            if (blockId == null || !"minecraft".equals(blockId.namespace())) return fallback;
+            return switch (blockId.path()) {
+                case "soul_torch", "soul_wall_torch", "soul_lantern", "soul_campfire", "soul_fire" -> SOUL;
+                case "sea_lantern", "end_rod", "beacon" -> COOL_SEA_END;
+                case "redstone_torch", "redstone_wall_torch" -> REDSTONE;
+                default -> fallback;
+            };
         }
     }
 
@@ -105,13 +81,11 @@ public interface BlockLightInspector {
     ) {
         public static final CellLightInfo NONE = new CellLightInfo(
                 0, Double.NaN, LampMountKind.FULL_OR_STRIP, Face.NORTH, LightColorKind.WARM_DEFAULT, false);
+        private static final CellLightInfo BLOCKER = new CellLightInfo(
+                0, Double.NaN, LampMountKind.FULL_OR_STRIP, Face.NORTH, LightColorKind.WARM_DEFAULT, true);
 
         public CellLightInfo {
-            if (emission < 0) {
-                emission = 0;
-            } else if (emission > 15) {
-                emission = 15;
-            }
+            emission = Math.max(0, Math.min(15, emission));
             if (!Double.isFinite(ceilingOffsetY)) {
                 ceilingOffsetY = Double.NaN;
             }
@@ -129,11 +103,11 @@ public interface BlockLightInspector {
         }
 
         public static CellLightInfo blocker() {
-            return new CellLightInfo(
-                    0, Double.NaN, LampMountKind.FULL_OR_STRIP, Face.NORTH, LightColorKind.WARM_DEFAULT, true);
+            return BLOCKER;
         }
 
         public static CellLightInfo strip(int emission, LightColorKind colorKind, boolean solidBlocker) {
+            if (emission == 0 && colorKind == LightColorKind.WARM_DEFAULT) return solidBlocker ? BLOCKER : NONE;
             return new CellLightInfo(
                     emission, Double.NaN, LampMountKind.FULL_OR_STRIP, Face.NORTH, colorKind, solidBlocker);
         }
@@ -169,9 +143,7 @@ public interface BlockLightInspector {
     CellLightInfo inspect(BlockStateData state);
 
     /**
-     * Exact pure-Java ceiling-emitter Y-offset threshold &amp; clamp formula from
-     * {@code BakedModelMeshCompiler.java:71-73}:
-     * returns {@code clamp(minUpperY - 0.28, 0.20, 0.72)} when {@code maxY >= 0.72} and
+     * Returns {@code clamp(minUpperY - 0.28, 0.20, 0.72)} when {@code maxY >= 0.72} and
      * {@code doubleSidedProjectedAreaY * 0.5 >= 0.42}, otherwise {@link Double#NaN}.
      */
     static double computeCeilingOffsetY(double minUpperY, double maxY, double doubleSidedProjectedAreaY) {
@@ -185,10 +157,8 @@ public interface BlockLightInspector {
     }
 
     /**
-     * Pure-Java property-aware fallback inspector for headless {@code :core} tests and servers without a
-     * Minecraft client model registry. Covers vanilla property-dependent emitters ({@code lit=true},
-     * {@code hanging}, wall-torch {@code facing}, {@code candles}, {@code charges}, {@code pickles},
-     * {@code level}) and HeXie's {@code hexie:ceilin_shelf} ceiling shelf emitter ({@code lightLevel=12}).
+     * Property-aware lighting for tests and servers without a Minecraft model registry.
+     * Unknown blocks conservatively occlude light.
      */
     static BlockLightInspector pureJavaFallback() {
         return PureJavaFallbackInspector.INSTANCE;
@@ -203,143 +173,106 @@ public interface BlockLightInspector {
 
         @Override
         public CellLightInfo inspect(BlockStateData state) {
-            if (state == null || state.isAir()) {
-                return CellLightInfo.NONE;
-            }
+            if (state == null || state.isAir()) return CellLightInfo.NONE;
             BlockId id = state.blockId();
-            if (id.isHexie()) {
-                if ("ceilin_shelf".equals(id.path())) {
-                    return CellLightInfo.ceilingRoof(
-                            12, HEXIE_CEILING_SHELF_OFFSET_Y, LightColorKind.CEILING_ROOF, true);
-                }
-                return new CellLightInfo(
-                        0, Double.NaN, LampMountKind.FULL_OR_STRIP, Face.NORTH,
-                        LightColorKind.WARM_DEFAULT, true);
-            }
-            if (!"minecraft".equals(id.namespace())) {
-                return CellLightInfo.blocker();
-            }
-
             String path = id.path();
-            switch (path) {
-                case "torch":
-                    return CellLightInfo.standingTorch(14, LightColorKind.WARM_DEFAULT);
-                case "wall_torch":
-                    return CellLightInfo.wallTorch(14, parseFacing(state), LightColorKind.WARM_DEFAULT);
-                case "soul_torch":
-                    return CellLightInfo.standingTorch(10, LightColorKind.SOUL);
-                case "soul_wall_torch":
-                    return CellLightInfo.wallTorch(10, parseFacing(state), LightColorKind.SOUL);
-                case "redstone_torch": {
-                    int em = state.booleanProperty("lit", true) ? 7 : 0;
-                    return CellLightInfo.standingTorch(em, LightColorKind.REDSTONE);
-                }
-                case "redstone_wall_torch": {
-                    int em = state.booleanProperty("lit", true) ? 7 : 0;
-                    return CellLightInfo.wallTorch(em, parseFacing(state), LightColorKind.REDSTONE);
-                }
-                case "lantern":
-                    return state.booleanProperty("hanging", false)
-                            ? CellLightInfo.hangingLantern(15, LightColorKind.WARM_DEFAULT)
-                            : CellLightInfo.standingLantern(15, LightColorKind.WARM_DEFAULT);
-                case "soul_lantern":
-                    return state.booleanProperty("hanging", false)
-                            ? CellLightInfo.hangingLantern(10, LightColorKind.SOUL)
-                            : CellLightInfo.standingLantern(10, LightColorKind.SOUL);
-                case "sea_lantern", "beacon":
-                    return CellLightInfo.strip(15, LightColorKind.COOL_SEA_END, true);
-                case "end_rod":
-                    return CellLightInfo.strip(14, LightColorKind.COOL_SEA_END, true);
-                case "soul_campfire":
-                    return CellLightInfo.strip(
-                            state.booleanProperty("lit", true) ? 10 : 0, LightColorKind.SOUL, true);
-                case "soul_fire":
-                    return CellLightInfo.strip(10, LightColorKind.SOUL, false);
-                case "glowstone", "shroomlight", "ochre_froglight", "verdant_froglight",
-                     "pearlescent_froglight", "jack_o_lantern", "conduit":
-                    return CellLightInfo.strip(15, LightColorKind.WARM_DEFAULT, true);
-                case "lava", "fire":
-                    return CellLightInfo.strip(15, LightColorKind.WARM_DEFAULT, false);
-                case "redstone_lamp":
-                    return CellLightInfo.strip(
-                            state.booleanProperty("lit", false) ? 15 : 0, LightColorKind.WARM_DEFAULT, true);
-                case "campfire":
-                    return CellLightInfo.strip(
-                            state.booleanProperty("lit", true) ? 15 : 0, LightColorKind.WARM_DEFAULT, true);
-                case "furnace", "blast_furnace", "smoker":
-                    return CellLightInfo.strip(
-                            state.booleanProperty("lit", false) ? 13 : 0, LightColorKind.WARM_DEFAULT, true);
-                case "copper_bulb", "waxed_copper_bulb":
-                    return CellLightInfo.strip(
-                            state.booleanProperty("lit", false) ? 15 : 0, LightColorKind.WARM_DEFAULT, true);
-                case "exposed_copper_bulb", "waxed_exposed_copper_bulb":
-                    return CellLightInfo.strip(
-                            state.booleanProperty("lit", false) ? 12 : 0, LightColorKind.WARM_DEFAULT, true);
-                case "weathered_copper_bulb", "waxed_weathered_copper_bulb":
-                    return CellLightInfo.strip(
-                            state.booleanProperty("lit", false) ? 8 : 0, LightColorKind.WARM_DEFAULT, true);
-                case "oxidized_copper_bulb", "waxed_oxidized_copper_bulb":
-                    return CellLightInfo.strip(
-                            state.booleanProperty("lit", false) ? 4 : 0, LightColorKind.WARM_DEFAULT, true);
-                case "light": {
-                    int level = clampInt(state.intProperty("level", 15), 0, 15);
-                    return CellLightInfo.strip(level, LightColorKind.WARM_DEFAULT, false);
-                }
-                case "crying_obsidian":
-                    return CellLightInfo.strip(10, LightColorKind.WARM_DEFAULT, true);
-                case "respawn_anchor": {
-                    int charges = clampInt(state.intProperty("charges", 0), 0, 4);
-                    int em = charges == 0 ? 0 : 3 + 4 * (charges - 1);
-                    return CellLightInfo.strip(em, LightColorKind.WARM_DEFAULT, true);
-                }
-                case "sea_pickle": {
-                    int em = state.booleanProperty("waterlogged", true)
-                            ? 3 + 3 * clampInt(state.intProperty("pickles", 1), 1, 4)
-                            : 0;
-                    return CellLightInfo.strip(em, LightColorKind.WARM_DEFAULT, false);
-                }
-                case "redstone_ore", "deepslate_redstone_ore":
-                    return CellLightInfo.strip(
-                            state.booleanProperty("lit", false) ? 9 : 0, LightColorKind.WARM_DEFAULT, true);
-                case "enchanting_table", "ender_chest":
-                    return CellLightInfo.strip(7, LightColorKind.WARM_DEFAULT, true);
-                case "glow_lichen":
-                    return CellLightInfo.strip(7, LightColorKind.WARM_DEFAULT, false);
-                case "cave_vines", "cave_vines_plant":
-                    return CellLightInfo.strip(
-                            state.booleanProperty("berries", false) ? 14 : 0, LightColorKind.WARM_DEFAULT, false);
-                case "amethyst_cluster":
-                    return CellLightInfo.strip(5, LightColorKind.WARM_DEFAULT, true);
-                case "large_amethyst_bud":
-                    return CellLightInfo.strip(4, LightColorKind.WARM_DEFAULT, true);
-                case "medium_amethyst_bud":
-                    return CellLightInfo.strip(2, LightColorKind.WARM_DEFAULT, true);
-                case "small_amethyst_bud":
-                    return CellLightInfo.strip(1, LightColorKind.WARM_DEFAULT, true);
-                case "magma_block":
-                    return CellLightInfo.strip(3, LightColorKind.WARM_DEFAULT, true);
-                case "water", "structure_void", "barrier":
-                    return CellLightInfo.NONE;
-                default:
-                    break;
+            if (id.isHexie() && "ceilin_shelf".equals(path)) {
+                return CellLightInfo.ceilingRoof(12, HEXIE_CEILING_SHELF_OFFSET_Y, LightColorKind.CEILING_ROOF, true);
             }
-
-            if ("candle".equals(path) || path.endsWith("_candle")) {
-                int em = state.booleanProperty("lit", false)
-                        ? 3 * clampInt(state.intProperty("candles", 1), 1, 4)
-                        : 0;
-                return CellLightInfo.strip(em, LightColorKind.WARM_DEFAULT, false);
-            }
-            return CellLightInfo.blocker();
+            if (!"minecraft".equals(id.namespace())) return CellLightInfo.blocker();
+            LightColorKind color = LightColorKind.classify(id, false);
+            return switch (path) {
+                case "torch", "wall_torch", "soul_torch", "soul_wall_torch",
+                        "redstone_torch", "redstone_wall_torch" -> torch(state, path, color);
+                case "lantern", "soul_lantern" -> {
+                    int level = color == LightColorKind.SOUL ? 10 : 15;
+                    yield state.booleanProperty("hanging", false)
+                            ? CellLightInfo.hangingLantern(level, color)
+                            : CellLightInfo.standingLantern(level, color);
+                }
+                case "water", "structure_void", "barrier" -> CellLightInfo.NONE;
+                case "lava", "fire", "end_gateway", "end_portal" -> CellLightInfo.strip(15, color, false);
+                case "nether_portal" -> CellLightInfo.strip(11, color, false);
+                case "end_rod" -> CellLightInfo.strip(14, color, false);
+                case "soul_fire" -> CellLightInfo.strip(10, color, false);
+                case "brown_mushroom" -> CellLightInfo.strip(1, color, false);
+                case "light" -> CellLightInfo.strip(state.intProperty("level", 15), color, false);
+                case "sea_pickle" -> CellLightInfo.strip(state.booleanProperty("waterlogged", true)
+                        ? 3 + 3 * count(state, "pickles") : 0, color, false);
+                case "cave_vines", "cave_vines_plant" ->
+                        CellLightInfo.strip(state.booleanProperty("berries", false) ? 14 : 0, color, false);
+                case "glow_lichen" -> CellLightInfo.strip(hasLichenFace(state) ? 7 : 0, color, false);
+                default -> {
+                    if (path.equals("candle") || path.endsWith("_candle")) {
+                        yield CellLightInfo.strip(lit(state, 3 * count(state, "candles")), color, false);
+                    }
+                    yield CellLightInfo.strip(solidEmission(state, path), color, true);
+                }
+            };
         }
 
-        private static Face parseFacing(BlockStateData state) {
-            Face parsed = BlockStateData.parseHorizontalFace(state.propertyOrDefault("facing", "north"));
-            return Objects.requireNonNullElse(parsed, Face.NORTH);
+        private static CellLightInfo torch(BlockStateData state, String path, LightColorKind color) {
+            int level = switch (color) {
+                case REDSTONE -> state.booleanProperty("lit", true) ? 7 : 0;
+                case SOUL -> 10;
+                default -> 14;
+            };
+            if (!path.endsWith("wall_torch")) return CellLightInfo.standingTorch(level, color);
+            Face face = BlockStateData.parseHorizontalFace(state.propertyOrDefault("facing", "north"));
+            return CellLightInfo.wallTorch(level, face, color);
         }
 
-        private static int clampInt(int v, int lo, int hi) {
-            return Math.max(lo, Math.min(hi, v));
+        private static int solidEmission(BlockStateData state, String path) {
+            return switch (path) {
+                case "glowstone", "shroomlight", "ochre_froglight", "verdant_froglight", "pearlescent_froglight",
+                        "jack_o_lantern", "conduit", "sea_lantern", "beacon", "lava_cauldron" -> 15;
+                case "campfire" -> state.booleanProperty("lit", true) ? 15 : 0;
+                case "soul_campfire" -> state.booleanProperty("lit", true) ? 10 : 0;
+                case "redstone_lamp", "copper_bulb", "waxed_copper_bulb" -> lit(state, 15);
+                case "exposed_copper_bulb", "waxed_exposed_copper_bulb" -> lit(state, 12);
+                case "weathered_copper_bulb", "waxed_weathered_copper_bulb" -> lit(state, 8);
+                case "oxidized_copper_bulb", "waxed_oxidized_copper_bulb" -> lit(state, 4);
+                case "furnace", "blast_furnace", "smoker" -> lit(state, 13);
+                case "redstone_ore", "deepslate_redstone_ore" -> lit(state, 9);
+                case "respawn_anchor" -> Math.max(0, 4 * Math.max(0, Math.min(4, state.intProperty("charges", 0))) - 1);
+                case "trial_spawner" -> trialLight(state);
+                case "vault" -> switch (state.propertyOrDefault("vault_state", "inactive")) {
+                    case "active", "unlocking", "ejecting" -> 12;
+                    default -> 6;
+                };
+                case "crying_obsidian" -> 10;
+                case "enchanting_table", "ender_chest" -> 7;
+                case "sculk_catalyst" -> 6;
+                case "amethyst_cluster" -> 5;
+                case "large_amethyst_bud" -> 4;
+                case "magma_block" -> 3;
+                case "medium_amethyst_bud" -> 2;
+                case "small_amethyst_bud", "brewing_stand", "dragon_egg", "end_portal_frame",
+                        "sculk_sensor", "calibrated_sculk_sensor" -> 1;
+                default -> (path.equals("candle_cake") || path.endsWith("_candle_cake")) ? lit(state, 3) : 0;
+            };
+        }
+
+        private static int trialLight(BlockStateData state) {
+            return switch (state.propertyOrDefault("trial_spawner_state", "inactive")) {
+                case "waiting_for_players" -> 4;
+                case "active", "waiting_for_reward_ejection", "ejecting_reward" -> 8;
+                default -> 0;
+            };
+        }
+
+        private static int lit(BlockStateData state, int level) {
+            return state.booleanProperty("lit", false) ? level : 0;
+        }
+
+        private static int count(BlockStateData state, String key) {
+            return Math.max(1, Math.min(4, state.intProperty(key, 1)));
+        }
+
+        private static boolean hasLichenFace(BlockStateData state) {
+            return state.booleanProperty("north", false) || state.booleanProperty("south", false)
+                    || state.booleanProperty("west", false) || state.booleanProperty("east", false)
+                    || state.booleanProperty("up", false) || state.booleanProperty("down", false);
         }
     }
 }

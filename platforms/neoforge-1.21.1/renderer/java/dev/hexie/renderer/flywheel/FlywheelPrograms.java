@@ -95,11 +95,10 @@ public final class FlywheelPrograms {
 
     /** Zero-glGetInteger, zero-allocation fast path when Flywheel's GlProgram is already in hand. */
     public static void drawWithProgram(Object glProgram, Runnable original) {
-        if (!ForwardLight.isActive()
-                && dev.hexie.renderer.mc.ClientRenderState.demo != null
-                && dev.hexie.renderer.mc.ClientRenderState.engine().route().tier() == dev.hexie.renderer.mc.RenderSettings.Tier.IRIS
-                && !ForwardLight.needsInactiveSanitize()) {
-            original.run();
+        int progId = resolveProgramHandle(glProgram);
+        if (!ForwardLight.isActive()) {
+            // Even a newly linked program needs distinct sampler units before its first unlit draw.
+            ForwardLight.drawWithProgram(progId, Vec.ZERO, IDENTITY_3X3, false, ForwardLight.TARGET_GEOMETRY, original);
             return;
         }
         var mc = Minecraft.getInstance();
@@ -109,7 +108,6 @@ public final class FlywheelPrograms {
             return;
         }
         var cp = mc.gameRenderer.getMainCamera().getPosition();
-        int progId = resolveProgramHandle(glProgram);
         ForwardLight.drawWithProgram(progId, cp.x, cp.y, cp.z, IDENTITY_3X3, false, ForwardLight.TARGET_GEOMETRY, original);
     }
 

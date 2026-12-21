@@ -19,7 +19,7 @@ import willow.train.hexie.packs.crh2a.Crh2aPack;
 import willow.train.hexie.traincontrol.cab.DrivingConsoleVisualEmitter.ConsoleKind;
 
 /**
- * Pack 4: {@code crh2a} (16 player-breakable + 1 internal P0-4 no-tool metal blocks, 2 no-tool cab seats,
+ * Pack 4: {@code crh2a} (16 player-breakable + 1 internal no-tool metal blocks, 2 no-tool cab seats,
  * and 1 no-tool automatic tightlock coupler — CRH2A Harmony EMU, plus aliases to DT206/SKTB200 bogeys
  * owned by {@link NeoForgeRunningRegistries}).
  */

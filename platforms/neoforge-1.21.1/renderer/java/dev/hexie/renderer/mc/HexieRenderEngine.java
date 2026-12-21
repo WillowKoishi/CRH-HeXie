@@ -242,30 +242,6 @@ public final class HexieRenderEngine implements RenderBridge {
         return clearGen;
     }
 
-    private static boolean isOpeningOverlayMaterial(String materialId) {
-        String mat = CompiledMesh.normalizeMaterialId(materialId);
-        return "hexie:window_frame".equals(mat)
-                || "hexie:window_glass".equals(mat)
-                || mat.startsWith("decal:");
-    }
-
-    private static CompiledMesh stampFaceId(CompiledMesh mesh, int faceId) {
-        List<CompiledMesh.Tri> src = mesh.triangles();
-        var stamped = new ArrayList<CompiledMesh.Tri>(src.size());
-        for (int i = 0; i < src.size(); i++) {
-            CompiledMesh.Tri t = src.get(i);
-            stamped.add(new CompiledMesh.Tri(
-                    faceId, t.a(), t.b(), t.c(), t.materialId(), t.argb(), t.translucent(), t.sourceCell()));
-        }
-        return mesh.withTriangles(stamped);
-    }
-
-    private static int decodeStyleIndex(int originalFaceId, int paletteSize) {
-        if (originalFaceId >= 0) return 0;
-        int idx = -(originalFaceId + 1);
-        return idx < paletteSize ? idx : 0;
-    }
-
     @Override
     public synchronized void structure(StructureRevision revision) {
         prepareStructure(revision, null);
@@ -341,9 +317,7 @@ public final class HexieRenderEngine implements RenderBridge {
             ready(batch, new RendererBackend.Section(revision, triangles, submeshes));
             return;
         }
-        // Fast zero-copy shared-instance path for high-poly ModelRefs with no openings:
-        // preserves exact CompiledMesh identity across all groups/carriages/chunks so StandardGeometry and
-        // GpuShadowMap share ONE indexed VBO+IBO+LOD per unique high-poly model instead of cloning triangles on CPU!
+        // Uncut registered models can share their indexed mesh across every carriage.
         if (revision.openings().isEmpty() && !revision.models().isEmpty()) {
             var instances = new ArrayList<RendererBackend.SharedInstance>(revision.models().size());
             boolean allRegistered = true;
@@ -377,8 +351,7 @@ public final class HexieRenderEngine implements RenderBridge {
                 return;
             }
         }
-        // Build unculled LOD0 compiled mesh across all model refs (required when openings/CSG cut into host geometry
-        // or when models are resolved dynamically via compiledModels). Preserves ALL ModelRef.style() fields (P0 #7 / Lock #6).
+        // Bake tint and UV transforms before cutting. Lighting and shader overrides stay on the instances.
         int modelCount = revision.models().size();
         var baseParts = new ArrayList<CompiledMesh>(modelCount);
         var partResiduals = new ArrayList<InstanceStyle>(modelCount);
@@ -435,191 +408,10 @@ public final class HexieRenderEngine implements RenderBridge {
                 && !StickerModifiedModelCache.isAnyOpeningTransient(revision.openings())) {
             if (batch.pending == null) batch.pending = new ArrayDeque<>();
             batch.pending.addLast(IndexedLodMesh.prepareAsync(
-                    () -> cutSection(revision, baseParts, partResiduals, resolver)));
+                    () -> OpeningSection.build(revision, baseParts, partResiduals, resolver)));
         } else {
-            ready(batch, cutSection(revision, baseParts, partResiduals, resolver));
+            ready(batch, OpeningSection.build(revision, baseParts, partResiduals, resolver));
         }
-    }
-
-    private static RendererBackend.Section cutSection(StructureRevision revision,
-            List<CompiledMesh> baseParts, List<InstanceStyle> partResiduals, OpeningMeshResolver resolver) {
-        var residualPalette = new ArrayList<InstanceStyle>(4);
-        residualPalette.add(InstanceStyle.DEFAULT);
-        var styleIndexByResidual = new HashMap<InstanceStyle, Integer>(4);
-        styleIndexByResidual.put(InstanceStyle.DEFAULT, 0);
-        int[] partStyleIndices = new int[baseParts.size()];
-        int firstNonEmptyStyleIdx = -1;
-        boolean multipleHostStyles = false;
-        for (int i = 0; i < baseParts.size(); i++) {
-            if (baseParts.get(i).isEmpty()) continue;
-            InstanceStyle residual = partResiduals.get(i);
-            int idx = styleIndexByResidual.computeIfAbsent(residual, k -> {
-                residualPalette.add(k);
-                return residualPalette.size() - 1;
-            });
-            partStyleIndices[i] = idx;
-            if (firstNonEmptyStyleIdx < 0) {
-                firstNonEmptyStyleIdx = idx;
-            } else if (firstNonEmptyStyleIdx != idx) {
-                multipleHostStyles = true;
-            }
-        }
-
-        if (multipleHostStyles) {
-            for (int i = 0; i < baseParts.size(); i++) {
-                CompiledMesh part = baseParts.get(i);
-                if (!part.isEmpty()) {
-                    baseParts.set(i, stampFaceId(part, -(partStyleIndices[i] + 1)));
-                }
-            }
-        }
-        CompiledMesh host = baseParts.size() == 1 ? baseParts.getFirst() : CompiledMesh.merge(baseParts);
-
-        CompiledMesh baked;
-        if (resolver != null) {
-            CompiledMesh resolved = resolver.resolve(host, revision.openings());
-            baked = resolved != null ? resolved : CompiledMesh.EMPTY;
-        } else {
-            baked = applyOpeningsDefault(host, revision.openings());
-        }
-
-        List<Triangle> triangles = baked.toRendererTriangles(revision.groupId() << 20);
-        List<RendererBackend.Submesh> submeshes;
-        List<RendererBackend.SharedInstance> sharedInstances;
-        if (baked.isEmpty()) {
-            submeshes = List.of();
-            sharedInstances = List.of();
-        } else if (multipleHostStyles) {
-            List<CompiledMesh.Tri> bakedTris = baked.triangles();
-            int n = bakedTris.size();
-            submeshes = new ArrayList<>(baked.submeshes().size());
-            Map<InstanceStyle, ArrayList<CompiledMesh.Tri>> trisByStyle = new LinkedHashMap<>(4);
-            if (n > 0) {
-                CompiledMesh.Tri first = bakedTris.get(0);
-                String curMat = CompiledMesh.normalizeMaterialId(first.materialId());
-                int curArgb = first.argb();
-                boolean curTr = CompiledMesh.normalizeTranslucent(curMat, curArgb, first.translucent());
-                int curStyleIdx = isOpeningOverlayMaterial(curMat)
-                        ? 0 : decodeStyleIndex(first.originalFaceId(), residualPalette.size());
-                trisByStyle.computeIfAbsent(residualPalette.get(curStyleIdx), k -> new ArrayList<>()).add(first);
-                int start = 0;
-                for (int i = 1; i < n; i++) {
-                    CompiledMesh.Tri t = bakedTris.get(i);
-                    String mat = CompiledMesh.normalizeMaterialId(t.materialId());
-                    int argb = t.argb();
-                    boolean tr = CompiledMesh.normalizeTranslucent(mat, argb, t.translucent());
-                    int styleIdx = isOpeningOverlayMaterial(mat)
-                            ? 0 : decodeStyleIndex(t.originalFaceId(), residualPalette.size());
-                    trisByStyle.computeIfAbsent(residualPalette.get(styleIdx), k -> new ArrayList<>()).add(t);
-                    if (argb != curArgb || tr != curTr || styleIdx != curStyleIdx || !curMat.equals(mat)) {
-                        submeshes.add(new RendererBackend.Submesh(
-                                curMat, start, i, curArgb, curTr, residualPalette.get(curStyleIdx)));
-                        curMat = mat;
-                        curArgb = argb;
-                        curTr = tr;
-                        curStyleIdx = styleIdx;
-                        start = i;
-                    }
-                }
-                submeshes.add(new RendererBackend.Submesh(
-                        curMat, start, n, curArgb, curTr, residualPalette.get(curStyleIdx)));
-            }
-            sharedInstances = new ArrayList<>(trisByStyle.size());
-            int si = 0;
-            for (var e : trisByStyle.entrySet()) {
-                CompiledMesh styleMesh = baked.withTriangles(e.getValue());
-                if (!styleMesh.isEmpty()) {
-                    IndexedLodMesh.prewarmAsync(styleMesh);
-                    sharedInstances.add(new RendererBackend.SharedInstance(
-                            "opening:" + revision.groupId() + ":s" + (si++), styleMesh, Pose.IDENTITY, e.getKey()));
-                }
-            }
-        } else {
-            InstanceStyle singleHostStyle = firstNonEmptyStyleIdx > 0
-                    ? residualPalette.get(firstNonEmptyStyleIdx)
-                    : InstanceStyle.DEFAULT;
-            submeshes = new ArrayList<>(baked.submeshes().size());
-            boolean hasMixedOverlayStyle = false;
-            for (var s : baked.submeshes()) {
-                boolean isOverlay = isOpeningOverlayMaterial(s.materialId());
-                InstanceStyle subStyle = (!singleHostStyle.isDefault() && !isOverlay)
-                        ? singleHostStyle
-                        : InstanceStyle.DEFAULT;
-                if (!singleHostStyle.isDefault() && isOverlay) {
-                    hasMixedOverlayStyle = true;
-                }
-                submeshes.add(new RendererBackend.Submesh(
-                        s.materialId(), s.start(), s.end(), s.argb(), s.translucent(), subStyle));
-            }
-            if (!hasMixedOverlayStyle) {
-                IndexedLodMesh.prewarmAsync(baked);
-                sharedInstances = List.of(new RendererBackend.SharedInstance(
-                        "opening:" + revision.groupId(), baked, Pose.IDENTITY, singleHostStyle));
-            } else {
-                var hostTris = new ArrayList<CompiledMesh.Tri>(baked.triangles().size());
-                var overlayTris = new ArrayList<CompiledMesh.Tri>();
-                for (var t : baked.triangles()) {
-                    String mat = CompiledMesh.normalizeMaterialId(t.materialId());
-                    if (isOpeningOverlayMaterial(mat)) overlayTris.add(t);
-                    else hostTris.add(t);
-                }
-                sharedInstances = new ArrayList<>(2);
-                if (!hostTris.isEmpty()) {
-                    CompiledMesh hm = baked.withTriangles(hostTris);
-                    IndexedLodMesh.prewarmAsync(hm);
-                    sharedInstances.add(new RendererBackend.SharedInstance(
-                            "opening:" + revision.groupId() + ":host", hm, Pose.IDENTITY, singleHostStyle));
-                }
-                if (!overlayTris.isEmpty()) {
-                    CompiledMesh om = baked.withTriangles(overlayTris);
-                    IndexedLodMesh.prewarmAsync(om);
-                    sharedInstances.add(new RendererBackend.SharedInstance(
-                            "opening:" + revision.groupId() + ":ovl", om, Pose.IDENTITY, InstanceStyle.DEFAULT));
-                }
-            }
-        }
-        return new RendererBackend.Section(revision, triangles, submeshes, baked, sharedInstances);
-    }
-
-    private static CompiledMesh applyOpeningsDefault(CompiledMesh host, List<StructureRevision.OpeningRequest> openings) {
-        var overlayParts = new ArrayList<CompiledMesh>();
-        boolean overlayOnly = !openings.isEmpty();
-
-        for (var req : openings) {
-            PlaneFrame frame = PlaneFrame.fromInward(req.placement().translation(), req.inward());
-            String mask = req.cutMask().orElse("");
-            if (mask.startsWith("decal:") || mask.startsWith("decal_overlay:")) {
-                boolean isOverlay = mask.startsWith("decal_overlay:");
-                if (!isOverlay) overlayOnly = false;
-                String imgId = mask.substring(isOverlay ? "decal_overlay:".length() : "decal:".length());
-                var p = req.parameters();
-                var spec = new DecalProjector.DecalSpec(
-                        imgId,
-                        PlaneFrame.CardinalFace.fromNormal(frame.outward()),
-                        p.getOrDefault("offsetU", 0.0),
-                        p.getOrDefault("offsetV", 0.0),
-                        p.getOrDefault("width", 1.0),
-                        p.getOrDefault("height", 1.0),
-                        p.getOrDefault("rotation", 0.0));
-                CompiledMesh decal = DecalProjector.project(host, frame, spec);
-                if (!decal.isEmpty()) overlayParts.add(decal);
-            } else {
-                overlayOnly = false;
-                var winSpec = ParametricWindowSpec.fromOpening(req);
-                var cut = CoplanarLayerCutter.cutAndBuildWindow(host, frame, winSpec);
-                host = cut.cutHost();
-                if (!cut.windowFrame().isEmpty()) overlayParts.add(cut.windowFrame());
-                if (!cut.windowGlass().isEmpty()) overlayParts.add(cut.windowGlass());
-            }
-        }
-
-        if (!overlayOnly && overlayParts.isEmpty()) {
-            return host;
-        }
-        var allParts = new ArrayList<CompiledMesh>(1 + overlayParts.size());
-        if (!overlayOnly) allParts.add(host);
-        allParts.addAll(overlayParts);
-        return allParts.size() == 1 ? allParts.getFirst() : CompiledMesh.merge(allParts);
     }
 
     private CompiledMesh resolveCompiled(StructureRevision.ModelRef model) {
@@ -644,18 +436,6 @@ public final class HexieRenderEngine implements RenderBridge {
                     model.materialId(), 0xFFFFFFFF, false));
         }
         return CompiledMesh.of(tris);
-    }
-
-    private static int sectionTriangleCount(RendererBackend.Section section) {
-        if (!section.triangles().isEmpty()) return section.triangles().size();
-        if (section.compiled() != null && !section.compiled().isEmpty()) {
-            return section.compiled().triangles().size();
-        }
-        int total = 0;
-        for (var inst : section.sharedInstances()) {
-            if (inst.mesh() != null) total += inst.mesh().triangles().size();
-        }
-        return total;
     }
 
     // Keep the previous snapshot readable throughout presentation and drawing of the next one.
@@ -683,61 +463,15 @@ public final class HexieRenderEngine implements RenderBridge {
             worldPoses = previous == worldPoseBufA ? worldPoseBufB : worldPoseBufA;
             frame = worldPoses.resolve(frame, previous);
         }
-        Map<Long, List<Triangle>> deformedMap;
-        Map<Long, List<Vec>> deformedNormalsMap;
-        if (frame.deforms().isEmpty()) {
-            deformedMap = Map.of();
-            deformedNormalsMap = Map.of();
-        } else {
-            var deformed = HashMap.<Long, List<Triangle>>newHashMap(frame.deforms().size());
-            Map<Long, List<Vec>> defNormals = null;
-            var prior = snapshot == null ? List.<ProceduralDeform>of() : snapshot.frame().deforms();
-            for (int index = 0; index < frame.deforms().size(); index++) {
-                var deform = frame.deforms().get(index);
-                var section = sections.get(deform.groupId());
-                int expectedTris = section != null ? sectionTriangleCount(section) : -1;
-                if (section == null || deform.instanceId() != deform.groupId()
-                        || deform.frameVertices().size() != 3L * expectedTris) {
-                    throw new IllegalArgumentException("stage-one deformation must match section LOD0");
-                }
-                ProceduralDeform before = index < prior.size() ? prior.get(index) : null;
-                List<Triangle> sampled = null;
-                if (before != null && before.groupId() == deform.groupId()
-                        && before.frameVertices() == deform.frameVertices()
-                        && snapshot.sections().get(deform.groupId()) == section) {
-                    sampled = snapshot.deformed().get(deform.groupId());
-                }
-                if (sampled == null) {
-                    Triangle[] triangles = new Triangle[expectedTris];
-                    var v = deform.frameVertices();
-                    var secTris = section.triangles();
-                    long baseId = section.revision().groupId() << 20;
-                    for (int t = 0; t < expectedTris; t++) {
-                        int i = 3 * t;
-                        long id = secTris.isEmpty() ? baseId + t : secTris.get(t).id();
-                        triangles[t] = new Triangle(id, v.get(i), v.get(i + 1), v.get(i + 2));
-                    }
-                    sampled = Collections.unmodifiableList(Arrays.asList(triangles));
-                }
-                if (deformed.put(deform.groupId(), sampled) != null) {
-                    throw new IllegalArgumentException("duplicate deform");
-                }
-                if (deform.hasFrameNormals()) {
-                    if (defNormals == null) defNormals = HashMap.newHashMap(frame.deforms().size());
-                    defNormals.put(deform.groupId(), deform.frameNormals());
-                }
-            }
-            deformedMap = Map.copyOf(deformed);
-            deformedNormalsMap = defNormals == null ? Map.of() : Map.copyOf(defNormals);
-        }
         Map<Long, RendererBackend.Section> secSnap = sectionsSnapshot;
         if (secSnap == null) {
             secSnap = sections.isEmpty() ? Map.of() : Collections.unmodifiableMap(new LinkedHashMap<>(sections));
             sectionsSnapshot = secSnap;
         }
+        FrameDeformations deformations = FrameDeformations.resolve(frame.deforms(), secSnap, snapshot);
         if (worldPoses != previous) poseVersion++;
         var next = new RendererBackend.Snapshot(
-                frame, secSnap, worldPoses, deformedMap, worldPoses.overrides(), deformedNormalsMap);
+                frame, secSnap, worldPoses, deformations.triangles(), worldPoses.overrides(), deformations.normals());
         lighting.close();
         lighting = RendererBackend.Lighting.OFF;
         snapshot = next;

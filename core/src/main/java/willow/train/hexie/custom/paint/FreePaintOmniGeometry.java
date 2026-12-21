@@ -2,6 +2,7 @@ package willow.train.hexie.custom.paint;
 
 import java.util.ArrayList;
 import java.util.List;
+import willow.train.hexie.base.spatial.FreePaintBounds;
 import willow.train.hexie.base.spatial.model.AABB;
 import willow.train.hexie.base.spatial.model.Face;
 import willow.train.hexie.custom.paint.FreePaintConfigs.OmniConfig;
@@ -63,46 +64,12 @@ public final class FreePaintOmniGeometry {
     /** Local cuboid extents along (R, U, F) relative to block center (0.5, 0.5, 0.5): {r0, r1, u0, u1, f0, f1}. */
     public static double[] localBasisBounds(OmniConfig cfg) {
         OmniConfig safe = cfg != null ? cfg : OmniConfig.DEFAULT;
-        double halfR = safe.sizeX() / 32.0;
-        double halfU = safe.sizeY() / 32.0;
-        double halfF = safe.sizeZ() / 32.0;
-        double cR = safe.offsetX() / 16.0;
-        double cU = safe.offsetY() / 16.0;
-        double cF = safe.offsetZ() / 16.0;
-        return new double[]{
-                cR - halfR, cR + halfR,
-                cU - halfU, cU + halfU,
-                cF - halfF, cF + halfF
-        };
+        return FreePaintBounds.basis(safe.sizeX(), safe.sizeY(), safe.sizeZ(),
+                safe.offsetX(), safe.offsetY(), safe.offsetZ());
     }
 
     public static AABB computeLocalBounds(Face facing, OmniConfig cfg) {
-        Face dir = facing != null ? facing : Face.NORTH;
-        double[] b = localBasisBounds(cfg);
-        Face rDir = PaintFaceMath.rightFace(dir);
-        Face uDir = PaintFaceMath.upFace(dir);
-
-        double minX = Double.POSITIVE_INFINITY, minY = Double.POSITIVE_INFINITY, minZ = Double.POSITIVE_INFINITY;
-        double maxX = Double.NEGATIVE_INFINITY, maxY = Double.NEGATIVE_INFINITY, maxZ = Double.NEGATIVE_INFINITY;
-        for (int ir = 0; ir < 2; ir++) {
-            double r = b[ir];
-            for (int iu = 0; iu < 2; iu++) {
-                double u = b[2 + iu];
-                for (int iF = 0; iF < 2; iF++) {
-                    double f = b[4 + iF];
-                    double x = 0.5 + r * rDir.dx() + u * uDir.dx() + f * dir.dx();
-                    double y = 0.5 + r * rDir.dy() + u * uDir.dy() + f * dir.dy();
-                    double z = 0.5 + r * rDir.dz() + u * uDir.dz() + f * dir.dz();
-                    if (x < minX) minX = x;
-                    if (y < minY) minY = y;
-                    if (z < minZ) minZ = z;
-                    if (x > maxX) maxX = x;
-                    if (y > maxY) maxY = y;
-                    if (z > maxZ) maxZ = z;
-                }
-            }
-        }
-        return new AABB(minX, minY, minZ, maxX, maxY, maxZ);
+        return FreePaintBounds.omni(facing, localBasisBounds(cfg));
     }
 
     public static AABB computeRenderBounds(Face facing, OmniConfig cfg) {

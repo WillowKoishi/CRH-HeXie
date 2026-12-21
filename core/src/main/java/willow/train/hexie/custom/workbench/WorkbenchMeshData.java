@@ -1,33 +1,36 @@
 package willow.train.hexie.custom.workbench;
 
-import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.security.MessageDigest;
+import java.util.AbstractList;
 import java.util.ArrayList;
 import java.util.HexFormat;
+import java.util.Iterator;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.RandomAccess;
 import java.util.Set;
-import java.util.zip.GZIPInputStream;
 import java.util.zip.GZIPOutputStream;
+import willow.train.hexie.base.asset.HxmbHeader;
 
 /**
  * Pure-Java triangle mesh representation + compact GZIP binary codec ({@code HXMB} v2)
- * for Model Workbench imported external models, migrated verbatim from {@code H:\hexie}.
+ * for Model Workbench imported external models, migrated from legacy HeXie.
  */
 public record WorkbenchMeshData(
         List<MaterialGroup> materials,
         List<Tri> triangles,
         int formatVersion
 ) {
-    public static final int MAGIC = 0x48584D42; // "HXMB"
-    public static final int VERSION = 2;
+    public static final int MAGIC = HxmbHeader.MAGIC;
+    public static final int VERSION = HxmbHeader.VERSION;
+    static final int MAX_MATERIALS = 1024;
     public static final int MAX_TRIANGLES = 120_000;
-    public static final int MAX_BLOB_BYTES = 16 * 1024 * 1024;
+    public static final int MAX_BLOB_BYTES = HxmbHeader.MAX_BLOB_BYTES;
     private static final int TRIANGLE_BYTES = Short.BYTES + 3 * 8 * Float.BYTES;
     private static final int MAX_TRIANGLES_PER_READ = 64;
 
@@ -44,11 +47,19 @@ public record WorkbenchMeshData(
             float ax, float ay, float az, float anx, float any, float anz, float au, float av,
             float bx, float by, float bz, float bnx, float bny, float bnz, float bu, float bv,
             float cx, float cy, float cz, float cnx, float cny, float cnz, float cu, float cv
-    ) {}
+    ) {
+        Tri withMaterial(int index) {
+            if (materialIndex == index) return this;
+            return new Tri(index, ax, ay, az, anx, any, anz, au, av,
+                    bx, by, bz, bnx, bny, bnz, bu, bv, cx, cy, cz, cnx, cny, cnz, cu, cv);
+        }
+    }
 
     public WorkbenchMeshData {
         materials = materials == null ? List.of() : List.copyOf(materials);
-        triangles = triangles == null ? List.of() : List.copyOf(triangles);
+        if (!(triangles instanceof TriangleList)) {
+            triangles = new TriangleList(triangles == null ? List.of() : List.copyOf(triangles));
+        }
     }
 
     public boolean isEmpty() {
@@ -67,7 +78,31 @@ public record WorkbenchMeshData(
 
     /** Returns {@code [minX, minY, minZ, maxX, maxY, maxZ]} or {@code null} if empty. */
     public float[] bounds() {
-        if (triangles.isEmpty()) return null;
+        return ((TriangleList) triangles).bounds();
+    }
+
+    /** Keep the derived bounds with their immutable input and share them across material variants. */
+    private static final class TriangleList extends AbstractList<Tri> implements RandomAccess {
+        private final List<Tri> data;
+        private volatile float[] bounds;
+
+        private TriangleList(List<Tri> data) {
+            this.data = data;
+        }
+
+        @Override public Tri get(int index) { return data.get(index); }
+        @Override public int size() { return data.size(); }
+        @Override public Iterator<Tri> iterator() { return data.iterator(); }
+
+        float[] bounds() {
+            if (data.isEmpty()) return null;
+            float[] result = bounds;
+            if (result == null) bounds = result = computeBounds(data);
+            return result.clone();
+        }
+    }
+
+    private static float[] computeBounds(List<Tri> triangles) {
         float minX = Float.POSITIVE_INFINITY, minY = Float.POSITIVE_INFINITY, minZ = Float.POSITIVE_INFINITY;
         float maxX = Float.NEGATIVE_INFINITY, maxY = Float.NEGATIVE_INFINITY, maxZ = Float.NEGATIVE_INFINITY;
         for (Tri t : triangles) {
@@ -122,17 +157,24 @@ public record WorkbenchMeshData(
     }
 
     public byte[] encodeGzip() throws IOException {
+        if (triangles.size() > MAX_TRIANGLES || materials.size() > MAX_MATERIALS) {
+            throw new IOException("HXMB mesh exceeds per-part limits. Split the mesh before encoding.");
+        }
         ByteArrayOutputStream baos = new ByteArrayOutputStream(Math.max(256, triangles.size() * 40));
         try (DataOutputStream dos = new DataOutputStream(new GZIPOutputStream(baos))) {
             dos.writeInt(MAGIC);
             dos.writeInt(VERSION);
             dos.writeInt(materials.size());
+            int remaining = HxmbHeader.MAX_TEXTURE_CHARS;
             for (MaterialGroup m : materials) {
-                dos.writeUTF(m.textureHash() == null ? "" : m.textureHash());
+                String texture = m.textureHash() == null ? "" : m.textureHash();
+                remaining -= texture.length();
+                if (remaining < 0) throw new IOException("HXMB texture table too large");
+                dos.writeUTF(texture);
                 dos.writeInt(m.argb());
                 dos.writeBoolean(m.translucent());
             }
-            int triCount = Math.min(triangles.size(), MAX_TRIANGLES);
+            int triCount = triangles.size();
             dos.writeInt(triCount);
             for (int i = 0; i < triCount; i++) {
                 Tri t = triangles.get(i);
@@ -153,21 +195,14 @@ public record WorkbenchMeshData(
 
     public static WorkbenchMeshData decodeGzip(byte[] bytes) throws IOException {
         if (bytes == null || bytes.length == 0 || bytes.length > MAX_BLOB_BYTES) return EMPTY;
-        // Leave room for the decoded record buffer on small meshes. Large inputs keep the usual 512 bytes.
-        int inputBuffer = Math.max(128, Math.min(512, bytes.length / 8));
-        try (DataInputStream dis = new DataInputStream(
-                new GZIPInputStream(new ByteArrayInputStream(bytes), inputBuffer))) {
-            int magic = dis.readInt();
-            if (magic != MAGIC) throw new IOException("Invalid HXMB magic: " + Integer.toHexString(magic));
-            int ver = dis.readInt();
-            if (ver != 1 && ver != VERSION) throw new IOException("Unsupported HXMB version: " + ver);
-            int matCount = Math.max(0, Math.min(1024, dis.readInt()));
-            MaterialGroup[] mats = new MaterialGroup[matCount];
-            for (int i = 0; i < matCount; i++) {
-                mats[i] = new MaterialGroup(dis.readUTF(), dis.readInt(), dis.readBoolean());
-            }
-            int triCount = Math.max(0, Math.min(MAX_TRIANGLES, dis.readInt()));
-            if (triCount == 0) return new WorkbenchMeshData(List.of(mats), List.of(), ver);
+        try (DataInputStream dis = HxmbHeader.open(bytes)) {
+            List<MaterialGroup> mats = new ArrayList<>();
+            int ver = HxmbHeader.read(dis, (texture, argb, translucent) ->
+                    mats.add(new MaterialGroup(texture, argb, translucent)));
+            int matCount = mats.size();
+            int triCount = dis.readInt();
+            if (triCount < 0 || triCount > MAX_TRIANGLES) throw new IOException("Invalid HXMB triangle count");
+            if (triCount == 0) return new WorkbenchMeshData(mats, List.of(), ver);
             Tri[] tris = new Tri[triCount];
             // Keep scratch space small for individual block models (one 98-byte record per 32 faces).
             int batch = Math.max(1, Math.min(MAX_TRIANGLES_PER_READ, triCount / 32));
@@ -178,7 +213,7 @@ public record WorkbenchMeshData(
                 dis.readFully(block.array(), 0, count * TRIANGLE_BYTES);
                 for (int i = 0; i < count; i++) tris[first + i] = readTriangle(block, matCount);
             }
-            return new WorkbenchMeshData(List.of(mats), List.of(tris), ver);
+            return new WorkbenchMeshData(mats, List.of(tris), ver);
         }
     }
 

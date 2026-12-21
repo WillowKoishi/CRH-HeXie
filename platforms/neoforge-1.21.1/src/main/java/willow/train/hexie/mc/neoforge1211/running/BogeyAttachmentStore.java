@@ -138,6 +138,11 @@ public final class BogeyAttachmentStore {
         }
     }
 
+    /** Discard picking and rendering data as soon as this chunk stops being tracked. */
+    public static void unloadClientChunk(long key) {
+        if (CLIENT_CHUNKS.remove(key) != null) CLIENT_REVISION.incrementAndGet();
+    }
+
     public static void clearClientCache() {
         CLIENT_CHUNKS.clear();
         CLIENT_REVISION.incrementAndGet();
@@ -278,8 +283,7 @@ public final class BogeyAttachmentStore {
             if (n < 0 || n > MAX_ENTRIES_PER_CHUNK) return;
             long key = ChunkPos.asLong(cx, cz);
             if (n == 0) {
-                CLIENT_CHUNKS.remove(key);
-                CLIENT_REVISION.incrementAndGet();
+                unloadClientChunk(key);
                 return;
             }
             List<BogeyAttachmentPayload> list = new ArrayList<>(n);
@@ -298,8 +302,8 @@ public final class BogeyAttachmentStore {
                 BogeyCellData bd = new BogeyCellData(typeId, floorHeight, longitudinal, reversed, false, false);
                 list.add(new BogeyAttachmentPayload(id, anchor, bd, xAxis));
             }
-            CLIENT_CHUNKS.put(key, List.copyOf(list));
-            CLIENT_REVISION.incrementAndGet();
+            List<BogeyAttachmentPayload> previous = CLIENT_CHUNKS.put(key, List.copyOf(list));
+            if (!list.equals(previous)) CLIENT_REVISION.incrementAndGet();
         } catch (IOException ignored) {
             // Malformed sync packet ignored safely
         }

@@ -17,7 +17,7 @@ import willow.train.hexie.mc.neoforge1211.codec.StationNbtCodec;
 
 /**
  * Stored-value transit card item ({@code hexie:card}),
- * reproducing original {@code H:\hexie} {@code CardItem} NBT and tooltip logic verbatim.
+ * reproducing legacy HeXie {@code CardItem} NBT and tooltip logic verbatim.
  */
 public class CardItem extends Item implements TurnstilePayment.Ticketable {
     public CardItem(Properties properties) {

@@ -38,8 +38,7 @@ public final class HeadNumberScreen extends TextInputScreen<HeadNumberMenu> {
         String value = number == null ? menu.initialNumber : number.getValue();
         int x = width / 2 - EDIT_BOX_WIDTH / 2 - OFFSET_X;
         number = new EditBox(font, x, 45 - OFFSET_Y, EDIT_BOX_WIDTH, EDIT_BOX_HEIGHT, title);
-        number.setMaxLength(SignTypography.MAX_HEAD_NUMBER);
-        number.setValue(value);
+        setCodePointLimitedText(number, value, SignTypography.MAX_HEAD_NUMBER);
         addRenderableWidget(number);
         addRenderableWidget(new HexieGuiButton(x + 5, 200, EDIT_BOX_WIDTH / 3 - 10, EDIT_BOX_HEIGHT,
                 Component.translatable("container.hexie.carriage_type_sign_edit_menu.confirm"), button -> {

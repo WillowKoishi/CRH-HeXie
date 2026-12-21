@@ -2,6 +2,7 @@ package willow.train.hexie.mc.neoforge1211.base;
 
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.ComponentPath;
+import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.navigation.FocusNavigationEvent;
 import net.minecraft.client.gui.navigation.ScreenDirection;
 import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
@@ -23,6 +24,15 @@ public abstract class TextInputScreen<M extends AbstractContainerMenu> extends A
 
     protected TextInputScreen(M menu, Inventory inventory, Component title) {
         super(menu, inventory, title);
+    }
+
+    /** EditBox counts UTF-16 units. Sign and panel data count Unicode code points. */
+    public static void setCodePointLimitedText(EditBox box, String value, int limit) {
+        if (value == null) value = "";
+        box.setMaxLength(2 * limit);
+        box.setFilter(s -> s.codePointCount(0, s.length()) <= limit);
+        int count = value.codePointCount(0, value.length());
+        box.setValue(count <= limit ? value : value.substring(0, value.offsetByCodePoints(0, limit)));
     }
 
     @Override

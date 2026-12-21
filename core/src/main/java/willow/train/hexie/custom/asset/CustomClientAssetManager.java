@@ -1,7 +1,6 @@
 package willow.train.hexie.custom.asset;
 
 import java.awt.image.BufferedImage;
-import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -17,7 +16,6 @@ import java.util.Collections;
 import java.util.Comparator;
 import java.util.EnumMap;
 import java.util.HashMap;
-import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -38,11 +36,9 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 import java.util.function.LongSupplier;
 import java.util.stream.Stream;
-import javax.imageio.ImageIO;
-import javax.imageio.ImageReader;
-import javax.imageio.stream.ImageInputStream;
 import willow.train.hexie.base.asset.AssetHash;
 import willow.train.hexie.base.asset.AssetKind;
+import willow.train.hexie.base.asset.HxmbHeader;
 import willow.train.hexie.base.util.MiniJson;
 import willow.train.hexie.custom.paint.FreePaintConfigs.OmniConfig;
 import willow.train.hexie.custom.paint.FreePaintConfigs.PaintPresetEntry;
@@ -63,7 +59,7 @@ import willow.train.hexie.render.DynamicTextureSpec;
  * caching, S2C chunked download reassembly, rate-limited batch fetching, saved preset catalog,
  * and default 25G/roof procedural textures with ZERO Minecraft/OpenGL/Gson dependencies.
  *
- * <p>Critical architectural invariants (Dir #3 &amp; P1-31):
+ * <p>Cache and download lifetime.
  * <ul>
  *   <li><strong>Strict Append-Only Client Disk Cache (ZERO Eviction)</strong>:
  *       Removing hashes from a manifest cancels downloads and never deletes a file from
@@ -89,7 +85,7 @@ public final class CustomClientAssetManager {
     public static final int MAX_DOWNLOAD_CHUNKS = CustomAssetLifecyclePolicy.UPLOAD_MAX_CHUNKS; // 256
     public static final int MAX_DOWNLOAD_CHUNK_WIRE_BYTES = CustomAssetLifecyclePolicy.UPLOAD_MAX_CHUNK_WIRE_BYTES;
     public static final long DOWNLOAD_IDLE_EXPIRE_MS = CustomAssetLifecyclePolicy.UPLOAD_IDLE_EXPIRE_MS; // 60_000L
-    public static final int MAX_DECODED_IMAGE_DIM = 8192;
+    public static final int MAX_DECODED_IMAGE_DIM = ImageLimits.WORKBENCH_DIMENSION;
 
     private static final AtomicInteger ON_DEMAND_THREAD_SEQ = new AtomicInteger(1);
     private static final ExecutorService ON_DEMAND_DISK_POOL = Executors.newFixedThreadPool(
@@ -158,7 +154,7 @@ public final class CustomClientAssetManager {
     private volatile ContentAddressedBlobStore stickerDiskStore;
     private volatile boolean paintIndexLoaded = false;
     private final Set<String> indexedPaintHashes = ConcurrentHashMap.newKeySet();
-    // Tracks hashes whose on-disk files failed SHA-256/size/IO checks so server re-fetch never livelocks under Dir #3
+    // Failed disk checks must not prevent a fresh download.
     private final Set<String> unusableDiskHashes = ConcurrentHashMap.newKeySet();
     // O(1) RAM presence/absence mirrors so Render Thread hasCachedBlob()/rawBlob() NEVER hit NTFS every frame!
     private final Set<String> knownPresentDiskHashes = ConcurrentHashMap.newKeySet();
@@ -374,7 +370,7 @@ public final class CustomClientAssetManager {
 
     /**
      * Validates a FreePaint PNG and immediately caches its decoded RGBA buffer so disk verification
-     * and rendering never run {@code ImageIO.read} twice on the same PNG.
+     * and rendering never run image decoding twice on the same PNG.
      */
     private boolean validateAndCachePaintPng(byte[] bytes) {
         PaintImageCodec.DecodedPaint dp = PaintImageCodec.decodeAndValidate(bytes);
@@ -429,7 +425,7 @@ public final class CustomClientAssetManager {
      * Resource-pack reload hook ({@code F3+T}):
      * invalidates ONLY the pack-derived default 25G front texture and bumps {@link #generation()}.
      * STRICTLY preserves {@code savedPresets}, {@code serverKnownHashes}, request queues, and all
-     * memory/disk asset caches (fixes P1-31 / Dir #3).
+     * memory/disk asset caches.
      */
     public void onResourceReload() {
         packDefault25GFront = null;
@@ -439,7 +435,7 @@ public final class CustomClientAssetManager {
     /**
      * Server disconnect hook ({@code ClientPlayerNetworkEvent.LoggingOut}):
      * clears ONLY per-session manifest/preset/request/download tracking state.
-     * NEVER deletes or evicts any file from persistent disk caches (Dir #3).
+     * Existing files remain available for later sessions.
      */
     public void onServerDisconnect() {
         sessionId++;
@@ -802,55 +798,19 @@ public final class CustomClientAssetManager {
         if (negativeImageHashes.contains(key)) {
             return null;
         }
-        if (isGzipMagic(raw)) {
+        if (HxmbHeader.isGzip(raw)) {
             negativeImageHashes.add(key);
             return null;
         }
-        ImageReader reader = null;
-        try (ImageInputStream iis = ImageIO.createImageInputStream(new ByteArrayInputStream(raw))) {
-            if (iis == null) {
-                negativeImageHashes.add(key);
-                return null;
-            }
-            Iterator<ImageReader> readers = ImageIO.getImageReaders(iis);
-            if (!readers.hasNext()) {
-                negativeImageHashes.add(key);
-                return null;
-            }
-            reader = readers.next();
-            reader.setInput(iis, true, true);
-            int w = reader.getWidth(0);
-            int h = reader.getHeight(0);
-            if (w <= 0 || h <= 0 || w > MAX_DECODED_IMAGE_DIM || h > MAX_DECODED_IMAGE_DIM
-                    || (long) w * (long) h > (long) MAX_DECODED_IMAGE_DIM * MAX_DECODED_IMAGE_DIM) {
-                negativeImageHashes.add(key);
-                return null;
-            }
-            BufferedImage img = reader.read(0);
-            if (img == null) {
-                negativeImageHashes.add(key);
-                return null;
-            }
-            int imgW = img.getWidth();
-            int imgH = img.getHeight();
-            if (imgW <= 0 || imgH <= 0 || imgW > MAX_DECODED_IMAGE_DIM || imgH > MAX_DECODED_IMAGE_DIM
-                    || (long) imgW * (long) imgH > (long) MAX_DECODED_IMAGE_DIM * MAX_DECODED_IMAGE_DIM) {
-                negativeImageHashes.add(key);
-                return null;
-            }
-            RgbaImage decoded = new RgbaImage(imgW, imgH, readRgba(img), generation());
-            synchronized (decodedImageLock) {
-                RgbaImage existing = decodedImages.putIfAbsent(key, decoded);
-                if (existing != null) return existing;
-            }
-            return decoded;
-        } catch (Throwable ignored) {
+        BufferedImage img = ImageLimits.WORKBENCH.decode(raw);
+        if (img == null) {
             negativeImageHashes.add(key);
             return null;
-        } finally {
-            if (reader != null) {
-                reader.dispose();
-            }
+        }
+        RgbaImage decoded = new RgbaImage(img.getWidth(), img.getHeight(), readRgba(img), generation());
+        synchronized (decodedImageLock) {
+            RgbaImage existing = decodedImages.putIfAbsent(key, decoded);
+            return existing == null ? decoded : existing;
         }
     }
 
@@ -914,7 +874,7 @@ public final class CustomClientAssetManager {
         if (negativeMeshHashes.contains(key)) {
             return null;
         }
-        if (!isGzipMagic(raw)) {
+        if (!HxmbHeader.isGzip(raw)) {
             negativeMeshHashes.add(key);
             return null;
         }
@@ -1181,7 +1141,7 @@ public final class CustomClientAssetManager {
         return verified != null && verified.length > 0 ? Optional.of(verified) : Optional.empty();
     }
 
-    // ---- Server Manifest & Delta Sync (Dir #3: ZERO Disk Eviction!) ----
+    // Manifest changes cancel transfers but leave cached files on disk.
 
     public enum LoginAction { WAIT, REQUEST_MANIFEST, READY }
 
@@ -2092,38 +2052,24 @@ public final class CustomClientAssetManager {
     // ---- Internal Classification & Utility Helpers ----
 
     private static AssetKind inferKind(byte[] bytes) {
-        if (isGzipMagic(bytes)) {
+        if (HxmbHeader.isGzip(bytes)) {
             return AssetKind.WORKBENCH_MESH;
         }
         if (bytes != null && bytes.length <= CustomAssetLifecyclePolicy.MAX_PAINT_PNG_BYTES
                 && PaintImageCodec.decodeAndValidate(bytes) != null) {
             return AssetKind.PAINT_PNG;
         }
-        if (isPngMagic(bytes) && bytes.length <= CustomAssetLifecyclePolicy.MAX_STICKER_PNG_BYTES) {
+        if (AssetKind.hasPngSignature(bytes) && bytes.length <= CustomAssetLifecyclePolicy.MAX_STICKER_PNG_BYTES) {
             return AssetKind.STICKER_PNG;
         }
         return AssetKind.WORKBENCH_PNG;
     }
 
     private static AssetKind inferWorkbenchOrGenericKind(byte[] bytes) {
-        if (isGzipMagic(bytes)) {
+        if (HxmbHeader.isGzip(bytes)) {
             return AssetKind.WORKBENCH_MESH;
         }
         return AssetKind.WORKBENCH_PNG;
-    }
-
-    private static boolean isGzipMagic(byte[] bytes) {
-        return bytes != null && bytes.length >= 2
-                && (bytes[0] & 0xFF) == 0x1F
-                && (bytes[1] & 0xFF) == 0x8B;
-    }
-
-    private static boolean isPngMagic(byte[] bytes) {
-        return bytes != null && bytes.length >= 8
-                && (bytes[0] & 0xFF) == 0x89
-                && bytes[1] == 'P'
-                && bytes[2] == 'N'
-                && bytes[3] == 'G';
     }
 
     private static String normalizeHash(String hash) {

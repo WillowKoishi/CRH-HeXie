@@ -4,14 +4,10 @@ import dev.hexie.renderer.Vec;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -29,14 +25,8 @@ public final class MeshDiskCache {
     // Old .hxm keys use a weaker hash and must always pass matchesSource before being used.
     private static final int LEGACY_INDEXED = 0x48584D30;
     private static final int FORMAT_VERSION = 2;
-    private static final int COMPILED_MAGIC = 0x4858434D; // "HXCM"
-    private static final int COMPILED_VERSION = 1;
-    private static final int COMPILED_HEADER_BYTES = 12;
-    private static final int MAX_COMPILED_TRIS = 1_000_000;
-    private static final int MAX_COMPILED_STRINGS = 4096;
-    private static final int MAX_COMPILED_STRING_BYTES = 1024;
-    private static final long MAX_COMPILED_FILE_BYTES = 64L * 1024L * 1024L;
-    private static final int TRI_FIXED_BYTES = 4 + 4 + 4 + 1 + (3 * 8 * Float.BYTES);
+    private static final int COMPILED_MAGIC = MeshCacheCodec.MODEL.magic;
+    private static final long MAX_COMPILED_FILE_BYTES = MeshCacheCodec.MAX_BYTES;
     private static final int HEADER_BYTES = 44;
     private static final int MAX_VERTICES = 2_000_000;
     private static final int MAX_INDICES = 6_000_000;
@@ -118,7 +108,7 @@ public final class MeshDiskCache {
 
     /** Deterministic 128-bit cache key for a content-addressed procedural or compiled mesh. */
     public static long[] compiledKeyHash(String geometryId, long revision) {
-        long h1 = 0xCBF29CE484222325L ^ COMPILED_VERSION;
+        long h1 = 0xCBF29CE484222325L ^ MeshCacheCodec.MODEL.baseVersion;
         long h2 = 0x9E3779B97F4A7C15L ^ revision;
         h1 = mix(h1, revision);
         if (geometryId != null) {
@@ -144,7 +134,7 @@ public final class MeshDiskCache {
 
     public static CompiledMesh saveCompiledAsync(long h1, long h2, CompiledMesh mesh) {
         if (mesh == null || !mesh.diskCacheable() || mesh.isEmpty()
-                || mesh.triangles().size() > MAX_COMPILED_TRIS) return mesh;
+                || mesh.triangles().size() > MeshCacheCodec.MAX_TRIS) return mesh;
         MeshDiskCache cache = current();
         MeshKey key = new MeshKey(h1, h2);
         CompiledMesh shared = cache.share(mesh);
@@ -403,63 +393,12 @@ public final class MeshDiskCache {
     }
 
     private CompiledMesh decodeShared(byte[] raw, CompiledMesh.VertexPool pool) {
-        CompiledMesh mesh = decodeCompiled(raw, pool);
-        return mesh == null || mesh.isEmpty() ? null : share(mesh);
-    }
-
-    private static CompiledMesh decodeCompiled(byte[] raw, CompiledMesh.VertexPool pool) {
         try {
-            raw = expand(raw, MAX_COMPILED_FILE_BYTES);
-            if (raw == null || raw.length < COMPILED_HEADER_BYTES) return null;
-            ByteBuffer buf = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN);
-            if (buf.getInt() != COMPILED_MAGIC || buf.getInt() != COMPILED_VERSION) return null;
-            int strCount = buf.getInt();
-            if (strCount < 0 || strCount > MAX_COMPILED_STRINGS) return null;
-            String[] strings = new String[strCount];
-            for (int i = 0; i < strCount; i++) {
-                if (buf.remaining() < 4) return null;
-                int len = buf.getInt();
-                if (len < 0 || len > MAX_COMPILED_STRING_BYTES || buf.remaining() < len) return null;
-                byte[] sb = new byte[len];
-                buf.get(sb);
-                strings[i] = new String(sb, StandardCharsets.UTF_8);
-            }
-            if (buf.remaining() < 4) return null;
-            int triCount = buf.getInt();
-            if (triCount <= 0 || triCount > MAX_COMPILED_TRIS) return null;
-            long need = (long) triCount * TRI_FIXED_BYTES;
-            if (buf.remaining() != need) return null;
-            List<CompiledMesh.Tri> tris = new ArrayList<>(triCount);
-            for (int i = 0; i < triCount; i++) {
-                int faceId = buf.getInt();
-                int matIdx = buf.getInt();
-                if (matIdx < 0 || matIdx >= strCount) return null;
-                int argb = buf.getInt();
-                boolean translucent = buf.get() != 0;
-                CompiledMesh.Vertex a = readVertex(buf, pool);
-                CompiledMesh.Vertex b = readVertex(buf, pool);
-                CompiledMesh.Vertex c = readVertex(buf, pool);
-                if (a == null || b == null || c == null) return null;
-                var tri = new CompiledMesh.Tri(faceId, a, b, c, strings[matIdx], argb, translucent);
-                tris.add(pool == null ? tri : pool.share(tri));
-            }
-            return CompiledMesh.ofCanonical(tris);
-        } catch (Exception ignored) {
+            var decoded = MeshCacheCodec.MODEL.decode(expand(raw, MAX_COMPILED_FILE_BYTES), 0, 1, pool);
+            return decoded == null ? null : share(decoded.meshes()[0]);
+        } catch (DataFormatException corrupt) {
             return null;
         }
-    }
-
-    private static CompiledMesh.Vertex readVertex(ByteBuffer buf, CompiledMesh.VertexPool pool) {
-        float px = buf.getFloat(), py = buf.getFloat(), pz = buf.getFloat();
-        float nx = buf.getFloat(), ny = buf.getFloat(), nz = buf.getFloat();
-        float u = buf.getFloat(), v = buf.getFloat();
-        if (!Float.isFinite(px) || !Float.isFinite(py) || !Float.isFinite(pz)
-                || !Float.isFinite(nx) || !Float.isFinite(ny) || !Float.isFinite(nz)
-                || !Float.isFinite(u) || !Float.isFinite(v)) {
-            return null;
-        }
-        var vtx = new CompiledMesh.Vertex(new Vec(px, py, pz), new Vec(nx, ny, nz), u, v);
-        return pool == null ? vtx : pool.share(vtx);
     }
 
     private void saveCompiledFile(MeshKey key, CompiledMesh mesh) {
@@ -470,56 +409,13 @@ public final class MeshDiskCache {
                 pack.link(COMPILED_MAGIC, key.h1, key.h2, known);
                 return;
             }
-            List<CompiledMesh.Tri> tris = mesh.triangles();
-            int triCount = tris.size();
-            if (triCount <= 0 || triCount > MAX_COMPILED_TRIS) return;
-            Map<String, Integer> strIndex = new HashMap<>();
-            List<byte[]> strBytes = new ArrayList<>();
-            long strTotalBytes = 0L;
-            for (int i = 0; i < triCount; i++) {
-                String mat = tris.get(i).materialId();
-                if (mat == null) mat = "";
-                if (!strIndex.containsKey(mat)) {
-                    byte[] utf = mat.getBytes(StandardCharsets.UTF_8);
-                    if (utf.length > MAX_COMPILED_STRING_BYTES || strBytes.size() >= MAX_COMPILED_STRINGS) return;
-                    strIndex.put(mat, strBytes.size());
-                    strBytes.add(utf);
-                    strTotalBytes += 4L + utf.length;
-                }
-            }
-            long totalBytes = COMPILED_HEADER_BYTES + strTotalBytes + 4L + (long) triCount * TRI_FIXED_BYTES;
-            if (totalBytes <= COMPILED_HEADER_BYTES || totalBytes > MAX_COMPILED_FILE_BYTES) return;
-            ByteBuffer buf = ByteBuffer.allocate((int) totalBytes).order(ByteOrder.LITTLE_ENDIAN);
-            buf.putInt(COMPILED_MAGIC);
-            buf.putInt(COMPILED_VERSION);
-            buf.putInt(strBytes.size());
-            for (byte[] sb : strBytes) {
-                buf.putInt(sb.length);
-                buf.put(sb);
-            }
-            buf.putInt(triCount);
-            for (int i = 0; i < triCount; i++) {
-                CompiledMesh.Tri t = tris.get(i);
-                String mat = t.materialId() != null ? t.materialId() : "";
-                buf.putInt(t.originalFaceId());
-                buf.putInt(strIndex.get(mat));
-                buf.putInt(t.argb());
-                buf.put((byte) (t.translucent() ? 1 : 0));
-                putVertex(buf, t.a());
-                putVertex(buf, t.b());
-                putVertex(buf, t.c());
-            }
+            ByteBuffer buf = MeshCacheCodec.MODEL.encode(0, 0, mesh);
+            if (buf == null) return;
             MeshPack.Entry stored = store(COMPILED_MAGIC, key, buf.array());
             if (stored != null) storedPayloads.putIfAbsent(mesh, stored);
         } catch (Exception ignored) {
             // Best-effort disk cache.
         }
-    }
-
-    private static void putVertex(ByteBuffer buf, CompiledMesh.Vertex v) {
-        buf.putFloat((float) v.pos().x()).putFloat((float) v.pos().y()).putFloat((float) v.pos().z());
-        buf.putFloat((float) v.normal().x()).putFloat((float) v.normal().y()).putFloat((float) v.normal().z());
-        buf.putFloat((float) v.u()).putFloat((float) v.v());
     }
 
     private static Path defaultCacheDir() {

@@ -37,7 +37,7 @@ public final class InterCarriageVisualEmitter {
     public static final Vec CRH1A_LOWER_DELTA = new Vec(0.0, -0.0375, 0.2375);
     public static final double CRH1A_UPPER_ANGLE_DEG = 20.0;
 
-    /** Exact CR200jFrontRenderer constants verbatim from original H:\hexie (60Hz step &amp; 20Hz per-tick equivalent). */
+    /** Exact CR200jFrontRenderer constants from legacy HeXie (60Hz step &amp; 20Hz per-tick equivalent). */
     public static final float CR200J_FAIRING_STEP = 0.025f;
     public static final float CR200J_WIPER_STEP = 0.0125f;
     public static final float CR200J_FAIRING_PER_TICK = CR200J_FAIRING_STEP * 3.0f; // 0.075f (~0.67s full open)
@@ -338,7 +338,7 @@ public final class InterCarriageVisualEmitter {
     }
 
     /**
-     * Unconditional head/tail point-light emission removed to match original {@code H:\hexie}
+     * Unconditional head/tail point-light emission removed to match legacy HeXie
      * (no phantom omni point lights on assembled train noses).
      */
     public static List<LightSubmission> emitHeadAndTailLights(long baseLightId, long ownerGroupId,

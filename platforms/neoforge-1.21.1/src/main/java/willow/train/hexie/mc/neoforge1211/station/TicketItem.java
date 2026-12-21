@@ -16,7 +16,7 @@ import willow.train.hexie.mc.neoforge1211.codec.StationNbtCodec;
 
 /**
  * Single-trip train ticket item ({@code hexie:ticket} / {@code hexie:red_ticket}),
- * reproducing original {@code H:\hexie} {@code TicketItem} NBT and tooltip logic verbatim.
+ * reproducing legacy HeXie {@code TicketItem} NBT and tooltip logic verbatim.
  */
 public class TicketItem extends Item implements TurnstilePayment.Ticketable {
     public TicketItem(Properties settings) {

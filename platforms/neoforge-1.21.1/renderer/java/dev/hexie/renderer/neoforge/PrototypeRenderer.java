@@ -13,17 +13,20 @@ final class PrototypeRenderer implements RendererBackend {
     private WorldCasters casters = new WorldCasters();
     final WorldLightVolume volume = new WorldLightVolume();
 
+    private static boolean lightingEnabled(RenderSettings settings) {
+        return !settings.isDisabled()
+                && ClientRenderState.engine().route().tier() == RenderSettings.Tier.FULL
+                && settings.effective(RenderSettings.Field.ACTIVE_LIGHTS, RenderSettings.Tier.FULL) > 0;
+    }
+
     @Override
     public Lighting prepare(Snapshot snapshot, RenderSettings settings) {
-        if (settings.isDisabled()
-                || ClientRenderState.engine().route().tier() != RenderSettings.Tier.FULL
-                || settings.effective(RenderSettings.Field.ACTIVE_LIGHTS, RenderSettings.Tier.FULL) == 0) {
+        if (!lightingEnabled(settings)) {
             ForwardLight.clear();
             return Lighting.OFF;
         }
-        int budget = settings.get(RenderSettings.Field.EXACT_RAYS);
         long start = System.nanoTime();
-        casters.prepare(Minecraft.getInstance().level, snapshot, volume, settings, ModList.get().isLoaded("sable"), budget);
+        casters.prepare(Minecraft.getInstance().level, snapshot, volume, settings, ModList.get().isLoaded("sable"));
         ClientRenderState.timings.prepareNs += System.nanoTime() - start;
         int activeLights = ForwardLight.publishedLamps();
         int triFaces = ForwardLight.publishedTriangles();
@@ -57,16 +60,13 @@ final class PrototypeRenderer implements RendererBackend {
     }
 
     void prepareWorldIfIdle(net.minecraft.client.multiplayer.ClientLevel level, RenderSettings settings) {
-        if (settings.isDisabled()
-                || ClientRenderState.engine().route().tier() != RenderSettings.Tier.FULL
-                || settings.effective(RenderSettings.Field.ACTIVE_LIGHTS, RenderSettings.Tier.FULL) == 0) {
+        if (!lightingEnabled(settings)) {
             ForwardLight.clear();
             return;
         }
-        int budget = settings.get(RenderSettings.Field.EXACT_RAYS);
         long start = System.nanoTime();
         casters.prepareResidentModels();
-        casters.prepare(level, null, volume, settings, ModList.get().isLoaded("sable"), budget);
+        casters.prepare(level, null, volume, settings, ModList.get().isLoaded("sable"));
         ClientRenderState.timings.prepareNs += System.nanoTime() - start;
     }
 

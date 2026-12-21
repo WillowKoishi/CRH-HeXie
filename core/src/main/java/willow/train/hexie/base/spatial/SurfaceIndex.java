@@ -1,5 +1,6 @@
 package willow.train.hexie.base.spatial;
 
+import java.util.ArrayList;
 import java.util.BitSet;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -19,18 +20,20 @@ import willow.train.hexie.base.spatial.model.SurfaceHostId;
 public final class SurfaceIndex {
     /** Full-motion envelopes in declaration order. A missing envelope always requires an exact test. */
     public static final class PartBounds {
-        private final AabbTree<Integer> tree = new AabbTree<>();
+        private final AabbTree<Integer> tree;
         private final BitSet unbounded = new BitSet();
 
         public PartBounds(List<AABB> bounds) {
+            List<AabbTree.Node<Integer>> leaves = new ArrayList<>(bounds.size());
             for (int i = 0; i < bounds.size(); i++) {
                 AABB box = bounds.get(i);
                 if (box == null) unbounded.set(i);
-                else tree.insert(box, i);
+                else leaves.add(new AabbTree.Node<>(box, i));
             }
+            tree = AabbTree.fromLeaves(leaves);
         }
 
-        BitSet candidates(PickGeometry.Ray ray, double reach) {
+        BitSet candidates(AabbTree.RayTest ray, double reach) {
             BitSet result = (BitSet) unbounded.clone();
             tree.query(ray, new SpatialPicker.Query(reach), result::set);
             return result;

@@ -19,8 +19,8 @@ import willow.train.hexie.base.space.BlockSpace;
 import willow.train.hexie.base.space.BlockSpaceOps;
 import willow.train.hexie.base.space.BlockStateData;
 import willow.train.hexie.base.space.payload.StickerAttachmentPayload;
+import willow.train.hexie.base.spatial.model.AABB;
 import willow.train.hexie.base.spatial.model.Cell;
-import willow.train.hexie.base.spatial.model.Face;
 import willow.train.hexie.base.spatial.model.Pose;
 import willow.train.hexie.base.spatial.model.Quat;
 import willow.train.hexie.base.spatial.model.Vec;
@@ -36,7 +36,7 @@ import willow.train.hexie.consist.sync.SyncMessage.CellChange;
  * {@link SyncServerTracker} incremental replication.
  */
 public final class CarriageBlockSpace implements BlockSpace, VehicleSyncTypes.CarriageContent {
-    /** Maximum normal-plane distance for outside-anchored stickers to be considered touching a captured face. */
+    /** Kept for callers using the old plane test. Footprints enumerate only coplanar cells. */
     public static final double OUTSIDE_STICKER_NORMAL_TOLERANCE = 0.12;
 
     private static final Pose IDENTITY = new Pose(Vec.ZERO, Quat.IDENTITY);
@@ -52,6 +52,7 @@ public final class CarriageBlockSpace implements BlockSpace, VehicleSyncTypes.Ca
     private int bulkEditDepth;
     private boolean bulkChanged;
     private Pose worldPose = IDENTITY;
+    private AABB cellBounds;
 
     public CarriageBlockSpace(UUID carriageId, long initialRevision, Map<Cell, BlockStateData> initialCells) {
         this.carriageId = Objects.requireNonNull(carriageId, "carriageId");
@@ -106,6 +107,25 @@ public final class CarriageBlockSpace implements BlockSpace, VehicleSyncTypes.Ca
     @Override
     public Map<Cell, BlockStateData> cells() {
         return Collections.unmodifiableMap(cells);
+    }
+
+    /** Local bounds of non-air cells. Attachments and bogey mounts have independent picking geometry. */
+    public Optional<AABB> occupiedCellBounds() {
+        if (cells.isEmpty()) return Optional.empty();
+        if (cellBounds == null) {
+            int x0 = Integer.MAX_VALUE, y0 = Integer.MAX_VALUE, z0 = Integer.MAX_VALUE;
+            int x1 = Integer.MIN_VALUE, y1 = Integer.MIN_VALUE, z1 = Integer.MIN_VALUE;
+            for (Cell cell : cells.keySet()) {
+                x0 = Math.min(x0, cell.x());
+                y0 = Math.min(y0, cell.y());
+                z0 = Math.min(z0, cell.z());
+                x1 = Math.max(x1, cell.x());
+                y1 = Math.max(y1, cell.y());
+                z1 = Math.max(z1, cell.z());
+            }
+            cellBounds = new AABB(x0, y0, z0, x1 + 1.0, y1 + 1.0, z1 + 1.0);
+        }
+        return Optional.of(cellBounds);
     }
 
     @Override
@@ -318,30 +338,7 @@ public final class CarriageBlockSpace implements BlockSpace, VehicleSyncTypes.Ca
             StickerAttachmentPayload effective = originalAnchor.equals(sticker.anchorCell())
                     ? sticker
                     : sticker.withAnchorCell(originalAnchor);
-            Face face = effective.faceDir();
-            Vec normal = new Vec(face.dx(), face.dy(), face.dz());
-            Vec stickerPlanePos = facePlaneCenter(originalAnchor, face);
-
-            Cell solidHost = null;
-            Cell fallbackHost = null;
-            for (Cell affected : effective.affectedCells()) {
-                if (!capturedSet.contains(affected)) {
-                    continue;
-                }
-                Vec facePlanePos = facePlaneCenter(affected, face);
-                double normalDist = Math.abs(stickerPlanePos.subtract(facePlanePos).dot(normal));
-                if (normalDist > OUTSIDE_STICKER_NORMAL_TOLERANCE) {
-                    continue;
-                }
-                if (fallbackHost == null) {
-                    fallbackHost = affected;
-                }
-                if (!getBlock(affected).isAir()) {
-                    solidHost = affected;
-                    break;
-                }
-            }
-            Cell hostCell = solidHost != null ? solidHost : fallbackHost;
+            Cell hostCell = effective.footprint().findHost(capturedSet, cell -> !getBlock(cell).isAir());
             if (hostCell == null) {
                 continue;
             }
@@ -361,6 +358,8 @@ public final class CarriageBlockSpace implements BlockSpace, VehicleSyncTypes.Ca
             return false;
         }
         if (pendingChanges.isEmpty()) pendingBaseRevision = revision;
+        // Bulk edits defer revision changes, but a pick during the edit must see the new footprint.
+        if (previous.isAir() != normalized.isAir()) cellBounds = null;
         if (normalized.isAir()) {
             cells.remove(cell);
             pendingChanges.put(cell, Optional.empty());
@@ -388,12 +387,5 @@ public final class CarriageBlockSpace implements BlockSpace, VehicleSyncTypes.Ca
                 attachmentsByCell.remove(cell);
             }
         }
-    }
-
-    private static Vec facePlaneCenter(Cell cell, Face face) {
-        return new Vec(
-                cell.x() + 0.5 + 0.5 * face.dx(),
-                cell.y() + 0.5 + 0.5 * face.dy(),
-                cell.z() + 0.5 + 0.5 * face.dz());
     }
 }

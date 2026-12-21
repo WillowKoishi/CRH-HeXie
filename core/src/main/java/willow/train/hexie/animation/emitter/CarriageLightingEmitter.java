@@ -1,6 +1,7 @@
 package willow.train.hexie.animation.emitter;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -8,8 +9,10 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.PriorityQueue;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicReference;
 import willow.train.hexie.animation.emitter.BlockLightInspector.CellLightInfo;
 import willow.train.hexie.animation.emitter.BlockLightInspector.LightColorKind;
 import willow.train.hexie.base.space.BlockId;
@@ -24,25 +27,8 @@ import willow.train.hexie.render.LightSubmission;
 import willow.train.hexie.render.RenderPose;
 
 /**
- * Pure-Java running-carriage interior lighting emitter producing API-6 {@link LightSubmission}s.
- *
- * <p>Direct 1:1 parity port of original {@code H:\hexie}
- * {@code CreateContraptionCasters.java:41, 89-132, 187-201, 291-319, 456-500, 548-607}:
- * <ul>
- *   <li>Actual blockstate inspection via {@link BlockLightInspector} (never {@code defaultBlockState()});</li>
- *   <li>Exact 5-tier linear RGB color table ({@code SOUL / COOL_SEA_END / REDSTONE / CEILING_ROOF / WARM_DEFAULT});</li>
- *   <li>Exact wall-torch {@code (-0.27*dx, +0.92, -0.27*dz)}, standing-torch {@code +0.7}, and
- *       lantern {@code 0.4375 / 0.3125} point-lamp offsets;</li>
- *   <li>Deterministic {@code (Y, Z, X)} wall-safe {@code 2x1x2} same-blockstate strip clustering with
- *       line-of-sight blocking ({@code isLineBlocked}) and solid-centroid member snap-back;</li>
- *   <li>Exact cluster boost {@code min(1.28, 1.0 + 0.09 * (count - 1))},
- *       intensity {@code 2.8 * boost * emission / 15.0}, radius {@code emission}, and
- *       {@code ceilingDown} flag propagation;</li>
- *   <li>ZERO artificial per-carriage lamp cap (no 32-lamp cap), keeping only the authentic
- *       {@code 160m} range cull and {@code 256} global {@code ForwardLight} grid cap sorted nearest-first;</li>
- *   <li>Per-carriage {@code (carriageId, contentRevision, cellCount, inspector)} local lamp cache so
- *       stationary/unchanged carriages perform zero cell re-scanning per frame.</li>
- * </ul>
+ * Clusters carriage lights in local coordinates once per layout and attaches them to the live pose.
+ * Point lamps retain their mounting offsets. Strip lights combine within a 2x1x2 cell area.
  */
 public final class CarriageLightingEmitter {
     public static final double MAX_RANGE_METERS = 160.0;
@@ -126,49 +112,96 @@ public final class CarriageLightingEmitter {
             boolean ceilingDown,
             double ceilingOffsetY,
             LightColorKind colorKind
-    ) {}
+    ) {
+        double height() { return cell.y() + (ceilingDown ? ceilingOffsetY : 0.5); }
+    }
 
-    private static final class LampAccum {
-        final StateKey stateKey;
-        final int y;
-        final boolean ceilingDown;
-        final LightColorKind colorKind;
-        Cell minPos;
-        int minX, maxX, minZ, maxZ;
-        final int repX, repZ;
-        int maxEmission;
+    private static final class StripCluster {
+        final StripEmitter first;
+        final StripEmitter[] members = new StripEmitter[STRIP_CLUSTER_SPAN * STRIP_CLUSTER_SPAN];
+        int minX, maxX, minZ, maxZ, maxEmission, count;
         double sumX, sumY, sumZ;
-        int count;
-        final List<StripEmitter> members = new ArrayList<>(4);
 
-        LampAccum(StripEmitter first) {
-            this.stateKey = first.stateKey;
-            this.y = first.cell.y();
-            this.ceilingDown = first.ceilingDown;
-            this.colorKind = first.colorKind;
-            this.minPos = first.cell;
-            this.minX = this.maxX = this.repX = first.cell.x();
-            this.minZ = this.maxZ = this.repZ = first.cell.z();
-            this.maxEmission = first.emission;
+        StripCluster(StripEmitter first) {
+            this.first = first;
+            minX = maxX = first.cell.x();
+            minZ = maxZ = first.cell.z();
             add(first);
         }
 
-        void add(StripEmitter e) {
-            Cell p = e.cell;
-            if (compareCellYzx(p, minPos) < 0) {
-                minPos = p;
-            }
-            if (p.x() < minX) minX = p.x();
-            if (p.x() > maxX) maxX = p.x();
-            if (p.z() < minZ) minZ = p.z();
-            if (p.z() > maxZ) maxZ = p.z();
-            if (e.emission > maxEmission) maxEmission = e.emission;
-            sumX += p.x() + 0.5;
-            sumY += p.y() + (e.ceilingDown ? e.ceilingOffsetY : 0.5);
-            sumZ += p.z() + 0.5;
-            count++;
-            members.add(e);
+        boolean accepts(StripEmitter e) {
+            int x = e.cell.x(), z = e.cell.z();
+            return (long) Math.max(maxX, x) - Math.min(minX, x) < STRIP_CLUSTER_SPAN
+                    && (long) Math.max(maxZ, z) - Math.min(minZ, z) < STRIP_CLUSTER_SPAN
+                    && first.ceilingDown == e.ceilingDown && first.colorKind == e.colorKind
+                    && first.stateKey.equals(e.stateKey);
         }
+
+        void add(StripEmitter e) {
+            var cell = e.cell;
+            minX = Math.min(minX, cell.x());
+            maxX = Math.max(maxX, cell.x());
+            minZ = Math.min(minZ, cell.z());
+            maxZ = Math.max(maxZ, cell.z());
+            maxEmission = Math.max(maxEmission, e.emission);
+            sumX += cell.x() + 0.5;
+            sumY += e.height();
+            sumZ += cell.z() + 0.5;
+            members[count++] = e;
+        }
+
+        LocalLamp finish(long salt, Map<Cell, BlockStateData> cells,
+                         Map<BlockStateData, CellLightInfo> palette, BlockLightInspector inspector) {
+            double inv = 1.0 / count;
+            Vec center = new Vec(sumX * inv, sumY * inv, sumZ * inv);
+            if (count > 1) {
+                Cell cell = new Cell((int) Math.floor(center.x()), first.cell.y(), (int) Math.floor(center.z()));
+                if (isCellSolidBlocker(cells, palette, inspector, cell, first.stateKey)) center = nearest(center);
+            }
+            return buildLocalLamp(first.cell, salt, center, maxEmission, first.colorKind, first.ceilingDown, clusterBoost(count));
+        }
+
+        private Vec nearest(Vec center) {
+            StripEmitter best = first;
+            double distance = Double.POSITIVE_INFINITY;
+            for (int i = 0; i < count; i++) {
+                StripEmitter e = members[i];
+                double dx = e.cell.x() + 0.5 - center.x();
+                double dz = e.cell.z() + 0.5 - center.z();
+                double d2 = dx * dx + dz * dz;
+                if (d2 < distance) {
+                    distance = d2;
+                    best = e;
+                }
+            }
+            return new Vec(best.cell.x() + 0.5, best.height(), best.cell.z() + 0.5);
+        }
+    }
+
+    private static Map<Cell, StripCluster> clusterStrips(List<StripEmitter> strips) {
+        strips.sort((a, b) -> compareCellYzx(a.cell, b.cell));
+        Map<Cell, StripCluster> roots = new LinkedHashMap<>();
+        for (var e : strips) {
+            StripCluster target = findCluster(roots, e);
+            if (target == null) roots.put(e.cell, new StripCluster(e));
+            else target.add(e);
+        }
+        return roots;
+    }
+
+    private static StripCluster findCluster(Map<Cell, StripCluster> roots, StripEmitter e) {
+        // Visit earlier roots in the same Y/Z/X order as the input. A 2x1x2 cluster has
+        // at most four such neighbours and no intermediate cells on a member-to-member ray.
+        int radius = STRIP_CLUSTER_SPAN - 1;
+        Cell c = e.cell;
+        for (int dz = -radius; dz <= 0; dz++) {
+            int last = dz == 0 ? -1 : radius;
+            for (int dx = -radius; dx <= last; dx++) {
+                var cluster = roots.get(new Cell(c.x() + dx, c.y(), c.z() + dz));
+                if (cluster != null && cluster.accepts(e)) return cluster;
+            }
+        }
+        return null;
     }
 
     private record LocalLamp(
@@ -178,58 +211,137 @@ public final class CarriageLightingEmitter {
             double intensity,
             double radius,
             boolean ceilingDown
-    ) {}
-
-    private record PointLampEntry(Cell cell, LocalLamp lamp) {}
-
-    private static final class CachedCarriageLamps {
-        final long contentRevision;
-        final int cellCount;
-        final BlockLightInspector inspectorRef;
-        final List<LocalLamp> localLamps;
-        final Vec localBoundsCenter;
-        final double localBoundsRadius;
-        // Per-pose world cache (matching H:\hexie CreateContraptionCasters)
-        RenderPose lastPose;
-        Vec cachedWorldCenter;
-        Vec[] cachedWorldPositions;
-        long cachedAttachedBodyGid = Long.MIN_VALUE;
-        LightSubmission[] cachedAttachedSubs;
-
-        CachedCarriageLamps(long contentRevision, int cellCount, BlockLightInspector inspectorRef,
-                            List<LocalLamp> localLamps, Vec localBoundsCenter, double localBoundsRadius) {
-            this.contentRevision = contentRevision;
-            this.cellCount = cellCount;
-            this.inspectorRef = inspectorRef;
-            this.localLamps = localLamps;
-            this.localBoundsCenter = localBoundsCenter;
-            this.localBoundsRadius = localBoundsRadius;
-        }
-
-        static CachedCarriageLamps empty(long contentRevision, int cellCount, BlockLightInspector inspectorRef) {
-            return new CachedCarriageLamps(contentRevision, cellCount, inspectorRef, List.of(), Vec.ZERO, 0.0);
+    ) {
+        LightSubmission submit(long group, Vec position) {
+            return LightSubmission.point(lightId, group, group, position, linearRgb, intensity, radius, true, ceilingDown);
         }
     }
 
-    private record LampCandidate(LightSubmission submission, double distSq) {}
+    private record PointLampEntry(Cell cell, LocalLamp lamp) {}
 
-    private static final Comparator<LampCandidate> CANDIDATE_ORDER = (a, b) -> {
-        int c = Double.compare(a.distSq, b.distSq);
-        if (c != 0) return c;
-        return Long.compare(a.submission.lightId(), b.submission.lightId());
-    };
+    /** Only carriage-local geometry crosses the prefetch boundary. */
+    record LocalLayout(long revision, Map<Cell, BlockStateData> source, int count, BlockLightInspector inspector,
+                       List<LocalLamp> lamps, Vec center, double radius) {
+        boolean matches(long version, Map<Cell, BlockStateData> cells, BlockLightInspector reader) {
+            return revision == version && source == cells && count == cells.size() && inspector == reader;
+        }
+    }
 
+    private static final class CachedCarriageLamps {
+        final LocalLayout layout;
+        private RenderPose centerPose;
+        private Vec center;
+        private RenderPose positionPose;
+        private Vec[] positions;
+        private long owner;
+        private LightSubmission[] attached;
+
+        CachedCarriageLamps(LocalLayout layout) {
+            this.layout = layout;
+        }
+
+        private boolean visible(RenderPose pose, Vec camera) {
+            if (camera == null || !pose.isRigidUnitScale()) return true;
+            if (pose != centerPose && !pose.equals(centerPose)) {
+                center = pose.transformPoint(layout.center);
+                centerPose = pose;
+            }
+            double reach = MAX_RANGE_METERS + layout.radius;
+            return distSq(center, camera) <= reach * reach;
+        }
+
+        void collect(CarriageLightInput input, Vec camera, NearestLights out) {
+            RenderPose pose = input.interpolatedBodyPose();
+            if (layout.lamps.isEmpty() || !visible(pose, camera)) return;
+            long group = input.bodyGroupId();
+            boolean world = group == ActionGroupFrame.ROOT_PARENT;
+            int count = layout.lamps.size();
+            boolean transform = (world || camera != null) && pose != positionPose && !pose.equals(positionPose);
+            if (transform && positions == null) positions = new Vec[count];
+            boolean attach = !world && (attached == null || group != owner);
+            if (attach && attached == null) attached = new LightSubmission[count];
+
+            for (int i = 0; i < count; i++) {
+                LocalLamp lamp = layout.lamps.get(i);
+                if (transform) positions[i] = pose.transformPoint(lamp.localPosition);
+                if (attach) attached[i] = lamp.submit(group, lamp.localPosition);
+                double distance = camera == null ? 0.0 : distSq(positions[i], camera);
+                if (distance > MAX_RANGE_SQ) continue;
+                out.add(world ? lamp.submit(group, positions[i]) : attached[i], distance);
+            }
+            if (transform) positionPose = pose;
+            if (attach) owner = group;
+        }
+    }
+
+    /** Only allocate a heap if the visible lamps exceed the global budget. */
+    private static final class NearestLights {
+        private static final Comparator<Candidate> ORDER = (a, b) -> {
+            int cmp = a.compare(b.light, b.distance);
+            return cmp != 0 ? cmp : Integer.compare(a.order, b.order);
+        };
+
+        private static final class Candidate {
+            LightSubmission light;
+            double distance;
+            int order;
+
+            void set(LightSubmission light, double distance, int order) {
+                this.light = light;
+                this.distance = distance;
+                this.order = order;
+            }
+
+            int compare(LightSubmission other, double d) {
+                int c = Double.compare(distance, d);
+                return c != 0 ? c : Long.compare(light.lightId(), other.lightId());
+            }
+        }
+
+        private final Candidate[] chosen = new Candidate[MAX_GLOBAL_LAMPS];
+        private PriorityQueue<Candidate> farthest;
+        private int size, nextOrder;
+        private boolean sort;
+
+        void add(LightSubmission light, double distance) {
+            if (size < chosen.length) {
+                if (chosen[size] == null) chosen[size] = new Candidate();
+                chosen[size++].set(light, distance, nextOrder++);
+                return;
+            }
+            if (!sort) return;
+            if (farthest == null) farthest = new PriorityQueue<>(chosen.length, ORDER.reversed());
+            if (farthest.isEmpty()) Collections.addAll(farthest, chosen);
+            if (farthest.element().compare(light, distance) <= 0) return;
+            // Change the slot only outside the heap. The final sort also restores insertion order for ties.
+            var slot = farthest.remove();
+            slot.set(light, distance, nextOrder++);
+            farthest.add(slot);
+        }
+
+        List<LightSubmission> result() {
+            if (size == 0) return List.of();
+            if (sort) Arrays.sort(chosen, 0, size, ORDER);
+            List<LightSubmission> out = new ArrayList<>(size);
+            for (int i = 0; i < size; i++) out.add(chosen[i].light);
+            return Collections.unmodifiableList(out);
+        }
+
+        void reset() {
+            if (farthest != null) farthest.clear();
+            for (int i = 0; i < size; i++) chosen[i].light = null;
+            size = nextOrder = 0;
+        }
+    }
+
+    // Reuse bounded scratch storage without sharing it with a nested or concurrent collection.
+    private final AtomicReference<NearestLights> spare = new AtomicReference<>();
     private final Map<UUID, CachedCarriageLamps> cache = new ConcurrentHashMap<>();
 
     /**
-     * Collects interior point lights across all supplied running carriages within {@link #MAX_RANGE_METERS}
-     * of {@code cameraFocus}, sorted nearest-first and capped globally at {@link #MAX_GLOBAL_LAMPS} (256)
-     * with NO artificial per-carriage cap.
-     *
-     * <p>When {@code input.bodyGroupId() != ActionGroupFrame.ROOT_PARENT}, each emitted {@link LightSubmission}
-     * is attached directly to {@code input.bodyGroupId()} in carriage-local coordinates (so the renderer
-     * transforms it cleanly with the live body group pose). When {@code bodyGroupId == ActionGroupFrame.ROOT_PARENT},
-     * world-space coordinates are emitted instead.
+     * Selects up to {@link #MAX_GLOBAL_LAMPS} lights across all carriages. With a camera, nearer lamps
+     * win and ties use the light ID. Without one, retain encounter order. Attached lamps stay local
+     * to the carriage group. The root group uses world coordinates.
      */
     public List<LightSubmission> collectLights(
             Vec cameraFocus,
@@ -238,7 +350,20 @@ public final class CarriageLightingEmitter {
         if (carriages == null || carriages.isEmpty() || inspector == null) {
             return List.of();
         }
-        List<LampCandidate> candidates = new ArrayList<>();
+        NearestLights nearest = spare.getAndSet(null);
+        if (nearest == null) nearest = new NearestLights();
+        nearest.sort = cameraFocus != null;
+        try {
+            collect(cameraFocus, carriages, inspector, nearest);
+            return nearest.result();
+        } finally {
+            nearest.reset();
+            spare.set(nearest);
+        }
+    }
+
+    private void collect(Vec cameraFocus, List<CarriageLightInput> carriages,
+                         BlockLightInspector inspector, NearestLights nearest) {
         // The same inspector and block palette often serve every carriage in a consist.
         // Only state analysis is shared, never light IDs, positions or lamp clusters.
         Map<BlockStateData, CellLightInfo> palette = null;
@@ -249,131 +374,29 @@ public final class CarriageLightingEmitter {
             }
             UUID id = input.carriageId();
             CachedCarriageLamps cached = cache.get(id);
-            if (cached == null || cached.contentRevision != input.contentRevision()
-                    || cached.cellCount != input.cells().size() || cached.inspectorRef != inspector) {
+            if (cached == null || !cached.layout.matches(input.contentRevision(), input.cells(), inspector)) {
                 if (palette == null) palette = new HashMap<>();
-                cached = buildLocalLamps(id, input.contentRevision(), input.cells().size(), input.cells(), inspector, palette);
+                cached = new CachedCarriageLamps(buildLocalLamps(id, input.contentRevision(), input.cells(), inspector, palette));
                 cache.put(id, cached);
             }
-            List<LocalLamp> localLamps = cached.localLamps;
-            if (localLamps.isEmpty()) {
-                continue;
-            }
-
-            RenderPose pose = input.interpolatedBodyPose();
-            boolean poseMatched = cached.lastPose != null
-                    && (cached.lastPose == pose || cached.lastPose.equals(pose));
-            Vec worldCenter;
-            boolean positionsStale = false;
-            if (poseMatched && cached.cachedWorldCenter != null) {
-                worldCenter = cached.cachedWorldCenter;
-            } else {
-                worldCenter = pose.transformPoint(cached.localBoundsCenter);
-                cached.cachedWorldCenter = worldCenter;
-                cached.lastPose = pose;
-                positionsStale = true;
-            }
-            if (cameraFocus != null && pose.isRigidUnitScale()) {
-                double reach = MAX_RANGE_METERS + cached.localBoundsRadius;
-                if (distSq(worldCenter, cameraFocus) > reach * reach) {
-                    if (positionsStale) {
-                        cached.lastPose = null;
-                    }
-                    continue;
-                }
-            }
-
-            int ln = localLamps.size();
-            Vec[] worldPositions = cached.cachedWorldPositions;
-            if (worldPositions == null || worldPositions.length != ln) {
-                worldPositions = new Vec[ln];
-                cached.cachedWorldPositions = worldPositions;
-                positionsStale = true;
-            }
-            if (positionsStale) {
-                for (int li = 0; li < ln; li++) {
-                    worldPositions[li] = pose.transformPoint(localLamps.get(li).localPosition);
-                }
-            }
-
-            long bodyGroupId = input.bodyGroupId();
-            boolean worldAttached = bodyGroupId == ActionGroupFrame.ROOT_PARENT;
-            LightSubmission[] attachedSubs = null;
-            if (!worldAttached) {
-                if (cached.cachedAttachedBodyGid != bodyGroupId || cached.cachedAttachedSubs == null
-                        || cached.cachedAttachedSubs.length != ln) {
-                    attachedSubs = new LightSubmission[ln];
-                    for (int li = 0; li < ln; li++) {
-                        LocalLamp ll = localLamps.get(li);
-                        attachedSubs[li] = LightSubmission.point(
-                                ll.lightId, bodyGroupId, bodyGroupId,
-                                ll.localPosition, ll.linearRgb, ll.intensity, ll.radius, true, ll.ceilingDown);
-                    }
-                    cached.cachedAttachedBodyGid = bodyGroupId;
-                    cached.cachedAttachedSubs = attachedSubs;
-                } else {
-                    attachedSubs = cached.cachedAttachedSubs;
-                }
-            }
-
-            for (int li = 0; li < ln; li++) {
-                Vec worldPos = worldPositions[li];
-                double d2 = 0.0;
-                if (cameraFocus != null) {
-                    d2 = distSq(worldPos, cameraFocus);
-                    if (d2 > MAX_RANGE_SQ) {
-                        continue;
-                    }
-                }
-                LightSubmission sub;
-                if (!worldAttached) {
-                    sub = attachedSubs[li];
-                } else {
-                    LocalLamp ll = localLamps.get(li);
-                    sub = LightSubmission.point(
-                            ll.lightId, bodyGroupId, bodyGroupId,
-                            worldPos, ll.linearRgb, ll.intensity, ll.radius, true, ll.ceilingDown);
-                }
-                candidates.add(new LampCandidate(sub, d2));
-            }
+            cached.collect(input, cameraFocus, nearest);
         }
-
-        if (candidates.isEmpty()) {
-            return List.of();
-        }
-        if (cameraFocus != null && candidates.size() > 1) {
-            candidates.sort(CANDIDATE_ORDER);
-        }
-        int limit = Math.min(candidates.size(), MAX_GLOBAL_LAMPS);
-        List<LightSubmission> out = new ArrayList<>(limit);
-        for (int i = 0; i < limit; i++) {
-            out.add(candidates.get(i).submission);
-        }
-        return Collections.unmodifiableList(out);
     }
 
-    // The local clusters have no world positions or attachments. A resumed carriage will
-    // still run the normal revision, cell count and inspector checks before using them.
-    record LocalLayout(long revision, int count, BlockLightInspector inspector,
-                       List<LocalLamp> lamps, Vec center, double radius) {}
-
     LocalLayout preview(UUID id, long revision, Map<Cell, BlockStateData> cells, BlockLightInspector inspector) {
-        return localCopy(buildLocalLamps(id, revision, cells.size(), cells, inspector, new HashMap<>()));
+        return buildLocalLamps(id, revision, cells, inspector, new HashMap<>());
     }
 
     LocalLayout localCopy(UUID id) {
-        return localCopy(cache.get(id));
+        var current = cache.get(id);
+        return current == null ? null : current.layout;
     }
 
-    private static LocalLayout localCopy(CachedCarriageLamps old) {
-        return old == null ? null : new LocalLayout(old.contentRevision, old.cellCount,
-                old.inspectorRef, old.localLamps, old.localBoundsCenter, old.localBoundsRadius);
-    }
-
-    void resume(UUID id, LocalLayout local) {
-        if (local != null) {
-            cache.putIfAbsent(id, new CachedCarriageLamps(local.revision, local.count,
-                    local.inspector, local.lamps, local.center, local.radius));
+    void resume(UUID id, LocalLayout layout) {
+        if (layout == null) return;
+        var cached = cache.get(id);
+        if (cached == null || !cached.layout.matches(layout.revision, layout.source, layout.inspector)) {
+            cache.put(id, new CachedCarriageLamps(layout));
         }
     }
 
@@ -389,21 +412,15 @@ public final class CarriageLightingEmitter {
         cache.clear();
     }
 
-    /** Exact strip-cluster boost formula from {@code CreateContraptionCasters.java:496}. */
     public static double clusterBoost(int clusterCount) {
         int extra = Math.max(0, clusterCount - 1);
         return Math.min(CLUSTER_BOOST_MAX, 1.0 + CLUSTER_BOOST_STEP * extra);
     }
 
-    /** Exact moving-carriage point-lamp intensity formula from {@code CreateContraptionCasters.java:604}. */
     public static double computeIntensity(int emission, double boost) {
         return BASE_INTENSITY_AT_MAX_EMISSION * boost * emission / 15.0;
     }
 
-    /**
-     * Resolves exact 5-tier linear RGB color matching {@code CreateContraptionCasters.java:596-602} priority:
-     * {@code SOUL -> COOL_SEA_END -> REDSTONE -> CEILING_ROOF (or ceilingDown) -> WARM_DEFAULT}.
-     */
     public static Vec resolveLinearRgb(LightColorKind colorKind, boolean ceilingDown) {
         if (colorKind == null) {
             return ceilingDown ? LightColorKind.CEILING_ROOF.linearRgb() : LightColorKind.WARM_DEFAULT.linearRgb();
@@ -414,10 +431,6 @@ public final class CarriageLightingEmitter {
         return colorKind.linearRgb();
     }
 
-    /**
-     * Computes exact local emitter position for a cell and its {@link CellLightInfo}, matching
-     * {@code CreateContraptionCasters.java:126-128, 575-588}.
-     */
     public static Vec localLampOffset(Cell cell, CellLightInfo info) {
         Objects.requireNonNull(cell, "cell");
         Objects.requireNonNull(info, "info");
@@ -451,17 +464,9 @@ public final class CarriageLightingEmitter {
         return new Vec(x, y, z);
     }
 
-    private static CachedCarriageLamps buildLocalLamps(
-            UUID carriageId,
-            long contentRevision,
-            int cellCount,
-            Map<Cell, BlockStateData> cells,
-            BlockLightInspector inspector,
-            Map<BlockStateData, CellLightInfo> infoCache) {
-        if (cells.isEmpty()) {
-            return CachedCarriageLamps.empty(contentRevision, cellCount, inspector);
-        }
-
+    private static LocalLayout buildLocalLamps(
+            UUID carriageId, long revision, Map<Cell, BlockStateData> cells,
+            BlockLightInspector inspector, Map<BlockStateData, CellLightInfo> infoCache) {
         long carriageSalt = computeCarriageSalt(carriageId);
         List<StripEmitter> stripEmitters = new ArrayList<>();
         List<PointLampEntry> pointEntries = new ArrayList<>();
@@ -491,80 +496,22 @@ public final class CarriageLightingEmitter {
         }
 
         if (pointEntries.isEmpty() && stripEmitters.isEmpty()) {
-            return CachedCarriageLamps.empty(contentRevision, cellCount, inspector);
+            return new LocalLayout(revision, cells, cells.size(), inspector, List.of(), Vec.ZERO, 0.0);
         }
 
         List<LocalLamp> localLamps = new ArrayList<>(pointEntries.size() + stripEmitters.size());
-        if (!pointEntries.isEmpty()) {
-            pointEntries.sort((a, b) -> compareCellYzx(a.cell, b.cell));
-            for (int i = 0, n = pointEntries.size(); i < n; i++) {
-                localLamps.add(pointEntries.get(i).lamp);
-            }
-        }
-
+        pointEntries.sort((a, b) -> compareCellYzx(a.cell, b.cell));
+        for (var entry : pointEntries) localLamps.add(entry.lamp);
         if (!stripEmitters.isEmpty()) {
-            // Deterministic (Y, Z, X) order + wall-safe 2x1x2 same-BlockState strip clustering
-            // (verbatim CreateContraptionCasters.java:456-500).
-            stripEmitters.sort((a, b) -> compareCellYzx(a.cell, b.cell));
-            List<LampAccum> clusters = new ArrayList<>();
-            for (int si = 0, sn = stripEmitters.size(); si < sn; si++) {
-                StripEmitter e = stripEmitters.get(si);
-                LampAccum target = null;
-                BlockId eb = e.stateKey.blockId;
-                int ex = e.cell.x(), ey = e.cell.y(), ez = e.cell.z();
-                for (int ci = 0, cn = clusters.size(); ci < cn; ci++) {
-                    LampAccum cl = clusters.get(ci);
-                    if (cl.y != ey
-                            || !cl.stateKey.equals(e.stateKey)
-                            || cl.ceilingDown != e.ceilingDown
-                            || cl.colorKind != e.colorKind) {
-                        continue;
-                    }
-                    if (Math.max(cl.maxX, ex) - Math.min(cl.minX, ex) >= STRIP_CLUSTER_SPAN) continue;
-                    if (Math.max(cl.maxZ, ez) - Math.min(cl.minZ, ez) >= STRIP_CLUSTER_SPAN) continue;
-                    if (isLineBlocked(cells, infoCache, inspector, eb, ey, cl.repX, cl.repZ, ex, ez)) continue;
-                    target = cl;
-                    break;
-                }
-                if (target != null) {
-                    target.add(e);
-                } else {
-                    clusters.add(new LampAccum(e));
-                }
-            }
-
-            for (int ci = 0, cn = clusters.size(); ci < cn; ci++) {
-                LampAccum acc = clusters.get(ci);
-                double inv = 1.0 / acc.count;
-                double cx = acc.sumX * inv;
-                double cy = acc.sumY * inv;
-                double cz = acc.sumZ * inv;
-                int bx = (int) Math.floor(cx);
-                int bz = (int) Math.floor(cz);
-                if (isCellSolidBlocker(cells, infoCache, inspector, new Cell(bx, acc.y, bz), acc.stateKey)) {
-                    StripEmitter best = acc.members.get(0);
-                    double bestD2 = Double.POSITIVE_INFINITY;
-                    for (int mi = 0, mn = acc.members.size(); mi < mn; mi++) {
-                        StripEmitter m = acc.members.get(mi);
-                        double dx = (m.cell.x() + 0.5) - cx;
-                        double dz = (m.cell.z() + 0.5) - cz;
-                        double d2 = dx * dx + dz * dz;
-                        if (d2 < bestD2) {
-                            bestD2 = d2;
-                            best = m;
-                        }
-                    }
-                    cx = best.cell.x() + 0.5;
-                    cy = best.cell.y() + (best.ceilingDown ? best.ceilingOffsetY : 0.5);
-                    cz = best.cell.z() + 0.5;
-                }
-                double boost = clusterBoost(acc.count);
-                localLamps.add(buildLocalLamp(
-                        acc.minPos, carriageSalt, new Vec(cx, cy, cz),
-                        acc.maxEmission, acc.colorKind, acc.ceilingDown, boost));
+            for (var cluster : clusterStrips(stripEmitters).values()) {
+                localLamps.add(cluster.finish(carriageSalt, cells, infoCache, inspector));
             }
         }
+        return layout(revision, cells, inspector, localLamps);
+    }
 
+    private static LocalLayout layout(long revision, Map<Cell, BlockStateData> cells,
+                                      BlockLightInspector inspector, List<LocalLamp> localLamps) {
         double minX = Double.POSITIVE_INFINITY, minY = Double.POSITIVE_INFINITY, minZ = Double.POSITIVE_INFINITY;
         double maxX = Double.NEGATIVE_INFINITY, maxY = Double.NEGATIVE_INFINITY, maxZ = Double.NEGATIVE_INFINITY;
         for (int i = 0, n = localLamps.size(); i < n; i++) {
@@ -583,9 +530,7 @@ public final class CarriageLightingEmitter {
             if (r2 > maxRadSq) maxRadSq = r2;
         }
         double boundsRadius = Math.sqrt(maxRadSq) + 1e-6;
-
-        return new CachedCarriageLamps(
-                contentRevision, cellCount, inspector, List.copyOf(localLamps), boundsCenter, boundsRadius);
+        return new LocalLayout(revision, cells, cells.size(), inspector, List.copyOf(localLamps), boundsCenter, boundsRadius);
     }
 
     private static LocalLamp buildLocalLamp(
@@ -615,39 +560,6 @@ public final class CarriageLightingEmitter {
             return false;
         }
         return inspectCached(state, infoCache, inspector).solidBlocker();
-    }
-
-    static boolean isCellSolidBlocker(
-            Map<Cell, BlockStateData> cells,
-            Map<BlockStateData, CellLightInfo> infoCache,
-            BlockLightInspector inspector,
-            Cell cell,
-            BlockId emitterBlockId) {
-        BlockStateData state = cells.get(cell);
-        if (state == null || state.isAir() || state.blockId().equals(emitterBlockId)) {
-            return false;
-        }
-        return inspectCached(state, infoCache, inspector).solidBlocker();
-    }
-
-    static boolean isLineBlocked(
-            Map<Cell, BlockStateData> cells,
-            Map<BlockStateData, CellLightInfo> infoCache,
-            BlockLightInspector inspector,
-            BlockId emitterBlockId,
-            int y, int x0, int z0, int x1, int z1) {
-        int steps = Math.max(Math.abs(x1 - x0), Math.abs(z1 - z0));
-        if (steps <= 1) {
-            return false;
-        }
-        for (int i = 1; i < steps; i++) {
-            int ix = (int) Math.round(x0 + (x1 - x0) * (i / (double) steps));
-            int iz = (int) Math.round(z0 + (z1 - z0) * (i / (double) steps));
-            if (isCellSolidBlocker(cells, infoCache, inspector, new Cell(ix, y, iz), emitterBlockId)) {
-                return true;
-            }
-        }
-        return false;
     }
 
     private static CellLightInfo inspectCached(

@@ -30,7 +30,7 @@ import willow.train.hexie.mc.neoforge1211.world.NeoForgeHexieServerState;
  * manifest versioning, active paint hash tracking, and owner-keyed ({@code preset:<id>}) saved preset
  * lifecycle rules to {@code :core} {@link CustomAssetLifecyclePolicy}.
  *
- * <p>Preserves 100% original {@code H:\hexie} NBT schema ({@code ManifestVersion}, {@code Blobs}
+ * <p>Preserves legacy HeXie NBT schema ({@code ManifestVersion}, {@code Blobs}
  * [{@code Hash}, {@code RefCount}, {@code UnrefMs}], {@code Presets}) for lossless world saves/loads.
  */
 public final class PaintRegistrySavedData extends SavedData {
@@ -148,7 +148,7 @@ public final class PaintRegistrySavedData extends SavedData {
         return false;
     }
 
-    /** Alias matching original {@code H:\hexie} {@code PaintRegistrySavedData.registerBlobIfAbsent} naming. */
+    /** Alias matching legacy HeXie {@code PaintRegistrySavedData.registerBlobIfAbsent} naming. */
     public synchronized boolean registerBlobIfAbsent(String hash) {
         return registerHashIfAbsent(hash);
     }

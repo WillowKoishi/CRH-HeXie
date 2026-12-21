@@ -1,9 +1,15 @@
 package dev.hexie.renderer.neoforge;
 
+import com.mojang.blaze3d.platform.GlStateManager;
 import dev.hexie.renderer.InstanceStyle;
+import dev.hexie.renderer.Pose;
+import dev.hexie.renderer.ShaderBinaryCache;
+import dev.hexie.renderer.Vec;
 
-import static org.lwjgl.opengl.GL43C.GL_SHADER_STORAGE_BUFFER;
-import static org.lwjgl.opengl.GL43C.glBindBufferBase;
+import java.nio.ByteBuffer;
+
+import static org.lwjgl.opengl.GL43C.*;
+import static org.lwjgl.opengl.GL45C.glCopyNamedBufferSubData;
 
 /** The CPU buffer layout and matching compute shader for both instancing backends. */
 final class InstanceCulling {
@@ -19,14 +25,248 @@ final class InstanceCulling {
 
     private InstanceCulling() {}
 
+    static void writeCommand(ByteBuffer out, int indexCount, int instanceCount,
+                             int firstIndex, int baseVertex, int baseInstance) {
+        out.putInt(indexCount).putInt(instanceCount).putInt(firstIndex).putInt(baseVertex).putInt(baseInstance);
+    }
+
+    /** Three packed vec4 columns. Subtract the eye in doubles so distant models keep sub-block precision. */
+    static void writeTransform(ByteBuffer out, Pose pose, Vec origin, Vec eye, float[] m) {
+        Vec t = pose.translation();
+        if (pose == Pose.IDENTITY || pose.isLinearIdentity()) {
+            out.putFloat(1f).putFloat(0f).putFloat(0f).putFloat((float) (origin.x() + t.x() - eye.x()));
+            out.putFloat(0f).putFloat(1f).putFloat(0f).putFloat((float) (origin.y() + t.y() - eye.y()));
+            out.putFloat(0f).putFloat(0f).putFloat(1f).putFloat((float) (origin.z() + t.z() - eye.z()));
+            return;
+        }
+        pose.writeLinear3x3(m);
+        if (origin != Vec.ZERO) t = pose.apply(origin);
+        out.putFloat(m[0]).putFloat(m[1]).putFloat(m[2]).putFloat((float) (t.x() - eye.x()));
+        out.putFloat(m[3]).putFloat(m[4]).putFloat(m[5]).putFloat((float) (t.y() - eye.y()));
+        out.putFloat(m[6]).putFloat(m[7]).putFloat(m[8]).putFloat((float) (t.z() - eye.z()));
+    }
+
     static String source(GeometryProgram.Kind kind, boolean iris) {
         return "#version 430 core\n#define CELL_SIZE " + CELL_SIZE + "\n"
                 + kind.defines() + (iris ? "#define IRIS_PASS\n" : "") + BODY;
     }
 
+    /** The four vec4 columns consumed by GroupPoseData in the compute shader. */
+    static final class PackedPose {
+        private final float[] packed = new float[GROUP_POSE_FLOATS];
+        private Pose pose;
+        private boolean flipped;
+        private float scale;
+
+        void update(Pose next) {
+            if (pose == next) return;
+            if (!next.linearEquals(pose)) {
+                // Shift the columns backwards in place to make room for the local translation.
+                next.writeLinear3x3(packed);
+                System.arraycopy(packed, 6, packed, 8, 3);
+                System.arraycopy(packed, 3, packed, 4, 3);
+                scale = (float) Math.max(1.0, next.maxAbsScale());
+                flipped = next.flipsWinding();
+            }
+            Vec t = next.translation();
+            double cx = Math.floor(t.x() * INV_CELL_SIZE);
+            double cy = Math.floor(t.y() * INV_CELL_SIZE);
+            double cz = Math.floor(t.z() * INV_CELL_SIZE);
+            packed[3] = (float) (t.x() - cx * CELL_SIZE);
+            packed[7] = (float) (t.y() - cy * CELL_SIZE);
+            packed[11] = (float) (t.z() - cz * CELL_SIZE);
+            packed[12] = (float) cx;
+            packed[13] = (float) cy;
+            packed[14] = (float) cz;
+            packed[15] = 1f;
+            pose = next;
+        }
+
+        void include(StaticBucketBounds bounds, float x, float y, float z, float radius) {
+            Vec t = pose.translation();
+            bounds.include(t.x() + packed[0] * x + packed[4] * y + packed[8] * z,
+                    t.y() + packed[1] * x + packed[5] * y + packed[9] * z,
+                    t.z() + packed[2] * x + packed[6] * y + packed[10] * z,
+                    radius * scale);
+        }
+
+        boolean visible(Vec eye, float[] planes, float x, float y, float z, float radius, float padding, boolean shadow) {
+            Vec t = pose.translation();
+            float cx = (float) (packed[0] * x + packed[4] * y + packed[8] * z + t.x() - eye.x());
+            float cy = (float) (packed[1] * x + packed[5] * y + packed[9] * z + t.y() - eye.y());
+            float cz = (float) (packed[2] * x + packed[6] * y + packed[10] * z + t.z() - eye.z());
+            float r = radius * scale + padding;
+            return shadow ? StandardGeometry.sphereInShadowFrustum(planes, cx, cy, cz, r)
+                    : StandardGeometry.sphereInFrustum(planes, cx, cy, cz, r);
+        }
+    }
+
+    /** Same indices as the part buffer, even when some groups are absent or culled. */
+    static final class GroupInputs {
+        float[] poses;
+        float[] styles;
+        int poseFloats;
+        int styleFloats;
+        int active;
+        boolean normal, flipped;
+
+        void reset(InstanceUploadBuffer upload, int size, boolean styled) {
+            poseFloats = size * GROUP_POSE_FLOATS;
+            styleFloats = styled ? size * STYLE_FLOATS : 0;
+            poses = upload.poses(poseFloats);
+            styles = styled ? upload.styles(styleFloats) : null;
+            active = 0;
+            normal = flipped = false;
+        }
+
+        void hide(int index) {
+            poses[index * GROUP_POSE_FLOATS + 15] = 0f;
+        }
+
+        void put(int index, PackedPose pose, InstanceStyle style) {
+            active++;
+            if (pose.flipped) flipped = true;
+            else normal = true;
+            System.arraycopy(pose.packed, 0, poses, index * GROUP_POSE_FLOATS, GROUP_POSE_FLOATS);
+            if (styles != null) {
+                (style != null ? style : InstanceStyle.DEFAULT).writeFloats(styles, index * STYLE_FLOATS);
+            }
+        }
+    }
+
+    /** Program names and sources also serve as the persistent shader cache keys. */
+    static final class CullProgram {
+        final String name;
+        final String source;
+        final boolean styled;
+        final boolean iris;
+        private int id;
+        private boolean failed;
+        private int partCount, windingSign, hasFrustum, planes, eyeCell, eyeLocal, shadow;
+
+        CullProgram(GeometryProgram.Kind kind, boolean iris) {
+            this.iris = iris;
+            styled = kind == GeometryProgram.Kind.STYLED;
+            name = iris ? (styled ? "hexie_iris_cull_styled" : "hexie_iris_cull") : "hexie_full_cull_" + kind.suffix;
+            source = InstanceCulling.source(kind, iris);
+        }
+
+        boolean ensure() {
+            if (id != 0) return true;
+            if (failed) return false;
+            id = ShaderBinaryCache.linkCompute(name, source);
+            if (id == 0) {
+                failed = true;
+                return false;
+            }
+            partCount = glGetUniformLocation(id, "u_PartCount");
+            windingSign = glGetUniformLocation(id, "u_WindingSign");
+            hasFrustum = glGetUniformLocation(id, "u_HasFrustum");
+            planes = glGetUniformLocation(id, "u_Planes");
+            eyeCell = glGetUniformLocation(id, "u_EyeCell");
+            eyeLocal = glGetUniformLocation(id, "u_EyeLocal");
+            shadow = glGetUniformLocation(id, "u_Shadow");
+            return true;
+        }
+
+        void dispose() {
+            if (id != 0) glDeleteProgram(id);
+            id = 0;
+            failed = false;
+        }
+    }
+
+    /** All buckets for a single view share camera uniforms and one compute-to-draw barrier. */
+    static final class CullPass implements AutoCloseable {
+        private final Vec eye;
+        private final float[] planes;
+        private final boolean shadow;
+        private final boolean dsa;
+        private CullProgram bound;
+        private CullProgram plainProgram;
+        private CullProgram styledProgram;
+        private int workGroups;
+
+        CullPass(Vec eye, float[] planes, boolean shadow, boolean dsa) {
+            this.eye = eye;
+            this.planes = planes;
+            this.shadow = shadow;
+            this.dsa = dsa;
+        }
+
+        private void bind(CullProgram program) {
+            if (program == bound) return;
+            GlStateManager._glUseProgram(program.id);
+            bound = program;
+            if (program == plainProgram || program == styledProgram) return;
+
+            double cx = Math.floor(eye.x() * INV_CELL_SIZE);
+            double cy = Math.floor(eye.y() * INV_CELL_SIZE);
+            double cz = Math.floor(eye.z() * INV_CELL_SIZE);
+            glUniform3f(program.eyeCell, (float) cx, (float) cy, (float) cz);
+            glUniform3f(program.eyeLocal, (float) (eye.x() - cx * CELL_SIZE),
+                    (float) (eye.y() - cy * CELL_SIZE), (float) (eye.z() - cz * CELL_SIZE));
+            glUniform1i(program.hasFrustum, planes == null ? 0 : 1);
+            if (planes != null) glUniform4fv(program.planes, planes);
+            if (program.shadow >= 0) glUniform1i(program.shadow, shadow ? 1 : 0);
+            if (program.styled) styledProgram = program;
+            else plainProgram = program;
+        }
+
+        void inputs(CullProgram program, int count, int parts, int poses, int partStyles, int groupStyles) {
+            bind(program);
+            glUniform1ui(program.partCount, count);
+            workGroups = (count + 63) >>> 6;
+            glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, parts);
+            glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, poses);
+            if (program.styled) {
+                glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 4, partStyles);
+                glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 5, groupStyles);
+            }
+        }
+
+        /** A mixed bucket uses the same input for the two opposite winding signs. */
+        void dispatch(int template, long bytes, int commands, int instances, int styles, int winding) {
+            copyBuffer(dsa, template, commands, bytes);
+            if (bound.windingSign >= 0) glUniform1i(bound.windingSign, winding);
+            glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 2, commands);
+            glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 3, instances);
+            if (bound.styled) glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 6, styles);
+            glDispatchCompute(workGroups, 1, 1);
+        }
+
+        @Override
+        public void close() {
+            if (bound == null) return;
+            unbindComputeSsbos(styledProgram != null);
+            GlStateManager._glUseProgram(0);
+            int bits = GL_COMMAND_BARRIER_BIT | GL_VERTEX_ATTRIB_ARRAY_BARRIER_BIT;
+            // Iris also reads styles as a storage buffer in the vertex shader.
+            if (styledProgram != null && styledProgram.iris) bits |= GL_SHADER_STORAGE_BARRIER_BIT;
+            glMemoryBarrier(bits);
+        }
+    }
+
     static void unbindComputeSsbos(boolean styled) {
         int bindings = styled ? 7 : 4;
         for (int i = 0; i < bindings; i++) glBindBufferBase(GL_SHADER_STORAGE_BUFFER, i, 0);
+    }
+
+    static void copyBuffer(boolean dsa, int src, int dst, long bytes) {
+        if (dsa) {
+            glCopyNamedBufferSubData(src, dst, 0L, 0L, bytes);
+            return;
+        }
+        int read = glGetInteger(GL_COPY_READ_BUFFER_BINDING);
+        int write = glGetInteger(GL_COPY_WRITE_BUFFER_BINDING);
+        try {
+            glBindBuffer(GL_COPY_READ_BUFFER, src);
+            glBindBuffer(GL_COPY_WRITE_BUFFER, dst);
+            glCopyBufferSubData(GL_COPY_READ_BUFFER, GL_COPY_WRITE_BUFFER, 0L, 0L, bytes);
+        } finally {
+            glBindBuffer(GL_COPY_READ_BUFFER, read);
+            glBindBuffer(GL_COPY_WRITE_BUFFER, write);
+        }
     }
 
     private static final String BODY = """

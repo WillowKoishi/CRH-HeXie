@@ -2,30 +2,27 @@ package willow.train.hexie.interaction;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BiPredicate;
+import java.util.function.Predicate;
 import willow.train.hexie.base.collision.SeatLayout;
-import willow.train.hexie.base.math.BlockRotation;
+import willow.train.hexie.base.collision.SeatDismountSolver;
 import willow.train.hexie.base.math.Point3;
 import willow.train.hexie.base.picking.PickSubPart;
 import willow.train.hexie.base.space.AttachmentData;
 import willow.train.hexie.base.space.BlockId;
 import willow.train.hexie.base.space.BlockStateData;
-import willow.train.hexie.base.space.payload.CouplerCellData;
 import willow.train.hexie.base.space.payload.FreePlaceCellData;
 import willow.train.hexie.base.space.payload.HeadCellData;
 import willow.train.hexie.base.space.payload.ModelWorkbenchCellData;
 import willow.train.hexie.base.space.payload.SignageCellData;
 import willow.train.hexie.base.space.payload.StickerAttachmentPayload;
 import willow.train.hexie.base.space.payload.WorkbenchColliderCellData;
-import willow.train.hexie.base.spatial.model.AABB;
 import willow.train.hexie.base.spatial.model.Cell;
 import willow.train.hexie.base.spatial.model.Face;
 import willow.train.hexie.base.spatial.model.Pose;
@@ -33,18 +30,15 @@ import willow.train.hexie.base.spatial.model.Quat;
 import willow.train.hexie.base.spatial.model.Vec;
 import willow.train.hexie.base.text.TextSpec;
 import willow.train.hexie.carbody.CarbodyPartSwitches;
-import willow.train.hexie.carbody.CouplerAdapterRules;
 import willow.train.hexie.carbody.PartCellLayoutCatalog;
+import willow.train.hexie.consist.CarriagePartGeometry;
 import willow.train.hexie.consist.ConsistManager;
 import willow.train.hexie.consist.ConsistPickTarget;
 import willow.train.hexie.consist.model.CarriageDefinition;
 import willow.train.hexie.consist.model.ConsistEnd;
 import willow.train.hexie.consist.model.ConsistTopology;
-import willow.train.hexie.consist.model.CouplerAdapter;
-import willow.train.hexie.consist.model.CouplingConnection;
 import willow.train.hexie.consist.model.CouplingEndpoint;
 import willow.train.hexie.consist.model.CouplingFacing;
-import willow.train.hexie.consist.model.CouplingRules;
 import willow.train.hexie.consist.sync.CarriageBlockSpace;
 import willow.train.hexie.consist.sync.CarriageInteractionProtocol;
 import willow.train.hexie.custom.asset.CustomAssetLifecyclePolicy;
@@ -63,12 +57,10 @@ import willow.train.hexie.running.bogey.WrenchSessionController;
 import willow.train.hexie.running.coupler.CouplerCatalog;
 import willow.train.hexie.running.coupler.CouplerRegistry;
 import willow.train.hexie.running.runtime.TrainSimulationWorld;
-import willow.train.hexie.running.runtime.VehicleRuntime;
 import willow.train.hexie.signage.PanelAttachmentPicker;
 import willow.train.hexie.signage.PanelConversionCatalog;
 import willow.train.hexie.signage.PanelDisplayLayout;
 import willow.train.hexie.signage.PanelMarkingProfile;
-import willow.train.hexie.signage.SignDataModels;
 import willow.train.hexie.signage.SignagePanelEnums.PanelAttachmentHitKind;
 import willow.train.hexie.signage.SignagePanelEnums.PanelDisplayColumnKind;
 import willow.train.hexie.signage.SignageToolService;
@@ -125,13 +117,13 @@ public final class CarriageInteractionEngine {
     public static final long SELECTION_TIMEOUT_TICKS = 20L * 30L;
 
     /** Standard YZ/RZ/FreePlace passenger eye height in metres. */
-    public static final double SEAT_EYE_HEIGHT = 1.2;
+    public static final double SEAT_EYE_HEIGHT = SeatDismountSolver.EYE_HEIGHT;
 
     /** Exact CRH2A driver seat north-facing eye position ({@code DriverSeatGeometry.original}). */
-    public static final Vec CRH2A_DRIVER_SEAT_NORTH_EYE = new Vec(0.5, 0.875 + 14.0 / 16.0, 0.5);
+    public static final Vec CRH2A_DRIVER_SEAT_NORTH_EYE = SeatDismountSolver.driverEyeOffset(false, Face.NORTH);
 
     /** Exact CRH2A cab seat north-facing eye position ({@code crh2a_cab_seat_geometry.json}). */
-    public static final Vec CRH2A_CAB_SEAT_NORTH_EYE = new Vec(0.125, 0.8125 + 14.0 / 16.0, 0.71875);
+    public static final Vec CRH2A_CAB_SEAT_NORTH_EYE = SeatDismountSolver.driverEyeOffset(true, Face.NORTH);
 
     // ---- Sound Event IDs (pure strings; zero MC SoundEvent imports) ----
     public static final String SOUND_IRON_DOOR_OPEN = "minecraft:block.iron_door.open";
@@ -160,33 +152,22 @@ public final class CarriageInteractionEngine {
     private static final BlockId BLOCK_CRH1A_PSG_DOOR_MEMBER = BlockId.hexie("crh1a_psg_door_member");
     private static final BlockId BLOCK_CRH1A_FLOOR = BlockId.hexie("crh1a_floor");
     private static final BlockId BLOCK_CRH1A_HEAD = Crh1aPack.HEAD_ID;
-    private static final BlockId BLOCK_CRH1A_ENDFACE = Crh1aPack.ENDFACE_ID;
-    private static final BlockId BLOCK_SCHARFENBERG_COUPLER = Crh1aPack.SCHARFENBERG_COUPLER_ID;
 
     private static final BlockId BLOCK_CRH2A_ENDFACE = Crh2aPack.ENDFACE_ID;
-    private static final BlockId BLOCK_CRH2A_AUTO_COUPLER = Crh2aPack.AUTO_COUPLER_ID;
     private static final BlockId BLOCK_CRH2A_ANTENNA = BlockId.hexie("crh2a_carport_mid_antenna");
     private static final BlockId BLOCK_CRH2A_HEAD = SignageToolService.BLOCK_CRH2A_HEAD;
     private static final BlockId BLOCK_CRH2A_PSG_DOOR = BlockId.hexie("crh2a_passenger_door");
     private static final BlockId BLOCK_CRH2A_PSG_DOOR_WIDE = BlockId.hexie("crh2a_passenger_door_wide");
     private static final BlockId BLOCK_CRH2A_CAB_DOOR = BlockId.hexie("crh2a_cab_door");
-    private static final BlockId BLOCK_CRH2A_DRIVER_SEAT = BlockId.hexie("crh2a_driver_seat");
-    private static final BlockId BLOCK_CRH2A_CAB_SEAT = BlockId.hexie("crh2a_cab_seat");
 
-    private static final BlockId BLOCK_UNIVERSAL_COUPLER = BlockId.hexie("universal_coupler");
-    private static final BlockId BLOCK_GENERAL_JANNEY = Series25Pack.GENERAL_JANNEY_COUPLER_ID;
     private static final BlockId BLOCK_ISOLATION_DOOR_25BG = Series25Pack.ISOLATION_DOOR_25BG_ID;
-    private static final BlockId BLOCK_SEAT_YZ = BlockId.hexie("seat_yz");
-    private static final BlockId BLOCK_YZ_SEAT22 = BlockId.hexie("yz_seat22");
-    private static final BlockId BLOCK_SEAT_RZ = BlockId.hexie("seat_rz");
     private static final BlockId BLOCK_WINDOW_25Z_LEVEL = BlockId.hexie("original_color_window_25z_level");
     private static final BlockId BLOCK_PANEL_25Z_MID = BlockId.hexie("panel_25z_original_mid");
     private static final BlockId BLOCK_PANTOGRAPH = BlockId.hexie("pantograph");
 
-    private static final BlockId BLOCK_MODEL_WORKBENCH = BlockId.hexie("model_workbench");
-    private static final BlockId BLOCK_MODEL_WORKBENCH_COLLIDER = BlockId.hexie("model_workbench_collider");
+    static final BlockId BLOCK_MODEL_WORKBENCH = BlockId.hexie("model_workbench");
+    static final BlockId BLOCK_MODEL_WORKBENCH_COLLIDER = BlockId.hexie("model_workbench_collider");
     private static final BlockId BLOCK_FREE_PAINT_ROOF = BlockId.hexie("free_paint_roof");
-    private static final BlockId BLOCK_FREE_PLACE = BlockId.hexie("free_place");
 
     // Only parts with a wrench action can be targeted through cladding. Ordinary use (e.g. seating)
     // still requires a direct hit. Bogeys, including attached ones, are resolved separately.
@@ -197,7 +178,8 @@ public final class CarriageInteractionEngine {
             BLOCK_C25G_FOLDING_DOOR, BLOCK_C25G_ENDFACE, BLOCK_SS7D_DOOR, BLOCK_CRH1A_FLOOR,
             BLOCK_CRH2A_ENDFACE, BLOCK_CRH2A_ANTENNA, BLOCK_FREE_PAINT_ROOF);
     private static final Set<BlockId> SEATS = Set.of(
-            BLOCK_SEAT_YZ, BLOCK_YZ_SEAT22, BLOCK_SEAT_RZ, BLOCK_CRH2A_DRIVER_SEAT, BLOCK_CRH2A_CAB_SEAT);
+            SeatDismountSolver.BLOCK_SEAT_YZ, SeatDismountSolver.BLOCK_SEAT_YZ_22, SeatDismountSolver.BLOCK_SEAT_RZ,
+            SeatDismountSolver.BLOCK_CRH2A_DRIVER_SEAT, SeatDismountSolver.BLOCK_CRH2A_CAB_SEAT);
 
     private static final List<String> SS7D_CENTER_CARPORT_APPEARANCES = List.of(
             "plain", "equipment_1", "equipment_2", "vent", "cables");
@@ -206,20 +188,15 @@ public final class CarriageInteractionEngine {
     private static final List<String> CRH2A_ANTENNA_ALTERNATES = List.of(
             "false", "true", "cable", "flat");
 
-    private static final double ENDPOINT_CELL_MATCH_TOLERANCE_SQ = 0.6 * 0.6;
-    private static final int WORKBENCH_FALLBACK_SCAN_RANGE = 36;
     private static final double FACING_DOT_TOLERANCE = -1e-5;
     private static final double OVERLAP_DIST_SQ = 1e-8;
 
     private final ConsistManager consists;
     private final TrainSimulationWorld simulationWorld;
-    private final CouplerRegistry couplerRegistry;
-    private final CouplerCatalog couplerCatalog;
+    private final CouplerInteractions couplers;
     private final BogeyRegistry bogeyRegistry;
     private final WrenchSessionController wrenchSessions;
     private final CustomAssetLifecyclePolicy assetLifecycle;
-
-    private final Map<UUID, CouplerSelection> couplerSelections = new ConcurrentHashMap<>();
 
     // =========================================================================
     // Public API Types
@@ -569,8 +546,7 @@ public final class CarriageInteractionEngine {
             CustomAssetLifecyclePolicy assetLifecycle) {
         this.consists = Objects.requireNonNull(consists, "consists");
         this.simulationWorld = simulationWorld;
-        this.couplerRegistry = couplerRegistry;
-        this.couplerCatalog = couplerCatalog;
+        this.couplers = new CouplerInteractions(consists, simulationWorld, couplerRegistry, couplerCatalog);
         this.bogeyRegistry = bogeyRegistry;
         this.wrenchSessions = wrenchSessions != null ? wrenchSessions : new WrenchSessionController();
         this.assetLifecycle = assetLifecycle;
@@ -581,25 +557,26 @@ public final class CarriageInteractionEngine {
     }
 
     public static boolean isWrenchPart(BlockStateData state) {
+        if (!state.blockId().isHexie()) return false;
         return BODY_SWITCHES.contains(state.blockId()) || WRENCH_PARTS.contains(state.blockId())
                 || state.properties().containsKey("alternate")
                 || PanelConversionCatalog.displayLayout(state).hasNumber();
     }
 
     public Optional<CouplerSelection> activeCouplerSelection(UUID playerId) {
-        return playerId == null ? Optional.empty() : Optional.ofNullable(couplerSelections.get(playerId));
+        return couplers.selection(playerId);
     }
 
     /** Clears all per-player transient state (coupler selections + Harmony Wrench sessions) on disconnect. */
     public void clearPlayerState(UUID playerId) {
         if (playerId == null) return;
-        couplerSelections.remove(playerId);
+        couplers.clear(playerId);
         wrenchSessions.onPlayerDisconnect(playerId);
     }
 
     /** Clears all transient interaction state on server stop / world unload. */
     public void clearAll() {
-        couplerSelections.clear();
+        couplers.clearAll();
         wrenchSessions.onServerStopping();
     }
 
@@ -642,140 +619,267 @@ public final class CarriageInteractionEngine {
             return InteractOutcome.NoOp.rejected("empty_cell");
         }
 
-        BlockId activeItem = activeHandItem(req);
-        BlockId otherItem = otherHandItem(req);
+        return new Click(req, topology, def, space, state).dispatch(platformHandler);
+    }
 
-        // A white brush can only remove decals.
-        if (isWhiteBrush(activeItem) || (!msg.offhand() && isEmptyItem(req.mainHandItem()) && isWhiteBrush(req.offHandItem()))) {
-            if (!req.mayBuild()) {
-                return InteractOutcome.NoOp.rejected("no_build_permission");
+    /** Validated hit. The displayed local cell stays fixed for every stage of this click. */
+    private final class Click {
+        private final InteractRequest req;
+        private final CarriageInteractionProtocol.InteractMsg msg;
+        private final ConsistTopology topology;
+        private final CarriageDefinition def;
+        private final CarriageBlockSpace space;
+        private final Cell cell;
+        private final BlockStateData state;
+        private final BlockId id;
+        private final BlockId activeItem;
+        private final Optional<Boolean> wrenchHand;
+
+        Click(InteractRequest req, ConsistTopology topology, CarriageDefinition def,
+              CarriageBlockSpace space, BlockStateData state) {
+            this.req = req;
+            this.msg = req.msg();
+            this.topology = topology;
+            this.def = def;
+            this.space = space;
+            this.cell = msg.localCell();
+            this.state = state;
+            this.id = state.blockId();
+            this.activeItem = activeHandItem(req);
+            this.wrenchHand = toolHand(req, CarriageInteractionEngine::isHarmonyWrench);
+        }
+
+        InteractOutcome dispatch(BiPredicate<CarriageBlockSpace, BlockStateData> platformHandler) {
+            if (toolHand(req, CarriageInteractionEngine::isWhiteBrush).isPresent()) return eraseSticker();
+            if (couplers.isExternal(state, def, cell)) return coupler();
+            if (platformHandler != null && platformHandler.test(space, state)) return InteractOutcome.Handled.INSTANCE;
+
+            // Bogey supports take priority over the block underneath.
+            if (wrenchHand.isPresent()) {
+                var support = BogeySupportResolver.resolve(space, cell, bogeyRegistry);
+                if (support.isPresent()) {
+                    return handleBogeyWrench(req, topology, space, def, support.get(), wrenchHand.get());
+                }
             }
-            Optional<AttachmentData> decalOpt = findDecalAtClick(space, localCell, msg.hitFace());
-            if (decalOpt.isEmpty()) {
-                return InteractOutcome.NoOp.rejected("white_brush_locked_on_carriage");
+            // Foreign blocks with a native handler may share property names with our doors and displays.
+            return usePart(platformHandler == null || id.isHexie());
+        }
+
+        private InteractOutcome eraseSticker() {
+            if (!req.mayBuild()) return InteractOutcome.NoOp.rejected("no_build_permission");
+            var decal = findDecalAtClick(space, cell, msg.hitFace());
+            if (decal.isEmpty()) return InteractOutcome.NoOp.rejected("white_brush_locked_on_carriage");
+            return removeCarriageSticker(msg.trainId(), msg.carriageId(), decal.get().attachmentId(),
+                    req.playerId(), req.playerDimensionId(), req.spectator(), req.mayBuild());
+        }
+
+        private InteractOutcome coupler() {
+            return couplers.interact(req, topology, space, def, cell, state);
+        }
+
+        private InteractOutcome usePart(boolean useProperties) {
+            if (BLOCK_C25G_FOLDING_DOOR.equals(id) || BLOCK_SS7D_DOOR.equals(id)) {
+                return handleHingedDoor(req, space, cell, state, wrenchHand);
             }
-            return removeCarriageSticker(
-                    msg.trainId(), msg.carriageId(), decalOpt.get().attachmentId(),
-                    req.playerId(), req.playerDimensionId(),
-                    req.spectator(), req.mayBuild());
-        }
-
-        if (!state.blockId().isHexie() && couplerCatalog != null && couplerCatalog.resolveExternal(state).isPresent()
-                && findEndpointAtCell(def, localCell) != null) {
-            return handleCouplerInteraction(req, topology, space, def, localCell, state);
-        }
-        if (platformHandler != null && platformHandler.test(space, state)) {
-            return InteractOutcome.Handled.INSTANCE;
-        }
-
-        BlockId blockId = state.blockId();
-
-        // Bogey supports take priority over the block underneath.
-        Optional<Boolean> wrenchHand = resolveWrenchHand(req);
-        if (wrenchHand.isPresent()) {
-            Optional<BogeySupportResolver.ResolvedSupport> bogeySupport =
-                    BogeySupportResolver.resolve(space, localCell, bogeyRegistry);
-            if (bogeySupport.isPresent()) {
-                return handleBogeyWrench(req, topology, space, def, bogeySupport.get(), wrenchHand.get());
+            if (BLOCK_C25G_ENDFACE.equals(id)) return endFace25g();
+            if (BODY_SWITCHES.contains(id) || BLOCK_SS7D_CARPORT_SIDE.equals(id)) {
+                return handleBodySwitch(req, space, cell, state, wrenchHand);
             }
-        }
-
-        // 25G and SS7D share the two-half door and several single-cell switches.
-        if (BLOCK_C25G_FOLDING_DOOR.equals(blockId) || BLOCK_SS7D_DOOR.equals(blockId)) {
-            return handleHingedDoor(req, space, localCell, state, wrenchHand);
-        }
-        if (BLOCK_C25G_ENDFACE.equals(blockId)) {
-            return handleCarriage25gEndFace(req, topology, space, def, localCell, state, wrenchHand);
-        }
-        if (BODY_SWITCHES.contains(blockId) || BLOCK_SS7D_CARPORT_SIDE.equals(blockId)) {
-            return handleBodySwitch(req, space, localCell, state, wrenchHand);
-        }
-        if (BLOCK_SS7D_HEAD.equals(blockId)) {
-            return handleSs7dHead(req, topology, space, def, localCell, state);
-        }
-
-        // CRH1A
-        if (BLOCK_CRH1A_PSG_DOOR_MEMBER.equals(blockId)) {
-            return handleCrh1aDoorMember(req, space, localCell, state);
-        }
-        if (BLOCK_CRH1A_PSG_DOOR.equals(blockId)) {
-            return handleSimpleDoubleDoor(req, space, localCell);
-        }
-        if (BLOCK_CRH1A_FLOOR.equals(blockId)) {
-            return handleCrh1aFloorSkirt(req, space, localCell, state);
-        }
-        if (BLOCK_CRH1A_HEAD.equals(blockId)) {
-            return handleCrh1aHead(req, topology, space, def, localCell, state);
-        }
-
-        // CRH2A
-        if (BLOCK_CRH2A_ENDFACE.equals(blockId)) {
-            return handleCrh2aEndFace(req, topology, space, def, localCell, state, wrenchHand);
-        }
-        if (wrenchHand.isPresent()
-                && (BLOCK_CRH2A_ANTENNA.equals(blockId) || state.properties().containsKey("alternate"))) {
-            return handleVariantPartBlock(req, space, localCell, state, wrenchHand);
-        }
-        if (BLOCK_CRH2A_HEAD.equals(blockId)) {
-            return handleCrh2aHead(req, localCell);
-        }
-        if (BLOCK_CRH2A_PSG_DOOR.equals(blockId)
-                || BLOCK_CRH2A_PSG_DOOR_WIDE.equals(blockId)
-                || BLOCK_CRH2A_CAB_DOOR.equals(blockId)) {
-            return handleSimpleDoubleDoor(req, space, localCell);
-        }
-
-        // Workbench doors, couplers and colliders
-        if (BLOCK_MODEL_WORKBENCH.equals(blockId) || BLOCK_MODEL_WORKBENCH_COLLIDER.equals(blockId)) {
-            return handleModelWorkbenchInteraction(req, topology, space, def, localCell, state);
-        }
-
-        // Air conditioning cutout on a painted roof
-        if (BLOCK_FREE_PAINT_ROOF.equals(blockId)) {
-            return handleFreePaintRoof(req, space, localCell, state, wrenchHand);
-        }
-
-        // Registered couplers
-        if (isRegisteredCouplerBlock(state)) {
-            return handleCouplerInteraction(req, topology, space, def, localCell, state);
-        }
-
-        // Seats can be used without build permission.
-        if (SEATS.contains(blockId)) {
-            return handleSeat(req, localCell, state, activeItem);
-        }
-        if (BLOCK_FREE_PLACE.equals(blockId) || state.payloadAs(FreePlaceCellData.class).isPresent()) {
-            InteractOutcome fpOutcome = handleFreePlaceSeat(req, msg.carriageId(), localCell, state);
-            if (fpOutcome != null) {
-                return fpOutcome;
+            if (BLOCK_SS7D_HEAD.equals(id)) {
+                if (msg.subPart().isCouplerTarget()) return coupler();
+                return msg.subPart() == PickSubPart.SIGNAGE_SURFACE
+                        ? headNumber(SignageEditorKind.SS7D_NUMBER) : InteractOutcome.NoOp.PASS;
             }
+            if (BLOCK_CRH1A_PSG_DOOR_MEMBER.equals(id)) return handleCrh1aDoorMember(req, space, cell, state);
+            if (BLOCK_CRH1A_PSG_DOOR.equals(id)) return handleSimpleDoubleDoor(req, space, cell);
+            if (BLOCK_CRH1A_FLOOR.equals(id)) return handleCrh1aFloorSkirt(req, space, cell, state);
+            if (BLOCK_CRH1A_HEAD.equals(id)) return crh1aHead();
+
+            if (BLOCK_CRH2A_ENDFACE.equals(id)) return wrenchHand.isPresent() ? changeEndFaceVariant() : coupler();
+            if (useProperties && wrenchHand.isPresent()
+                    && (BLOCK_CRH2A_ANTENNA.equals(id) || state.properties().containsKey("alternate"))) {
+                return handleVariantPartBlock(req, space, cell, state, wrenchHand.get());
+            }
+            if (BLOCK_CRH2A_HEAD.equals(id)) return headNumber(SignageEditorKind.CRH2A_HEAD_NUMBER);
+            if (BLOCK_CRH2A_PSG_DOOR.equals(id) || BLOCK_CRH2A_PSG_DOOR_WIDE.equals(id) || BLOCK_CRH2A_CAB_DOOR.equals(id)) {
+                return handleSimpleDoubleDoor(req, space, cell);
+            }
+            if (BLOCK_MODEL_WORKBENCH.equals(id) || BLOCK_MODEL_WORKBENCH_COLLIDER.equals(id)) return workbench();
+            if (BLOCK_FREE_PAINT_ROOF.equals(id)) return handleFreePaintRoof(req, space, cell, state, wrenchHand);
+            if (couplers.isCoupler(state)) return coupler();
+            return useBody(useProperties);
         }
 
-        // On-board signage editors
-        InteractOutcome signageOutcome = handleMovingSignage(req, space, localCell, state, wrenchHand, activeItem, otherItem);
-        if (signageOutcome != null) {
-            return signageOutcome;
+        private InteractOutcome useBody(boolean useProperties) {
+            // Seats can be used without build permission. A priority tool can fall through to signage.
+            if (SEATS.contains(id)) return handleSeat(req, cell, state, activeItem);
+            if (SeatDismountSolver.BLOCK_FREE_PLACE.equals(id) || SeatDismountSolver.BLOCK_FREE_PLACE_SOFT_SEAT.equals(id)
+                    || state.payloadAs(FreePlaceCellData.class).isPresent()) {
+                InteractOutcome seat = handleFreePlaceSeat(req, msg.carriageId(), cell, state);
+                if (seat != null) return seat;
+            }
+            if (useProperties || state.payloadAs(SignageCellData.VehicleMarkingPanel.class).isPresent()) {
+                InteractOutcome signage = signage();
+                if (signage != null) return signage;
+            }
+            if (useProperties) {
+                InteractOutcome action = handleStandardCarbodySwitches(req, space, cell, state, activeItem);
+                if (action != InteractOutcome.NoOp.PASS) return action;
+            }
+            return heightHandle();
         }
 
-        // Standard doors, windows and other switches
-        // With native block dispatch available, never infer a foreign block's behavior from its property names.
-        InteractOutcome action = platformHandler != null && !blockId.isHexie()
-                ? InteractOutcome.NoOp.PASS : handleStandardCarbodySwitches(req, space, localCell, state, activeItem);
-        if (action != InteractOutcome.NoOp.PASS || wrenchHand.isEmpty() || msg.subPart() != PickSubPart.DEFAULT) {
-            return action;
+        private InteractOutcome heightHandle() {
+            if (wrenchHand.isEmpty() || msg.subPart() != PickSubPart.DEFAULT
+                    || !msg.sneaking() && req.wrenchMode() != WrenchSessionController.Mode.HEIGHT) {
+                return InteractOutcome.NoOp.PASS;
+            }
+            if (!req.mayBuild()) return InteractOutcome.NoOp.rejected("no_build_permission");
+            // Check reach at the plain body cell even if the nearest bogey is at the other end.
+            if (!isFiniteVec(req.playerEyeWorld())
+                    || distanceToCell(space.worldPose(), cell, req.playerEyeWorld()) > MAX_INTERACT_REACH_M) {
+                return InteractOutcome.NoOp.rejected("out_of_reach");
+            }
+            if (msg.sneaking()) return new InteractOutcome.SwitchWrenchMode(wrenchHand.get());
+            return beginCarriageWrench(req, topology, cell, wrenchHand.get(),
+                    new WrenchSessionController.Slider(WrenchSessionController.Mode.HEIGHT, def.floorHeight()));
         }
 
-        // A plain body cell is a handle for this carriage's height. Keep the actual hit for
-        // reach checks, even if the nearest bogey is at the other end of the carriage.
-        if (!msg.sneaking() && req.wrenchMode() != WrenchSessionController.Mode.HEIGHT) return action;
-        if (!req.mayBuild()) return InteractOutcome.NoOp.rejected("no_build_permission");
-        if (!isFiniteVec(req.playerEyeWorld())
-                || distanceToCell(space.worldPose(), localCell, req.playerEyeWorld()) > MAX_INTERACT_REACH_M) {
-            return InteractOutcome.NoOp.rejected("out_of_reach");
+        private InteractOutcome workbench() {
+            boolean coupling = msg.subPart().isCouplerTarget();
+            if (!coupling && (msg.offhand() || msg.sneaking())) return InteractOutcome.NoOp.PASS;
+            var links = new WorkbenchDoorLinks(space);
+            Cell anchor = links.ownerOf(cell, state);
+            if (anchor == null) return InteractOutcome.NoOp.PASS;
+            BlockStateData root = space.getBlock(anchor);
+            if (!BLOCK_MODEL_WORKBENCH.equals(root.blockId())) return InteractOutcome.NoOp.PASS;
+            var model = root.payloadAs(ModelWorkbenchCellData.class).orElse(null);
+            if (model == null) return InteractOutcome.NoOp.PASS;
+            if (coupling) {
+                return model.hasCouplerRoots() ? couplers.interact(req, topology, space, def, anchor, root)
+                        : InteractOutcome.NoOp.PASS;
+            }
+            if (!model.hasDoorRoots() || (model.hasManualDoorInteractBoxes() && msg.subPart() != PickSubPart.DOOR_LEAF)) {
+                return InteractOutcome.NoOp.PASS;
+            }
+            return new InteractOutcome.BlockStateUpdated(msg.carriageId(), links.toggle(anchor, root, model), null, true);
         }
-        if (msg.sneaking()) return new InteractOutcome.SwitchWrenchMode(wrenchHand.get());
-        return beginCarriageWrench(req, topology, localCell, wrenchHand.get(),
-                new WrenchSessionController.Slider(WrenchSessionController.Mode.HEIGHT, def.floorHeight()));
+
+        private InteractOutcome endFace25g() {
+            if (!msg.sneaking() && toolHand(req, CarriageInteractionEngine::isColoredBrush).isPresent()) {
+                if (!req.mayBuild()) return InteractOutcome.NoOp.rejected("no_build_permission");
+                return editor(SignageEditorKind.END_FACE_25G, cell, 0);
+            }
+            if (wrenchHand.isPresent()) return changeEndFaceVariant();
+            if (msg.subPart().isCouplerTarget()) return coupler();
+            if (msg.subPart() != PickSubPart.ENDFACE_DOOR || msg.offhand() || msg.sneaking()
+                    || couplers.resolveAdapter(activeItem).isPresent()) return InteractOutcome.NoOp.PASS;
+            if (!req.mayBuild()) return InteractOutcome.NoOp.rejected("no_build_permission");
+            return updateCell(req, space, cell, toggle(state, "open"));
+        }
+
+        private InteractOutcome changeEndFaceVariant() {
+            boolean crh2a = BLOCK_CRH2A_ENDFACE.equals(id);
+            if (!req.mayBuild()) return InteractOutcome.NoOp.rejected("no_build_permission");
+            if (msg.sneaking()) return new InteractOutcome.SwitchWrenchMode(wrenchHand.get());
+            if (crh2a && CouplerInteractions.findEndpoint(def, cell) == null) return InteractOutcome.NoOp.PASS;
+            String next = crh2a
+                    ? cycleValue(CRH2A_ENDFACE_VARIANTS, state.propertyOrDefault("variant", "original"))
+                    : "ac".equals(state.propertyOrDefault("variant", "ac")) ? "no_ac" : "ac";
+            space.setBlock(cell, state.withProperty("variant", next));
+            updateEndpointVariantVisual(topology.trainId(), msg.carriageId(), def, cell, next);
+            String prefix = "block.hexie." + id.path() + ".variant.";
+            TextSpec message = TextSpec.translatable(prefix + "changed", TextSpec.translatable(prefix + next));
+            return new InteractOutcome.BlockStateUpdated(
+                    msg.carriageId(), List.of(cell), null, 1.0f, 1.0f, true, message);
+        }
+
+        private InteractOutcome crh1aHead() {
+            if (msg.subPart().isCouplerTarget()) return coupler();
+            if (msg.subPart() != PickSubPart.COUPLER_COVER) return InteractOutcome.NoOp.PASS;
+            if (!req.mayBuild()) return InteractOutcome.NoOp.rejected("no_build_permission");
+            boolean open = state.booleanProperty("open", false);
+            // Release the coupling before starting the nose cover animation.
+            if (open) couplers.releaseOnClose(topology.trainId(), def, cell);
+            var head = state.payloadAs(HeadCellData.Crh1Head.class).orElse(HeadCellData.Crh1Head.DEFAULT);
+            return updateCell(req, space, cell, toggle(state, "open").withPayload(head.beginAnimation(open, req.serverGameTick())));
+        }
+
+        private InteractOutcome.OpenEditor editor(SignageEditorKind kind, Cell root, int slot) {
+            return new InteractOutcome.OpenEditor(kind, msg.carriageId(), root, cell, slot, true);
+        }
+
+        private boolean canEdit(SignageEditorKind kind, boolean hasLabel) {
+            return SignageToolService.canOpenEditor(kind, SignageTool.fromItemId(activeItem),
+                    SignageTool.fromItemId(otherHandItem(req)), msg.sneaking(), true,
+                    req.mayBuild(), req.spectator(), hasLabel);
+        }
+
+        private InteractOutcome headNumber(SignageEditorKind kind) {
+            return canEdit(kind, false) ? editor(kind, cell, 0) : InteractOutcome.NoOp.PASS;
+        }
+
+        /** A mounted display consumes the hit even when its tool cannot open an editor. */
+        private InteractOutcome signage() {
+            Cell root = resolveOwnerRoot(space, cell, state);
+            BlockStateData panel = space.getBlock(root);
+            if (panel.isAir()) {
+                root = cell;
+                panel = state;
+            }
+            PanelDisplayLayout display = PanelConversionCatalog.displayLayout(panel);
+            if (wrenchHand.isPresent() && display.hasNumber()) {
+                if (!req.mayBuild()) return InteractOutcome.NoOp.rejected("no_build_permission");
+                return editor(SignageEditorKind.ELECTRONIC_CARRIAGE_NUMBER, root, 0);
+            }
+            var legacy = SignageToolService.legacyEditorForBlock(panel.blockId()).orElse(null);
+            if (legacy != null) return canEdit(legacy, false) ? editor(legacy, root, 0) : null;
+
+            var marking = panel.payloadAs(SignageCellData.VehicleMarkingPanel.class).orElse(null);
+            if (marking != null) {
+                InteractOutcome action = markings(root, panel, display, marking);
+                if (action != null) return action;
+            }
+            return display == PanelDisplayLayout.NONE ? null : InteractOutcome.NoOp.PASS;
+        }
+
+        private InteractOutcome markings(Cell root, BlockStateData panel, PanelDisplayLayout display,
+                                         SignageCellData.VehicleMarkingPanel marking) {
+            boolean text = PanelConversionCatalog.ITEM_PANEL_TEXT.equals(activeItem)
+                    || (msg.sneaking() && isBothHandsEmpty(req));
+            if (!text && !canEdit(SignageEditorKind.VEHICLE_MARKINGS, false)) return null;
+
+            BlockId panelId = panel.blockId();
+            var layout = PartCellLayoutCatalog.load(panelId.path());
+            Face facing = horizontalFacingOrDefault(panel, Face.NORTH);
+            var bounds = layout.northBounds();
+            int clicked = PanelAttachmentPicker.markingSlot(facing, bounds,
+                    PanelAttachmentPicker.markingSlots(bounds), root, msg.localHitPoint());
+            if (!text) return editor(SignageEditorKind.VEHICLE_MARKINGS, root, clicked);
+
+            // A running carriage only permits editing a label that is already present.
+            var descriptor = PanelAttachmentPicker.PanelDescriptor.vehiclePanel(
+                    root, panelId, facing, display != PanelDisplayLayout.NONE, display,
+                    PanelDisplayColumnKind.fromName(panel.properties().get(PanelConversionCatalog.PROP_DISPLAY_COLUMN)),
+                    true, layout.bounds(facing, CarriagePartGeometry.isRightHinge(panel)), bounds,
+                    PanelMarkingProfile.inferFromModelName(panelId.path()), SignageToolService.fromCellData(marking));
+            int slot = existingLabel(descriptor, clicked);
+            return canEdit(SignageEditorKind.PANEL_TEXT, slot >= 0)
+                    ? editor(SignageEditorKind.PANEL_TEXT, root, slot) : null;
+        }
+
+        private int existingLabel(PanelAttachmentPicker.PanelDescriptor panel, int clicked) {
+            var hit = PanelAttachmentPicker.resolve(panel, msg.hitFace(), msg.localHitPoint());
+            var markings = panel.markings();
+            if (hit.kind() == PanelAttachmentHitKind.PANEL_TEXT) {
+                return markings.panelText(hit.slot()).isEmpty() ? -1 : hit.slot();
+            }
+            if (!markings.panelText(clicked).isEmpty()) return clicked;
+            for (int i = 0; i < panel.markingSlots(); i++) {
+                if (!markings.panelText(i).isEmpty()) return i;
+            }
+            return -1;
+        }
     }
 
     // =========================================================================
@@ -1078,55 +1182,6 @@ public final class CarriageInteractionEngine {
                 : InteractOutcome.NoOp.PASS;
     }
 
-    private InteractOutcome handleCarriage25gEndFace(
-            InteractRequest req,
-            ConsistTopology topology,
-            CarriageBlockSpace space,
-            CarriageDefinition def,
-            Cell localCell,
-            BlockStateData state,
-            Optional<Boolean> wrenchHand) {
-        // 1. ColoredBrush (non-sneaking) -> 25G end-face markings editor (strictly ColoredBrush!)
-        Optional<Boolean> brushHand = resolveColoredBrushHand(req);
-        if (brushHand.isPresent() && !req.msg().sneaking()) {
-            if (!req.mayBuild()) {
-                return InteractOutcome.NoOp.rejected("no_build_permission");
-            }
-            return new InteractOutcome.OpenEditor(
-                    SignageEditorKind.END_FACE_25G, req.msg().carriageId(), localCell, localCell, 0, true);
-        }
-
-        // 2. Harmony Wrench -> switch mode (sneaking) or cycle ac <-> no_ac variant
-        if (wrenchHand.isPresent()) {
-            if (!req.mayBuild()) {
-                return InteractOutcome.NoOp.rejected("no_build_permission");
-            }
-            if (req.msg().sneaking()) {
-                return new InteractOutcome.SwitchWrenchMode(wrenchHand.get());
-            }
-            String cur = state.propertyOrDefault("variant", "ac");
-            String next = "ac".equals(cur) ? "no_ac" : "ac";
-            space.setBlock(localCell, state.withProperty("variant", next));
-            updateEndpointVariantVisual(topology.trainId(), req.msg().carriageId(), def, localCell, next);
-            TextSpec msg = TextSpec.translatable(
-                    "block.hexie.carriage25g_endface_dc600.variant.changed",
-                    TextSpec.translatable("block.hexie.carriage25g_endface_dc600.variant." + next));
-            return new InteractOutcome.BlockStateUpdated(
-                    req.msg().carriageId(), List.of(localCell), null, 1.0f, 1.0f, true, msg);
-        }
-
-        PickSubPart subPart = req.msg().subPart();
-        if (subPart.isCouplerTarget()) {
-            return handleCouplerInteraction(req, topology, space, def, localCell, state);
-        }
-        if (subPart != PickSubPart.ENDFACE_DOOR || req.msg().offhand() || req.msg().sneaking()
-                || resolveAdapter(activeHandItem(req)).isPresent()) {
-            return InteractOutcome.NoOp.PASS;
-        }
-        if (!req.mayBuild()) return InteractOutcome.NoOp.rejected("no_build_permission");
-        return updateCell(req, space, localCell, toggle(state, "open"));
-    }
-
     private InteractOutcome handleBodySwitch(
             InteractRequest req, CarriageBlockSpace space, Cell cell,
             BlockStateData state, Optional<Boolean> wrenchHand) {
@@ -1134,7 +1189,7 @@ public final class CarriageInteractionEngine {
         BlockId id = state.blockId();
         // The SS7D side cover uses a colored brush instead of a wrench.
         if (BLOCK_SS7D_CARPORT_SIDE.equals(id)) {
-            Optional<Boolean> brush = resolveColoredBrushHand(req);
+            Optional<Boolean> brush = toolHand(req, CarriageInteractionEngine::isColoredBrush);
             if (brush.isPresent() && space.setBlock(cell, toggle(state, "open"))) {
                 return new InteractOutcome.BlockStateUpdated(req.msg().carriageId(), List.of(cell), null,
                         1.0f, 1.0f, true, null, !req.creative(), brush.get());
@@ -1205,30 +1260,8 @@ public final class CarriageInteractionEngine {
                 : InteractOutcome.NoOp.PASS;
     }
 
-    private InteractOutcome handleSs7dHead(
-            InteractRequest req,
-            ConsistTopology topology,
-            CarriageBlockSpace space,
-            CarriageDefinition def,
-            Cell localCell,
-            BlockStateData state) {
-        PickSubPart part = req.msg().subPart();
-        if (part.isCouplerTarget()) {
-            return handleCouplerInteraction(req, topology, space, def, localCell, state);
-        }
-        if (part != PickSubPart.SIGNAGE_SURFACE) return InteractOutcome.NoOp.PASS;
-        SignageTool activeTool = SignageTool.fromItemId(activeHandItem(req));
-        SignageTool otherTool = SignageTool.fromItemId(otherHandItem(req));
-        if (SignageToolService.canOpenEditor(SignageEditorKind.SS7D_NUMBER, activeTool, otherTool,
-                req.msg().sneaking(), true, req.mayBuild(), req.spectator(), false)) {
-            return new InteractOutcome.OpenEditor(
-                    SignageEditorKind.SS7D_NUMBER, req.msg().carriageId(), localCell, localCell, 0, true);
-        }
-        return InteractOutcome.NoOp.PASS;
-    }
-
     // =========================================================================
-    // CRH1A Pack Handlers (CRH1DoorMember, FloorSkirt, CRH1Head 1:1)
+    // CRH1A door, floor and multi-cell variant handlers
     // =========================================================================
 
     private InteractOutcome handleCrh1aDoorMember(
@@ -1274,92 +1307,20 @@ public final class CarriageInteractionEngine {
         return updateCell(req, space, localCell, toggle(state, key));
     }
 
-    private InteractOutcome handleCrh1aHead(
-            InteractRequest req,
-            ConsistTopology topology,
-            CarriageBlockSpace space,
-            CarriageDefinition def,
-            Cell localCell,
-            BlockStateData state) {
-        PickSubPart subPart = req.msg().subPart();
-        boolean open = state.booleanProperty("open", false);
-        HeadCellData.Crh1Head crh1 = state.payloadAs(HeadCellData.Crh1Head.class)
-                .orElse(HeadCellData.Crh1Head.DEFAULT);
-
-        if (subPart.isCouplerTarget()) {
-            return handleCouplerInteraction(req, topology, space, def, localCell, state);
-        }
-        if (subPart != PickSubPart.COUPLER_COVER) return InteractOutcome.NoOp.PASS;
-
-        // Nose cover toggle (requires mayBuild; closing an open nose MUST release active coupling first!)
-        if (!req.mayBuild()) {
-            return InteractOutcome.NoOp.rejected("no_build_permission");
-        }
-        if (open) {
-            releaseEndpointOnStateClose(topology.trainId(), def, localCell);
-        }
-        boolean nextOpen = !open;
-        HeadCellData.Crh1Head nextData = crh1.beginAnimation(open, req.serverGameTick());
-        space.setBlock(localCell, state.withProperty("open", Boolean.toString(nextOpen)).withPayload(nextData));
-        return new InteractOutcome.BlockStateUpdated(
-                req.msg().carriageId(),
-                List.of(localCell),
-                null,
-                true);
-    }
-
-    // =========================================================================
-    // CRH2A Pack Handlers (EndFace Variant, Antenna Variant, Head Number)
-    // =========================================================================
-
-    private InteractOutcome handleCrh2aEndFace(
-            InteractRequest req,
-            ConsistTopology topology,
-            CarriageBlockSpace space,
-            CarriageDefinition def,
-            Cell localCell,
-            BlockStateData state,
-            Optional<Boolean> wrenchHand) {
-        if (wrenchHand.isPresent()) {
-            if (!req.mayBuild()) {
-                return InteractOutcome.NoOp.rejected("no_build_permission");
-            }
-            if (req.msg().sneaking()) {
-                return new InteractOutcome.SwitchWrenchMode(wrenchHand.get());
-            }
-            if (findEndpointAtCell(def, localCell) == null) {
-                return InteractOutcome.NoOp.PASS;
-            }
-            String cur = state.propertyOrDefault("variant", "original");
-            String next = cycleValue(CRH2A_ENDFACE_VARIANTS, cur);
-            space.setBlock(localCell, state.withProperty("variant", next));
-            updateEndpointVariantVisual(topology.trainId(), req.msg().carriageId(), def, localCell, next);
-            TextSpec msg = TextSpec.translatable(
-                    "block.hexie.crh2a_endface.variant.changed",
-                    TextSpec.translatable("block.hexie.crh2a_endface.variant." + next));
-            return new InteractOutcome.BlockStateUpdated(
-                    req.msg().carriageId(), List.of(localCell), null, 1.0f, 1.0f, true, msg);
-        }
-        return handleCouplerInteraction(req, topology, space, def, localCell, state);
-    }
-
     private InteractOutcome handleVariantPartBlock(
             InteractRequest req,
             CarriageBlockSpace space,
             Cell localCell,
             BlockStateData state,
-            Optional<Boolean> wrenchHand) {
-        if (wrenchHand.isEmpty()) {
-            return InteractOutcome.NoOp.PASS;
-        }
+            boolean wrenchOffhand) {
         if (!req.mayBuild()) {
             return InteractOutcome.NoOp.rejected("no_build_permission");
         }
         if (req.msg().sneaking()) {
-            return new InteractOutcome.SwitchWrenchMode(wrenchHand.get());
+            return new InteractOutcome.SwitchWrenchMode(wrenchOffhand);
         }
         Face facing = horizontalFacingOrDefault(state, Face.NORTH);
-        boolean right = "right".equals(state.propertyOrDefault("hinge", "left"));
+        boolean right = CarriagePartGeometry.isRightHinge(state);
 
         PartCellLayoutCatalog.PartLayout layout = PartCellLayoutCatalog.load(state.blockId().path());
         int clickedPart = state.intProperty("part", 0);
@@ -1372,11 +1333,7 @@ public final class CarriageInteractionEngine {
                 localCell.y() - clickedOffset.y(),
                 localCell.z() - clickedOffset.z());
         BlockStateData rootState = space.getBlock(rootCell);
-        if (rootState.isAir()
-                || !rootState.blockId().equals(state.blockId())
-                || horizontalFacingOrDefault(rootState, null) != facing
-                || "right".equals(rootState.propertyOrDefault("hinge", "left")) != right
-                || rootState.intProperty("part", -1) != 0) {
+        if (!matchesPart(rootState, state.blockId(), facing, right, 0)) {
             return InteractOutcome.NoOp.PASS;
         }
         String expectedAlt = rootState.properties().get("alternate");
@@ -1390,10 +1347,7 @@ public final class CarriageInteractionEngine {
             Cell off = layout.offset(i, facing, right);
             Cell cell = new Cell(rootCell.x() + off.x(), rootCell.y() + off.y(), rootCell.z() + off.z());
             BlockStateData partState = space.getBlock(cell);
-            if (!partState.blockId().equals(rootState.blockId())
-                    || horizontalFacingOrDefault(partState, null) != facing
-                    || "right".equals(partState.propertyOrDefault("hinge", "left")) != right
-                    || partState.intProperty("part", -1) != i
+            if (!matchesPart(partState, rootState.blockId(), facing, right, i)
                     || !Objects.equals(partState.properties().get("alternate"), expectedAlt)) {
                 return InteractOutcome.NoOp.PASS;
             }
@@ -1408,167 +1362,6 @@ public final class CarriageInteractionEngine {
         });
         return new InteractOutcome.BlockStateUpdated(
                 req.msg().carriageId(), targetCells, null, true);
-    }
-
-    private InteractOutcome handleCrh2aHead(InteractRequest req, Cell localCell) {
-        SignageTool activeTool = SignageTool.fromItemId(activeHandItem(req));
-        SignageTool otherTool = SignageTool.fromItemId(otherHandItem(req));
-        if (SignageToolService.canOpenEditor(SignageEditorKind.CRH2A_HEAD_NUMBER, activeTool, otherTool,
-                req.msg().sneaking(), true, req.mayBuild(), req.spectator(), false)) {
-            return new InteractOutcome.OpenEditor(
-                    SignageEditorKind.CRH2A_HEAD_NUMBER, req.msg().carriageId(), localCell, localCell, 0, true);
-        }
-        return InteractOutcome.NoOp.PASS;
-    }
-
-    // =========================================================================
-    // ModelWorkbench Moving Coupler, Door & Collider Handler (Direct anchorOffset)
-    // =========================================================================
-
-    private InteractOutcome handleModelWorkbenchInteraction(
-            InteractRequest req,
-            ConsistTopology topology,
-            CarriageBlockSpace space,
-            CarriageDefinition def,
-            Cell localCell,
-            BlockStateData state) {
-        if (req.msg().subPart().isCouplerTarget()) {
-            Cell anchor = resolveWorkbenchAnchor(space, localCell, state);
-            if (anchor == null) return InteractOutcome.NoOp.PASS;
-            BlockStateData root = space.getBlock(anchor);
-            if (!root.payloadAs(ModelWorkbenchCellData.class).map(ModelWorkbenchCellData::hasCouplerRoots).orElse(false)) {
-                return InteractOutcome.NoOp.PASS;
-            }
-            return handleCouplerInteraction(req, topology, space, def, anchor, root);
-        }
-        return handleModelWorkbenchDoor(req, space, localCell, state);
-    }
-
-    private InteractOutcome handleModelWorkbenchDoor(
-            InteractRequest req,
-            CarriageBlockSpace space,
-            Cell localCell,
-            BlockStateData state) {
-        if (req.msg().offhand() || req.msg().sneaking()) {
-            return InteractOutcome.NoOp.PASS;
-        }
-
-        Cell anchorCell = resolveWorkbenchAnchor(space, localCell, state);
-        if (anchorCell == null) {
-            return InteractOutcome.NoOp.PASS;
-        }
-        BlockStateData anchorState = space.getBlock(anchorCell);
-        if (!BLOCK_MODEL_WORKBENCH.equals(anchorState.blockId())) {
-            return InteractOutcome.NoOp.PASS;
-        }
-        ModelWorkbenchCellData wbData = anchorState.payloadAs(ModelWorkbenchCellData.class).orElse(null);
-        if (wbData == null || !wbData.hasDoorRoots()) {
-            return InteractOutcome.NoOp.PASS;
-        }
-        if (wbData.hasManualDoorInteractBoxes() && req.msg().subPart() != PickSubPart.DOOR_LEAF) {
-            return InteractOutcome.NoOp.PASS;
-        }
-
-        boolean currentOpen = anchorState.booleanProperty("open", wbData.doorOpen());
-        boolean nextOpen = !currentOpen;
-        String openStr = Boolean.toString(nextOpen);
-
-        Set<Cell> linkedColliders = new LinkedHashSet<>();
-        for (Cell off : wbData.spawnedColliderOffsets()) {
-            Cell c = new Cell(anchorCell.x() + off.x(), anchorCell.y() + off.y(), anchorCell.z() + off.z());
-            BlockStateData cand = space.getBlock(c);
-            if (!BLOCK_MODEL_WORKBENCH_COLLIDER.equals(cand.blockId())) continue;
-            Optional<WorkbenchColliderCellData> colData = cand.payloadAs(WorkbenchColliderCellData.class);
-            if (colData.isPresent() && colData.get().anchorOffset().isPresent()) {
-                Cell explicitOff = colData.get().anchorOffset().get();
-                Cell target = new Cell(c.x() + explicitOff.x(), c.y() + explicitOff.y(), c.z() + explicitOff.z());
-                if (!anchorCell.equals(target)) {
-                    continue;
-                }
-            }
-            linkedColliders.add(c);
-        }
-        // Also collect any collider whose typed anchorOffset points explicitly to anchorCell,
-        // or legacy colliders lacking anchorOffset within range whose resolved anchor matches anchorCell
-        for (Map.Entry<Cell, BlockStateData> entry : space.cells().entrySet()) {
-            BlockStateData cand = entry.getValue();
-            if (!BLOCK_MODEL_WORKBENCH_COLLIDER.equals(cand.blockId())) continue;
-            Cell candCell = entry.getKey();
-            Optional<WorkbenchColliderCellData> colData = cand.payloadAs(WorkbenchColliderCellData.class);
-            if (colData.isPresent() && colData.get().anchorOffset().isPresent()) {
-                Cell off = colData.get().anchorOffset().get();
-                Cell target = new Cell(
-                        candCell.x() + off.x(),
-                        candCell.y() + off.y(),
-                        candCell.z() + off.z());
-                if (anchorCell.equals(target)) {
-                    linkedColliders.add(candCell);
-                }
-            } else {
-                int dist = Math.abs(candCell.x() - anchorCell.x())
-                        + Math.abs(candCell.y() - anchorCell.y())
-                        + Math.abs(candCell.z() - anchorCell.z());
-                if (dist <= WORKBENCH_FALLBACK_SCAN_RANGE
-                        && anchorCell.equals(resolveWorkbenchAnchor(space, candCell, cand))) {
-                    linkedColliders.add(candCell);
-                }
-            }
-        }
-
-        List<Cell> changed = new ArrayList<>(1 + linkedColliders.size());
-        space.runBulkStructureEdit(() -> {
-            BlockStateData nextAnchor = anchorState
-                    .withProperty("open", openStr)
-                    .withPayload(wbData.withDoorOpen(nextOpen));
-            space.setBlock(anchorCell, nextAnchor);
-            changed.add(anchorCell);
-
-            for (Cell colCell : linkedColliders) {
-                BlockStateData colState = space.getBlock(colCell);
-                if (BLOCK_MODEL_WORKBENCH_COLLIDER.equals(colState.blockId())) {
-                    space.setBlock(colCell, colState.withProperty("open", openStr));
-                    changed.add(colCell);
-                }
-            }
-        });
-
-        return new InteractOutcome.BlockStateUpdated(
-                req.msg().carriageId(),
-                changed,
-                null,
-                1.0f,
-                1.0f,
-                true,
-                null);
-    }
-
-    private static Cell resolveWorkbenchAnchor(CarriageBlockSpace space, Cell clickedCell, BlockStateData clickedState) {
-        if (BLOCK_MODEL_WORKBENCH.equals(clickedState.blockId())) {
-            return clickedCell;
-        }
-        // Direct typed O(1) lookup via WorkbenchColliderCellData.anchorOffset()
-        Optional<WorkbenchColliderCellData> colOpt = clickedState.payloadAs(WorkbenchColliderCellData.class);
-        if (colOpt.isPresent() && colOpt.get().anchorOffset().isPresent()) {
-            Cell off = colOpt.get().anchorOffset().get();
-            return new Cell(clickedCell.x() + off.x(), clickedCell.y() + off.y(), clickedCell.z() + off.z());
-        }
-        // Fallback only when a collider lacks anchorOffset: find nearest door-bearing anchor within Manhattan 36
-        Cell best = null;
-        int bestDist = Integer.MAX_VALUE;
-        for (Map.Entry<Cell, BlockStateData> entry : space.cells().entrySet()) {
-            if (!BLOCK_MODEL_WORKBENCH.equals(entry.getValue().blockId())) continue;
-            ModelWorkbenchCellData wb = entry.getValue().payloadAs(ModelWorkbenchCellData.class).orElse(null);
-            if (wb == null || !wb.hasDoorRoots()) continue;
-            Cell candidate = entry.getKey();
-            int dist = Math.abs(candidate.x() - clickedCell.x())
-                    + Math.abs(candidate.y() - clickedCell.y())
-                    + Math.abs(candidate.z() - clickedCell.z());
-            if (dist <= WORKBENCH_FALLBACK_SCAN_RANGE && dist < bestDist) {
-                bestDist = dist;
-                best = candidate;
-            }
-        }
-        return best;
     }
 
     // =========================================================================
@@ -1603,282 +1396,6 @@ public final class CarriageInteractionEngine {
     }
 
     // =========================================================================
-    // Coupler Interaction Handler (Two-Click Coupling, Uncoupling, Adapters, Covers)
-    // =========================================================================
-
-    private InteractOutcome handleCouplerInteraction(
-            InteractRequest req,
-            ConsistTopology topology,
-            CarriageBlockSpace space,
-            CarriageDefinition def,
-            Cell localCell,
-            BlockStateData state) {
-        if (!req.mayBuild()) {
-            return InteractOutcome.NoOp.rejected("no_build_permission");
-        }
-        UUID trainId = topology.trainId();
-        UUID carriageId = req.msg().carriageId();
-        BlockId blockId = state.blockId();
-
-        PickSubPart subPart = req.msg().subPart();
-        BlockId activeItem = activeHandItem(req);
-        boolean hasCovers = hasCouplerCovers(blockId);
-        if (subPart == PickSubPart.COUPLER_COVER) {
-            if (!hasCovers || isHarmonyWrench(activeItem)) return InteractOutcome.NoOp.PASS;
-            boolean nextOpen = !state.booleanProperty("open", false);
-            space.setBlock(localCell, state.withProperty("open", Boolean.toString(nextOpen)));
-            return new InteractOutcome.BlockStateUpdated(carriageId, List.of(localCell), null, true);
-        }
-
-        // Integrated end faces include their installation floor among the explicit coupler targets.
-        // External blocks may have a single whole-block interaction instead.
-        if (!subPart.isCouplerTarget() && (BLOCK_CRH1A_ENDFACE.equals(blockId)
-                || BLOCK_CRH2A_ENDFACE.equals(blockId)
-                || hasCovers || hasMovableKnuckle(blockId) || BLOCK_SCHARFENBERG_COUPLER.equals(blockId))) {
-            return InteractOutcome.NoOp.PASS;
-        }
-        CouplingEndpoint ep = findBestEndpointAtCell(def, localCell, req.msg().localHitPoint());
-        if (ep == null) {
-            return InteractOutcome.NoOp.rejected("missing_coupler_endpoint");
-        }
-        boolean hasKnuckle = hasMovableKnuckle(blockId);
-        Optional<CouplerAdapter> heldAdapterOpt = resolveAdapter(activeItem);
-
-        // 2. Ready-state enforcement (CRH1A telescoping Scharfenberg nose coupler)
-        if (!isCouplerReady(space, localCell, req.serverGameTick())) {
-            return InteractOutcome.CouplerAction.rejected(
-                    carriageId, ep.id(), TextSpec.literal("车钩尚未完全伸出"));
-        }
-
-        // 3. Reversible coupler adapter MOUNT
-        if (heldAdapterOpt.isPresent()) {
-            CouplerAdapter heldAdapter = heldAdapterOpt.get();
-            if (!allowsCouplerAdapters(blockId)) {
-                return InteractOutcome.CouplerAction.rejected(
-                        carriageId, ep.id(), TextSpec.literal("此车钩不支持转换器"));
-            }
-            if (consists.isEndpointConnected(trainId, ep.id()) || isEndpointApproaching(trainId, ep.id())) {
-                return InteractOutcome.CouplerAction.rejected(
-                        carriageId, ep.id(), TextSpec.literal("请先解挂后再更换转换器"));
-            }
-            boolean consumeHeld;
-            if (CouplerAdapterRules.resolveAdapterSpec(heldAdapter.itemId()).isPresent()) {
-                CouplerAdapterRules.MountOutcome mount = CouplerAdapterRules.evaluateMount(
-                        ep.effectiveModel(), true, false, true, "", heldAdapter.itemId(), req.creative());
-                if (!mount.allowed()) {
-                    return InteractOutcome.CouplerAction.rejected(
-                            carriageId, ep.id(), mountRejectMessage(mount.rejectKey()));
-                }
-                consumeHeld = mount.consumeHeldItem();
-            } else {
-                if (CouplingRules.isDirectOnly(ep.effectiveModel())) {
-                    return InteractOutcome.CouplerAction.rejected(
-                            carriageId, ep.id(), mountRejectMessage(CouplerAdapterRules.REJECT_DIRECT_ONLY));
-                }
-                if (heldAdapter.otherModel(ep.effectiveModel()) == null) {
-                    return InteractOutcome.CouplerAction.rejected(
-                            carriageId, ep.id(), mountRejectMessage(CouplerAdapterRules.REJECT_INCOMPATIBLE_MODEL));
-                }
-                consumeHeld = !req.creative();
-            }
-
-            CouplerAdapter stacked = CouplerAdapter.append(ep.model(), ep.adapter(), heldAdapter);
-            consists.setCouplingAdapter(carriageId, ep.id(), stacked);
-            installRuntimeAdapter(trainId, ep.id(), heldAdapter);
-
-            List<Cell> changedCells = new ArrayList<>(1);
-            BlockStateData postMountState = space.getBlock(localCell);
-            boolean stateDirty = false;
-            if (postMountState.payloadAs(CouplerCellData.class).isPresent()) {
-                CouplerCellData curData = postMountState.payloadAs(CouplerCellData.class).get();
-                boolean exposed = CouplerAdapterRules.isRescueKnuckleExposed(ep.model(), stacked.outer().itemId());
-                CouplerCellData.RescueKnuckleState syncedKnuckle = curData.rescueKnuckle()
-                        .orElse(CouplerCellData.RescueKnuckleState.DEFAULT)
-                        .sync(exposed, false, req.serverGameTick());
-                postMountState = postMountState.withPayload(curData.withRescueKnuckle(syncedKnuckle));
-                stateDirty = true;
-            }
-            if (CouplerAdapterRules.shouldCloseJanneyKnuckleOnMount(ep.model(), hasCovers, hasKnuckle)
-                    && postMountState.properties().containsKey("open")
-                    && postMountState.booleanProperty("open", true)) {
-                postMountState = postMountState.withProperty("open", "false");
-                stateDirty = true;
-            }
-            if (stateDirty) {
-                space.setBlock(localCell, postMountState);
-            }
-            changedCells.add(localCell);
-            clearSelectionsReferencingEndpoint(ep.id());
-            return new InteractOutcome.CouplerAction(
-                    carriageId, ep.id(), InteractOutcome.CouplerAction.Kind.MOUNTED_ADAPTER,
-                    TextSpec.literal("已安装车钩转换器"), consumeHeld, "", changedCells);
-        }
-
-        // 4. Reversible coupler adapter UNMOUNT (sneak + empty active hand; UNCONDITIONAL Creative refund!)
-        if (req.msg().sneaking() && isEmptyItem(activeItem)) {
-            if (ep.adapter() == null) {
-                return InteractOutcome.NoOp.PASS;
-            }
-            if (consists.isEndpointConnected(trainId, ep.id()) || isEndpointApproaching(trainId, ep.id())) {
-                return InteractOutcome.CouplerAction.rejected(
-                        carriageId, ep.id(), TextSpec.literal("请先解挂后再拆卸转换器"));
-            }
-            CouplerAdapter outer = ep.adapter().outer();
-            CouplerAdapterRules.UnmountOutcome unmount =
-                    CouplerAdapterRules.evaluateUnmount(outer.itemId(), false, req.creative());
-            if (!unmount.allowed()) {
-                return InteractOutcome.NoOp.PASS;
-            }
-            CouplerAdapter remaining = ep.adapter().withoutOuter(ep.model());
-            consists.setCouplingAdapter(carriageId, ep.id(), remaining);
-            removeRuntimeAdapter(trainId, ep.id());
-
-            List<Cell> changedCells = new ArrayList<>(1);
-            BlockStateData postUnmountState = space.getBlock(localCell);
-            boolean stateDirty = false;
-            if (postUnmountState.payloadAs(CouplerCellData.class).isPresent()) {
-                CouplerCellData curData = postUnmountState.payloadAs(CouplerCellData.class).get();
-                boolean exposed = remaining != null
-                        && CouplerAdapterRules.isRescueKnuckleExposed(ep.model(), remaining.outer().itemId());
-                CouplerCellData.RescueKnuckleState nextKnuckle = exposed
-                        ? curData.rescueKnuckle().orElse(CouplerCellData.RescueKnuckleState.DEFAULT)
-                                .sync(true, false, req.serverGameTick())
-                        : null;
-                postUnmountState = postUnmountState.withPayload(curData.withRescueKnuckle(nextKnuckle));
-                stateDirty = true;
-            }
-            if (CouplerAdapterRules.shouldReopenJanneyKnuckleOnUnmount(ep.model(), hasCovers, hasKnuckle)
-                    && postUnmountState.properties().containsKey("open")
-                    && !postUnmountState.booleanProperty("open", false)) {
-                postUnmountState = postUnmountState.withProperty("open", "true");
-                stateDirty = true;
-            }
-            if (stateDirty) {
-                space.setBlock(localCell, postUnmountState);
-            }
-            changedCells.add(localCell);
-            clearSelectionsReferencingEndpoint(ep.id());
-            return new InteractOutcome.CouplerAction(
-                    carriageId, ep.id(), InteractOutcome.CouplerAction.Kind.UNMOUNTED_ADAPTER,
-                    TextSpec.literal("已拆卸车钩转换器"), false,
-                    unmount.returnItemToPlayer() ? unmount.restoredAdapterId() : "",
-                    changedCells);
-        }
-
-        // 5. Uncouple active connection or cancel active coupling approach
-        if (consists.isEndpointConnected(trainId, ep.id())) {
-            consists.splitConsistAtEndpoint(trainId, ep.id());
-            clearSelectionsReferencingEndpoint(ep.id());
-            return new InteractOutcome.CouplerAction(
-                    carriageId, ep.id(), InteractOutcome.CouplerAction.Kind.UNCOUPLED,
-                    TextSpec.literal("已解挂"), false, "", List.of());
-        }
-        if (cancelRuntimeApproach(trainId, ep.id())) {
-            clearSelectionsReferencingEndpoint(ep.id());
-            return new InteractOutcome.CouplerAction(
-                    carriageId, ep.id(), InteractOutcome.CouplerAction.Kind.CANCELLED_APPROACH,
-                    TextSpec.literal("已取消挂接"), false, "", List.of());
-        }
-
-        // 6. Two-click selection & coupling (8.0m max distance, 30s timeout, facing & obstruction checks)
-        CouplerSelection prev = couplerSelections.get(req.playerId());
-        boolean expired = prev == null
-                || req.serverGameTick() < prev.selectedTick()
-                || (req.serverGameTick() - prev.selectedTick()) > SELECTION_TIMEOUT_TICKS
-                || !prev.dimensionId().equals(topology.dimensionId());
-        if (expired) {
-            couplerSelections.put(req.playerId(), new CouplerSelection(
-                    trainId, carriageId, ep.id(), localCell, topology.dimensionId(), req.serverGameTick()));
-            return new InteractOutcome.CouplerAction(
-                    carriageId, ep.id(), InteractOutcome.CouplerAction.Kind.SELECTED,
-                    TextSpec.literal("已选中车钩"), false, "", List.of());
-        }
-
-        couplerSelections.remove(req.playerId());
-        if (prev.endpointId().equals(ep.id())) {
-            return new InteractOutcome.CouplerAction(
-                    carriageId, ep.id(), InteractOutcome.CouplerAction.Kind.DESELECTED,
-                    TextSpec.literal("已取消选择"), false, "", List.of());
-        }
-
-        ConsistTopology firstTopo = consists.consistOfCarriage(prev.carriageId()).orElse(null);
-        CarriageBlockSpace firstSpace = consists.blockSpace(prev.carriageId()).orElse(null);
-        CarriageDefinition firstDef = firstTopo == null ? null : firstTopo.definition(prev.carriageId());
-        CouplingEndpoint firstEp = firstDef == null ? null : findEndpointById(firstDef, prev.endpointId());
-        if (firstTopo == null || firstSpace == null || firstEp == null
-                || !firstTopo.isInDimension(topology.dimensionId())) {
-            return InteractOutcome.CouplerAction.rejected(
-                    carriageId, ep.id(), TextSpec.literal("先前选择的车钩已不在附近"));
-        }
-        if (!isCouplerReady(firstSpace, prev.localCell(), req.serverGameTick())) {
-            return InteractOutcome.CouplerAction.rejected(
-                    carriageId, ep.id(), TextSpec.literal("车钩尚未完全伸出"));
-        }
-        if (firstTopo.trainId().equals(trainId)) {
-            return InteractOutcome.CouplerAction.rejected(
-                    carriageId, ep.id(), TextSpec.literal("同一列车的车钩不能互相挂接"));
-        }
-        if (firstTopo.derailState().isDerailed() || topology.derailState().isDerailed()) {
-            return InteractOutcome.CouplerAction.rejected(
-                    carriageId, ep.id(), TextSpec.literal("脱轨列车无法挂接"));
-        }
-
-        TextSpec blocked = couplingObstruction(firstSpace.worldPose(), firstEp, space.worldPose(), ep,
-                topology.dimensionId(), req.obstructionChecker());
-        if (blocked != null) return InteractOutcome.CouplerAction.rejected(carriageId, ep.id(), blocked);
-
-        CouplingRules.requireRigid(firstEp, ep);
-        if (!CouplingRules.canCouple(firstEp, ep)) {
-            return InteractOutcome.CouplerAction.rejected(
-                    carriageId, ep.id(),
-                    TextSpec.literal("车钩型号不匹配：" + firstEp.effectiveModel() + " / " + ep.effectiveModel()));
-        }
-
-        Optional<ConsistEnd> firstEnd = consists.resolveCouplingEnd(
-                firstTopo.trainId(), prev.carriageId(), firstEp.id());
-        Optional<ConsistEnd> secondEnd = consists.resolveCouplingEnd(
-                trainId, carriageId, ep.id());
-        if (firstEnd.isEmpty() || secondEnd.isEmpty()) {
-            return InteractOutcome.CouplerAction.rejected(
-                    carriageId, ep.id(), TextSpec.literal("只能使用列车端部的空闲车钩进行挂接"));
-        }
-
-        try {
-            if (simulationWorld != null
-                    && simulationWorld.runtimeState(firstTopo.trainId()).isPresent()
-                    && simulationWorld.runtimeState(trainId).isPresent()) {
-                if (!simulationWorld.beginCouplingApproach(
-                        firstTopo.trainId(), prev.carriageId(), firstEp.id(),
-                        trainId, carriageId, ep.id(), 0.5)) {
-                    return InteractOutcome.CouplerAction.rejected(
-                            carriageId, ep.id(), TextSpec.literal("挂接失败"));
-                }
-                clearSelectionsReferencingEndpoint(firstEp.id());
-                clearSelectionsReferencingEndpoint(ep.id());
-                return new InteractOutcome.CouplerAction(
-                        carriageId, ep.id(), InteractOutcome.CouplerAction.Kind.COUPLED,
-                        TextSpec.literal("开始挂接"), false, "", List.of());
-            }
-            ConsistTopology merged = consists.coupleConsists(
-                    firstTopo.trainId(), firstEnd.get(),
-                    trainId, secondEnd.get(),
-                    new CouplingConnection(firstEp.id(), ep.id()));
-            if (simulationWorld != null) {
-                simulationWorld.coupleConsistsRuntime(
-                        firstTopo.trainId(), merged, null, topology.dimensionId());
-            }
-            clearSelectionsReferencingEndpoint(firstEp.id());
-            clearSelectionsReferencingEndpoint(ep.id());
-            return new InteractOutcome.CouplerAction(
-                    carriageId, ep.id(), InteractOutcome.CouplerAction.Kind.COUPLED,
-                    TextSpec.literal("已挂接"), false, "", List.of());
-        } catch (IllegalArgumentException | IllegalStateException ex) {
-            return InteractOutcome.CouplerAction.rejected(
-                    carriageId, ep.id(), TextSpec.literal(ex.getMessage() != null ? ex.getMessage() : "挂接失败"));
-        }
-    }
-
-    // =========================================================================
     // Seating Handlers (Allowed even when !mayBuild!)
     // =========================================================================
 
@@ -1886,38 +1403,23 @@ public final class CarriageInteractionEngine {
         if (req.msg().sneaking() || FreePlaceOccupancyPolicy.isCarriagePriorityToolId(activeItem)) {
             return InteractOutcome.NoOp.PASS;
         }
-        UUID carriageId = req.msg().carriageId();
-        if (BLOCK_SEAT_RZ.equals(state.blockId())) {
-            Vec pos = new Vec(cell.x() + 0.5, cell.y(), cell.z() + 0.5);
-            return new InteractOutcome.MountSeat(carriageId, cell, pos, 0, SEAT_EYE_HEIGHT, true, false);
+        int slot = 0;
+        if (SeatDismountSolver.BLOCK_SEAT_YZ.equals(state.blockId())
+                || SeatDismountSolver.BLOCK_SEAT_YZ_22.equals(state.blockId())) {
+            Face facing = horizontalFacingOrDefault(state, Face.NORTH);
+            int preferred = req.requestedYzQuadrant();
+            if (preferred < 0 || preferred >= 4) {
+                preferred = SeatLayout.getPositionForHit(facing, cell, req.msg().localHitPoint());
+            }
+            boolean[] occupied = req.yzSeatOccupied();
+            slot = occupied == null || occupied.length < 4 ? preferred
+                    : SeatLayout.getNearestAvailablePosition(facing, preferred, occupied);
+            if (slot < 0) return InteractOutcome.NoOp.rejected("seat_full");
         }
-        Face facing = horizontalFacingOrDefault(state, Face.NORTH);
-        if (BLOCK_CRH2A_DRIVER_SEAT.equals(state.blockId()) || BLOCK_CRH2A_CAB_SEAT.equals(state.blockId())) {
-            Vec northEye = BLOCK_CRH2A_CAB_SEAT.equals(state.blockId())
-                    ? CRH2A_CAB_SEAT_NORTH_EYE : CRH2A_DRIVER_SEAT_NORTH_EYE;
-            Vec eye = BlockRotation.rotate(northEye, facing);
-            Vec pos = new Vec(cell.x() + eye.x(), cell.y(), cell.z() + eye.z());
-            return new InteractOutcome.MountSeat(carriageId, cell, pos, 0, eye.y(), true, false);
-        }
-        return handleYzSeat(req, carriageId, cell, facing);
-    }
-
-    private InteractOutcome handleYzSeat(InteractRequest req, UUID carriageId, Cell localCell, Face facing) {
-        int preferred = (req.requestedYzQuadrant() >= 0 && req.requestedYzQuadrant() < 4)
-                ? req.requestedYzQuadrant()
-                : SeatLayout.getPositionForHit(facing, localCell, req.msg().localHitPoint());
-        boolean[] occupied = req.yzSeatOccupied();
-        if (occupied == null || occupied.length < 4) occupied = new boolean[4];
-        int chosen = SeatLayout.getNearestAvailablePosition(facing, preferred, occupied);
-        if (chosen < 0) {
-            return InteractOutcome.NoOp.rejected("seat_full");
-        }
-        Vec offset = SeatLayout.getSeatCoordinates(facing, chosen);
-        Vec localSeatPos = new Vec(
-                localCell.x() + offset.x(),
-                localCell.y() + offset.y(),
-                localCell.z() + offset.z());
-        return new InteractOutcome.MountSeat(carriageId, localCell, localSeatPos, chosen, SEAT_EYE_HEIGHT, true, false);
+        var mount = SeatDismountSolver.resolveMountForSlot(null, cell, state, slot);
+        if (mount == null) return InteractOutcome.NoOp.PASS;
+        return new InteractOutcome.MountSeat(req.msg().carriageId(), cell, mount.localEntityFeet(), mount.slotIndex(),
+                mount.eyeHeightOffset(), true, false);
     }
 
     private InteractOutcome handleFreePlaceSeat(
@@ -1930,9 +1432,7 @@ public final class CarriageInteractionEngine {
         if (action != FreePlaceOccupancyPolicy.InteractionAction.TRY_SIT) {
             return InteractOutcome.NoOp.PASS;
         }
-        FreePlaceConfig cfg = FreePlaceConfig.fromCellData(
-                state.payloadAs(FreePlaceCellData.class).orElse(null));
-        List<Vec> positions = cfg.seatWorldPositions(localCell);
+        List<Vec> positions = FreePlaceConfig.seatPositions(state, localCell);
         if (positions.isEmpty()) {
             return InteractOutcome.NoOp.PASS;
         }
@@ -1960,110 +1460,6 @@ public final class CarriageInteractionEngine {
                     carriageId, localCell, seatPos, idx, SEAT_EYE_HEIGHT, true, sit.evictNonPlayer());
         }
         return InteractOutcome.NoOp.rejected("seat_full");
-    }
-
-    // =========================================================================
-    // Moving-Carriage Signage & Electronic Passenger Display Handlers
-    // =========================================================================
-
-    private InteractOutcome handleMovingSignage(
-            InteractRequest req,
-            CarriageBlockSpace space,
-            Cell localCell,
-            BlockStateData state,
-            Optional<Boolean> wrenchHand,
-            BlockId activeItem,
-            BlockId otherItem) {
-        Cell rootCell = resolveOwnerRoot(space, localCell, state);
-        BlockStateData rootState = space.getBlock(rootCell);
-        if (rootState.isAir()) {
-            rootCell = localCell;
-            rootState = state;
-        }
-
-        SignageTool activeTool = SignageTool.fromItemId(activeItem);
-        SignageTool otherTool = SignageTool.fromItemId(otherItem);
-
-        // 1. Electronic carriage number display (Harmony Wrench -> ELECTRONIC_CARRIAGE_NUMBER editor)
-        PanelDisplayLayout displayMount = PanelConversionCatalog.displayLayout(rootState);
-        if (wrenchHand.isPresent() && displayMount.hasNumber()) {
-            if (!req.mayBuild()) {
-                return InteractOutcome.NoOp.rejected("no_build_permission");
-            }
-            return new InteractOutcome.OpenEditor(
-                    SignageEditorKind.ELECTRONIC_CARRIAGE_NUMBER,
-                    req.msg().carriageId(), rootCell, localCell, 0, true);
-        }
-
-        // 2. Legacy 25-series converted sign blocks (ColoredBrush -> contentOnly=true)
-        BlockId rootId = rootState.blockId();
-        SignageEditorKind legacyKind = legacySignEditorFor(rootId);
-        if (legacyKind != null) {
-            if (SignageToolService.canOpenEditor(legacyKind, activeTool, otherTool,
-                    req.msg().sneaking(), true, req.mayBuild(), req.spectator(), false)) {
-                return new InteractOutcome.OpenEditor(
-                        legacyKind, req.msg().carriageId(), rootCell, localCell, 0, true);
-            }
-            return null;
-        }
-
-        // 3. Modern VehicleMarkingPanel (PanelText existing non-blank label OR ColoredBrush markings)
-        Optional<SignageCellData.VehicleMarkingPanel> markingOpt =
-                rootState.payloadAs(SignageCellData.VehicleMarkingPanel.class);
-        if (markingOpt.isPresent()) {
-            SignDataModels.VehicleMarkingData markings = SignageToolService.fromCellData(markingOpt.get());
-            Face panelFacing = horizontalFacingOrDefault(rootState, Face.NORTH);
-            PartCellLayoutCatalog.PartLayout layout = PartCellLayoutCatalog.load(rootId.path());
-            boolean right = "right".equals(rootState.propertyOrDefault("hinge", "left"));
-            AABB bounds = layout.bounds(panelFacing, right);
-            AABB northBounds = layout.northBounds();
-            PanelMarkingProfile profile = PanelMarkingProfile.inferFromModelName(rootId.path());
-            PanelDisplayColumnKind col = PanelDisplayColumnKind.fromName(
-                    rootState.properties().get(PanelConversionCatalog.PROP_DISPLAY_COLUMN));
-            PanelAttachmentPicker.PanelDescriptor desc = PanelAttachmentPicker.PanelDescriptor.vehiclePanel(
-                    rootCell, rootId, panelFacing,
-                    displayMount != PanelDisplayLayout.NONE, displayMount, col, true, bounds,
-                    northBounds, profile, markings);
-
-            // 3a. PanelText editing (PanelTextItem OR sneaking+both-hands-empty; strictly existing non-blank on carriage)
-            boolean panelTextToolAttempt = activeTool == SignageTool.PANEL_TEXT_ITEM
-                    || (req.msg().sneaking() && activeTool == SignageTool.EMPTY_HAND && otherTool == SignageTool.EMPTY_HAND);
-            if (panelTextToolAttempt) {
-                PanelAttachmentPicker.HitResult hit = PanelAttachmentPicker.resolve(
-                        desc, req.msg().hitFace(), req.msg().localHitPoint());
-                int slot = -1;
-                if (hit.kind() == PanelAttachmentHitKind.PANEL_TEXT) {
-                    slot = hit.slot();
-                } else {
-                    int candidateSlot = PanelAttachmentPicker.markingSlot(
-                            panelFacing, northBounds, desc.markingSlots(), rootCell, req.msg().localHitPoint());
-                    if (!markings.panelText(candidateSlot).isEmpty()) {
-                        slot = candidateSlot;
-                    } else if (!markings.panelText(0).isEmpty()) {
-                        slot = 0;
-                    } else if (desc.markingSlots() > 1 && !markings.panelText(1).isEmpty()) {
-                        slot = 1;
-                    }
-                }
-                boolean hasNonBlank = slot >= 0 && !markings.panelText(slot).isEmpty();
-                if (SignageToolService.canOpenEditor(SignageEditorKind.PANEL_TEXT, activeTool, otherTool,
-                        req.msg().sneaking(), true, req.mayBuild(), req.spectator(), hasNonBlank)) {
-                    return new InteractOutcome.OpenEditor(
-                            SignageEditorKind.PANEL_TEXT, req.msg().carriageId(), rootCell, localCell, slot, true);
-                }
-                return displayMount != PanelDisplayLayout.NONE ? InteractOutcome.NoOp.PASS : null;
-            }
-
-            // 3b. Vehicle Markings editing (ColoredBrush -> contentOnly=true)
-            if (SignageToolService.canOpenEditor(SignageEditorKind.VEHICLE_MARKINGS, activeTool, otherTool,
-                    req.msg().sneaking(), true, req.mayBuild(), req.spectator(), false)) {
-                int slot = PanelAttachmentPicker.markingSlot(
-                        panelFacing, northBounds, Math.max(1, desc.markingSlots()), rootCell, req.msg().localHitPoint());
-                return new InteractOutcome.OpenEditor(
-                        SignageEditorKind.VEHICLE_MARKINGS, req.msg().carriageId(), rootCell, localCell, slot, true);
-            }
-        }
-        return displayMount != PanelDisplayLayout.NONE ? InteractOutcome.NoOp.PASS : null;
     }
 
     // =========================================================================
@@ -2110,62 +1506,35 @@ public final class CarriageInteractionEngine {
             return InteractOutcome.NoOp.PASS;
         }
 
-        // Pantograph raise/lower
         if (BLOCK_PANTOGRAPH.equals(blockId)) {
-            if (!req.mayBuild()) {
-                return InteractOutcome.NoOp.rejected("no_build_permission");
-            }
-            if (!CarbodyPartSwitches.togglePantograph(space, localCell)) {
-                return InteractOutcome.NoOp.PASS;
-            }
-            return new InteractOutcome.BlockStateUpdated(
-                    req.msg().carriageId(), List.of(localCell), null, true);
+            if (!req.mayBuild()) return InteractOutcome.NoOp.rejected("no_build_permission");
+            return CarbodyPartSwitches.togglePantograph(space, localCell)
+                    ? new InteractOutcome.BlockStateUpdated(req.msg().carriageId(), List.of(localCell), null, true)
+                    : InteractOutcome.NoOp.PASS;
         }
-
-        // 25B/G isolation door (single-cell trapdoor-like door)
-        if (BLOCK_ISOLATION_DOOR_25BG.equals(blockId) && state.properties().containsKey("open")) {
-            if (!req.mayBuild()) {
-                return InteractOutcome.NoOp.rejected("no_build_permission");
-            }
-            if (!CarbodyPartSwitches.toggleDoor(space, localCell)) {
-                return InteractOutcome.NoOp.PASS;
-            }
-            return new InteractOutcome.BlockStateUpdated(
-                    req.msg().carriageId(), List.of(localCell),
-                    null, true);
+        if (!state.properties().containsKey("open")) return InteractOutcome.NoOp.PASS;
+        if (BLOCK_ISOLATION_DOOR_25BG.equals(blockId)) {
+            if (!req.mayBuild()) return InteractOutcome.NoOp.rejected("no_build_permission");
+            return CarbodyPartSwitches.toggleDoor(space, localCell)
+                    ? new InteractOutcome.BlockStateUpdated(req.msg().carriageId(), List.of(localCell), null, true)
+                    : InteractOutcome.NoOp.PASS;
         }
-
-        // Standard two-half doors (Series25 DOORS_25, CR200J doors, generic half+open doors)
         String half = state.properties().get("half");
-        if (("lower".equals(half) || "upper".equals(half)) && state.properties().containsKey("open")) {
-            return handleSimpleDoubleDoor(req, space, localCell);
-        }
+        if ("lower".equals(half) || "upper".equals(half)) return handleSimpleDoubleDoor(req, space, localCell);
 
-        // Openable windows, Series25/CR200J endfaces, ladders, wooden trapdoors, and fence gates with "open"
-        if (state.properties().containsKey("open")) {
-            boolean isWindow = path.contains("window");
-            boolean isEndFace = path.startsWith("end_face_");
-            boolean isLadder = path.startsWith("ladder_");
-            boolean isTrapdoor = path.contains("trapdoor") && !path.contains("iron_trapdoor");
-            boolean isFenceGate = path.contains("fence_gate");
-            if (isWindow || isEndFace || isLadder || isTrapdoor || isFenceGate) {
-                if (!req.mayBuild()) {
-                    return InteractOutcome.NoOp.rejected("no_build_permission");
-                }
-                boolean nextOpen = !state.booleanProperty("open", false);
-                if (!CarbodyPartSwitches.toggleWindow(space, localCell)) {
-                    return InteractOutcome.NoOp.PASS;
-                }
-                String sound = isEndFace ? null
-                        : ((isWindow || isFenceGate)
-                                ? (nextOpen ? SOUND_WOODEN_DOOR_OPEN : SOUND_WOODEN_DOOR_CLOSE)
-                                : (nextOpen ? SOUND_IRON_TRAPDOOR_OPEN : SOUND_IRON_TRAPDOOR_CLOSE));
-                return new InteractOutcome.BlockStateUpdated(
-                        req.msg().carriageId(), List.of(localCell), sound, true);
-            }
+        boolean endFace = path.startsWith("end_face_");
+        boolean wooden = path.contains("window") || path.contains("fence_gate");
+        boolean trapdoor = path.startsWith("ladder_") || path.contains("trapdoor") && !path.contains("iron_trapdoor");
+        if (!endFace && !wooden && !trapdoor) return InteractOutcome.NoOp.PASS;
+        if (!req.mayBuild()) return InteractOutcome.NoOp.rejected("no_build_permission");
+        if (!CarbodyPartSwitches.toggleWindow(space, localCell)) return InteractOutcome.NoOp.PASS;
+        boolean open = !state.booleanProperty("open", false);
+        String sound = null;
+        if (!endFace) {
+            sound = wooden ? (open ? SOUND_WOODEN_DOOR_OPEN : SOUND_WOODEN_DOOR_CLOSE)
+                    : (open ? SOUND_IRON_TRAPDOOR_OPEN : SOUND_IRON_TRAPDOOR_CLOSE);
         }
-
-        return InteractOutcome.NoOp.PASS;
+        return new InteractOutcome.BlockStateUpdated(req.msg().carriageId(), List.of(localCell), sound, true);
     }
 
     private InteractOutcome handleSimpleDoubleDoor(
@@ -2181,51 +1550,8 @@ public final class CarriageInteractionEngine {
     }
 
     // =========================================================================
-    // Coupler Policy, Endpoint Matching & Runtime Synchronization Helpers
+    // Coupler readiness, appearance and clearance
     // =========================================================================
-
-    private boolean isRegisteredCouplerBlock(BlockStateData state) {
-        BlockId id = state.blockId();
-        if (BLOCK_CRH2A_AUTO_COUPLER.equals(id)
-                || hasMovableKnuckle(id)
-                || BLOCK_SCHARFENBERG_COUPLER.equals(id)
-                || BLOCK_CRH1A_ENDFACE.equals(id)
-                || BLOCK_C25G_ENDFACE.equals(id)
-                || BLOCK_CRH2A_ENDFACE.equals(id)
-                || BLOCK_SS7D_HEAD.equals(id)
-                || BLOCK_CRH1A_HEAD.equals(id)) {
-            return true;
-        }
-        if (BLOCK_MODEL_WORKBENCH.equals(id)
-                && state.payloadAs(ModelWorkbenchCellData.class).map(ModelWorkbenchCellData::hasCouplerRoots).orElse(false)) {
-            return true;
-        }
-        if (couplerRegistry != null && couplerRegistry.findType(id).isPresent()) {
-            return true;
-        }
-        return couplerCatalog != null && couplerCatalog.find(state).isPresent();
-    }
-
-    private static boolean allowsCouplerAdapters(BlockId id) {
-        if (BLOCK_CRH1A_HEAD.equals(id) || BLOCK_SCHARFENBERG_COUPLER.equals(id) || BLOCK_SS7D_HEAD.equals(id)
-                || BLOCK_MODEL_WORKBENCH.equals(id) || BLOCK_MODEL_WORKBENCH_COLLIDER.equals(id)) {
-            return false;
-        }
-        if (BLOCK_C25G_ENDFACE.equals(id)) return Carriage25Pack.ENDFACE_ALLOWS_ADAPTERS;
-        if (BLOCK_CRH2A_AUTO_COUPLER.equals(id)) return Crh2aPack.AUTO_COUPLER_POLICY.allowsAdapters();
-        if (BLOCK_CRH2A_ENDFACE.equals(id)) return Crh2aPack.ENDFACE_COUPLER_POLICY.allowsAdapters();
-        if (BLOCK_CRH1A_ENDFACE.equals(id)) return Crh1aPack.ENDFACE_COUPLER_POLICY.allowsAdapters();
-        if (hasMovableKnuckle(id)) return Series25Pack.JANNEY_ALLOWS_ADAPTERS;
-        return true;
-    }
-
-    private static boolean hasCouplerCovers(BlockId id) {
-        return BLOCK_CRH2A_AUTO_COUPLER.equals(id);
-    }
-
-    private static boolean hasMovableKnuckle(BlockId id) {
-        return BLOCK_GENERAL_JANNEY.equals(id) || BLOCK_UNIVERSAL_COUPLER.equals(id);
-    }
 
     public static boolean isCouplerReady(CarriageBlockSpace space, CouplingEndpoint endpoint, long serverGameTick) {
         Point3 center = endpoint.blockCenter();
@@ -2233,7 +1559,7 @@ public final class CarriageInteractionEngine {
         return isCouplerReady(space, cell, serverGameTick);
     }
 
-    private static boolean isCouplerReady(CarriageBlockSpace space, Cell cell, long serverGameTick) {
+    static boolean isCouplerReady(CarriageBlockSpace space, Cell cell, long serverGameTick) {
         BlockStateData state = space.getBlock(cell);
         if (!BLOCK_CRH1A_HEAD.equals(state.blockId())) {
             return true;
@@ -2244,61 +1570,9 @@ public final class CarriageInteractionEngine {
         return crh1.ready(open, serverGameTick);
     }
 
-    private void releaseEndpointOnStateClose(UUID trainId, CarriageDefinition def, Cell localCell) {
-        CouplingEndpoint ep = findEndpointAtCell(def, localCell);
-        if (ep == null) return;
-        cancelRuntimeApproach(trainId, ep.id());
-        if (consists.isEndpointConnected(trainId, ep.id())) {
-            consists.splitConsistAtEndpoint(trainId, ep.id());
-        }
-        clearSelectionsReferencingEndpoint(ep.id());
-    }
-
-    private void installRuntimeAdapter(UUID trainId, UUID endpointId, CouplerAdapter adapter) {
-        if (simulationWorld == null) return;
-        simulationWorld.runtimeState(trainId).ifPresent(st -> {
-            try {
-                st.runtime().installCouplerAdapter(endpointId, adapter);
-            } catch (RuntimeException ignored) {
-                // Runtime already synchronized or endpoint detached
-            }
-        });
-    }
-
-    private void removeRuntimeAdapter(UUID trainId, UUID endpointId) {
-        if (simulationWorld == null) return;
-        simulationWorld.runtimeState(trainId).ifPresent(st -> {
-            try {
-                st.runtime().removeCouplerAdapter(endpointId);
-            } catch (RuntimeException ignored) {
-                // Runtime already synchronized or endpoint detached
-            }
-        });
-    }
-
-    private boolean isEndpointApproaching(UUID trainId, UUID endpointId) {
-        if (simulationWorld == null) return false;
-        Optional<TrainSimulationWorld.ConsistState> st = simulationWorld.runtimeState(trainId);
-        if (st.isEmpty()) return false;
-        for (VehicleRuntime.CouplingState cs : st.get().runtime().couplingStates()) {
-            if (!cs.connected() && (cs.first().equals(endpointId) || cs.second().equals(endpointId))) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private boolean cancelRuntimeApproach(UUID trainId, UUID endpointId) {
-        if (!isEndpointApproaching(trainId, endpointId)) {
-            return false;
-        }
-        simulationWorld.runtimeState(trainId).ifPresent(st -> st.runtime().cancelCoupling(endpointId));
-        return true;
-    }
-
     private void updateEndpointVariantVisual(
             UUID trainId, UUID carriageId, CarriageDefinition def, Cell localCell, String nextVariant) {
-        CouplingEndpoint ep = findEndpointAtCell(def, localCell);
+        CouplingEndpoint ep = CouplerInteractions.findEndpoint(def, localCell);
         if (ep == null || ep.visual() == null) return;
         CouplingEndpoint.Visual oldVis = ep.visual();
         CouplingEndpoint.RenderState fixed = updateVariantProp(oldVis.fixed(), nextVariant);
@@ -2308,18 +1582,7 @@ public final class CarriageInteractionEngine {
         }
         CouplingEndpoint.Visual updatedVis = new CouplingEndpoint.Visual(
                 oldVis.facing(), fixed, shifted, oldVis.moving(), oldVis.origin(), oldVis.movingOffset());
-        List<CouplingEndpoint> updatedEndpoints = new ArrayList<>(def.baseCouplings().size());
-        for (CouplingEndpoint e : def.baseCouplings()) {
-            if (e.id().equals(ep.id())) {
-                updatedEndpoints.add(new CouplingEndpoint(
-                        e.id(), e.blockCenter(), e.facing(), e.axis(),
-                        e.start(), e.complete(), e.kind(), e.maxExtension(),
-                        e.model(), e.adapter(), updatedVis));
-            } else {
-                updatedEndpoints.add(e);
-            }
-        }
-        consists.updateCarriageDefinition(carriageId, def.withBaseCouplings(updatedEndpoints));
+        consists.updateCarriageDefinition(carriageId, def.withCouplingVisual(ep.id(), updatedVis));
         if (simulationWorld != null) {
             simulationWorld.runtimeState(trainId).ifPresent(st -> st.runtime().updateCouplerVisual(ep.id(), updatedVis));
         }
@@ -2331,100 +1594,6 @@ public final class CarriageInteractionEngine {
         Map<String, String> nextProps = new LinkedHashMap<>(rs.properties());
         nextProps.put("variant", nextVariant);
         return new CouplingEndpoint.RenderState(rs.block(), nextProps);
-    }
-
-    private void clearSelectionsReferencingEndpoint(UUID endpointId) {
-        couplerSelections.entrySet().removeIf(e -> e.getValue().endpointId().equals(endpointId));
-    }
-
-    private Optional<CouplerAdapter> resolveAdapter(BlockId itemId) {
-        if (isEmptyItem(itemId)) return Optional.empty();
-        String key = itemId.toString();
-        if (couplerRegistry != null) {
-            Optional<CouplerAdapter> reg = couplerRegistry.findAdapter(key);
-            if (reg.isPresent()) return reg;
-        }
-        return CouplerAdapterRules.resolveAdapterSpec(key).map(spec -> new CouplerAdapter(
-                spec.itemId(), spec.firstModel(), spec.secondModel(), spec.thickness(), spec.offset()));
-    }
-
-    private static CouplingEndpoint findBestEndpointAtCell(CarriageDefinition def, Cell cell, Vec localHitPoint) {
-        List<CouplingEndpoint> exactMatches = null;
-        for (CouplingEndpoint ep : def.couplings()) {
-            Point3 c = ep.blockCenter();
-            int cx = (int) Math.floor(c.x());
-            int cy = (int) Math.floor(c.y());
-            int cz = (int) Math.floor(c.z());
-            if (cx == cell.x() && cy == cell.y() && cz == cell.z()) {
-                if (exactMatches == null) exactMatches = new ArrayList<>(2);
-                exactMatches.add(ep);
-            }
-        }
-        if (exactMatches != null) {
-            if (exactMatches.size() == 1 || localHitPoint == null) {
-                return exactMatches.get(0);
-            }
-            CouplingEndpoint closest = exactMatches.get(0);
-            double bestDistSq = Double.POSITIVE_INFINITY;
-            for (CouplingEndpoint ep : exactMatches) {
-                double dSq = pointToSegmentDistSq(localHitPoint, ep.localPivot(), ep.localComplete());
-                if (dSq < bestDistSq) {
-                    bestDistSq = dSq;
-                    closest = ep;
-                }
-            }
-            return closest;
-        }
-        return findEndpointAtCell(def, cell);
-    }
-
-    private static double pointToSegmentDistSq(Vec p, Point3 a, Point3 b) {
-        double abx = b.x() - a.x(), aby = b.y() - a.y(), abz = b.z() - a.z();
-        double apx = p.x() - a.x(), apy = p.y() - a.y(), apz = p.z() - a.z();
-        double abLenSq = abx * abx + aby * aby + abz * abz;
-        double t = abLenSq > 1e-9 ? Math.max(0.0, Math.min(1.0, (apx * abx + apy * aby + apz * abz) / abLenSq)) : 0.0;
-        double dx = p.x() - (a.x() + abx * t);
-        double dy = p.y() - (a.y() + aby * t);
-        double dz = p.z() - (a.z() + abz * t);
-        return dx * dx + dy * dy + dz * dz;
-    }
-
-    private static CouplingEndpoint findEndpointAtCell(CarriageDefinition def, Cell cell) {
-        for (CouplingEndpoint ep : def.couplings()) {
-            Point3 c = ep.blockCenter();
-            int cx = (int) Math.floor(c.x());
-            int cy = (int) Math.floor(c.y());
-            int cz = (int) Math.floor(c.z());
-            if (cx == cell.x() && cy == cell.y() && cz == cell.z()) {
-                return ep;
-            }
-        }
-        double targetX = cell.x() + 0.5;
-        double targetY = cell.y() + 0.5;
-        double targetZ = cell.z() + 0.5;
-        CouplingEndpoint best = null;
-        double bestDistSq = ENDPOINT_CELL_MATCH_TOLERANCE_SQ;
-        for (CouplingEndpoint ep : def.couplings()) {
-            Point3 c = ep.blockCenter();
-            double dx = c.x() - targetX;
-            double dy = c.y() - targetY;
-            double dz = c.z() - targetZ;
-            double dSq = dx * dx + dy * dy + dz * dz;
-            if (dSq <= bestDistSq) {
-                bestDistSq = dSq;
-                best = ep;
-            }
-        }
-        return best;
-    }
-
-    private static CouplingEndpoint findEndpointById(CarriageDefinition def, UUID endpointId) {
-        for (CouplingEndpoint ep : def.couplings()) {
-            if (ep.id().equals(endpointId)) {
-                return ep;
-            }
-        }
-        return null;
     }
 
     /** Shared by hand coupling and backend-operated track couplers. */
@@ -2465,7 +1634,7 @@ public final class CarriageInteractionEngine {
             return TextSpec.literal("两车钩之间有方块阻挡");
         }
 
-        // Preserve verbatim rigid-only UnsupportedOperationException contract (Override #1)
+        // Flexible couplings are unsupported by this operation.
         return null;
     }
 
@@ -2489,74 +1658,29 @@ public final class CarriageInteractionEngine {
         return pose.rotation().rotate(local);
     }
 
-    private static TextSpec mountRejectMessage(String rejectKey) {
-        return switch (rejectKey) {
-            case CouplerAdapterRules.REJECT_COVER_CLOSED -> TextSpec.literal("请先打开车钩护罩");
-            case CouplerAdapterRules.REJECT_ALREADY_MOUNTED -> TextSpec.literal("此车钩已安装转换器");
-            case CouplerAdapterRules.REJECT_DIRECT_ONLY, CouplerAdapterRules.REJECT_ADAPTERS_DISALLOWED ->
-                    TextSpec.literal("此车钩不支持转换器");
-            case CouplerAdapterRules.REJECT_INCOMPATIBLE_MODEL -> TextSpec.literal("车钩转换器型号不兼容");
-            default -> TextSpec.literal("无法安装车钩转换器");
-        };
-    }
-
     // =========================================================================
     // Shared Structural, Geometry & Tool Utility Helpers
     // =========================================================================
 
-    private static Cell resolveOwnerRoot(CarriageBlockSpace space, Cell pos, BlockStateData state) {
-        if (state.properties().containsKey("owner_x")
-                && state.properties().containsKey("owner_y")
-                && state.properties().containsKey("owner_z")) {
-            int ox = state.intProperty("owner_x", BlockStateData.OWNER_OFFSET_BIAS);
-            int oy = state.intProperty("owner_y", BlockStateData.OWNER_OFFSET_BIAS);
-            int oz = state.intProperty("owner_z", BlockStateData.OWNER_OFFSET_BIAS);
-            Cell candidate = new Cell(
-                    pos.x() + ox - BlockStateData.OWNER_OFFSET_BIAS,
-                    pos.y() + oy - BlockStateData.OWNER_OFFSET_BIAS,
-                    pos.z() + oz - BlockStateData.OWNER_OFFSET_BIAS);
-            return space.inBounds(candidate) && !space.getBlock(candidate).isAir() ? candidate : pos;
-        }
-        int clickedPart = state.intProperty("part", 0);
-        if (clickedPart > 0) {
-            Face facing = horizontalFacingOrDefault(state, Face.NORTH);
-            boolean right = "right".equals(state.propertyOrDefault("hinge", "left"));
-            PartCellLayoutCatalog.PartLayout layout = PartCellLayoutCatalog.load(state.blockId().path());
-            if (clickedPart < layout.partCount()) {
-                Cell clickedOffset = layout.offset(clickedPart, facing, right);
-                Cell candidate = new Cell(
-                        pos.x() - clickedOffset.x(),
-                        pos.y() - clickedOffset.y(),
-                        pos.z() - clickedOffset.z());
-                if (space.inBounds(candidate)) {
-                    BlockStateData rootState = space.getBlock(candidate);
-                    if (!rootState.isAir()
-                            && rootState.blockId().equals(state.blockId())
-                            && horizontalFacingOrDefault(rootState, null) == facing
-                            && "right".equals(rootState.propertyOrDefault("hinge", "left")) == right
-                            && rootState.intProperty("part", -1) == 0) {
-                        return candidate;
-                    }
-                }
-            }
-        }
-        return pos;
+    private static boolean matchesPart(BlockStateData state, BlockId id, Face facing, boolean right, int part) {
+        return !state.isAir() && id.equals(state.blockId())
+                && horizontalFacingOrDefault(state, null) == facing
+                && CarriagePartGeometry.isRightHinge(state) == right
+                && state.intProperty("part", -1) == part;
     }
 
-    private static SignageEditorKind legacySignEditorFor(BlockId blockId) {
-        if (PanelConversionCatalog.TRAIN_BOTTOM_PANEL_BLOCK.equals(blockId)) {
-            return SignageEditorKind.CARRIAGE_TYPE_SIGN;
-        }
-        if (PanelConversionCatalog.TRAIN_NO_BLOCK.equals(blockId)) {
-            return SignageEditorKind.CARRIAGE_NO_SIGN;
-        }
-        if (PanelConversionCatalog.LAQUERED_BOARD_BLOCK.equals(blockId)) {
-            return SignageEditorKind.LACQUERED_BOARD;
-        }
-        if (PanelConversionCatalog.TRAIN_SPEED_BLOCK.equals(blockId)) {
-            return SignageEditorKind.TRAIN_SPEED_SIGN;
-        }
-        return null;
+    private static Cell resolveOwnerRoot(CarriageBlockSpace space, Cell pos, BlockStateData state) {
+        Cell owner = CarriagePartGeometry.memberOwner(pos, state);
+        if (owner != null) return space.getBlock(owner).isAir() ? pos : owner;
+        int part = state.intProperty("part", 0);
+        if (part <= 0) return pos;
+        var layout = PartCellLayoutCatalog.load(state.blockId().path());
+        if (part >= layout.partCount()) return pos;
+        Face facing = horizontalFacingOrDefault(state, Face.NORTH);
+        boolean right = CarriagePartGeometry.isRightHinge(state);
+        Cell offset = layout.offset(part, facing, right);
+        Cell root = new Cell(pos.x() - offset.x(), pos.y() - offset.y(), pos.z() - offset.z());
+        return matchesPart(space.getBlock(root), state.blockId(), facing, right, 0) ? root : pos;
     }
 
     private static Vec inverseTransformPoint(Pose pose, Vec worldPoint) {
@@ -2565,7 +1689,7 @@ public final class CarriageInteractionEngine {
         return inv.rotate(worldPoint.subtract(pose.position()));
     }
 
-    private static BlockId activeHandItem(InteractRequest req) {
+    static BlockId activeHandItem(InteractRequest req) {
         return req.msg().offhand() ? req.offHandItem() : req.mainHandItem();
     }
 
@@ -2573,7 +1697,7 @@ public final class CarriageInteractionEngine {
         return req.msg().offhand() ? req.mainHandItem() : req.offHandItem();
     }
 
-    private static boolean isEmptyItem(BlockId id) {
+    static boolean isEmptyItem(BlockId id) {
         return id == null || id.isAir();
     }
 
@@ -2581,7 +1705,7 @@ public final class CarriageInteractionEngine {
         return isEmptyItem(req.mainHandItem()) && isEmptyItem(req.offHandItem());
     }
 
-    private static boolean isHarmonyWrench(BlockId id) {
+    static boolean isHarmonyWrench(BlockId id) {
         return PanelConversionCatalog.ITEM_HARMONY_WRENCH.equals(id)
                 || PanelConversionCatalog.ITEM_FLOOR_SWITCHER_LEGACY.equals(id);
     }
@@ -2594,21 +1718,10 @@ public final class CarriageInteractionEngine {
         return PanelConversionCatalog.ITEM_COLORED_BRUSH.equals(id);
     }
 
-    private static Optional<Boolean> resolveWrenchHand(InteractRequest req) {
-        if (isHarmonyWrench(activeHandItem(req))) {
-            return Optional.of(req.msg().offhand());
-        }
-        if (!req.msg().offhand() && isEmptyItem(req.mainHandItem()) && isHarmonyWrench(req.offHandItem())) {
-            return Optional.of(true);
-        }
-        return Optional.empty();
-    }
-
-    private static Optional<Boolean> resolveColoredBrushHand(InteractRequest req) {
-        if (isColoredBrush(activeHandItem(req))) {
-            return Optional.of(req.msg().offhand());
-        }
-        if (!req.msg().offhand() && isEmptyItem(req.mainHandItem()) && isColoredBrush(req.offHandItem())) {
+    /** Only an empty main hand can delegate its click to a tool in the off hand. */
+    private static Optional<Boolean> toolHand(InteractRequest req, Predicate<BlockId> tool) {
+        if (tool.test(activeHandItem(req))) return Optional.of(req.msg().offhand());
+        if (!req.msg().offhand() && isEmptyItem(req.mainHandItem()) && tool.test(req.offHandItem())) {
             return Optional.of(true);
         }
         return Optional.empty();
@@ -2667,7 +1780,7 @@ public final class CarriageInteractionEngine {
         }
         if (att.payload() instanceof StickerAttachmentPayload sticker) {
             minReach = Math.min(minReach, distanceToCell(space.worldPose(), sticker.anchorCell(), playerEyeWorld));
-            for (Cell affected : sticker.affectedCells()) {
+            for (Cell affected : sticker.footprint()) {
                 minReach = Math.min(minReach, distanceToCell(space.worldPose(), affected, playerEyeWorld));
             }
         }
@@ -2687,7 +1800,7 @@ public final class CarriageInteractionEngine {
             }
             StickerAttachmentPayload sticker = att.payloadAs(StickerAttachmentPayload.class).orElse(null);
             if (sticker != null && (localCell.equals(sticker.anchorCell())
-                    || sticker.affectedCells().contains(localCell))) {
+                    || sticker.footprint().contains(localCell))) {
                 return Optional.of(att);
             }
         }

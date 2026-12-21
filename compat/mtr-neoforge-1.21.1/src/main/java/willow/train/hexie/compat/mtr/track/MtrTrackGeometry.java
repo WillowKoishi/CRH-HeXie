@@ -8,7 +8,6 @@ import java.util.Objects;
 import java.util.Set;
 import org.mtr.core.data.Rail;
 import org.mtr.core.data.RailMath;
-import org.mtr.core.tool.Vector;
 import org.mtr.libraries.it.unimi.dsi.fastutil.doubles.DoubleDoubleImmutablePair;
 import org.mtr.libraries.it.unimi.dsi.fastutil.ints.IntAVLTreeSet;
 import willow.train.hexie.base.math.Point3;

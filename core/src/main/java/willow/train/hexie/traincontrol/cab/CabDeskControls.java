@@ -15,7 +15,7 @@ import willow.train.hexie.base.text.TextSpec;
 import willow.train.hexie.traincontrol.cab.DrivingConsoleVisualEmitter.ConsoleKind;
 
 /**
- * Pure-Java 1:1 port of original {@code H:\hexie} {@code CabDeskControls} with authoritative
+ * Pure-Java 1:1 port of legacy HeXie {@code CabDeskControls} with authoritative
  * mounted-module ownership dispatch via {@link ControlSurface#owner(String)}.
  */
 public final class CabDeskControls {
@@ -262,7 +262,7 @@ public final class CabDeskControls {
         return operateControls(byId.get(id), desk, value, previous.surface(desk), previous, speed);
     }
 
-    /** Verbatim {@code H:\hexie} {@code CabDeskControls.operateControls} module ownership dispatch via {@code surface.owner(id)}. */
+    /** Legacy HeXie {@code CabDeskControls.operateControls} module ownership dispatch via {@code surface.owner(id)}. */
     public static CabState operateControls(CabControlHost host, BlockStateData block, String id, int value, CabState previous, double speed) {
         previous = normalize(host.trainControl(block), previous);
         var surface = host.surfaceGeometry(block);
@@ -306,7 +306,7 @@ public final class CabDeskControls {
         return held.contains(CabControlLayouts.InputAction.APPROACH.id()) || held.contains("approach");
     }
 
-    /** Exact {@code H:\hexie} {@code ControlInputPacket.normalize} rules for the list-backed overload. */
+    /** Legacy HeXie {@code ControlInputPacket.normalize} rules for the list-backed overload. */
     private static Integer resolveControlValue(BlockControl target, ControlState surface, ControlInput input) {
         if (input.kind() == ControlInput.Kind.RELEASE_HANDLE) {
             if (!(target instanceof BlockControl.Handle handle) || !handle.hasSpringReturn() || input.value() != 0) {

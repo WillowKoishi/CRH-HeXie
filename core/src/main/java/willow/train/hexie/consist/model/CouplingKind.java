@@ -9,7 +9,7 @@ public enum CouplingKind {
     }
 
     /**
-     * Enforces the verbatim {@code H:\hexie} rigid-only coupling constraint contract, throwing
+     * Enforces the legacy HeXie rigid-only coupling constraint contract, throwing
      * {@link UnsupportedOperationException} for non-{@link #RIGID} endpoints.
      */
     public void requireRigid() {

@@ -30,9 +30,8 @@ public final class BogeyLinkMath {
         Objects.requireNonNull(bogeyRotation, "bogeyRotation");
         Objects.requireNonNull(topPosition, "topPosition");
         Objects.requireNonNull(topRotation, "topRotation");
-        Mat4 originShift = Mat4.translation(0.0, MODEL_ORIGIN_Y, 0.0);
-        Mat4 bogey = Mat4.fromRigid(bogeyPosition, bogeyRotation).mul(originShift);
-        Mat4 top = Mat4.fromRigid(topPosition, topRotation).mul(originShift);
+        Mat4 bogey = Mat4.fromRigid(bogeyPosition, bogeyRotation).translated(0, MODEL_ORIGIN_Y, 0);
+        Mat4 top = Mat4.fromRigid(topPosition, topRotation).translated(0, MODEL_ORIGIN_Y, 0);
         return bogey.invertAffine().mul(top);
     }
 

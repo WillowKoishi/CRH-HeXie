@@ -44,7 +44,7 @@ public class BrushItem extends Item {
         Level level = context.getLevel();
         BlockPos pos = context.getClickedPos();
         Player player = context.getPlayer();
-        if (player != null && !player.isSpectator() && player.mayBuild() && level.mayInteract(player, pos)) {
+        if (player != null && PanelEdits.permitted(context, pos)) {
             BlockPos bogeyPos = pos;
             Crh2aHeadBlocks.Crh2aHeadBlockEntity crh2aHead = null;
             if (BogeyAttachmentStore.find(level, pos).isEmpty()) {
@@ -62,7 +62,7 @@ public class BrushItem extends Item {
             }
             boolean hasAttached = level.isLoaded(bogeyPos) && BogeyAttachmentStore.find(level, bogeyPos).isPresent();
             boolean hasLegacyHead = crh2aHead != null && crh2aHead.bogeyEnabled();
-            if ((hasAttached || hasLegacyHead) && level.mayInteract(player, bogeyPos)) {
+            if ((hasAttached || hasLegacyHead) && PanelEdits.permitted(context, bogeyPos)) {
                 if (!level.isClientSide && level instanceof ServerLevel sl) {
                     if (hasAttached) {
                         BogeyAttachmentStore.remove(sl, bogeyPos);

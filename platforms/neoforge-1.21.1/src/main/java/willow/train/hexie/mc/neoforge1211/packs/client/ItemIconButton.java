@@ -111,49 +111,49 @@ public class ItemIconButton extends Button {
     }
 
     @Override
+    protected boolean clicked(double mouseX, double mouseY) {
+        return isMouseOver(mouseX, mouseY);
+    }
+
+    @Override
+    public boolean isMouseOver(double mouseX, double mouseY) {
+        if (!active || !visible || alpha <= 0.01F || (clipRightX >= 0 && mouseX >= clipRightX)) return false;
+        double half = SLOT_SIZE * 0.5;
+        double dx = mouseX - (getX() + half + animOffsetX);
+        double dy = mouseY - (getY() + half);
+        double radius = animScale * half;
+        return dx >= -radius && dx < radius && dy >= -radius && dy < radius;
+    }
+
+    @Override
     public void renderWidget(GuiGraphics gui, int mouseX, int mouseY, float partialTicks) {
-        if (!visible || this.alpha <= 0.01F) {
-            return;
-        }
-        int x = getX();
-        int y = getY();
-        boolean hovered = this.active && isHovered();
-        boolean clipped = this.clipRightX >= 0;
-        if (clipped) {
-            if (this.clipRightX <= 0) {
-                return;
+        // AbstractWidget checks the unanimated box before calling renderWidget.
+        isHovered = gui.containsPointInScissor(mouseX, mouseY) && isMouseOver(mouseX, mouseY);
+        if (!visible || alpha <= 0.01F || clipRightX == 0) return;
+        int x = getX(), y = getY();
+        boolean clipped = clipRightX > 0;
+        boolean transformed = animOffsetX != 0 || animScale != 1;
+        var color = RenderSystem.getShaderColor();
+        float r = color[0], g = color[1], b = color[2], a = color[3];
+        if (clipped) gui.enableScissor(0, 0, clipRightX, Minecraft.getInstance().getWindow().getGuiScaledHeight());
+        if (transformed) gui.pose().pushPose();
+        try {
+            if (transformed) {
+                float cx = x + SLOT_SIZE * 0.5F, cy = y + SLOT_SIZE * 0.5F;
+                gui.pose().translate(cx + animOffsetX, cy, 0.0F);
+                gui.pose().scale(animScale, animScale, animScale);
+                gui.pose().translate(-cx, -cy, 0.0F);
             }
-            int screenH = Minecraft.getInstance().getWindow().getGuiScaledHeight();
-            gui.enableScissor(0, 0, this.clipRightX, screenH);
-        }
-
-        boolean transformed = Math.abs(this.animOffsetX) > 1.0E-3F || Math.abs(this.animScale - 1.0F) > 1.0E-4F;
-        if (transformed) {
-            gui.pose().pushPose();
-            float centerX = x + SLOT_SIZE * 0.5F;
-            float centerY = y + SLOT_SIZE * 0.5F;
-            gui.pose().translate(centerX + this.animOffsetX, centerY, 0.0F);
-            gui.pose().scale(this.animScale, this.animScale, this.animScale);
-            gui.pose().translate(-centerX, -centerY, 0.0F);
-        }
-
-        RenderSystem.enableBlend();
-        RenderSystem.defaultBlendFunc();
-        RenderSystem.setShaderColor(1.0F, 1.0F, 1.0F, this.alpha);
-
-        if (switchStyle) {
-            renderSwitchButton(gui, x, y, hovered);
-        } else {
-            renderSlotButton(gui, x, y, hovered);
-        }
-
-        RenderSystem.setShaderColor(1.0F, 1.0F, 1.0F, 1.0F);
-        if (transformed) {
-            gui.flush();
-            gui.pose().popPose();
-        }
-        if (clipped) {
-            gui.disableScissor();
+            RenderSystem.enableBlend();
+            RenderSystem.defaultBlendFunc();
+            RenderSystem.setShaderColor(1, 1, 1, alpha);
+            if (switchStyle) renderSwitchButton(gui, x, y, isHovered);
+            else renderSlotButton(gui, x, y, isHovered);
+            if (transformed) gui.flush();
+        } finally {
+            RenderSystem.setShaderColor(r, g, b, a);
+            if (transformed) gui.pose().popPose();
+            if (clipped) gui.disableScissor();
         }
     }
 
@@ -179,12 +179,11 @@ public class ItemIconButton extends Button {
         gui.flush();
         renderIcon(gui, x + 1, y + 1, 1.0F);
 
-        if (hovered) {
-            gui.pose().pushPose();
-            gui.pose().translate(0.0F, 0.0F, 200.0F);
-            gui.fill(x + 1, y + 1, x + SLOT_SIZE - 1, y + SLOT_SIZE - 1, withAlpha(toggled ? 0x2EFFFFFF : 0x4CFFFFFF));
-            gui.pose().popPose();
-        }
+        if (hovered) highlight(gui, x, y, withAlpha(toggled ? 0x2EFFFFFF : 0x4CFFFFFF));
+    }
+
+    private static void highlight(GuiGraphics gui, int x, int y, int color) {
+        gui.fill(x + 1, y + 1, x + SLOT_SIZE - 1, y + SLOT_SIZE - 1, 200, color);
     }
 
     private int withAlpha(int argb) {
@@ -208,12 +207,7 @@ public class ItemIconButton extends Button {
             renderIcon(gui, x + 1, y + 1, 0.94F);
             gui.fill(x + SLOT_SIZE - 1, y + 3, x + SLOT_SIZE + 1, y + SLOT_SIZE - 3, 0xFF5AD2FF);
 
-            if (hovered) {
-                gui.pose().pushPose();
-                gui.pose().translate(0.0F, 0.0F, 200.0F);
-                gui.fill(x + 1, y + 1, x + SLOT_SIZE - 1, y + SLOT_SIZE - 1, 0x28FFFFFF);
-                gui.pose().popPose();
-            }
+            if (hovered) highlight(gui, x, y, 0x28FFFFFF);
             return;
         }
 
@@ -226,8 +220,16 @@ public class ItemIconButton extends Button {
         gui.fill(x + 2, y + SLOT_SIZE - 1, x + SLOT_SIZE - 2, y + SLOT_SIZE + 1, shadowAlpha << 24);
 
         gui.pose().pushPose();
-        gui.pose().translate(0.0F, lift, 0.0F);
+        try {
+            gui.pose().translate(0, lift, 0);
+            renderRaisedButton(gui, x, y, hovered, breath);
+            if (hovered) highlight(gui, x, y, 0x2EFFFFFF);
+        } finally {
+            gui.pose().popPose();
+        }
+    }
 
+    private void renderRaisedButton(GuiGraphics gui, int x, int y, boolean hovered, float breath) {
         int haloAlpha = Mth.clamp(Math.round(24.0F + 200.0F * breath), 0, 255);
         int haloColor = (haloAlpha << 24) | 0x5CE0FF;
         gui.fill(x + 1, y - 1, x + SLOT_SIZE - 1, y, haloColor);
@@ -256,19 +258,14 @@ public class ItemIconButton extends Button {
         float iconScale = 0.95F + 0.10F * breath;
         float iconBrightness = 0.78F + 0.22F * breath;
         gui.pose().pushPose();
-        gui.pose().translate(x + SLOT_SIZE * 0.5F, y + SLOT_SIZE * 0.5F, 0.0F);
-        gui.pose().scale(iconScale, iconScale, iconScale);
-        gui.pose().translate(-8.0F, -8.0F, 0.0F);
-        renderIcon(gui, 0, 0, iconBrightness);
-        gui.pose().popPose();
-
-        if (hovered) {
-            gui.pose().pushPose();
-            gui.pose().translate(0.0F, 0.0F, 200.0F);
-            gui.fill(x + 1, y + 1, x + SLOT_SIZE - 1, y + SLOT_SIZE - 1, 0x2EFFFFFF);
+        try {
+            gui.pose().translate(x + SLOT_SIZE * 0.5F, y + SLOT_SIZE * 0.5F, 0.0F);
+            gui.pose().scale(iconScale, iconScale, iconScale);
+            gui.pose().translate(-8.0F, -8.0F, 0.0F);
+            renderIcon(gui, 0, 0, iconBrightness);
+        } finally {
             gui.pose().popPose();
         }
-        gui.pose().popPose();
     }
 
     private void renderIcon(GuiGraphics gui, int iconX, int iconY, float brightness) {

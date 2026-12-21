@@ -5,7 +5,6 @@ import java.util.function.BiPredicate;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
 import net.minecraft.world.InteractionHand;
-import net.minecraft.world.InteractionResult;
 import net.minecraft.world.level.GameType;
 import net.minecraft.world.phys.Vec3;
 import net.neoforged.bus.api.EventPriority;
@@ -18,9 +17,6 @@ import org.lwjgl.glfw.GLFW;
 import willow.train.hexie.HexieCore;
 import willow.train.hexie.base.picking.CaptureSession;
 import willow.train.hexie.base.picking.ControlInputLayout.Device;
-import willow.train.hexie.base.picking.PickableTarget;
-import willow.train.hexie.base.spatial.model.Vec;
-import willow.train.hexie.mc.neoforge1211.compat.SableCompatHooks;
 import willow.train.hexie.render.ActionGroupFrame;
 import willow.train.hexie.render.GizmoOverlaySubmission;
 import willow.train.hexie.render.RenderPose;
@@ -29,7 +25,7 @@ import willow.train.hexie.render.RenderSubmission;
 /**
  * Thin MC 1.21.1 client input &amp; Z0 ray-picking funnel:
  * <ul>
- *   <li>Owns the SINGLE {@code HIGHEST}-priority {@link InputEvent.MouseButton.Pre} entry ({@code P1-10})
+ *   <li>Owns the SINGLE {@code HIGHEST}-priority {@link InputEvent.MouseButton.Pre} entry
  *       and {@code HIGHEST}-priority {@link InputEvent.MouseScrollingEvent} entry so active handle drags
  *       (both captured and unseated {@code directClick}) always consume mouse releases BEFORE any
  *       {@code INTERACT} or vanilla click runs;</li>
@@ -79,7 +75,7 @@ public final class NeoForgeRayPickClientHooks {
         installed = true;
         HexieCore.rayPicker().registerTarget(STATIC_GEOM_TARGET);
         NeoForge.EVENT_BUS.addListener(NeoForgeRayPickClientHooks::onClientTickPre);
-        // SINGLE HIGHEST MouseButton.Pre entrypoint (P1-10): releases active drags BEFORE INTERACT/vanilla.
+        // SINGLE HIGHEST MouseButton.Pre entrypoint: releases active drags BEFORE INTERACT/vanilla.
         NeoForge.EVENT_BUS.addListener(EventPriority.HIGHEST, NeoForgeRayPickClientHooks::onMouseButton);
         NeoForge.EVENT_BUS.addListener(EventPriority.HIGHEST, NeoForgeRayPickClientHooks::onMouseScroll);
         NeoForge.EVENT_BUS.addListener(NeoForgeRayPickClientHooks::onUseItemOversizedPick);

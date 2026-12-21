@@ -28,12 +28,12 @@ import willow.train.hexie.signage.SignageToolService;
 
 /**
  * Outer-boundary MC 1.21.1 NBT &lt;-&gt; {@code :core} signage codec preserving 100% original
- * {@code H:\hexie} save keys verbatim across all 6 carriage signage BlockEntities,
+ * legacy HeXie save keys verbatim across all 6 carriage signage BlockEntities,
  * {@code PassengerDisplayStateNbt}, CRH2A head number, SS7D number plate, and 25G DC600V end-face markings.
  */
 public final class SignageNbtCodec {
 
-    // ---- Exact legacy H:\hexie NBT keys ----
+    // ---- Exact legacy HeXie NBT keys ----
 
     public static final String[] CARRIAGE_TYPE_FIELD_KEYS = {"a", "b", "c", "d", "e"};
     public static final String KEY_CARRIAGE_TYPE_COLOR = "Color";
@@ -205,7 +205,7 @@ public final class SignageNbtCodec {
         String message = tag.contains(KEY_CARRIAGE_NO_MESSAGE)
                 ? tag.getString(KEY_CARRIAGE_NO_MESSAGE)
                 : SignageCellData.CarriageNoSign.DEFAULT.message();
-        // Exact H:\hexie key: "left" (NOT "open"), default true when absent
+        // Legacy signs use "left", defaulting to true when absent.
         boolean left = !tag.contains(KEY_CARRIAGE_NO_LEFT) || tag.getBoolean(KEY_CARRIAGE_NO_LEFT);
         int color = tag.contains(KEY_CARRIAGE_NO_COLOR)
                 ? (tag.getInt(KEY_CARRIAGE_NO_COLOR) & 0xFFFFFF)
@@ -709,13 +709,8 @@ public final class SignageNbtCodec {
         return SignTypography.EMU_DARK;
     }
 
-    @SuppressWarnings({"rawtypes", "unchecked"})
     private static @Nullable String stringPropertyByName(BlockState state, String name) {
-        for (Property prop : state.getProperties()) {
-            if (name.equals(prop.getName())) {
-                return prop.getName(state.getValue(prop));
-            }
-        }
-        return null;
+        Property<?> property = state.getBlock().getStateDefinition().getProperty(name);
+        return property == null ? null : BlockStateCodec.valueName(state, property);
     }
 }

@@ -13,6 +13,7 @@ import willow.train.hexie.base.space.BlockStateData;
 import willow.train.hexie.base.spatial.model.Cell;
 import willow.train.hexie.base.spatial.model.Face;
 import willow.train.hexie.base.spatial.model.Vec;
+import willow.train.hexie.base.text.DisplayText;
 import willow.train.hexie.carbody.MultiBlockTransaction;
 import willow.train.hexie.render.ActionGroupFrame;
 import willow.train.hexie.render.InstanceParams;
@@ -36,7 +37,7 @@ public final class GroundStationSignService {
     public static final String DEFAULT_TEXT = "滚滚长江东逝水";
     public static final int INK_ARGB = 0xFF171717;
 
-    /** Board face geometry in 1/16 block units matching {@code H:\hexie GroundStationSignRenderer.java:47-57}. */
+    /** Face dimensions in sixteenths of a block. */
     public static final float BOARD_TOP_SIXTEENTHS = 43.0f;
     public static final float BOARD_BOTTOM_SIXTEENTHS = 24.0f;
     public static final float BOARD_WIDTH_SIXTEENTHS = 32.0f;
@@ -47,7 +48,7 @@ public final class GroundStationSignService {
 
     /**
      * Exact top-down Y coordinates (in 1/16 block units from board top y=43.0) matching
-     * {@code H:\hexie GroundStationSignRenderer.java:47-57} and {@code SignTextRenderer.java:156} (D3-08):
+     * {@code GroundStationSignRenderer.java:47-57} and {@code SignTextRenderer.java:156} (D3-08):
      * {@code SignTextRenderer.drawLine} places the top edge of ink at {@code boardY} extending downward.
      */
     public static final float STATION_NAME_BOARD_Y = 35.8f;
@@ -115,13 +116,7 @@ public final class GroundStationSignService {
 
     /** Exact sanitization matching original {@code GroundStationSignEntity.clean}. */
     public static String clean(String value) {
-        if (value == null) return "";
-        StringBuilder out = new StringBuilder();
-        value.codePoints()
-                .filter(c -> !Character.isISOControl(c) && c != 0xA7 && Character.getType(c) != Character.FORMAT)
-                .limit(MAX_TEXT)
-                .forEach(out::appendCodePoint);
-        return out.toString();
+        return DisplayText.clean(value, MAX_TEXT);
     }
 
     /** Builds the exact 9-cell 3x3 {@link MultiBlockTransaction.MultiBlockLayout} rooted at bottom center. */
@@ -154,7 +149,7 @@ public final class GroundStationSignService {
     }
 
     /**
-     * Produces a Channel B {@link VectorTextSurface} matching original {@code H:\hexie GroundStationSignRenderer.renderFace}:
+     * Produces a Channel B {@link VectorTextSurface} matching original {@code GroundStationSignRenderer.renderFace}:
      * board face spans 32x19 sixteenths (2.0m x 1.1875m), transparent background, exact top-down Y layout
      * ({@code 7.2f} / {@code 12.3f} / {@code 15.6f} / {@code 16.6f}), font profiles, and solid filled arrows.
      */

@@ -1,7 +1,6 @@
 package willow.train.hexie.compat.straighttrack;
 
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -76,52 +75,34 @@ public final class StraightTrackBridge {
     }
 
     public static void upsertBlock(ServerLevel level, BlockPos pos, Direction.Axis axis) {
-        if (level == null || pos == null || axis == null || axis == Direction.Axis.Y) {
-            return;
-        }
-        int crossCoord = axis == Direction.Axis.X ? pos.getZ() : pos.getX();
-        rebuildChunkLineInternal(
-                level, pos.getX() >> 4, pos.getZ() >> 4, axis, pos.getY(), crossCoord, pos, axis);
+        applyEdit(level, pos, axis, axis);
     }
 
-    /**
-     * Handles an in-place axis change (e.g. Harmony Wrench rotation {@code X <-> Z} or {@code /setblock}):
-     * rebuilds both the previous axis line (excluding {@code pos}) and the new axis line (including {@code pos}).
-     */
+    /** Rebuild both lines even if the level still reports the old state during a rotation. */
     public static void rotateBlock(
             ServerLevel level, BlockPos pos, Direction.Axis oldAxis, Direction.Axis newAxis) {
-        if (level == null || pos == null || newAxis == null || newAxis == Direction.Axis.Y) {
-            return;
-        }
-        int cx = pos.getX() >> 4;
-        int cz = pos.getZ() >> 4;
-        int y = pos.getY();
-        if (oldAxis != null && oldAxis != Direction.Axis.Y && oldAxis != newAxis) {
-            int oldCross = oldAxis == Direction.Axis.X ? pos.getZ() : pos.getX();
-            rebuildChunkLineInternal(level, cx, cz, oldAxis, y, oldCross, pos, newAxis);
-        }
-        int newCross = newAxis == Direction.Axis.X ? pos.getZ() : pos.getX();
-        rebuildChunkLineInternal(level, cx, cz, newAxis, y, newCross, pos, newAxis);
+        if (!horizontal(newAxis)) return;
+        if (oldAxis != newAxis) removeBlock(level, pos, oldAxis);
+        upsertBlock(level, pos, newAxis);
     }
 
     public static void removeBlock(ServerLevel level, BlockPos pos, Direction.Axis oldAxis) {
-        if (level == null || pos == null || oldAxis == null || oldAxis == Direction.Axis.Y) {
-            return;
-        }
-        int crossCoord = oldAxis == Direction.Axis.X ? pos.getZ() : pos.getX();
-        rebuildChunkLineInternal(
-                level, pos.getX() >> 4, pos.getZ() >> 4, oldAxis, pos.getY(), crossCoord, pos, null);
+        applyEdit(level, pos, oldAxis, null);
     }
 
     public static void removeBlock(ServerLevel level, BlockPos pos) {
-        if (level == null || pos == null) {
-            return;
-        }
-        int cx = pos.getX() >> 4;
-        int cz = pos.getZ() >> 4;
-        int y = pos.getY();
-        rebuildChunkLineInternal(level, cx, cz, Direction.Axis.X, y, pos.getZ(), pos, null);
-        rebuildChunkLineInternal(level, cx, cz, Direction.Axis.Z, y, pos.getX(), pos, null);
+        removeBlock(level, pos, Direction.Axis.X);
+        removeBlock(level, pos, Direction.Axis.Z);
+    }
+
+    private static boolean horizontal(Direction.Axis axis) {
+        return axis == Direction.Axis.X || axis == Direction.Axis.Z;
+    }
+
+    private static void applyEdit(ServerLevel level, BlockPos pos, Direction.Axis axis, Direction.Axis placed) {
+        if (pos == null || !horizontal(axis)) return;
+        int cross = axis == Direction.Axis.X ? pos.getZ() : pos.getX();
+        rebuild(level, pos.getX() >> 4, pos.getZ() >> 4, axis, pos.getY(), cross, pos, placed);
     }
 
     /**
@@ -140,212 +121,101 @@ public final class StraightTrackBridge {
             Direction.Axis axis,
             int y,
             int crossCoord) {
-        rebuildChunkLineInternal(level, chunkCoordX, chunkCoordZ, axis, y, crossCoord, null, null);
+        rebuild(level, chunkCoordX, chunkCoordZ, axis, y, crossCoord, null, null);
     }
 
-    private static void rebuildChunkLineInternal(
-            ServerLevel level,
-            int chunkCoordX,
-            int chunkCoordZ,
-            Direction.Axis axis,
-            int y,
-            int crossCoord,
-            BlockPos overridePos,
-            Direction.Axis overrideAxis) {
-        if (level == null || axis == null || axis == Direction.Axis.Y) {
-            return;
-        }
+    private static void rebuild(ServerLevel level, int cx, int cz, Direction.Axis axis, int y, int cross,
+                                BlockPos edited, Direction.Axis placed) {
+        if (level == null || !horizontal(axis)) return;
         boolean xAxis = axis == Direction.Axis.X;
-        if (xAxis ? (crossCoord >> 4) != chunkCoordZ : (crossCoord >> 4) != chunkCoordX) {
-            return;
-        }
-        if (!level.hasChunk(chunkCoordX, chunkCoordZ)) {
-            return;
-        }
+        if ((cross >> 4) != (xAxis ? cz : cx) || !level.hasChunk(cx, cz)) return;
         TrackNetwork net = NeoForgeHexieServerState.trackNetwork(level);
-        if (net == null) {
-            return;
-        }
-        ExternalTrackSink sink = NeoForgeHexieServerState.externalTrackSink(level);
-        if (sink == null) {
-            return;
-        }
+        if (net == null) return;
 
-        int lineBase = (xAxis ? chunkCoordX : chunkCoordZ) << 4;
-        int lineLimit = lineBase + 16;
-        long chunkKey = RegionKey.chunkKey(chunkCoordX, chunkCoordZ);
-
-        boolean[] present = new boolean[16];
-        BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos();
-        boolean hasOverride = overridePos != null
-                && overridePos.getY() == y
-                && (xAxis ? overridePos.getZ() == crossCoord : overridePos.getX() == crossCoord);
-        int overrideCoord = hasOverride ? (xAxis ? overridePos.getX() : overridePos.getZ()) : 0;
-
-        for (int offset = 0; offset < 16; offset++) {
-            int coord = lineBase + offset;
-            if (hasOverride && coord == overrideCoord) {
-                present[offset] = (overrideAxis == axis);
-                continue;
-            }
-            if (xAxis) {
-                cursor.set(coord, y, crossCoord);
-            } else {
-                cursor.set(crossCoord, y, coord);
-            }
-            BlockState state = level.getBlockState(cursor);
-            present[offset] = state.getBlock() instanceof StraightTrackBlock
-                    && state.getValue(StraightTrackBlock.AXIS) == axis;
-        }
-
-        Map<Long, EdgeGeometry> desiredById = new LinkedHashMap<>();
-        int offset = 0;
-        while (offset < 16) {
-            if (!present[offset]) {
-                offset++;
-                continue;
-            }
-            int startOffset = offset;
-            while (offset < 16 && present[offset]) {
-                offset++;
-            }
-            int runStart = lineBase + startOffset;
-            int runEndExclusive = lineBase + offset;
-            long edgeId = packMacroEdgeId(xAxis, y, crossCoord, runStart, runEndExclusive);
-            long fromNode = xAxis
-                    ? packAxisNode(true, runStart, y, crossCoord)
-                    : packAxisNode(false, crossCoord, y, runStart);
-            long toNode = xAxis
-                    ? packAxisNode(true, runEndExclusive, y, crossCoord)
-                    : packAxisNode(false, crossCoord, y, runEndExclusive);
-            List<Point3> samples = buildSamples(xAxis, y, crossCoord, runStart, runEndExclusive);
-            long revision = net.hasEdge(edgeId)
-                    ? net.graph().geometry(edgeId).geometryRevision() + 1L
-                    : 1L;
-            desiredById.put(edgeId, new EdgeGeometry(edgeId, fromNode, toNode, revision, samples));
-        }
-
-        Set<Long> chunkEdgeIds = net.graph().edgesInChunk(chunkKey);
-        Map<Long, EdgeGeometry> existingLineById = new LinkedHashMap<>();
-        for (long edgeId : chunkEdgeIds) {
-            if (!net.hasEdge(edgeId)) {
-                continue;
-            }
-            EdgeGeometry geom = net.graph().geometry(edgeId);
-            if (belongsToStraightTrackLine(geom, xAxis, lineBase, lineLimit, y, crossCoord)) {
-                existingLineById.put(edgeId, geom);
-            }
-        }
-
-        Set<Long> removedIds = new LinkedHashSet<>();
-        for (long existingId : existingLineById.keySet()) {
-            if (!desiredById.containsKey(existingId)) {
-                removedIds.add(existingId);
-            }
+        long chunk = RegionKey.chunkKey(cx, cz);
+        ChunkLine line = new ChunkLine(axis, y, cross, (xAxis ? cx : cz) << 4);
+        Set<Long> removed = new LinkedHashSet<>();
+        for (long id : net.graph().edgesInChunk(chunk)) {
+            if (line.owns(net.graph().geometry(id))) removed.add(id);
         }
 
         List<RailwayGraph.TrackEdge> replacements = new ArrayList<>();
-        Set<Long> chunkFootprint = Set.of(chunkKey);
-        for (Map.Entry<Long, EdgeGeometry> entry : desiredById.entrySet()) {
-            long edgeId = entry.getKey();
-            EdgeGeometry desired = entry.getValue();
-            EdgeGeometry existing = existingLineById.get(edgeId);
-            if (existing != null && sameGeometry(existing, desired)) {
-                continue;
+        line.scan(level, edited, placed, (start, end) -> {
+            long id = line.edgeId(start, end);
+            EdgeGeometry previous = removed.remove(id) ? net.graph().geometry(id) : null;
+            List<Point3> samples = line.samples(start, end);
+            if (previous != null && !previous.hasCant() && previous.samples().equals(samples)) return;
+
+            // RailwayGraph assigns the next revision when replacing or restoring a known id.
+            EdgeGeometry next = new EdgeGeometry(id, line.node(start), line.node(end), 1L, samples);
+            replacements.add(new RailwayGraph.TrackEdge(next, Set.of(chunk)));
+        });
+        if (replacements.isEmpty() && removed.isEmpty()) return;
+        ExternalTrackSink sink = NeoForgeHexieServerState.externalTrackSink(level);
+        if (sink != null) sink.editChunk(chunk, replacements, removed, Map.of());
+    }
+
+    /** All coordinates along a run are absolute. The end node lies just beyond its last block. */
+    private record ChunkLine(Direction.Axis axis, int y, int cross, int base) {
+        boolean alongX() {
+            return axis == Direction.Axis.X;
+        }
+
+        void scan(ServerLevel level, BlockPos edited, Direction.Axis placed, RunConsumer runs) {
+            var cursor = new BlockPos.MutableBlockPos();
+            int start = base;
+            int limit = base + 16;
+            for (int coord = base; coord < limit; coord++) {
+                cursor.set(alongX() ? coord : cross, y, alongX() ? cross : coord);
+                if (cursor.equals(edited) ? placed == axis : matches(level.getBlockState(cursor))) continue;
+                if (start < coord) runs.accept(start, coord);
+                start = coord + 1;
             }
-            replacements.add(new RailwayGraph.TrackEdge(desired, chunkFootprint));
+            if (start < limit) runs.accept(start, limit);
         }
 
-        if (replacements.isEmpty() && removedIds.isEmpty()) {
-            return;
+        private boolean matches(BlockState state) {
+            return state.getBlock() instanceof StraightTrackBlock && state.getValue(StraightTrackBlock.AXIS) == axis;
         }
-        sink.editChunk(chunkKey, replacements, removedIds, Map.of());
+
+        long edgeId(int start, int end) {
+            return packMacroEdgeId(alongX(), y, cross, start, end);
+        }
+
+        long node(int coordinate) {
+            return alongX() ? packAxisNode(true, coordinate, y, cross) : packAxisNode(false, cross, y, coordinate);
+        }
+
+        List<Point3> samples(int start, int end) {
+            double height = y + BogeyTuning.RAIL_SURFACE_HEIGHT;
+            double center = cross + 0.5;
+            return alongX()
+                    ? List.of(new Point3(start, height, center), new Point3(end, height, center))
+                    : List.of(new Point3(center, height, start), new Point3(center, height, end));
+        }
+
+        boolean owns(EdgeGeometry geometry) {
+            int start = coordinate(geometry.fromNode());
+            int end = coordinate(geometry.toNode());
+            if (start < base || end > base + 16 || start >= end) return false;
+            if (geometry.fromNode() != node(start) || geometry.toNode() != node(end)) return false;
+            if (geometry.edgeId() == edgeId(start, end)) return true;
+
+            // Old saves used the block position. Require an exact match before retiring a legacy edge.
+            if (end != start + 1) return false;
+            long legacy = alongX() ? BlockPos.asLong(start, y, cross) : BlockPos.asLong(cross, y, start);
+            return geometry.edgeId() == legacy && geometry.samples().equals(samples(start, end));
+        }
+
+        private int coordinate(long node) {
+            // Sign-extend the 26-bit X or Z field from packAxisNode.
+            return (int) ((node << (alongX() ? 1 : 27)) >> 38);
+        }
     }
 
-    private static List<Point3> buildSamples(
-            boolean xAxis, int y, int crossCoord, int runStart, int runEndExclusive) {
-        double railY = y + BogeyTuning.RAIL_SURFACE_HEIGHT;
-        if (xAxis) {
-            double zCenter = crossCoord + 0.5;
-            return List.of(
-                    new Point3(runStart, railY, zCenter),
-                    new Point3(runEndExclusive, railY, zCenter));
-        }
-        double xCenter = crossCoord + 0.5;
-        return List.of(
-                new Point3(xCenter, railY, runStart),
-                new Point3(xCenter, railY, runEndExclusive));
-    }
-
-    private static boolean belongsToStraightTrackLine(
-            EdgeGeometry geometry,
-            boolean xAxis,
-            int lineBase,
-            int lineLimit,
-            int y,
-            int crossCoord) {
-        long fromNode = geometry.fromNode();
-        long toNode = geometry.toNode();
-        if (unpackIsXAxis(fromNode) != xAxis || unpackIsXAxis(toNode) != xAxis) {
-            return false;
-        }
-        if (unpackNodeY(fromNode) != y || unpackNodeY(toNode) != y) {
-            return false;
-        }
-        int runStart;
-        int runEndExclusive;
-        if (xAxis) {
-            if (unpackNodeZ(fromNode) != crossCoord || unpackNodeZ(toNode) != crossCoord) {
-                return false;
-            }
-            runStart = unpackNodeX(fromNode);
-            runEndExclusive = unpackNodeX(toNode);
-        } else {
-            if (unpackNodeX(fromNode) != crossCoord || unpackNodeX(toNode) != crossCoord) {
-                return false;
-            }
-            runStart = unpackNodeZ(fromNode);
-            runEndExclusive = unpackNodeZ(toNode);
-        }
-        if (runStart < lineBase || runEndExclusive > lineLimit || runStart >= runEndExclusive) {
-            return false;
-        }
-        long edgeId = geometry.edgeId();
-        if (edgeId == packMacroEdgeId(xAxis, y, crossCoord, runStart, runEndExclusive)) {
-            return true;
-        }
-        // Seamless cleanup of legacy 1-block micro-edges from pre-macro-edge saves:
-        if (runEndExclusive == runStart + 1) {
-            long legacyBlockId = xAxis
-                    ? BlockPos.asLong(runStart, y, crossCoord)
-                    : BlockPos.asLong(crossCoord, y, runStart);
-            if (edgeId == legacyBlockId) {
-                return geometry.samples().equals(buildSamples(xAxis, y, crossCoord, runStart, runEndExclusive));
-            }
-        }
-        return false;
-    }
-
-    private static boolean sameGeometry(EdgeGeometry existing, EdgeGeometry desired) {
-        return existing.fromNode() == desired.fromNode()
-                && existing.toNode() == desired.toNode()
-                && existing.samples().equals(desired.samples());
-    }
-
-    private static boolean unpackIsXAxis(long nodeId) {
-        return nodeId < 0L;
-    }
-
-    private static int unpackNodeX(long nodeId) {
-        return (int) ((nodeId << 1) >> 38);
-    }
-
-    private static int unpackNodeZ(long nodeId) {
-        return (int) ((nodeId << 27) >> 38);
-    }
-
-    private static int unpackNodeY(long nodeId) {
-        return (int) ((nodeId << 53) >> 53);
+    @FunctionalInterface
+    private interface RunConsumer {
+        void accept(int start, int end);
     }
 
     private static long mix64(long z) {

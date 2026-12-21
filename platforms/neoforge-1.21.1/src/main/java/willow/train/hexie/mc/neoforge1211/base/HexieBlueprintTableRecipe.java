@@ -14,7 +14,7 @@ import net.minecraft.world.item.crafting.SingleRecipeInput;
 import net.minecraft.world.level.Level;
 import willow.train.hexie.HexieCore;
 
-/** Verbatim port of original {@code H:\hexie} {@code HexieBlueprintTableRecipe}. */
+/** Recipe used by the blueprint table. */
 public class HexieBlueprintTableRecipe extends SingleItemRecipe {
     public final ResourceLocation img_location;
     public final int level_require, exp_consume;

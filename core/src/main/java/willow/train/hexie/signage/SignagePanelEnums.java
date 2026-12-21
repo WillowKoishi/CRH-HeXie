@@ -4,7 +4,7 @@ import java.util.Optional;
 
 /**
  * Pure-Java canonical panel, floor/slab, upper-panel, display-mount, display-column,
- * attachment-hit, and Harmony-direction enums migrated verbatim from {@code H:\hexie}.
+ * attachment-hit, and Harmony-direction enums migrated from legacy HeXie.
  *
  * <p>Exact counts preserved 1:1 for save/blockstate compatibility:
  * <ul>
@@ -236,89 +236,34 @@ public final class SignagePanelEnums {
         }
     }
 
-    /**
-     * Exact 7 electronic passenger display mount layouts verbatim from
-     * {@code world/blocks/signs/PanelDisplayMount.java}, 1:1 isomorphic to {@link PanelDisplayLayout}.
-     */
+    /** Compatibility names for saved panel layouts. All layout transitions live in PanelDisplayLayout. */
     public enum PanelDisplayMountKind {
-        NONE("none", 0, true),
-        NUMBER_LEFT("number_left", 1, true),
-        NUMBER_RIGHT("number_right", 1, false),
-        SIGN_LEFT("sign_left", 2, false),
-        SIGN_RIGHT("sign_right", 2, true),
-        NUMBER_LEFT_SIGN_RIGHT("number_left_sign_right", 3, true),
-        SIGN_LEFT_NUMBER_RIGHT("sign_left_number_right", 3, false);
+        NONE,
+        NUMBER_LEFT,
+        NUMBER_RIGHT,
+        SIGN_LEFT,
+        SIGN_RIGHT,
+        NUMBER_LEFT_SIGN_RIGHT,
+        SIGN_LEFT_NUMBER_RIGHT;
 
-        private static final PanelDisplayMountKind[] VALUES = values();
-        private final String serializedName;
-        private final int mask;
-        private final boolean numberLeft;
+        private final PanelDisplayLayout layout = PanelDisplayLayout.valueOf(name());
 
-        PanelDisplayMountKind(String serializedName, int mask, boolean numberLeft) {
-            this.serializedName = serializedName;
-            this.mask = mask;
-            this.numberLeft = numberLeft;
-        }
-
-        public String serializedName() {
-            return serializedName;
-        }
-
-        @Override
-        public String toString() {
-            return serializedName;
-        }
-
-        public boolean hasNumber() {
-            return (mask & 1) != 0;
-        }
-
-        public boolean hasSign() {
-            return (mask & 2) != 0;
-        }
-
-        public boolean numberLeft() {
-            return numberLeft;
-        }
-
-        public PanelDisplayMountKind add(boolean number) {
-            return of(mask | (number ? 1 : 2), numberLeft);
-        }
-
-        public PanelDisplayMountKind remove(boolean number) {
-            return of(mask & ~(number ? 1 : 2), numberLeft);
-        }
-
-        public PanelDisplayMountKind swap() {
-            return of(mask, !numberLeft);
-        }
-
-        public PanelDisplayLayout toLayout() {
-            return PanelDisplayLayout.valueOf(name());
-        }
+        public String serializedName() { return layout.serializedName(); }
+        @Override public String toString() { return serializedName(); }
+        public boolean hasNumber() { return layout.hasNumber(); }
+        public boolean hasSign() { return layout.hasSign(); }
+        public boolean numberLeft() { return layout.numberLeft(); }
+        public PanelDisplayMountKind add(boolean number) { return fromLayout(layout.add(number)); }
+        public PanelDisplayMountKind remove(boolean number) { return fromLayout(layout.remove(number)); }
+        public PanelDisplayMountKind swap() { return fromLayout(layout.swap()); }
+        public PanelDisplayLayout toLayout() { return layout; }
 
         public static PanelDisplayMountKind fromLayout(PanelDisplayLayout layout) {
             return layout == null ? NONE : valueOf(layout.name());
         }
 
         public static PanelDisplayMountKind fromName(String name) {
-            if (name != null) {
-                for (PanelDisplayMountKind value : VALUES) {
-                    if (value.serializedName.equals(name)) {
-                        return value;
-                    }
-                }
-            }
-            return NONE;
-        }
-
-        private static PanelDisplayMountKind of(int mask, boolean left) {
-            return switch (mask) {
-                case 1 -> left ? NUMBER_LEFT : NUMBER_RIGHT;
-                case 2 -> left ? SIGN_RIGHT : SIGN_LEFT;
-                case 3 -> left ? NUMBER_LEFT_SIGN_RIGHT : SIGN_LEFT_NUMBER_RIGHT;
-                default -> NONE;
-            };
+            return fromLayout(PanelDisplayLayout.fromName(name));
         }
     }
 

@@ -767,9 +767,8 @@ final class HexiePostProcess {
     static void applyPostProcess(Camera camera, Matrix4f modelView, Matrix4f projection, RenderSettings settings) {
         ForwardLight.endFrameSamplers();
         if (initFailed || !ForwardLight.supportsGpuForward() || !ForwardLight.isActive() || settings == null) return;
-        boolean skyEnabled = skyRenderedThisFrame;
         boolean postEnabled = settings.get(RenderSettings.Field.POST_PROCESS) != 0;
-        if (!skyEnabled && !postEnabled) return;
+        if (!skyRenderedThisFrame && !postEnabled) return;
 
         var mc = Minecraft.getInstance();
         if (mc == null || mc.getMainRenderTarget() == null) return;
@@ -780,6 +779,9 @@ final class HexiePostProcess {
         int mainDepth = mainTarget.getDepthTextureId();
         if (w <= 0 || h <= 0 || mainFbo == 0 || mainColor == 0 || mainDepth == 0) return;
         if (!ensureResources(w, h)) return;
+        // A resize between the snapshot and composite discards the old background.
+        boolean skyEnabled = skyRenderedThisFrame;
+        if (!skyEnabled && !postEnabled) return;
 
         SCRATCH_VP.set(projection).mul(modelView);
         SCRATCH_INV_VP.set(SCRATCH_VP).invert();
@@ -889,11 +891,34 @@ final class HexiePostProcess {
     }
 
     private static boolean ensureResources(int targetW, int targetH) {
+        if (initFailed || targetW <= 0 || targetH <= 0) return false;
+        if (targetW == width && targetH == height) return true;
         if (!GL.getCapabilities().OpenGL45) {
             initFailed = true;
             return false;
         }
-        if (dummyVao == 0) {
+        int limit = glGetInteger(GL_MAX_TEXTURE_SIZE);
+        if (targetW > limit || targetH > limit || targetW > glGetInteger(GL_MAX_FRAMEBUFFER_WIDTH)
+                || targetH > glGetInteger(GL_MAX_FRAMEBUFFER_HEIGHT)) return false;
+        if (dummyVao == 0 && !initializePrograms()) return false;
+
+        disposeRenderTargets();
+        boolean complete = false;
+        try {
+            complete = createRenderTargets(targetW, targetH);
+            if (complete) {
+                width = targetW;
+                height = targetH;
+            }
+            return complete;
+        } finally {
+            if (!complete) disposeRenderTargets();
+        }
+    }
+
+    private static boolean initializePrograms() {
+        boolean ready = false;
+        try {
             linkSkyPrograms();
             bloomPrefilterProg = linkProgram("post_bloom_prefilter", FULLSCREEN_VS, BLOOM_PREFILTER_FS);
             bloomDownProg = linkProgram("post_bloom_down", FULLSCREEN_VS, BLOOM_DOWN_FS);
@@ -901,101 +926,96 @@ final class HexiePostProcess {
             if (opaqueSnapProg == 0 || cloudProg == 0 || bloomPrefilterProg == 0 || bloomDownProg == 0
                     || bloomUpProg == 0 || compositeProg == 0) {
                 LOGGER.warn("Failed to link HeXie post-processing shaders; disabling post-processing");
-                dispose();
-                initFailed = true;
                 return false;
             }
             dummyVao = glCreateVertexArrays();
             noiseTex = createTileableNoiseTex256();
-            locSnapColor = glGetUniformLocation(opaqueSnapProg, "u_Color");
-            locSnapDepth = glGetUniformLocation(opaqueSnapProg, "u_Depth");
-            locSnapClouds = glGetUniformLocation(opaqueSnapProg, "u_Clouds");
-            locSnapInvVp = glGetUniformLocation(opaqueSnapProg, "u_InvViewProj");
-            locSnapSunDir = glGetUniformLocation(opaqueSnapProg, "u_RealSunDir");
-            locSnapSkyZenith = glGetUniformLocation(opaqueSnapProg, "u_SkyZenith");
-            locSnapSkyHorizon = glGetUniformLocation(opaqueSnapProg, "u_SkyHorizon");
-            locSnapWeather = glGetUniformLocation(opaqueSnapProg, "u_Weather");
-            locSnapSkyEnabled = glGetUniformLocation(opaqueSnapProg, "u_SkyEnabled");
-            locSnapHasClouds = glGetUniformLocation(opaqueSnapProg, "u_HasClouds");
-            locCloudDepth = glGetUniformLocation(cloudProg, "u_Depth");
-            locCloudNoise = glGetUniformLocation(cloudProg, "u_Noise");
-            locCloudInvVp = glGetUniformLocation(cloudProg, "u_InvViewProj");
-            locCloudCamPos = glGetUniformLocation(cloudProg, "u_CamPos");
-            locCloudSunDir = glGetUniformLocation(cloudProg, "u_RealSunDir");
-            locCloudSunCol = glGetUniformLocation(cloudProg, "u_SunColor");
-            locCloudSkyZenith = glGetUniformLocation(cloudProg, "u_SkyZenith");
-            locCloudSkyHorizon = glGetUniformLocation(cloudProg, "u_SkyHorizon");
-            locCloudWeather = glGetUniformLocation(cloudProg, "u_Weather");
-            locCloudTime = glGetUniformLocation(cloudProg, "u_Time");
-            locCloudMode = glGetUniformLocation(cloudProg, "u_CloudMode");
-            locPreSrc = glGetUniformLocation(bloomPrefilterProg, "u_Src");
-            locPreTexel = glGetUniformLocation(bloomPrefilterProg, "u_TexelSize");
-            locPreThresh = glGetUniformLocation(bloomPrefilterProg, "u_Threshold");
-            locPreKnee = glGetUniformLocation(bloomPrefilterProg, "u_Knee");
-            locDownSrc = glGetUniformLocation(bloomDownProg, "u_Src");
-            locDownTexel = glGetUniformLocation(bloomDownProg, "u_TexelSize");
-            locUpSrc = glGetUniformLocation(bloomUpProg, "u_Src");
-            locUpTexel = glGetUniformLocation(bloomUpProg, "u_TexelSize");
-            locCompColor = glGetUniformLocation(compositeProg, "u_Color");
-            locCompDepth = glGetUniformLocation(compositeProg, "u_Depth");
-            locCompBloom = glGetUniformLocation(compositeProg, "u_Bloom");
-            locCompBackground = glGetUniformLocation(compositeProg, "u_Background");
-            locCompInvVp = glGetUniformLocation(compositeProg, "u_InvViewProj");
-            locCompSunDir = glGetUniformLocation(compositeProg, "u_RealSunDir");
-            locCompSunCol = glGetUniformLocation(compositeProg, "u_SunColor");
-            locCompSkyZenith = glGetUniformLocation(compositeProg, "u_SkyZenith");
-            locCompSkyHorizon = glGetUniformLocation(compositeProg, "u_SkyHorizon");
-            locCompWeather = glGetUniformLocation(compositeProg, "u_Weather");
-            locCompPostParams = glGetUniformLocation(compositeProg, "u_PostParams");
-            locCompFogFar = glGetUniformLocation(compositeProg, "u_FogFar");
-            locCompSkipAerial = glGetUniformLocation(compositeProg, "u_SkipAerial");
-            locCompSkyEnabled = glGetUniformLocation(compositeProg, "u_SkyEnabled");
-            locCompPostEnabled = glGetUniformLocation(compositeProg, "u_PostEnabled");
-        }
-        if (width == targetW && height == targetH && opaqueFbo != 0 && cloudFbo != 0 && postFbo != 0 && bloomFbo[0] != 0) {
+            if (dummyVao == 0 || noiseTex == 0) return false;
+            cacheUniformLocations();
+            ready = true;
             return true;
+        } finally {
+            if (!ready) {
+                dispose();
+                initFailed = true;
+            }
         }
-        disposeRenderTargets();
-        width = targetW;
-        height = targetH;
+    }
 
-        // 1. Full-res 1:1 Opaque + Sky/Cloud Snapshot FBO (RGBA8 color + R32F depth -> crisp thin pillars, catenary & distant trains!)
+    private static void cacheUniformLocations() {
+        locSnapColor = glGetUniformLocation(opaqueSnapProg, "u_Color");
+        locSnapDepth = glGetUniformLocation(opaqueSnapProg, "u_Depth");
+        locSnapClouds = glGetUniformLocation(opaqueSnapProg, "u_Clouds");
+        locSnapInvVp = glGetUniformLocation(opaqueSnapProg, "u_InvViewProj");
+        locSnapSunDir = glGetUniformLocation(opaqueSnapProg, "u_RealSunDir");
+        locSnapSkyZenith = glGetUniformLocation(opaqueSnapProg, "u_SkyZenith");
+        locSnapSkyHorizon = glGetUniformLocation(opaqueSnapProg, "u_SkyHorizon");
+        locSnapWeather = glGetUniformLocation(opaqueSnapProg, "u_Weather");
+        locSnapSkyEnabled = glGetUniformLocation(opaqueSnapProg, "u_SkyEnabled");
+        locSnapHasClouds = glGetUniformLocation(opaqueSnapProg, "u_HasClouds");
+
+        locCloudDepth = glGetUniformLocation(cloudProg, "u_Depth");
+        locCloudNoise = glGetUniformLocation(cloudProg, "u_Noise");
+        locCloudInvVp = glGetUniformLocation(cloudProg, "u_InvViewProj");
+        locCloudCamPos = glGetUniformLocation(cloudProg, "u_CamPos");
+        locCloudSunDir = glGetUniformLocation(cloudProg, "u_RealSunDir");
+        locCloudSunCol = glGetUniformLocation(cloudProg, "u_SunColor");
+        locCloudSkyZenith = glGetUniformLocation(cloudProg, "u_SkyZenith");
+        locCloudSkyHorizon = glGetUniformLocation(cloudProg, "u_SkyHorizon");
+        locCloudWeather = glGetUniformLocation(cloudProg, "u_Weather");
+        locCloudTime = glGetUniformLocation(cloudProg, "u_Time");
+        locCloudMode = glGetUniformLocation(cloudProg, "u_CloudMode");
+
+        locPreSrc = glGetUniformLocation(bloomPrefilterProg, "u_Src");
+        locPreTexel = glGetUniformLocation(bloomPrefilterProg, "u_TexelSize");
+        locPreThresh = glGetUniformLocation(bloomPrefilterProg, "u_Threshold");
+        locPreKnee = glGetUniformLocation(bloomPrefilterProg, "u_Knee");
+        locDownSrc = glGetUniformLocation(bloomDownProg, "u_Src");
+        locDownTexel = glGetUniformLocation(bloomDownProg, "u_TexelSize");
+        locUpSrc = glGetUniformLocation(bloomUpProg, "u_Src");
+        locUpTexel = glGetUniformLocation(bloomUpProg, "u_TexelSize");
+
+        locCompColor = glGetUniformLocation(compositeProg, "u_Color");
+        locCompDepth = glGetUniformLocation(compositeProg, "u_Depth");
+        locCompBloom = glGetUniformLocation(compositeProg, "u_Bloom");
+        locCompBackground = glGetUniformLocation(compositeProg, "u_Background");
+        locCompInvVp = glGetUniformLocation(compositeProg, "u_InvViewProj");
+        locCompSunDir = glGetUniformLocation(compositeProg, "u_RealSunDir");
+        locCompSunCol = glGetUniformLocation(compositeProg, "u_SunColor");
+        locCompSkyZenith = glGetUniformLocation(compositeProg, "u_SkyZenith");
+        locCompSkyHorizon = glGetUniformLocation(compositeProg, "u_SkyHorizon");
+        locCompWeather = glGetUniformLocation(compositeProg, "u_Weather");
+        locCompPostParams = glGetUniformLocation(compositeProg, "u_PostParams");
+        locCompFogFar = glGetUniformLocation(compositeProg, "u_FogFar");
+        locCompSkipAerial = glGetUniformLocation(compositeProg, "u_SkipAerial");
+        locCompSkyEnabled = glGetUniformLocation(compositeProg, "u_SkyEnabled");
+        locCompPostEnabled = glGetUniformLocation(compositeProg, "u_PostEnabled");
+    }
+
+    private static boolean createRenderTargets(int targetW, int targetH) {
+        // Opaque color and sampled depth share one full-resolution snapshot.
         opaqueW = targetW;
         opaqueH = targetH;
         opaqueColorTex = createTex2D(GL_RGBA8, opaqueW, opaqueH, GL_LINEAR);
         opaqueDepthTex = createTex2D(GL_R32F, opaqueW, opaqueH, GL_NEAREST);
         opaqueFbo = glCreateFramebuffers();
+        if (opaqueFbo == 0 || opaqueColorTex == 0 || opaqueDepthTex == 0) return false;
         glNamedFramebufferTexture(opaqueFbo, GL_COLOR_ATTACHMENT0, opaqueColorTex, 0);
         glNamedFramebufferTexture(opaqueFbo, GL_COLOR_ATTACHMENT1, opaqueDepthTex, 0);
         glNamedFramebufferDrawBuffers(opaqueFbo, new int[]{GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1});
-        if (glCheckNamedFramebufferStatus(opaqueFbo, GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
-            disposeRenderTargets();
-            return false;
-        }
+        if (!complete(opaqueFbo)) return false;
 
-        // 2. Half-res Volumetric Cloud FBO (RGBA16F: linear rgb + transmittance a; crisp smoothstepped clouds!)
-        cloudW = Math.max(1, (targetW + 1) / 2);
-        cloudH = Math.max(1, (targetH + 1) / 2);
+        // Round the cloud buffer up so odd viewports keep their last row and column.
+        cloudW = (targetW + 1) / 2;
+        cloudH = (targetH + 1) / 2;
         cloudTex = createTex2D(GL_RGBA16F, cloudW, cloudH, GL_LINEAR);
-        cloudFbo = glCreateFramebuffers();
-        glNamedFramebufferTexture(cloudFbo, GL_COLOR_ATTACHMENT0, cloudTex, 0);
-        glNamedFramebufferDrawBuffer(cloudFbo, GL_COLOR_ATTACHMENT0);
-        if (glCheckNamedFramebufferStatus(cloudFbo, GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
-            disposeRenderTargets();
-            return false;
-        }
+        cloudFbo = colorTarget(cloudTex);
+        if (!complete(cloudFbo)) return false;
 
-        // 3. Full-res Final Composite FBO (RGBA8 color-only)
         postColorTex = createTex2D(GL_RGBA8, targetW, targetH, GL_NEAREST);
-        postFbo = glCreateFramebuffers();
-        glNamedFramebufferTexture(postFbo, GL_COLOR_ATTACHMENT0, postColorTex, 0);
-        glNamedFramebufferDrawBuffer(postFbo, GL_COLOR_ATTACHMENT0);
-        if (glCheckNamedFramebufferStatus(postFbo, GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
-            disposeRenderTargets();
-            return false;
-        }
+        postFbo = colorTarget(postColorTex);
+        if (!complete(postFbo)) return false;
 
-        // 4. 5-level HDR Bloom Pyramid (RGBA16F)
         int bw = targetW, bh = targetH;
         for (int i = 0; i < BLOOM_LEVELS; i++) {
             bw = Math.max(1, bw / 2);
@@ -1003,19 +1023,29 @@ final class HexiePostProcess {
             bloomW[i] = bw;
             bloomH[i] = bh;
             bloomTex[i] = createTex2D(GL_RGBA16F, bw, bh, GL_LINEAR);
-            bloomFbo[i] = glCreateFramebuffers();
-            glNamedFramebufferTexture(bloomFbo[i], GL_COLOR_ATTACHMENT0, bloomTex[i], 0);
-            glNamedFramebufferDrawBuffer(bloomFbo[i], GL_COLOR_ATTACHMENT0);
-            if (glCheckNamedFramebufferStatus(bloomFbo[i], GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
-                disposeRenderTargets();
-                return false;
-            }
+            bloomFbo[i] = colorTarget(bloomTex[i]);
+            if (!complete(bloomFbo[i])) return false;
         }
         return true;
     }
 
+    private static int colorTarget(int texture) {
+        if (texture == 0) return 0;
+        int fbo = glCreateFramebuffers();
+        if (fbo != 0) {
+            glNamedFramebufferTexture(fbo, GL_COLOR_ATTACHMENT0, texture, 0);
+            glNamedFramebufferDrawBuffer(fbo, GL_COLOR_ATTACHMENT0);
+        }
+        return fbo;
+    }
+
+    private static boolean complete(int fbo) {
+        return fbo != 0 && glCheckNamedFramebufferStatus(fbo, GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+    }
+
     private static int createTex2D(int internalFormat, int w, int h, int filter) {
         int tex = glCreateTextures(GL_TEXTURE_2D);
+        if (tex == 0) return 0;
         glTextureStorage2D(tex, 1, internalFormat, w, h);
         glTextureParameteri(tex, GL_TEXTURE_MIN_FILTER, filter);
         glTextureParameteri(tex, GL_TEXTURE_MAG_FILTER, filter);
@@ -1048,7 +1078,9 @@ final class HexiePostProcess {
     private static int createTileableNoiseTex256() {
         final int N = 256;
         ByteBuffer buf = MemoryUtil.memAlloc(N * N);
-        try {
+        int tex = 0;
+        boolean uploaded = false;
+        try (var ignored = TextureUploadState.pixels()) {
             long seed = 0x9E3779B97F4A7C15L;
             for (int i = 0; i < N * N; i++) {
                 seed ^= (seed << 13);
@@ -1057,15 +1089,18 @@ final class HexiePostProcess {
                 buf.put((byte) ((seed >>> 24) & 0xFF));
             }
             buf.flip();
-            int tex = glCreateTextures(GL_TEXTURE_2D);
+            tex = glCreateTextures(GL_TEXTURE_2D);
+            if (tex == 0) return 0;
             glTextureStorage2D(tex, 1, GL_R8, N, N);
             glTextureSubImage2D(tex, 0, 0, 0, N, N, GL_RED, GL_UNSIGNED_BYTE, buf);
             glTextureParameteri(tex, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
             glTextureParameteri(tex, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
             glTextureParameteri(tex, GL_TEXTURE_WRAP_S, GL_REPEAT);
             glTextureParameteri(tex, GL_TEXTURE_WRAP_T, GL_REPEAT);
+            uploaded = true;
             return tex;
         } finally {
+            if (!uploaded && tex != 0) glDeleteTextures(tex);
             MemoryUtil.memFree(buf);
         }
     }
@@ -1111,7 +1146,7 @@ final class HexiePostProcess {
             bloomFbo[i] = bloomTex[i] = bloomW[i] = bloomH[i] = 0;
         }
         opaqueFbo = opaqueColorTex = opaqueDepthTex = opaqueW = opaqueH = 0;
-        cloudFbo = cloudTex = 0;
+        cloudFbo = cloudTex = cloudW = cloudH = 0;
         postFbo = postColorTex = 0;
         width = height = 0;
     }

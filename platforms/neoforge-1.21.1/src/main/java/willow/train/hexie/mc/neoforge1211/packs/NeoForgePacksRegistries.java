@@ -9,7 +9,6 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.world.level.BlockGetter;
-import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.HorizontalDirectionalBlock;
 import net.minecraft.world.level.block.SlabBlock;
@@ -308,11 +307,8 @@ public final class NeoForgePacksRegistries {
     }
 
     /**
-     * Populates all 46 original 25-series/CR200J panel conversion mappings, registers
-     * {@link PartStructures.OwnerResolver}s for {@link HeadFloor6Block}, {@link HeadFloor45Block},
-     * and {@code HEAD_MOUNTED} bogeys at {@code CRH2A_BOGEY_PART} ({@code P1-23}), wires
-     * {@link HexieSeatBlock.ConsoleResolver} for console-seat placement/binding, and wires
-     * {@link ColoredBrushItem.HeadNumberHook} via {@link HeadNumberInteraction#asBrushHook()}.
+     * Installs panel conversions, CRH2A bogey ownership, seat binding and number editing.
+     * Regular floor blocks already resolve via PartStructure.partRoot.
      */
     public static void registerPackInteractions() {
         Series25PackRegistries.registerPanelConversions();
@@ -320,7 +316,6 @@ public final class NeoForgePacksRegistries {
 
         if (OWNER_RESOLVERS_REGISTERED.compareAndSet(false, true)) {
             PartStructures.registerOwnerResolver(Crh2aHeadBlocks::owner);
-            PartStructures.registerOwnerResolver(NeoForgePacksRegistries::resolveHeadFloor6Owner);
         }
 
         HexieSeatBlock.setConsoleResolver(new HexieSeatBlock.ConsoleResolver() {
@@ -354,27 +349,5 @@ public final class NeoForgePacksRegistries {
         });
 
         ColoredBrushItem.setHeadNumberHook(HeadNumberInteraction.asBrushHook());
-    }
-
-    private static BlockPos resolveHeadFloor6Owner(BlockGetter level, BlockPos pos, BlockState state) {
-        if (level == null || pos == null || state == null || !(state.getBlock() instanceof HeadFloor6Block floor)) {
-            return null;
-        }
-        BlockPos root = floor.partRoot(level, pos, state);
-        if (root == null) return null;
-        if (level instanceof Level world && !world.isLoaded(root)) return null;
-        BlockState owner = level.getBlockState(root);
-        Direction facing = state.getValue(HeadFloor6Block.FACING);
-        if (owner.getBlock() instanceof Crh1aAndSs7dHeadBlocks.Crh1aHeadBlock crh1
-                && crh1.floorBlock() == floor
-                && owner.getValue(Crh1aAndSs7dHeadBlocks.Crh1aHeadBlock.FACING) == facing) {
-            return root;
-        }
-        if (owner.getBlock() instanceof Crh1aAndSs7dHeadBlocks.Ss7dHeadBlock ss7d
-                && ss7d.floorBlock() == floor
-                && owner.getValue(Crh1aAndSs7dHeadBlocks.Ss7dHeadBlock.FACING) == facing) {
-            return root;
-        }
-        return null;
     }
 }

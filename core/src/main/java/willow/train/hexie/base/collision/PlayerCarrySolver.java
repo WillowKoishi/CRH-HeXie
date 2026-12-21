@@ -63,8 +63,7 @@ public final class PlayerCarrySolver {
         Vec displacement = carried.subtract(currentWorldPos);
         Vec allowed = worldSweepCollider.apply(displacement);
         Vec residual = allowed.subtract(displacement);
-        boolean worldHit = residual.x() * residual.x() + residual.y() * residual.y() + residual.z() * residual.z()
-                > thresholdSq;
+        boolean worldHit = residual.lengthSquared() > thresholdSq;
         Vec resolvedPos = worldHit ? currentWorldPos.add(allowed) : carried;
         Vec rotatedVelocity = worldHit ? currentVelocity : nextFrame.rotateHorizontalFrom(previousFrame, currentVelocity);
         return new CarryStepResult(resolvedPos, rotatedVelocity, worldHit);
@@ -72,14 +71,8 @@ public final class PlayerCarrySolver {
 
     /** Project player's own resolved world-space movement delta into carriage-local coordinates. */
     public static Vec integrateLocalDisplacement(Vec currentLocal, SupportFrame frame, Vec worldDisplacement) {
-        double lenSq = worldDisplacement.x() * worldDisplacement.x()
-                + worldDisplacement.y() * worldDisplacement.y()
-                + worldDisplacement.z() * worldDisplacement.z();
-        if (lenSq == 0.0) return currentLocal;
-        return currentLocal.add(new Vec(
-                dot(worldDisplacement, frame.x()),
-                dot(worldDisplacement, frame.y()),
-                dot(worldDisplacement, frame.z())));
+        if (worldDisplacement.lengthSquared() == 0.0) return currentLocal;
+        return currentLocal.add(frame.rotateVectorToLocal(worldDisplacement));
     }
 
     /** Gangway handoff: express {@code oldPreviousLocal} from {@code previousFrame0} in {@code nextFrame0}. */
@@ -90,23 +83,19 @@ public final class PlayerCarrySolver {
     /** Transform all 8 corners of an inflated world bounding box into carriage-local space and compute its tight AABB. */
     public static AABB localBoundsForTouch(AABB worldBounds, SupportFrame frame) {
         AABB box = AabbCollisionSolver.inflate(worldBounds, CARRIAGE_TOUCH_INFLATE);
-        double[] xs = {box.min().x(), box.max().x()};
-        double[] ys = {box.min().y(), box.max().y()};
-        double[] zs = {box.min().z(), box.max().z()};
         double minX = Double.POSITIVE_INFINITY, minY = Double.POSITIVE_INFINITY, minZ = Double.POSITIVE_INFINITY;
         double maxX = Double.NEGATIVE_INFINITY, maxY = Double.NEGATIVE_INFINITY, maxZ = Double.NEGATIVE_INFINITY;
-        for (double x : xs) {
-            for (double y : ys) {
-                for (double z : zs) {
-                    Vec p = frame.local(new Vec(x, y, z));
-                    if (p.x() < minX) minX = p.x();
-                    if (p.y() < minY) minY = p.y();
-                    if (p.z() < minZ) minZ = p.z();
-                    if (p.x() > maxX) maxX = p.x();
-                    if (p.y() > maxY) maxY = p.y();
-                    if (p.z() > maxZ) maxZ = p.z();
-                }
-            }
+        for (int corner = 0; corner < 8; corner++) {
+            Vec p = frame.local(new Vec(
+                    (corner & 4) == 0 ? box.minX() : box.maxX(),
+                    (corner & 2) == 0 ? box.minY() : box.maxY(),
+                    (corner & 1) == 0 ? box.minZ() : box.maxZ()));
+            if (p.x() < minX) minX = p.x();
+            if (p.y() < minY) minY = p.y();
+            if (p.z() < minZ) minZ = p.z();
+            if (p.x() > maxX) maxX = p.x();
+            if (p.y() > maxY) maxY = p.y();
+            if (p.z() > maxZ) maxZ = p.z();
         }
         return new AABB(new Vec(minX, minY, minZ), new Vec(maxX, maxY, maxZ));
     }
@@ -120,88 +109,35 @@ public final class PlayerCarrySolver {
         return false;
     }
 
-    /**
-     * Five-point feet-only floor probe matching original {@code CarriagePlayerSupport.hasFloor}:
-     * center + 4 corners at {@code radius = max(0, width * 0.5 - 0.015)}, probing from {@code +0.08} to {@code -0.16}
-     * and accepting only surfaces whose world-space normal has {@code y > 0.5}.
-     */
+    static final int FLOOR_PROBE_COUNT = 5;
+
+    static double floorProbeRadius(double width) {
+        return Math.max(0.0, width * 0.5 - FLOOR_PROBE_INSET);
+    }
+
+    /** Center first, then the four inset corners. The ray runs from max to min along local Y. */
+    static AABB floorProbe(Vec feet, double radius, int index) {
+        double x = feet.x() + (index == 0 ? 0.0 : index <= 2 ? -radius : radius);
+        double z = feet.z() + (index == 0 ? 0.0 : index % 2 == 0 ? -radius : radius);
+        return new AABB(x, feet.y() + FLOOR_PROBE_END_Y, z, x, feet.y() + FLOOR_PROBE_START_Y, z);
+    }
+
+    /** A vertical ray through a local AABB can enter only through its top face. */
     public static boolean hasFloor(Vec feetWorld, double entityWidth, SupportFrame frame,
                                    CollisionProvider localCollider) {
-        double radius = Math.max(0.0, entityWidth * 0.5 - FLOOR_PROBE_INSET);
-        Vec localFeet = frame.local(feetWorld);
-        for (int i = 0; i < 5; i++) {
-            double ox = i == 0 ? 0.0 : (i <= 2 ? -radius : radius);
-            double oz = i == 0 ? 0.0 : (i % 2 == 0 ? -radius : radius);
-            Vec start = new Vec(localFeet.x() + ox, localFeet.y() + FLOOR_PROBE_START_Y, localFeet.z() + oz);
-            Vec end = new Vec(localFeet.x() + ox, localFeet.y() + FLOOR_PROBE_END_Y, localFeet.z() + oz);
-            AABB probeBox = new AABB(
-                    new Vec(Math.min(start.x(), end.x()), Math.min(start.y(), end.y()), Math.min(start.z(), end.z())),
-                    new Vec(Math.max(start.x(), end.x()), Math.max(start.y(), end.y()), Math.max(start.z(), end.z())));
-            for (AABB shape : localCollider.collectCollisionBoxes(probeBox)) {
-                Vec hitNormalLocal = rayEntryNormal(start, end, shape);
-                if (hitNormalLocal != null) {
-                    if (hitNormalLocal.y() > FLOOR_NORMAL_MIN_Y
-                            || frame.rotateVectorToWorld(hitNormalLocal).y() > FLOOR_NORMAL_MIN_Y) {
-                        return true;
-                    }
-                }
+        double radius = floorProbeRadius(entityWidth);
+        Vec feet = frame.local(feetWorld);
+        for (int i = 0; i < FLOOR_PROBE_COUNT; i++) {
+            AABB ray = floorProbe(feet, radius, i);
+            double x = ray.minX(), z = ray.minZ();
+            double inverse = 1.0 / (ray.minY() - ray.maxY());
+            for (AABB box : localCollider.collectCollisionBoxes(ray)) {
+                if (x < box.minX() || x > box.maxX() || z < box.minZ() || z > box.maxZ()) continue;
+                if (box.minY() >= box.maxY()) continue;
+                double entry = (box.maxY() - ray.maxY()) * inverse;
+                if (entry > 0.0 && entry <= 1.0) return true;
             }
         }
         return false;
-    }
-
-    /** Segment-AABB entry normal (returns null if segment starts inside or misses box). */
-    private static Vec rayEntryNormal(Vec start, Vec end, AABB box) {
-        if (start.x() > box.min().x() && start.x() < box.max().x()
-                && start.y() > box.min().y() && start.y() < box.max().y()
-                && start.z() > box.min().z() && start.z() < box.max().z()) {
-            return null; // Inside box -> !hit.isInside() rejects
-        }
-        double dx = end.x() - start.x();
-        double dy = end.y() - start.y();
-        double dz = end.z() - start.z();
-        double tMin = 0.0;
-        double tMax = 1.0;
-        int hitAxis = -1;
-        double hitSign = 0.0;
-
-        double[] s = {start.x(), start.y(), start.z()};
-        double[] d = {dx, dy, dz};
-        double[] lo = {box.min().x(), box.min().y(), box.min().z()};
-        double[] hi = {box.max().x(), box.max().y(), box.max().z()};
-
-        for (int axis = 0; axis < 3; axis++) {
-            if (Math.abs(d[axis]) < 1.0e-12) {
-                if (s[axis] < lo[axis] || s[axis] > hi[axis]) return null;
-            } else {
-                double inv = 1.0 / d[axis];
-                double t1 = (lo[axis] - s[axis]) * inv;
-                double t2 = (hi[axis] - s[axis]) * inv;
-                double sign = -1.0;
-                if (t1 > t2) {
-                    double tmp = t1;
-                    t1 = t2;
-                    t2 = tmp;
-                    sign = 1.0;
-                }
-                if (t1 > tMin) {
-                    tMin = t1;
-                    hitAxis = axis;
-                    hitSign = sign;
-                }
-                if (t2 < tMax) tMax = t2;
-                if (tMin > tMax) return null;
-            }
-        }
-        if (hitAxis < 0) return null;
-        return switch (hitAxis) {
-            case 0 -> new Vec(hitSign, 0, 0);
-            case 1 -> new Vec(0, hitSign, 0);
-            default -> new Vec(0, 0, hitSign);
-        };
-    }
-
-    private static double dot(Vec a, Vec b) {
-        return a.x() * b.x() + a.y() * b.y() + a.z() * b.z();
     }
 }

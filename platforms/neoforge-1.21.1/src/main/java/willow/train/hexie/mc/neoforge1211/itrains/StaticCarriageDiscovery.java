@@ -14,9 +14,9 @@ public record StaticCarriageDiscovery(BlockPos benchPos, BlockPos min, BlockPos 
         benchPos = benchPos.immutable();
         min = min.immutable();
         max = max.immutable();
-        int dx = max.getX() - min.getX() + 1;
-        int dy = max.getY() - min.getY() + 1;
-        int dz = max.getZ() - min.getZ() + 1;
+        long dx = (long) max.getX() - min.getX() + 1;
+        long dy = (long) max.getY() - min.getY() + 1;
+        long dz = (long) max.getZ() - min.getZ() + 1;
         if (dx <= 0 || dy <= 0 || dz <= 0
                 || Math.min(dx, dz) > CarriageAssemblyBench.MAX_WIDTH_X
                 || Math.max(dx, dz) > CarriageAssemblyBench.MAX_LENGTH_Z

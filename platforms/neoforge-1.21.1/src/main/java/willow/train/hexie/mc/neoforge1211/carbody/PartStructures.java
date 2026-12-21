@@ -59,6 +59,7 @@ public final class PartStructures {
             return null;
         }
         BlockState expected = part.partCells(level, root, owner).get(pos);
-        return state.equals(expected) ? new Root(root, owner, part) : null;
+        return expected != null && part.matchesCell(root, owner, pos, expected, state)
+                ? new Root(root, owner, part) : null;
     }
 }

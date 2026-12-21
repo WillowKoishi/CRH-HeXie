@@ -1,20 +1,25 @@
 package willow.train.hexie.consist;
 
+import static willow.train.hexie.consist.CarriagePartGeometry.isRightHinge;
+import static willow.train.hexie.consist.CarriagePartGeometry.isUpperHalf;
+
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import willow.train.hexie.base.collision.CarriageCollisionShapeCatalog;
 import willow.train.hexie.base.collision.ConvexShape;
 import willow.train.hexie.base.math.BlockRotation;
 import willow.train.hexie.base.picking.CarriagePickVolume;
 import willow.train.hexie.base.picking.PickSubPart;
-import willow.train.hexie.base.space.BlockId;
 import willow.train.hexie.base.space.BlockStateData;
 import willow.train.hexie.base.space.payload.BogeyCellData;
 import willow.train.hexie.base.space.payload.CouplerCellData;
 import willow.train.hexie.base.space.payload.DoorCellData;
 import willow.train.hexie.base.space.payload.FreePaintOmniCellData;
+import willow.train.hexie.base.space.payload.ModelWorkbenchCellData;
+import willow.train.hexie.base.space.payload.ModelWorkbenchCellData.CollisionBox;
+import willow.train.hexie.base.space.payload.ModelWorkbenchCellData.CouplerSpec;
+import willow.train.hexie.base.space.payload.ModelWorkbenchCellData.NodeType;
 import willow.train.hexie.base.spatial.model.AABB;
 import willow.train.hexie.base.spatial.model.Cell;
 import willow.train.hexie.base.spatial.model.Face;
@@ -117,10 +122,6 @@ public final class CarriagePickVolumes {
             new AABB(0.0, 0.0, 0.0, 1.0, 0.5, 1.0);
 
     // ---- Folding door open jambs (exact CARRIAGE25G_FOLDING_DOOR_PLATE z plane [-1/16, 2/16]) ----
-    private static final AABB FOLDING_DOOR_OPEN_LEFT_NORTH =
-            new AABB(0.0, 0.0, -1.0 / 16.0, 2.5 / 16.0, 1.0, 2.0 / 16.0);
-    private static final AABB FOLDING_DOOR_OPEN_RIGHT_NORTH =
-            new AABB(13.5 / 16.0, 0.0, -1.0 / 16.0, 1.0, 1.0, 2.0 / 16.0);
     private static final AABB FOLDING_DOOR_OPEN_FRAME_LEFT_NORTH =
             new AABB(0.0, 0.0, -1.0 / 16.0, 2.0 / 16.0, 1.0, 2.0 / 16.0);
     private static final AABB FOLDING_DOOR_OPEN_FRAME_RIGHT_NORTH =
@@ -169,30 +170,8 @@ public final class CarriagePickVolumes {
     private static final AABB UNIT_CUBE =
             new AABB(0.0, 0.0, 0.0, 1.0, 1.0, 1.0);
 
-    private static final Set<String> CUSTOM_SLIDE_DOOR_PATHS = Set.of(
-            "original_25k_sliding_door",
-            "original_25t_sliding_door",
-            "marshalled_cr200j_door_2"
-    );
-
-    private static final Set<String> PART16_MODULAR_PATHS = Set.of(
-            "carriage25g_panel_bottom",
-            "carriage25g_panel_upper",
-            "crh1a_carport_mid",
-            "crh1a_carport_side",
-            "crh1a_skirt",
-            "crh1a_panel_nowindow",
-            "crh1a_panel_small_window",
-            "crh1a_panel_wide_window",
-            "crh2a_carport_side",
-            "crh2a_carport_mid_antenna",
-            "crh2a_skirt_forbogey",
-            "crh2a_skirt_normal",
-            "crh2a_panel_nowindow",
-            "crh2a_panel_nowindow_thick",
-            "crh2a_panel_small_window",
-            "crh2a_panel_wide_window"
-    );
+    private static final AABB WORKBENCH_FALLBACK =
+            new AABB(3.0 / 16.0, 3.0 / 16.0, 3.0 / 16.0, 13.0 / 16.0, 13.0 / 16.0, 13.0 / 16.0);
 
     private CarriagePickVolumes() {}
 
@@ -220,7 +199,9 @@ public final class CarriagePickVolumes {
             if (cell == null || state == null || state.isAir()) {
                 continue;
             }
-            appendCellVolumes(cells, cell, state, doorProgressByCell, false, out);
+            Float progress = doorProgressByCell != null && "model_workbench".equals(state.blockId().path())
+                    ? doorProgressByCell.get(cell) : null;
+            appendCellVolumes(cells, cell, state, progress, false, out);
         }
         return List.copyOf(out);
     }
@@ -238,7 +219,7 @@ public final class CarriagePickVolumes {
     public static List<CarriagePickVolume> forOwner(Map<Cell, BlockStateData> cells, Cell cell, BlockStateData state,
                                                    Float doorProgress, boolean liveCoupler) {
         List<CarriagePickVolume> result = new ArrayList<>(4);
-        appendCellVolumes(cells, cell, state, doorProgress == null ? Map.of() : Map.of(cell, doorProgress), liveCoupler, result);
+        appendCellVolumes(cells, cell, state, doorProgress, liveCoupler, result);
         return result;
     }
 
@@ -246,322 +227,17 @@ public final class CarriagePickVolumes {
             Map<Cell, BlockStateData> cells,
             Cell cell,
             BlockStateData state,
-            Map<Cell, Float> doorProgressByCell,
+            Float doorProgress,
             boolean liveCoupler,
             List<CarriagePickVolume> out) {
-        BlockId id = state.blockId();
-        boolean hexie = id.isHexie();
-        String path = id.path();
         Face facing = horizontalFacing(state);
-        boolean open = state.booleanProperty("open", false);
-        boolean adapter = hasAdapter(state);
-
-        if (hexie) {
-            // 1. Standalone couplers
-            if ("general_janney_coupler".equals(path) || "universal_coupler".equals(path)) {
-                addRotated(out, cell, PickSubPart.COUPLER_HEAD, STANDALONE_COUPLER_HEAD_NORTH, facing, true);
-                if (adapter) {
-                    addRotated(out, cell, PickSubPart.COUPLER_ADAPTER, STANDALONE_COUPLER_ADAPTER_NORTH, facing, true);
-                }
-                return;
-            }
-            if ("scharfenberg_coupler".equals(path)) {
-                addRotated(out, cell, PickSubPart.COUPLER_HEAD, SCHARFENBERG_COUPLER_HEAD_NORTH, facing, true);
-                if (adapter) {
-                    addRotated(out, cell, PickSubPart.COUPLER_ADAPTER, SCHARFENBERG_COUPLER_ADAPTER_NORTH, facing, true);
-                }
-                return;
-            }
-            if ("crh2a_auto_coupler".equals(path)) {
-                if (!open) {
-                    addRotated(out, cell, PickSubPart.COUPLER_COVER, CRH2A_COVER_CLOSED_NORTH, facing, true);
-                } else {
-                    addRotated(out, cell, PickSubPart.COUPLER_COVER, CRH2A_COVER_OPEN_LEFT_NORTH, facing, true);
-                    addRotated(out, cell, PickSubPart.COUPLER_COVER, CRH2A_COVER_OPEN_RIGHT_NORTH, facing, true);
-                }
-                addRotated(out, cell, PickSubPart.COUPLER_HEAD, CRH2A_AUTO_HEAD_NORTH, facing, true);
-                if (adapter) {
-                    addRotated(out, cell, PickSubPart.COUPLER_ADAPTER, CRH2A_AUTO_ADAPTER_NORTH, facing, true);
-                }
-                return;
-            }
-
-            // 2. End-faces
-            if ("carriage25g_endface_dc600".equals(path)) {
-                if (!liveCoupler) {
-                    addRotated(out, cell, PickSubPart.COUPLER_HEAD, ENDFACE_25G_COUPLER_HEAD_NORTH, facing, true);
-                    if (adapter) {
-                        addRotated(out, cell, PickSubPart.COUPLER_ADAPTER, ENDFACE_25G_COUPLER_ADAPTER_NORTH, facing, true);
-                    }
-                }
-                addRotated(out, cell, PickSubPart.ENDFACE_DOOR,
-                        open ? ENDFACE_25G_DOOR_OPEN_NORTH : PackHeadGeometryCatalog.CARRIAGE25G_DOOR_LEAF_NORTH,
-                        facing, true);
-                addRotated(out, cell, PickSubPart.DEFAULT, PackHeadGeometryCatalog.CARRIAGE25G_WALL_LEFT_NORTH, facing, true);
-                addRotated(out, cell, PickSubPart.DEFAULT, PackHeadGeometryCatalog.CARRIAGE25G_WALL_RIGHT_NORTH, facing, true);
-                addRotated(out, cell, PickSubPart.DEFAULT, ENDFACE_25G_TOP_HEADER_NORTH, facing, true);
-                addRotated(out, cell, PickSubPart.COUPLER_FLOOR, PackHeadGeometryCatalog.CARRIAGE25G_FLOOR_BOX_NORTH, facing, true);
-                return;
-            }
-            if ("crh2a_endface".equals(path) || "crh1a_endface".equals(path)) {
-                // Both EMU end faces expose the entire central installation block as the coupler floor.
-                addTranslated(out, cell, PickSubPart.COUPLER_FLOOR, UNIT_CUBE, true);
-                if (!liveCoupler) {
-                    addRotated(out, cell, PickSubPart.COUPLER_HEAD, EMU_ENDFACE_COUPLER_HEAD_NORTH, facing, true);
-                    if (adapter) {
-                        addRotated(out, cell, PickSubPart.COUPLER_ADAPTER, EMU_ENDFACE_COUPLER_ADAPTER_NORTH, facing, true);
-                    }
-                }
-                addRotated(out, cell, PickSubPart.DEFAULT, EMU_ENDFACE_FLANK_LEFT_NORTH, facing, true);
-                addRotated(out, cell, PickSubPart.DEFAULT, EMU_ENDFACE_FLANK_RIGHT_NORTH, facing, true);
-                addRotated(out, cell, PickSubPart.DEFAULT, EMU_ENDFACE_TOP_FRAME_NORTH, facing, true);
-                addRotated(out, cell, PickSubPart.DEFAULT, EMU_ENDFACE_BOTTOM_SILL_NORTH, facing, true);
-                return;
-            }
-
-            // 3. Integrated coupler heads & invisible multi-block head filler floors
-            if ("crh1a_head".equals(path)) {
-                if (!open) {
-                    addRotated(out, cell, PickSubPart.COUPLER_COVER, CRH1A_HEAD_COVER_CLOSED_NORTH, facing, true);
-                    addRotated(out, cell, PickSubPart.COUPLER_COVER, UNIT_CUBE, facing, true);
-                } else {
-                    addRotated(out, cell, PickSubPart.COUPLER_HEAD, CRH1A_HEAD_COUPLER_NORTH, facing, true);
-                    addRotated(out, cell, PickSubPart.COUPLER_COVER, CRH1A_HEAD_COVER_OPEN_UPPER_NORTH, facing, true);
-                    addRotated(out, cell, PickSubPart.COUPLER_COVER, CRH1A_HEAD_COVER_OPEN_LOWER_NORTH, facing, true);
-                    addRotated(out, cell, PickSubPart.COUPLER_COVER, CRH1A_HEAD_COVER_OPEN_LEFT_NORTH, facing, true);
-                    addRotated(out, cell, PickSubPart.COUPLER_COVER, CRH1A_HEAD_COVER_OPEN_RIGHT_NORTH, facing, true);
-                    addRotated(out, cell, PickSubPart.DEFAULT, UNIT_CUBE, facing, true);
-                }
-                return;
-            }
-            if ("ss7d_head".equals(path)) {
-                addRotated(out, cell, PickSubPart.COUPLER_HEAD, SS7D_HEAD_COUPLER_NORTH, facing, true);
-                addRotated(out, cell, PickSubPart.DEFAULT, SS7D_HEAD_BODY_UPPER_NORTH, facing, true);
-                addRotated(out, cell, PickSubPart.DEFAULT, SS7D_HEAD_BODY_BASE_NORTH, facing, true);
-                return;
-            }
-            if ("crh1a_head_floor".equals(path) || "ss7d_head_floor".equals(path)) {
-                // Low thin floor plate only — never occludes protruding nose couplers (y = 0.25..1.05).
-                addTranslated(out, cell, PickSubPart.DEFAULT, HEAD_FILLER_FLOOR_PLATE, true);
-                return;
-            }
-            if ("crh2a_head_floor".equals(path)) {
-                int part = state.intProperty("part", 0);
-                if (part == HeadLayoutMath.CRH2A_BOGEY_PART) {
-                    // Integrated HEAD_MOUNTED bogey cell interacted by Harmony Wrench
-                    addTranslated(out, cell, PickSubPart.DEFAULT, HEAD_BOGEY_FLOOR_BOX, true);
-                } else {
-                    List<AABB> floorBoxes = PackHeadGeometryCatalog.crh2aFloorBoxes(part, facing);
-                    for (AABB b : floorBoxes) {
-                        if (b == null || b.minY() >= HEAD_FILLER_FLOOR_HEIGHT) continue;
-                        double topY = Math.min(b.maxY(), HEAD_FILLER_FLOOR_HEIGHT);
-                        if (topY > b.minY() + EPS) {
-                            addTranslated(out, cell, PickSubPart.DEFAULT,
-                                    new AABB(b.minX(), b.minY(), b.minZ(), b.maxX(), topY, b.maxZ()), true);
-                        }
-                    }
-                }
-                return;
-            }
-
-            // 4. Doors (exact authored plane Z, full height for tall doors, open doorway unobstructed)
-            if ("crh2a_passenger_door".equals(path)) {
-                appendCrh2DoorVolumes(out, cells, cell, state, path, Crh2DoorType.PASSENGER, facing);
-                return;
-            }
-            if ("crh2a_passenger_door_wide".equals(path)) {
-                appendCrh2DoorVolumes(out, cells, cell, state, path, Crh2DoorType.WIDE_PASSENGER, facing);
-                return;
-            }
-            if ("crh2a_cab_door".equals(path)) {
-                appendCrh2DoorVolumes(out, cells, cell, state, path, Crh2DoorType.CAB, facing);
-                return;
-            }
-            if ("crh1a_psg_door".equals(path)) {
-                appendCrh1DoorVolumes(out, cells, cell, state, facing);
-                return;
-            }
-            if ("crh1a_psg_door_member".equals(path)) {
-                appendCrh1DoorMemberVolumes(out, cells, cell, state, facing);
-                return;
-            }
-            if ("ss7d_door".equals(path)) {
-                appendSs7dDoorVolumes(out, cells, cell, state, facing);
-                return;
-            }
-            if ("hxd3d_cab_door".equals(path) || "df11g_equip_room_door".equals(path)) {
-                BuiltinShape shape = open ? BuiltinShape.HXD3D_CAB_DOOR_OPEN_OUTLINE : BuiltinShape.HXD3D_CAB_DOOR_CLOSED;
-                addTranslatedAll(out, cell, PickSubPart.DOOR_LEAF, PackShapeCatalog.builtin(shape, facing), true);
-                return;
-            }
-            if ("carriage25g_folding_door".equals(path)) {
-                appendFoldingDoorVolumes(out, cell, state, facing, open);
-                return;
-            }
-            if ("isolation_door_25bg".equals(path)) {
-                BuiltinShape shape = open ? BuiltinShape.ISOLATION_DOOR_25BG_OPEN : BuiltinShape.ISOLATION_DOOR_25BG;
-                addTranslatedAll(out, cell, PickSubPart.DOOR_LEAF, PackShapeCatalog.builtin(shape, facing), true);
-                return;
-            }
-            if (CUSTOM_SLIDE_DOOR_PATHS.contains(path)) {
-                List<AABB> boxes = open
-                        ? PackShapeCatalog.builtin(isRightHinge(state)
-                                ? BuiltinShape.CUSTOM_SLIDE_DOOR_OPEN_RIGHT : BuiltinShape.CUSTOM_SLIDE_DOOR_OPEN_LEFT, facing)
-                        : CarriageCollisionShapeCatalog.vanillaDoorBoxes(state);
-                addTranslatedAll(out, cell, PickSubPart.DOOR_LEAF, boxes, true);
-                return;
-            }
-            if (isDoorWithOpenProperty(path, state)) {
-                addTranslatedAll(out, cell, PickSubPart.DOOR_LEAF,
-                        CarriageCollisionShapeCatalog.vanillaDoorBoxes(state), true);
-                return;
-            }
-
-            // 5. Driving consoles
-            if ("driving_console".equals(path) || path.endsWith("_driving_console")) {
-                AABB consoleBox = switch (path) {
-                    case "crh1a_driving_console" -> CONSOLE_CRH1A_NORTH;
-                    case "crh2a_driving_console", "crh2a_nonstandard_driving_console" -> CONSOLE_CRH2A_NORTH;
-                    default -> CONSOLE_DEFAULT_NORTH;
-                };
-                addRotated(out, cell, PickSubPart.CONSOLE, consoleBox, facing, true);
-                return;
-            }
-
-            // 6. Seats (lower band y+0.0..y+0.65 so upper windows/signage remain unblocked)
-            if (isSeatBlock(path)) {
-                addRotated(out, cell, PickSubPart.SEAT, SEAT_LOWER_NORTH, facing, true);
-                return;
-            }
-
-            // 7. Standalone & head-mounted bogeys (always emit a compact pick box for Harmony Wrench)
-            if (isBogeyBlock(path)) {
-                BogeyCellData data = state.payloadAs(BogeyCellData.class).orElse(null);
-                boolean xAxis = "x".equals(state.propertyOrDefault("axis", "z"));
-                var shift = BogeyTuning.longitudinalDisplacement(xAxis, data == null ? 0 : data.longitudinal());
-                double x = cell.x() + shift.x();
-                double y = cell.y() - (data == null ? 0.0 : data.floorHeightOffset());
-                double z = cell.z() + shift.z();
-                out.add(new CarriagePickVolume(
-                        cell,
-                        PickSubPart.DEFAULT,
-                        new AABB(x, y, z, x + 1.0, y + 0.75, z + 1.0),
-                        true));
-                return;
-            }
-
-            // 8. Carriage25G & SS7D thin outline floors, compact carports, and boarding ladder
-            if ("carriage25g_floor_dc600".equals(path)) {
-                addTranslatedAll(out, cell, PickSubPart.DEFAULT,
-                        PackShapeCatalog.builtin(BuiltinShape.FLOOR_25G_OUTLINE, facing), true);
-                return;
-            }
-            if ("ss7d_floor".equals(path)) {
-                addTranslatedAll(out, cell, PickSubPart.DEFAULT,
-                        PackShapeCatalog.builtin(BuiltinShape.SS7D_FLOOR_OUTLINE, facing), true);
-                return;
-            }
-            if ("carriage25g_carport_mid".equals(path) || "carriage25g_carport_side".equals(path)) {
-                appendCarriage25gCarportVolumes(out, cell, path, facing, open);
-                return;
-            }
-            if ("carriage25g_foldingdoor_ladder".equals(path)) {
-                List<AABB> boxes = open
-                        ? PackShapeCatalog.carriage25LadderShape(isRightHinge(state) ? 2 : 1, facing)
-                        : List.of(UNIT_CUBE);
-                addTranslatedAll(out, cell, PickSubPart.DEFAULT, boxes, true);
-                return;
-            }
-
-            // 8b. FreePaint Omni (always pickable even when noCollision == true)
-            if ("free_paint_omni".equals(path)) {
-                FreePaintOmniCellData data = state.payloadAs(FreePaintOmniCellData.class)
-                        .orElse(FreePaintOmniCellData.DEFAULT);
-                addTranslated(out, cell, PickSubPart.DEFAULT,
-                        CarriageCollisionShapeCatalog.computeFreePaintOmniBox(facing, data), true);
-                return;
-            }
-
-            // 8c. Model Workbench ("随心导"): unified door collisionBoxes move WITH the door (DOOR_LEAF),
-            //     unified coupler collision+interact boxes expose COUPLER_HEAD, and sub-group boxes walk recursively.
-            if ("model_workbench_collider".equals(path)) {
-                var colOpt = state.payloadAs(willow.train.hexie.base.space.payload.WorkbenchColliderCellData.class);
-                if (colOpt.isPresent() && colOpt.get().hasAnchor()) {
-                    Cell off = colOpt.get().anchorOffset().get();
-                    Cell anchorCell = new Cell(cell.x() + off.x(), cell.y() + off.y(), cell.z() + off.z());
-                    BlockStateData anchorState = cells.get(anchorCell);
-                    if (anchorState != null && anchorState.blockId().isHexie()
-                            && "model_workbench".equals(anchorState.blockId().path())
-                            && anchorState.payloadAs(willow.train.hexie.base.space.payload.ModelWorkbenchCellData.class).isPresent()) {
-                        // Anchor model_workbench already emits full unclipped COUPLER_HEAD / DOOR_LEAF / DEFAULT volumes;
-                        // skip duplicate proxy DEFAULT boxes so they never shadow coupler/door picking.
-                        return;
-                    }
-                }
-            }
-            if ("model_workbench".equals(path)) {
-                var wbOpt = state.payloadAs(willow.train.hexie.base.space.payload.ModelWorkbenchCellData.class);
-                if (wbOpt.isPresent()) {
-                    var wb = wbOpt.get();
-                    boolean hasDoors = wb.hasDoorRoots();
-                    boolean hasCouplers = wb.hasCouplerRoots();
-                    if (hasDoors || hasCouplers) {
-                        if (hasDoors) {
-                            Float liveProgress = doorProgressByCell != null ? doorProgressByCell.get(cell) : null;
-                            float doorProgress = liveProgress != null
-                                    ? liveProgress
-                                    : (state.booleanProperty("open", wb.doorOpen()) ? 1.0f : 0.0f);
-                            List<willow.train.hexie.base.space.payload.ModelWorkbenchCellData.CollisionBox> dbs =
-                                    wb.doorCollisionBoxes(doorProgress);
-                            if (!dbs.isEmpty()) {
-                                for (var cb : dbs) {
-                                    addTranslated(out, cell, PickSubPart.DOOR_LEAF, cb.toAabb(), true);
-                                }
-                            } else {
-                                addTranslated(out, cell, PickSubPart.DOOR_LEAF,
-                                        new AABB(3.0 / 16.0, 3.0 / 16.0, 3.0 / 16.0, 13.0 / 16.0, 13.0 / 16.0, 13.0 / 16.0), true);
-                            }
-                        }
-                        for (var r : wb.roots()) {
-                            if (!r.visible()) continue;
-                            if (r.nodeType() == willow.train.hexie.base.space.payload.ModelWorkbenchCellData.NodeType.COUPLER) {
-                                List<willow.train.hexie.base.space.payload.ModelWorkbenchCellData.CollisionBox> cbs = new ArrayList<>();
-                                r.collectEnabledCollisionBoxes(cbs, 0);
-                                if (!cbs.isEmpty()) {
-                                    for (var cb : cbs) {
-                                        addTranslated(out, cell, PickSubPart.COUPLER_HEAD, cb.toAabb(), true);
-                                    }
-                                } else if (!liveCoupler) {
-                                    // Keep authored interaction boxes. Only synthesize the arm range before the mesh is ready.
-                                    var cs = r.couplerSpec() != null
-                                            ? r.couplerSpec()
-                                            : willow.train.hexie.base.space.payload.ModelWorkbenchCellData.CouplerSpec.DEFAULT;
-                                    double px = cs.pivotX() + 0.5, py = cs.pivotY(), pz = cs.pivotZ() + 0.5;
-                                    double cx = cs.contactX() + 0.5, cy = cs.contactY(), cz = cs.contactZ() + 0.5;
-                                    double minX = Math.min(px, cx) - 0.25, maxX = Math.max(px, cx) + 0.25;
-                                    double minY = Math.min(py, cy) - 0.25, maxY = Math.max(py, cy) + 0.25;
-                                    double minZ = Math.min(pz, cz) - 0.25, maxZ = Math.max(pz, cz) + 0.25;
-                                    addTranslated(out, cell, PickSubPart.COUPLER_HEAD,
-                                            new AABB(minX, minY, minZ, maxX, maxY, maxZ), true);
-                                }
-                            } else if (r.nodeType() == willow.train.hexie.base.space.payload.ModelWorkbenchCellData.NodeType.STATIC) {
-                                List<willow.train.hexie.base.space.payload.ModelWorkbenchCellData.CollisionBox> sbs = new ArrayList<>();
-                                r.collectEnabledCollisionBoxes(sbs, 0);
-                                for (var cb : sbs) {
-                                    addTranslated(out, cell, PickSubPart.DEFAULT, cb.toAabb(), true);
-                                }
-                            }
-                        }
-                        return;
-                    }
-                }
-            }
+        if (state.blockId().isHexie()
+                && appendSpecialVolumes(out, cells, cell, state, facing, doorProgress, liveCoupler)) {
+            return;
         }
-
-        // 9. All other blocks (carbody panels/windows/carports/skirts/floors/slabs, FreePaint,
-        //    FreePlace, signage, facilities, and vanilla blocks) resolved from pure-Java shape catalogs
+        String path = state.blockId().path();
         List<ConvexShape> resolved = CarriageCollisionBaker.resolveCellShapes(cell, state, cells, false);
-        if (hexie && needsThinCarbodyFallback(path, resolved, cell)) {
+        if (state.blockId().isHexie() && needsThinCarbodyFallback(path, resolved, cell)) {
             appendThinCarbodyFallback(out, cell, path, facing);
             return;
         }
@@ -570,6 +246,252 @@ public final class CarriagePickVolumes {
                 out.add(new CarriagePickVolume(cell, PickSubPart.DEFAULT, shape.localBounds(), true));
             }
         }
+    }
+
+    /** True for an explicitly handled target, including intentionally empty proxy cells. */
+    private static boolean appendSpecialVolumes(List<CarriagePickVolume> out, Map<Cell, BlockStateData> cells,
+                                                 Cell cell, BlockStateData state, Face facing,
+                                                 Float doorProgress, boolean liveCoupler) {
+        switch (state.blockId().path()) {
+            case "general_janney_coupler", "universal_coupler" ->
+                    appendCoupler(out, cell, state, facing, STANDALONE_COUPLER_HEAD_NORTH, STANDALONE_COUPLER_ADAPTER_NORTH);
+            case "scharfenberg_coupler" ->
+                    appendCoupler(out, cell, state, facing, SCHARFENBERG_COUPLER_HEAD_NORTH, SCHARFENBERG_COUPLER_ADAPTER_NORTH);
+            case "crh2a_auto_coupler" -> appendCrh2Coupler(out, cell, state, facing);
+            case "carriage25g_endface_dc600" -> appendCarriage25End(out, cell, state, facing, liveCoupler);
+            case "crh2a_endface", "crh1a_endface" -> appendEmuEnd(out, cell, state, facing, liveCoupler);
+            case "crh1a_head" -> appendCrh1Head(out, cell, state, facing);
+            case "ss7d_head" -> {
+                addRotated(out, cell, PickSubPart.COUPLER_HEAD, SS7D_HEAD_COUPLER_NORTH, facing, true);
+                addRotated(out, cell, PickSubPart.DEFAULT, SS7D_HEAD_BODY_UPPER_NORTH, facing, true);
+                addRotated(out, cell, PickSubPart.DEFAULT, SS7D_HEAD_BODY_BASE_NORTH, facing, true);
+            }
+            case "crh1a_head_floor", "ss7d_head_floor" ->
+                    addTranslated(out, cell, PickSubPart.DEFAULT, HEAD_FILLER_FLOOR_PLATE, true);
+            case "crh2a_head_floor" -> appendCrh2Floor(out, cell, state, facing);
+            case "model_workbench_collider" -> {
+                return CarriagePartGeometry.hasWorkbenchAnchor(cells, cell, state);
+            }
+            case "model_workbench" -> {
+                ModelWorkbenchCellData bench = state.payloadAs(ModelWorkbenchCellData.class).orElse(null);
+                if (bench == null || (!bench.hasDoorRoots() && !bench.hasCouplerRoots())) return false;
+                appendWorkbench(out, cell, state, bench, doorProgress, liveCoupler);
+            }
+            default -> {
+                return appendDoor(out, cells, cell, state, facing) || appendEquipment(out, cell, state, facing);
+            }
+        }
+        return true;
+    }
+
+    private static void appendCoupler(List<CarriagePickVolume> out, Cell cell, BlockStateData state,
+                                      Face facing, AABB head, AABB adapter) {
+        addRotated(out, cell, PickSubPart.COUPLER_HEAD, head, facing, true);
+        if (hasAdapter(state)) addRotated(out, cell, PickSubPart.COUPLER_ADAPTER, adapter, facing, true);
+    }
+
+    private static void appendCrh2Coupler(List<CarriagePickVolume> out, Cell cell, BlockStateData state, Face facing) {
+        if (!state.booleanProperty("open", false)) {
+            addRotated(out, cell, PickSubPart.COUPLER_COVER, CRH2A_COVER_CLOSED_NORTH, facing, true);
+        } else {
+            addRotated(out, cell, PickSubPart.COUPLER_COVER, CRH2A_COVER_OPEN_LEFT_NORTH, facing, true);
+            addRotated(out, cell, PickSubPart.COUPLER_COVER, CRH2A_COVER_OPEN_RIGHT_NORTH, facing, true);
+        }
+        appendCoupler(out, cell, state, facing, CRH2A_AUTO_HEAD_NORTH, CRH2A_AUTO_ADAPTER_NORTH);
+    }
+
+    private static void appendCarriage25End(List<CarriagePickVolume> out, Cell cell, BlockStateData state,
+                                            Face facing, boolean liveCoupler) {
+        if (!liveCoupler) {
+            appendCoupler(out, cell, state, facing, ENDFACE_25G_COUPLER_HEAD_NORTH, ENDFACE_25G_COUPLER_ADAPTER_NORTH);
+        }
+        addRotated(out, cell, PickSubPart.ENDFACE_DOOR,
+                state.booleanProperty("open", false) ? ENDFACE_25G_DOOR_OPEN_NORTH : PackHeadGeometryCatalog.CARRIAGE25G_DOOR_LEAF_NORTH,
+                facing, true);
+        addRotated(out, cell, PickSubPart.DEFAULT, PackHeadGeometryCatalog.CARRIAGE25G_WALL_LEFT_NORTH, facing, true);
+        addRotated(out, cell, PickSubPart.DEFAULT, PackHeadGeometryCatalog.CARRIAGE25G_WALL_RIGHT_NORTH, facing, true);
+        addRotated(out, cell, PickSubPart.DEFAULT, ENDFACE_25G_TOP_HEADER_NORTH, facing, true);
+        addRotated(out, cell, PickSubPart.COUPLER_FLOOR, PackHeadGeometryCatalog.CARRIAGE25G_FLOOR_BOX_NORTH, facing, true);
+    }
+
+    private static void appendEmuEnd(List<CarriagePickVolume> out, Cell cell, BlockStateData state,
+                                     Face facing, boolean liveCoupler) {
+        // Both EMU end faces expose the entire central installation block as the coupler floor.
+        addTranslated(out, cell, PickSubPart.COUPLER_FLOOR, UNIT_CUBE, true);
+        if (!liveCoupler) {
+            appendCoupler(out, cell, state, facing, EMU_ENDFACE_COUPLER_HEAD_NORTH, EMU_ENDFACE_COUPLER_ADAPTER_NORTH);
+        }
+        addRotated(out, cell, PickSubPart.DEFAULT, EMU_ENDFACE_FLANK_LEFT_NORTH, facing, true);
+        addRotated(out, cell, PickSubPart.DEFAULT, EMU_ENDFACE_FLANK_RIGHT_NORTH, facing, true);
+        addRotated(out, cell, PickSubPart.DEFAULT, EMU_ENDFACE_TOP_FRAME_NORTH, facing, true);
+        addRotated(out, cell, PickSubPart.DEFAULT, EMU_ENDFACE_BOTTOM_SILL_NORTH, facing, true);
+    }
+
+    private static void appendCrh1Head(List<CarriagePickVolume> out, Cell cell, BlockStateData state, Face facing) {
+        if (!state.booleanProperty("open", false)) {
+            addRotated(out, cell, PickSubPart.COUPLER_COVER, CRH1A_HEAD_COVER_CLOSED_NORTH, facing, true);
+            addRotated(out, cell, PickSubPart.COUPLER_COVER, UNIT_CUBE, facing, true);
+        } else {
+            addRotated(out, cell, PickSubPart.COUPLER_HEAD, CRH1A_HEAD_COUPLER_NORTH, facing, true);
+            addRotated(out, cell, PickSubPart.COUPLER_COVER, CRH1A_HEAD_COVER_OPEN_UPPER_NORTH, facing, true);
+            addRotated(out, cell, PickSubPart.COUPLER_COVER, CRH1A_HEAD_COVER_OPEN_LOWER_NORTH, facing, true);
+            addRotated(out, cell, PickSubPart.COUPLER_COVER, CRH1A_HEAD_COVER_OPEN_LEFT_NORTH, facing, true);
+            addRotated(out, cell, PickSubPart.COUPLER_COVER, CRH1A_HEAD_COVER_OPEN_RIGHT_NORTH, facing, true);
+            addRotated(out, cell, PickSubPart.DEFAULT, UNIT_CUBE, facing, true);
+        }
+    }
+
+    private static void appendCrh2Floor(List<CarriagePickVolume> out, Cell cell, BlockStateData state, Face facing) {
+        int part = state.intProperty("part", 0);
+        if (part == HeadLayoutMath.CRH2A_BOGEY_PART) {
+            // Integrated HEAD_MOUNTED bogey cell interacted by Harmony Wrench
+            addTranslated(out, cell, PickSubPart.DEFAULT, HEAD_BOGEY_FLOOR_BOX, true);
+        } else {
+            List<AABB> floorBoxes = PackHeadGeometryCatalog.crh2aFloorBoxes(part, facing);
+            for (AABB b : floorBoxes) {
+                if (b == null || b.minY() >= HEAD_FILLER_FLOOR_HEIGHT) continue;
+                double topY = Math.min(b.maxY(), HEAD_FILLER_FLOOR_HEIGHT);
+                if (topY > b.minY() + EPS) {
+                    addTranslated(out, cell, PickSubPart.DEFAULT,
+                            new AABB(b.minX(), b.minY(), b.minZ(), b.maxX(), topY, b.maxZ()), true);
+                }
+            }
+        }
+    }
+
+    private static boolean appendDoor(List<CarriagePickVolume> out, Map<Cell, BlockStateData> cells,
+                                      Cell cell, BlockStateData state, Face facing) {
+        String path = state.blockId().path();
+        switch (path) {
+            case "crh2a_passenger_door" -> appendCrh2DoorVolumes(out, cells, cell, state, Crh2DoorType.PASSENGER, facing);
+            case "crh2a_passenger_door_wide" ->
+                    appendCrh2DoorVolumes(out, cells, cell, state, Crh2DoorType.WIDE_PASSENGER, facing);
+            case "crh2a_cab_door" -> appendCrh2DoorVolumes(out, cells, cell, state, Crh2DoorType.CAB, facing);
+            case "crh1a_psg_door" -> appendCrh1DoorVolumes(out, cells, cell, state, facing);
+            case "crh1a_psg_door_member" -> appendCrh1DoorMemberVolumes(out, cells, cell, state, facing);
+            case "ss7d_door" -> appendSs7dDoorVolumes(out, cells, cell, state, facing);
+            default -> {
+                List<AABB> boxes;
+                if (PackShapeCatalog.hasSpecialDoorOutline(path)) {
+                    boolean open = state.booleanProperty("open", false);
+                    String hinge = state.properties().get("hinge");
+                    if (open && path.equals("carriage25g_folding_door") && !"left".equalsIgnoreCase(hinge)
+                            && !"right".equalsIgnoreCase(hinge)) {
+                        // A legacy single-cell folding door without hinge metadata exposes both jambs.
+                        addRotated(out, cell, PickSubPart.DOOR_LEAF, FOLDING_DOOR_OPEN_FRAME_LEFT_NORTH, facing, true);
+                        addRotated(out, cell, PickSubPart.DOOR_LEAF, FOLDING_DOOR_OPEN_FRAME_RIGHT_NORTH, facing, true);
+                        return true;
+                    }
+                    boxes = PackShapeCatalog.specialDoorOutline(path, "right".equalsIgnoreCase(hinge), open, facing);
+                } else if (CarriagePartGeometry.isCustomSlideDoor(path)) {
+                    boxes = CarriagePartGeometry.customSlideDoorBoxes(state, facing);
+                } else if (isDoorWithOpenProperty(path, state)) {
+                    boxes = CarriageCollisionShapeCatalog.vanillaDoorBoxes(state);
+                } else {
+                    return false;
+                }
+                addTranslatedAll(out, cell, PickSubPart.DOOR_LEAF, boxes, true);
+            }
+        }
+        return true;
+    }
+
+    private static boolean appendEquipment(List<CarriagePickVolume> out, Cell cell, BlockStateData state, Face facing) {
+        String path = state.blockId().path();
+        if ("driving_console".equals(path) || path.endsWith("_driving_console")) {
+            AABB consoleBox = switch (path) {
+                case "crh1a_driving_console" -> CONSOLE_CRH1A_NORTH;
+                case "crh2a_driving_console", "crh2a_nonstandard_driving_console" -> CONSOLE_CRH2A_NORTH;
+                default -> CONSOLE_DEFAULT_NORTH;
+            };
+            addRotated(out, cell, PickSubPart.CONSOLE, consoleBox, facing, true);
+        } else if (isSeatBlock(path)) {
+            // Leave the upper half available to windows and signage.
+            addRotated(out, cell, PickSubPart.SEAT, SEAT_LOWER_NORTH, facing, true);
+        } else if (isBogeyBlock(path)) {
+            appendBogey(out, cell, state);
+        } else {
+            switch (path) {
+                case "carriage25g_floor_dc600" -> addTranslatedAll(out, cell, PickSubPart.DEFAULT,
+                        PackShapeCatalog.builtin(BuiltinShape.FLOOR_25G_OUTLINE, facing), true);
+                case "ss7d_floor" -> addTranslatedAll(out, cell, PickSubPart.DEFAULT,
+                        PackShapeCatalog.builtin(BuiltinShape.SS7D_FLOOR_OUTLINE, facing), true);
+                case "carriage25g_carport_mid", "carriage25g_carport_side" ->
+                        appendCarriage25gCarportVolumes(out, cell, path, facing, state.booleanProperty("open", false));
+                case "carriage25g_foldingdoor_ladder" -> {
+                    List<AABB> boxes = state.booleanProperty("open", false)
+                            ? PackShapeCatalog.carriage25LadderShape(isRightHinge(state) ? 2 : 1, facing)
+                            : List.of(UNIT_CUBE);
+                    addTranslatedAll(out, cell, PickSubPart.DEFAULT, boxes, true);
+                }
+                case "free_paint_omni" -> {
+                    // Selectable even with collision disabled.
+                    FreePaintOmniCellData data = state.payloadAs(FreePaintOmniCellData.class)
+                            .orElse(FreePaintOmniCellData.DEFAULT);
+                    addTranslated(out, cell, PickSubPart.DEFAULT,
+                            CarriageCollisionShapeCatalog.computeFreePaintOmniBox(facing, data), true);
+                }
+                default -> { return false; }
+            }
+        }
+        return true;
+    }
+
+    private static void appendBogey(List<CarriagePickVolume> out, Cell cell, BlockStateData state) {
+        BogeyCellData data = state.payloadAs(BogeyCellData.class).orElse(null);
+        boolean xAxis = "x".equals(state.propertyOrDefault("axis", "z"));
+        var shift = BogeyTuning.longitudinalDisplacement(xAxis, data == null ? 0 : data.longitudinal());
+        double x = cell.x() + shift.x();
+        double y = cell.y() - (data == null ? 0.0 : data.floorHeightOffset());
+        double z = cell.z() + shift.z();
+        out.add(new CarriagePickVolume(
+                cell,
+                PickSubPart.DEFAULT,
+                new AABB(x, y, z, x + 1.0, y + 0.75, z + 1.0),
+                true));
+    }
+
+    private static void appendWorkbench(List<CarriagePickVolume> out, Cell cell, BlockStateData state,
+                                        ModelWorkbenchCellData bench, Float liveProgress, boolean liveCoupler) {
+        if (bench.hasDoorRoots()) {
+            float progress = liveProgress != null ? liveProgress
+                    : (state.booleanProperty("open", bench.doorOpen()) ? 1.0f : 0.0f);
+            List<CollisionBox> doors = bench.doorCollisionBoxes(progress);
+            if (doors.isEmpty()) {
+                addTranslated(out, cell, PickSubPart.DOOR_LEAF, WORKBENCH_FALLBACK, true);
+            } else {
+                appendWorkbenchBoxes(out, cell, PickSubPart.DOOR_LEAF, doors);
+            }
+        }
+        List<CollisionBox> boxes = new ArrayList<>();
+        for (var root : bench.roots()) {
+            if (!root.visible()) continue;
+            boolean coupler = root.nodeType() == NodeType.COUPLER;
+            if (!coupler && root.nodeType() != NodeType.STATIC) continue;
+            boxes.clear();
+            root.collectEnabledCollisionBoxes(boxes, 0);
+            if (coupler && boxes.isEmpty() && !liveCoupler) {
+                // Use the arm range only until the live mesh is ready.
+                CouplerSpec spec = root.couplerSpec() != null ? root.couplerSpec() : CouplerSpec.DEFAULT;
+                addTranslated(out, cell, PickSubPart.COUPLER_HEAD, couplerArmBox(spec), true);
+            } else {
+                appendWorkbenchBoxes(out, cell, coupler ? PickSubPart.COUPLER_HEAD : PickSubPart.DEFAULT, boxes);
+            }
+        }
+    }
+
+    private static void appendWorkbenchBoxes(List<CarriagePickVolume> out, Cell cell, PickSubPart part,
+                                             List<CollisionBox> boxes) {
+        for (CollisionBox box : boxes) addTranslated(out, cell, part, box.toAabb(), true);
+    }
+
+    private static AABB couplerArmBox(CouplerSpec spec) {
+        double px = spec.pivotX() + 0.5, py = spec.pivotY(), pz = spec.pivotZ() + 0.5;
+        double cx = spec.contactX() + 0.5, cy = spec.contactY(), cz = spec.contactZ() + 0.5;
+        double minX = Math.min(px, cx) - 0.25, maxX = Math.max(px, cx) + 0.25;
+        double minY = Math.min(py, cy) - 0.25, maxY = Math.max(py, cy) + 0.25;
+        double minZ = Math.min(pz, cz) - 0.25, maxZ = Math.max(pz, cz) + 0.25;
+        return new AABB(minX, minY, minZ, maxX, maxY, maxZ);
     }
 
     // =========================================================================
@@ -581,7 +503,6 @@ public final class CarriagePickVolumes {
             Map<Cell, BlockStateData> cells,
             Cell cell,
             BlockStateData state,
-            String path,
             Crh2DoorType type,
             Face facing) {
         boolean mirrored = isRightHinge(state);
@@ -590,7 +511,7 @@ public final class CarriagePickVolumes {
                 .map(DoorCellData::reverseSlide)
                 .orElseGet(() -> state.booleanProperty("reverse", false));
         boolean doorOpen = isStackedDoorOpen(cells, cell, state, upper);
-        boolean hasUpperCell = !upper && isSameHexieBlock(cells.get(new Cell(cell.x(), cell.y() + 1, cell.z())), path);
+        boolean hasUpperCell = !upper && isSameHexieBlock(cells.get(new Cell(cell.x(), cell.y() + 1, cell.z())), state.blockId().path());
 
         List<AABB> boxes = (upper || hasUpperCell)
                 ? EmuDoorKinematics.crh2DoorBoxes(type, facing, mirrored, upper, doorOpen, reverse, false)
@@ -684,28 +605,6 @@ public final class CarriagePickVolumes {
         }
     }
 
-    private static void appendFoldingDoorVolumes(
-            List<CarriagePickVolume> out,
-            Cell cell,
-            BlockStateData state,
-            Face facing,
-            boolean open) {
-        if (!open) {
-            addTranslatedAll(out, cell, PickSubPart.DOOR_LEAF,
-                    PackShapeCatalog.builtin(BuiltinShape.CARRIAGE25G_FOLDING_DOOR_PLATE, facing), true);
-            return;
-        }
-        String hinge = state.properties().get("hinge");
-        if ("right".equalsIgnoreCase(hinge)) {
-            addRotated(out, cell, PickSubPart.DOOR_LEAF, FOLDING_DOOR_OPEN_RIGHT_NORTH, facing, true);
-        } else if ("left".equalsIgnoreCase(hinge)) {
-            addRotated(out, cell, PickSubPart.DOOR_LEAF, FOLDING_DOOR_OPEN_LEFT_NORTH, facing, true);
-        } else {
-            addRotated(out, cell, PickSubPart.DOOR_LEAF, FOLDING_DOOR_OPEN_FRAME_LEFT_NORTH, facing, true);
-            addRotated(out, cell, PickSubPart.DOOR_LEAF, FOLDING_DOOR_OPEN_FRAME_RIGHT_NORTH, facing, true);
-        }
-    }
-
     private static void appendGenericDoorVolumes(
             List<CarriagePickVolume> out,
             Cell cell,
@@ -781,9 +680,7 @@ public final class CarriagePickVolumes {
         if ("free_paint_panel".equals(path) || "free_paint_roof".equals(path) || "free_paint_omni".equals(path)) {
             return false;
         }
-        boolean isModular = PART16_MODULAR_PATHS.contains(path)
-                || "crh2a_floor".equals(path)
-                || "crh1a_floor".equals(path);
+        boolean isModular = CarriagePartGeometry.isModularBodyPart(path);
         if (resolved.isEmpty()) {
             return isModular;
         }
@@ -876,13 +773,7 @@ public final class CarriagePickVolumes {
                 || !state.properties().containsKey("owner_z")) {
             return null;
         }
-        int dx = state.intProperty("owner_x", BlockStateData.OWNER_OFFSET_BIAS) - BlockStateData.OWNER_OFFSET_BIAS;
-        int dy = state.intProperty("owner_y", BlockStateData.OWNER_OFFSET_BIAS) - BlockStateData.OWNER_OFFSET_BIAS;
-        int dz = state.intProperty("owner_z", BlockStateData.OWNER_OFFSET_BIAS) - BlockStateData.OWNER_OFFSET_BIAS;
-        if (dx == 0 && dy == 0 && dz == 0) {
-            return null;
-        }
-        return new Cell(cell.x() + dx, cell.y() + dy, cell.z() + dz);
+        return CarriagePartGeometry.memberOwner(cell, state);
     }
 
     private static boolean isSameHexieBlock(BlockStateData state, String path) {
@@ -901,14 +792,6 @@ public final class CarriagePickVolumes {
 
     private static boolean isBogeyBlock(String path) {
         return path.endsWith("_bogey");
-    }
-
-    private static boolean isRightHinge(BlockStateData state) {
-        return "right".equalsIgnoreCase(state.propertyOrDefault("hinge", "left"));
-    }
-
-    private static boolean isUpperHalf(BlockStateData state) {
-        return "upper".equalsIgnoreCase(state.propertyOrDefault("half", "lower"));
     }
 
     private static boolean hasAdapter(BlockStateData state) {

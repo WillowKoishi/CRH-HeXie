@@ -10,7 +10,7 @@ import willow.train.hexie.mc.neoforge1211.signage.NeoForgeSignageRegistries;
 /**
  * Client-only bootstrap registering the 3 container-validated pack signage editor screens
  * ({@code D3-16}) on {@link RegisterMenuScreensEvent} and installing pure-client static head
- * shell SAT collision ({@code P1-21}).
+ * shell SAT collision.
  */
 @EventBusSubscriber(modid = HexieCore.MOD_ID, value = Dist.CLIENT)
 public final class PackClientInit {

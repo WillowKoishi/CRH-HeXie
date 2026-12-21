@@ -16,9 +16,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
-import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.nbt.CompoundTag;
-import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.Level;
@@ -28,8 +26,9 @@ import net.minecraft.world.level.block.EntityBlock;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.BlockStateProperties;
-import net.minecraft.world.level.block.state.properties.Property;
 import net.minecraft.world.level.chunk.LevelChunk;
+import net.minecraft.world.phys.shapes.Shapes;
+import net.minecraft.world.phys.shapes.VoxelShape;
 import willow.train.hexie.base.space.AttachmentData;
 import willow.train.hexie.base.space.BlockSpace;
 import willow.train.hexie.base.space.BlockStateData;
@@ -38,6 +37,7 @@ import willow.train.hexie.base.space.payload.CellPayload;
 import willow.train.hexie.base.space.payload.OpaqueNbtFallback;
 import willow.train.hexie.base.space.payload.SignageAttachmentPayload;
 import willow.train.hexie.base.space.payload.StickerAttachmentPayload;
+import willow.train.hexie.base.spatial.model.AABB;
 import willow.train.hexie.base.spatial.model.Cell;
 import willow.train.hexie.base.spatial.model.Face;
 import willow.train.hexie.base.spatial.model.Pose;
@@ -45,8 +45,6 @@ import willow.train.hexie.base.spatial.model.Quat;
 import willow.train.hexie.base.spatial.model.Vec;
 import willow.train.hexie.custom.sticker.StickerData;
 import willow.train.hexie.custom.sticker.StickerData.StickerEntry;
-import willow.train.hexie.custom.sticker.StickerPlaneMath;
-import willow.train.hexie.custom.sticker.StickerTransform;
 import willow.train.hexie.mc.neoforge1211.HexieNeoForgeMod;
 import willow.train.hexie.mc.neoforge1211.codec.BlockEntityPayloadCodec;
 import willow.train.hexie.mc.neoforge1211.codec.BlockStateCodec;
@@ -83,12 +81,13 @@ public final class NeoForgeLevelBlockSpace implements BlockSpace {
     /** Exact {@code CarriageWorldBlocks.notifyNeighbours} shape update flags after a committed bulk edit. */
     private static final int BULK_NOTIFY_SHAPE_FLAGS = Block.UPDATE_MOVE_BY_PISTON | Block.UPDATE_CLIENTS;
 
-    /** Maximum normal-plane distance tolerance (in blocks) for capturing outside-anchored stickers. */
+    /** Kept for callers using the old plane test. Footprints enumerate only coplanar cells. */
     public static final double OUTSIDE_STICKER_NORMAL_TOLERANCE = 0.12;
 
     /** Chunk scan radius covering full {@link StickerData#MAX_STICKER_REACH} (28 blocks -&gt; +/-2 chunks). */
     private static final int OUTSIDE_STICKER_CHUNK_RADIUS = (StickerData.MAX_STICKER_REACH + 15) >> 4;
 
+    private static final List<AABB> FULL_CUBE = List.of(new AABB(0, 0, 0, 1, 1, 1));
     private static final Pose IDENTITY_POSE = new Pose(new Vec(0.0, 0.0, 0.0), new Quat(0.0, 0.0, 0.0, 1.0));
 
     private final Level level;
@@ -111,6 +110,17 @@ public final class NeoForgeLevelBlockSpace implements BlockSpace {
 
     public Level level() {
         return level;
+    }
+
+    /** Copy occupied boxes directly, in the same order as VoxelShape.toAabbs(). */
+    public static List<AABB> toCoreBoxes(VoxelShape shape) {
+        if (shape == null || shape.isEmpty()) return List.of();
+        if (shape == Shapes.block()) return FULL_CUBE;
+        List<AABB> boxes = new ArrayList<>();
+        shape.forAllBoxes((x0, y0, z0, x1, y1, z1) -> {
+            if (x1 > x0 && y1 > y0 && z1 > z0) boxes.add(new AABB(x0, y0, z0, x1, y1, z1));
+        });
+        return List.copyOf(boxes);
     }
 
     public static Cell toCell(BlockPos pos) {
@@ -213,7 +223,7 @@ public final class NeoForgeLevelBlockSpace implements BlockSpace {
             return false;
         }
 
-        BlockState target = resolveTargetBlockState(data);
+        BlockState target = BlockStateCodec.resolve(data);
         if (target == null) {
             return false;
         }
@@ -385,6 +395,7 @@ public final class NeoForgeLevelBlockSpace implements BlockSpace {
                 ? s
                 : new LinkedHashSet<>(capturedCells);
 
+        Set<ChunkPos> origins = new HashSet<>();
         Set<ChunkPos> scannedChunks = new HashSet<>();
         for (Cell cell : capturedSet) {
             if (cell == null) {
@@ -392,6 +403,7 @@ public final class NeoForgeLevelBlockSpace implements BlockSpace {
             }
             int cx = cell.x() >> 4;
             int cz = cell.z() >> 4;
+            if (!origins.add(new ChunkPos(cx, cz))) continue;
             for (int dx = -OUTSIDE_STICKER_CHUNK_RADIUS; dx <= OUTSIDE_STICKER_CHUNK_RADIUS; dx++) {
                 for (int dz = -OUTSIDE_STICKER_CHUNK_RADIUS; dz <= OUTSIDE_STICKER_CHUNK_RADIUS; dz++) {
                     scannedChunks.add(new ChunkPos(cx + dx, cz + dz));
@@ -417,17 +429,17 @@ public final class NeoForgeLevelBlockSpace implements BlockSpace {
                 if (!seenStickers.add(entry.id())) {
                     continue;
                 }
-                Cell hostCell = findCoplanarHostCell(entry, capturedSet);
+                Cell hostCell = entry.footprint().findHost(capturedSet, this::hasBlock);
                 if (hostCell == null) {
                     continue;
                 }
-                StickerEntry reanchored = StickerTransform.reanchor(entry, hostCell);
+                var reanchored = entry.toAttachmentPayload().reanchor(hostCell);
                 // Record the ORIGINAL outside world anchor so removeAttachment(id) targets the live chunk entry.
                 stickerAnchorIndex.put(entry.id(), toBlockPos(entry.anchorCell()).immutable());
                 out.add(new TouchingAttachment(
                         hostCell,
                         entry.anchorCell(),
-                        AttachmentData.sticker(reanchored.toAttachmentPayload())));
+                        AttachmentData.sticker(reanchored)));
             }
         }
         return out.isEmpty() ? List.of() : List.copyOf(out);
@@ -566,29 +578,6 @@ public final class NeoForgeLevelBlockSpace implements BlockSpace {
     // Internal Helpers
     // =========================================================================
 
-    private BlockState resolveTargetBlockState(BlockStateData data) {
-        if (data == null || data.isAir()) {
-            return Blocks.AIR.defaultBlockState();
-        }
-        ResourceLocation rl = ResourceLocation.tryBuild(data.blockId().namespace(), data.blockId().path());
-        if (rl == null) {
-            return null;
-        }
-        Optional<Block> blockOpt = BuiltInRegistries.BLOCK.getOptional(rl);
-        if (blockOpt.isEmpty()) {
-            return null;
-        }
-        Block block = blockOpt.get();
-        BlockState target = block.defaultBlockState();
-        for (Map.Entry<String, String> entry : data.properties().entrySet()) {
-            Property<?> prop = block.getStateDefinition().getProperty(entry.getKey());
-            if (prop != null) {
-                target = applyProperty(target, prop, entry.getValue());
-            }
-        }
-        return target;
-    }
-
     private boolean applyPayloadToPosition(BlockPos pos, BlockState target, CellPayload payload, int notifyFlags) {
         BlockEntity be = level.getBlockEntity(pos);
         if (be == null && target.getBlock() instanceof EntityBlock entityBlock) {
@@ -656,34 +645,9 @@ public final class NeoForgeLevelBlockSpace implements BlockSpace {
         }
     }
 
-    /**
-     * Locates a captured cell touched by {@code entry} that lies within {@link #OUTSIDE_STICKER_NORMAL_TOLERANCE}
-     * of {@code entry}'s facing plane, preferring a non-air host block inside {@code capturedSet}.
-     */
-    private Cell findCoplanarHostCell(StickerEntry entry, Set<Cell> capturedSet) {
-        Vec normal = StickerData.faceNormal(entry.facing());
-        Vec stickerPlanePos = StickerPlaneMath.faceCenter(entry.anchorCell(), entry.facing());
-        Cell fallback = null;
-        for (Cell aff : entry.affectedCells()) {
-            if (!capturedSet.contains(aff)) {
-                continue;
-            }
-            Vec hostPlanePos = StickerPlaneMath.faceCenter(aff, entry.facing());
-            double normalDist = Math.abs(stickerPlanePos.sub(hostPlanePos).dot(normal));
-            if (normalDist > OUTSIDE_STICKER_NORMAL_TOLERANCE) {
-                continue;
-            }
-            BlockPos affPos = toBlockPos(aff);
-            if (level.isInWorldBounds(affPos)
-                    && level.isLoaded(affPos)
-                    && !level.getBlockState(affPos).isAir()) {
-                return aff;
-            }
-            if (fallback == null) {
-                fallback = aff;
-            }
-        }
-        return fallback;
+    private boolean hasBlock(Cell cell) {
+        BlockPos pos = toBlockPos(cell);
+        return level.isInWorldBounds(pos) && level.isLoaded(pos) && !level.getBlockState(pos).isAir();
     }
 
     private boolean removeStickerAtAnchor(BlockPos anchor, UUID stickerId) {
@@ -702,9 +666,5 @@ public final class NeoForgeLevelBlockSpace implements BlockSpace {
             chunk.setUnsaved(true);
         }
         return removed;
-    }
-
-    private static <T extends Comparable<T>> BlockState applyProperty(BlockState state, Property<T> prop, String raw) {
-        return prop.getValue(raw).map(v -> state.setValue(prop, v)).orElse(state);
     }
 }

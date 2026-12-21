@@ -26,15 +26,8 @@ import willow.train.hexie.custom.sticker.StickerData.StickerEntry;
 import willow.train.hexie.custom.workbench.WorkbenchModels.SceneConfig;
 
 /**
- * Pure-Java Single Source of Truth (SSOT) protocol constants, opcodes, {@link PacketId}s,
- * exact wire/payload/reach limits, pre-auth specifications, and strong-typed message records
- * for all 4 HeXie Custom Authoring Systems (FreePaint Panel+Roof, FreeSticker Window+Decal,
- * FreePlace, ModelWorkbench) across both static worlds and moving carriages.
- *
- * <p>Preserves all 24+ original {@code H:\hexie} packet semantics (including the 4 moving-carriage
- * FreePaint apply/sync packets plus moving-carriage Sticker and Workbench operations per Dir #6)
- * with exact original payload limits and reach checks (Dir #1 &amp; Dir #2).
- * Zero Minecraft, NeoForge, JOML, LWJGL, Gson, or SNBT dependencies.
+ * Opcodes, wire limits and typed messages for paint, stickers, FreePlace and the model workbench.
+ * Contains the payload limits and reach checks for static and moving targets.
  */
 public final class CustomNetOps {
     private CustomNetOps() {}
@@ -89,7 +82,7 @@ public final class CustomNetOps {
     public static final byte OP_ASSET_REQUEST           = 0x34;
     public static final byte OP_ASSET_STORED            = 0x35;
 
-    // Group 5: Moving-carriage custom authoring operations (Dir #6)
+    // Group 5: Moving-carriage custom authoring operations
     /** Unified moving-carriage FreePaint panel-or-roof C2S apply. */
     public static final byte OP_PAINT_CARRIAGE_APPLY       = 0x40;
     /** Moving-carriage FreePaint 6-face panel C2S apply (verbatim to CreateFreePaintApplyC2SPacket). */
@@ -162,7 +155,7 @@ public final class CustomNetOps {
     public static final PacketId CARRIAGE_WORKBENCH_APPLY_C2S   = PacketId.hexie("custom/carriage_workbench_apply");
 
     // -------------------------------------------------------------------------
-    // Exact original H:\hexie payload, chunk, batch & string limits
+    // Payload, chunk, batch and string limits
     // -------------------------------------------------------------------------
 
     /** Maximum inline PNG blobs carried in a single paint apply or preset save packet. */
@@ -195,9 +188,9 @@ public final class CustomNetOps {
     public static final int MAX_CHUNK_WIRE_BYTES = MAX_CHUNK_BYTES + 1024;
     /** Exact ModelWorkbench max chunk count ({@code ModelWorkbenchAssetChunkC2SPacket.MAX_CHUNKS = 256}). */
     public static final int MAX_CHUNKS = 256;
-    /** Exact ModelWorkbench reassembled blob cap ({@code WorkbenchMeshData.MAX_BLOB_BYTES = 16 MiB}, Dir #1). */
+    /** Exact ModelWorkbench reassembled blob cap ({@code WorkbenchMeshData.MAX_BLOB_BYTES = 16 MiB}). */
     public static final int MAX_WORKBENCH_BLOB_BYTES = 16 * 1024 * 1024;
-    /** Exact ModelWorkbench in-flight chunk assembly idle expiry ({@code 60_000L} ms, Dir #1). */
+    /** Exact ModelWorkbench in-flight chunk assembly idle expiry ({@code 60_000L} ms). */
     public static final long CHUNK_IDLE_EXPIRE_MS = 60_000L;
 
     /** Exact preset catalog &amp; manifest wire limits. */
@@ -232,7 +225,7 @@ public final class CustomNetOps {
     public static final String DEFAULT_OMNI_PRESET_NAME = "Custom Omni";
 
     // -------------------------------------------------------------------------
-    // Exact original H:\hexie squared-distance reach checks (Dir #2)
+    // Squared interaction distances in blocks
     // -------------------------------------------------------------------------
 
     /** {@code FreePlacePlacePacket}: {@code distanceToSqr <= 100.0} (10 blocks). */
@@ -478,7 +471,7 @@ public final class CustomNetOps {
     }
 
     // -------------------------------------------------------------------------
-    // Strong-typed pure-Java message records (all 24+ original & Dir #6 ops)
+    // Typed message records
     // -------------------------------------------------------------------------
 
     /** The wire records keep their individual opcodes and config types. */
@@ -961,7 +954,7 @@ public final class CustomNetOps {
         }
     }
 
-    /** {@link #OP_CARRIAGE_PAINT_APPLY_PANEL} (C2S, Dir #6): moving-carriage 6-face panel apply + inline PNGs. */
+    /** {@link #OP_CARRIAGE_PAINT_APPLY_PANEL} (C2S): moving-carriage 6-face panel apply + inline PNGs. */
     public record CarriagePaintApplyPanelMsg(UUID carriageId, Cell localCell, PanelConfig config, Map<String, byte[]> newBlobs)
             implements CarriagePaintEdit {
         public CarriagePaintApplyPanelMsg {
@@ -986,7 +979,7 @@ public final class CustomNetOps {
         }
     }
 
-    /** {@link #OP_CARRIAGE_PAINT_APPLY_ROOF} (C2S, Dir #6): moving-carriage 9-slot roof apply + inline PNGs. */
+    /** {@link #OP_CARRIAGE_PAINT_APPLY_ROOF} (C2S): moving-carriage 9-slot roof apply + inline PNGs. */
     public record CarriagePaintApplyRoofMsg(UUID carriageId, Cell localCell, RoofConfig config, Map<String, byte[]> newBlobs)
             implements CarriagePaintEdit {
         public CarriagePaintApplyRoofMsg {
@@ -1011,7 +1004,7 @@ public final class CustomNetOps {
         }
     }
 
-    /** {@link #OP_CARRIAGE_PAINT_SYNC_PANEL} (S2C, Dir #6): moving-carriage 6-face panel sync to tracking clients. */
+    /** {@link #OP_CARRIAGE_PAINT_SYNC_PANEL} (S2C): moving-carriage 6-face panel sync to tracking clients. */
     public record CarriagePaintSyncPanelMsg(UUID carriageId, Cell localCell, PanelConfig config) {
         public CarriagePaintSyncPanelMsg {
             Objects.requireNonNull(carriageId, "carriageId");
@@ -1020,7 +1013,7 @@ public final class CustomNetOps {
         }
     }
 
-    /** {@link #OP_CARRIAGE_PAINT_SYNC_ROOF} (S2C, Dir #6): moving-carriage 9-slot roof sync to tracking clients. */
+    /** {@link #OP_CARRIAGE_PAINT_SYNC_ROOF} (S2C): moving-carriage 9-slot roof sync to tracking clients. */
     public record CarriagePaintSyncRoofMsg(UUID carriageId, Cell localCell, RoofConfig config) {
         public CarriagePaintSyncRoofMsg {
             Objects.requireNonNull(carriageId, "carriageId");
@@ -1029,7 +1022,7 @@ public final class CustomNetOps {
         }
     }
 
-    /** {@link #OP_STICKER_CARRIAGE_UPSERT} (C2S, Dir #6): upsert sticker on a moving carriage + optional inline decal PNG. */
+    /** {@link #OP_STICKER_CARRIAGE_UPSERT} (C2S): upsert sticker on a moving carriage + optional inline decal PNG. */
     public record CarriageStickerUpsertMsg(UUID carriageId, StickerEntry entry, byte[] optionalDecalPng) {
         public CarriageStickerUpsertMsg {
             Objects.requireNonNull(carriageId, "carriageId");
@@ -1060,7 +1053,7 @@ public final class CustomNetOps {
         }
     }
 
-    /** {@link #OP_STICKER_CARRIAGE_REMOVE} (C2S, Dir #6): white-brush sticker removal on a moving carriage. */
+    /** {@link #OP_STICKER_CARRIAGE_REMOVE} (C2S): white-brush sticker removal on a moving carriage. */
     public record CarriageStickerRemoveMsg(UUID carriageId, Cell localCell, Face facing) {
         public CarriageStickerRemoveMsg {
             Objects.requireNonNull(carriageId, "carriageId");
@@ -1069,7 +1062,7 @@ public final class CustomNetOps {
         }
     }
 
-    /** {@link #OP_WORKBENCH_CARRIAGE_APPLY} (C2S, Dir #6): apply edited {@link SceneConfig} to a moving carriage cell. */
+    /** {@link #OP_WORKBENCH_CARRIAGE_APPLY} (C2S): apply edited {@link SceneConfig} to a moving carriage cell. */
     public record CarriageWorkbenchApplyMsg(UUID carriageId, Cell localCell, SceneConfig config) {
         public CarriageWorkbenchApplyMsg {
             Objects.requireNonNull(carriageId, "carriageId");

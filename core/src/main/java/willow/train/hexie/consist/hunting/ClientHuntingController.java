@@ -97,16 +97,63 @@ public final class ClientHuntingController {
     private final LocalRuntimeAccess runtimeAccess = new LocalRuntimeAccess();
     private final VehicleHuntingMotion motion = new VehicleHuntingMotion(runtimeAccess);
 
-    private final Map<UUID, Point3> prevBogeyPos = new HashMap<>();
-    private record CachedHuntingDef(long signature, CarriageDefinition definition, CouplingEndpoint northEp, CouplingEndpoint southEp) {}
-    private final Map<UUID, CachedHuntingDef> cachedDefinitions = new HashMap<>();
+    private static final Point3 ORIGIN = new Point3(0.0, 0.0, 0.0);
+    private final Map<UUID, CarState> history = new HashMap<>();
+    private Map<UUID, HuntingFrame> prevFrames = new HashMap<>();
+    private Map<UUID, HuntingFrame> currFrames = new HashMap<>();
 
-    private final Map<UUID, Double> bogeyDistance = new HashMap<>();
-    private final Map<UUID, UUID> prevTrainByCarriage = new HashMap<>();
-    private final Map<UUID, Boolean> prevReversedByCarriage = new HashMap<>();
-    private final Map<UUID, Vector> prevWorldVelByCarriage = new HashMap<>();
-    private final Map<UUID, HuntingFrame> prevFrames = new HashMap<>();
-    private final Map<UUID, HuntingFrame> currFrames = new HashMap<>();
+    private static final class CarState {
+        CarriageInput input;
+        CarriageDefinition definition;
+        List<BogeyInput> mounts;
+        BodyPose pose;
+        UUID lastTrain;
+        Vector lastVelocity;
+
+        // Distance, speed and world position change every tick and do not alter a mounting.
+        boolean matches(CarriageInput next) {
+            if (definition == null || next.reversed() != input.reversed()
+                    || !next.couplers().equals(input.couplers()) || mounts.size() != next.bogeys().size()) return false;
+            for (int i = 0; i < mounts.size(); i++) {
+                BogeyInput a = mounts.get(i);
+                BogeyInput b = next.bogeys().get(i);
+                if (!a.bogeyId().equals(b.bogeyId()) || a.reversed() != b.reversed()
+                        || !a.bodyMount().equals(b.bodyMount()) || !Objects.equals(a.modelId(), b.modelId())) return false;
+            }
+            return true;
+        }
+
+        CouplingEndpoint facing(Vector target) {
+            Vector forward = pose.rotate(new Point3(0.0, 0.0, -1.0));
+            return definition.baseCouplings().get(forward.dot(target.subtract(pose.position())) >= 0.0 ? 0 : 1);
+        }
+    }
+
+    /** The synchronized route coordinate seeds the phase once. Thereafter only actual travel advances it. */
+    private static final class BogeyMotion {
+        long lastTick;
+        Point3 position;
+        Vector tangent;
+        double distance;
+
+        void sample(BogeyInput bogey, long tick, double sign, boolean snapped, double maxJump) {
+            Point3 direction = bogey.tangent();
+            tangent = normalizeTangent(direction.x() * sign, direction.y() * sign, direction.z() * sign);
+            Point3 next = bogey.position();
+            if (position == null) {
+                distance = Double.isFinite(bogey.routeDistanceM()) ? bogey.routeDistanceM() : 0.0;
+            } else if (lastTick == tick - 1 && !snapped) {
+                double dx = next.x() - position.x();
+                double dy = next.y() - position.y();
+                double dz = next.z() - position.z();
+                if (dx * dx + dy * dy + dz * dz <= maxJump * maxJump) {
+                    distance += dx * tangent.x() + dy * tangent.y() + dz * tangent.z();
+                }
+            }
+            position = next;
+            lastTick = tick;
+        }
+    }
 
     public ClientHuntingController(Function<String, BogeySpec> bogeySpecLookup) {
         this.bogeySpecLookup = bogeySpecLookup != null ? bogeySpecLookup : id -> BogeySpec.DEFAULT;
@@ -114,34 +161,22 @@ public final class ClientHuntingController {
 
     /** Called on actual removal, never merely for leaving the nearby animation radius. */
     public void removeCarriage(UUID id) {
-        CachedHuntingDef old = cachedDefinitions.remove(id);
-        if (old != null) forgetBogeys(old);
+        CarState old = history.remove(id);
+        if (old != null) {
+            for (var bogey : old.mounts) runtimeAccess.bogeys.remove(bogey.bogeyId());
+        }
         motion.removeCarriage(id);
         prevFrames.remove(id);
         currFrames.remove(id);
-        prevTrainByCarriage.remove(id);
-        prevReversedByCarriage.remove(id);
-        prevWorldVelByCarriage.remove(id);
-    }
-
-    private void forgetBogeys(CachedHuntingDef old) {
-        for (var bogey : old.definition().bogeys()) {
-            prevBogeyPos.remove(bogey.id());
-            bogeyDistance.remove(bogey.id());
-        }
     }
 
     public void clear() {
-        cachedDefinitions.clear();
+        history.clear();
         motion.clear();
-        prevBogeyPos.clear();
-        bogeyDistance.clear();
-        prevTrainByCarriage.clear();
-        prevReversedByCarriage.clear();
-        prevWorldVelByCarriage.clear();
         prevFrames.clear();
         currFrames.clear();
-        runtimeAccess.clear();
+        runtimeAccess.clearTick();
+        runtimeAccess.bogeys.clear();
     }
 
     public HuntingFrame frame(UUID carriageId) {
@@ -161,15 +196,13 @@ public final class ClientHuntingController {
             double fallbackSpeedMps,
             Collection<TrainComposition> compositions,
             Map<UUID, CarriageInput> inputs) {
-        prevFrames.clear();
-        prevFrames.putAll(currFrames);
+        var reusable = prevFrames;
+        prevFrames = currFrames;
+        currFrames = reusable;
         currFrames.clear();
-
+        runtimeAccess.clearTick();
         if (inputs == null || inputs.isEmpty()) {
-            // The next visible sample supplies a new position anchor. Preserve
-            // accumulated travel and suspension even if every car is distant.
-            prevBogeyPos.clear();
-            runtimeAccess.clear();
+            // Keep phase history. A gap invalidates only the next position delta.
             if (!enabled || intensity <= 0) motion.clear();
             return;
         }
@@ -179,226 +212,150 @@ public final class ClientHuntingController {
         double safeFallback = (Double.isFinite(fallbackSpeedMps) && fallbackSpeedMps > 0.0)
                 ? fallbackSpeedMps : (160.0 / 3.6);
 
-        runtimeAccess.clear();
-
-        Set<UUID> liveBogeyIds = new HashSet<>();
         Set<UUID> suppressed = new HashSet<>();
-        List<UUID> resetSpeedIds = new ArrayList<>();
-        Map<UUID, CarriageInput> activeInputs = new LinkedHashMap<>(inputs.size() * 2);
-
-        for (CarriageInput in : inputs.values()) {
-            if (in == null || in.carriageId() == null || in.bodyPose() == null || in.bogeys() == null || in.bogeys().isEmpty()) {
-                continue;
-            }
-            UUID carId = in.carriageId();
-            activeInputs.put(carId, in);
-            if (in.derailed()) {
-                suppressed.add(carId);
-            }
-
-            BodyPose alignedPose = in.reversed() ? unreverseBodyPose(in.bodyPose()) : in.bodyPose();
-            double tanSign = in.reversed() ? -1.0 : 1.0;
-            double maxJump = Math.max(8.0, Math.abs(in.speedMps()) * safeDt * 3.0);
-
-            long defSig = (in.reversed() ? 1L : 0L) * 31L + in.couplers().hashCode();
-            for (BogeyInput b : in.bogeys()) {
-                liveBogeyIds.add(b.bogeyId());
-                Point3 alignedMount = in.reversed()
-                        ? new Point3(-b.bodyMount().x(), b.bodyMount().y(), -b.bodyMount().z())
-                        : b.bodyMount();
-                Vector routeTan = normalizeTangent(
-                        b.tangent().x() * tanSign,
-                        b.tangent().y() * tanSign,
-                        b.tangent().z() * tanSign);
-                runtimeAccess.bogeyTangents.put(b.bogeyId(), routeTan);
-
-                // Seed phase from the synchronized rail sample on entry. Route windows may
-                // rebase, so thereafter advance by actual travel and preserve phase across snaps.
-                Double accumulated = bogeyDistance.get(b.bogeyId());
-                double dist = accumulated != null ? accumulated
-                        : Double.isFinite(b.routeDistanceM()) ? b.routeDistanceM() : 0.0;
-                Point3 prevPos = prevBogeyPos.get(b.bogeyId());
-                if (prevPos != null && !in.snapped()) {
-                    double dx = b.position().x() - prevPos.x();
-                    double dy = b.position().y() - prevPos.y();
-                    double dz = b.position().z() - prevPos.z();
-                    double stepSq = dx * dx + dy * dy + dz * dz;
-                    if (stepSq <= maxJump * maxJump) {
-                        dist += dx * routeTan.x() + dy * routeTan.y() + dz * routeTan.z();
-                    }
-                }
-                bogeyDistance.put(b.bogeyId(), dist);
-                prevBogeyPos.put(b.bogeyId(), b.position());
-                runtimeAccess.bogeyDistances.put(b.bogeyId(), dist);
-
-                defSig = defSig * 31L + b.bogeyId().hashCode();
-                defSig = defSig * 31L + (b.modelId() != null ? b.modelId().hashCode() : 0);
-                defSig = defSig * 31L + (b.reversed() ? 1231 : 1237);
-                defSig = defSig * 31L + alignedMount.hashCode();
-            }
-
-            CachedHuntingDef cachedDef = cachedDefinitions.get(carId);
-            if (cachedDef == null || cachedDef.signature() != defSig) {
-                if (cachedDef != null) {
-                    for (var old : cachedDef.definition().bogeys()) {
-                        if (!liveBogeyIds.contains(old.id())) bogeyDistance.remove(old.id());
-                    }
-                }
-                List<BogeyDefinition> bogeyDefs = new ArrayList<>(in.bogeys().size());
-                double minMountZ = Double.POSITIVE_INFINITY;
-                double maxMountZ = Double.NEGATIVE_INFINITY;
-                for (BogeyInput b : in.bogeys()) {
-                    Point3 alignedMount = in.reversed()
-                            ? new Point3(-b.bodyMount().x(), b.bodyMount().y(), -b.bodyMount().z())
-                            : b.bodyMount();
-                    BogeySpec spec = lookupSpec(b.modelId());
-                    BogeyMount mount = new BogeyMount(
-                            alignedMount,
-                            new Point3(0.0, 0.0, 0.0),
-                            spec.mountType(),
-                            spec.lateralLimit());
-                    String safeModelId = (b.modelId() != null && !b.modelId().isBlank()) ? b.modelId() : "hexie:cw2";
-                    bogeyDefs.add(new BogeyDefinition(
-                            b.bogeyId(),
-                            safeModelId,
-                            -alignedMount.z(),
-                            spec.geometry(),
-                            spec.parameters(),
-                            mount,
-                            b.reversed() ^ in.reversed()));
-                    minMountZ = Math.min(minMountZ, alignedMount.z());
-                    maxMountZ = Math.max(maxMountZ, alignedMount.z());
-                }
-                double frontExtent = Math.max(1.5, -minMountZ + DEFAULT_END_MARGIN);
-                double rearExtent = Math.max(1.5, maxMountZ + DEFAULT_END_MARGIN);
-                CouplingEndpoint northEp = endpoint(in, CouplingFacing.NORTH, -frontExtent);
-                CouplingEndpoint southEp = endpoint(in, CouplingFacing.SOUTH, rearExtent);
-                CarriageDefinition def = new CarriageDefinition(
-                        carId, bogeyDefs, List.of(northEp, southEp), rearExtent, frontExtent);
-                cachedDef = new CachedHuntingDef(defSig, def, northEp, southEp);
-                cachedDefinitions.put(carId, cachedDef);
-            }
-
-            runtimeAccess.definitions.put(carId, cachedDef.definition());
-            runtimeAccess.speeds.put(carId, in.speedMps());
-            runtimeAccess.bodyPoses.put(carId, alignedPose);
-            runtimeAccess.registerEndpoint(carId, cachedDef.northEp(), alignedPose);
-            runtimeAccess.registerEndpoint(carId, cachedDef.southEp(), alignedPose);
-
-            Boolean prevRev = prevReversedByCarriage.get(carId);
-            if (in.snapped() || prevRev == null || prevRev.booleanValue() != in.reversed()) {
-                resetSpeedIds.add(carId);
-            }
+        Set<UUID> resetSpeed = new HashSet<>();
+        for (CarriageInput input : inputs.values()) {
+            if (input == null || input.carriageId() == null || input.bodyPose() == null
+                    || input.bogeys() == null || input.bogeys().isEmpty()) continue;
+            if (input.derailed()) suppressed.add(input.carriageId());
+            prepareCarriage(input, safeDt, resetSpeed);
         }
-
-        // Prune departed bogeys
-        prevBogeyPos.keySet().retainAll(liveBogeyIds);
-
-        // Build consist groups & synthetic inter-carriage coupling links from client compositions
-        Map<UUID, List<UUID>> trainOrder = new LinkedHashMap<>();
-        if (compositions != null) {
-            for (TrainComposition tc : compositions) {
-                if (tc == null || tc.orderedCarriages().isEmpty()) continue;
-                List<UUID> liveMembers = new ArrayList<>(tc.orderedCarriages().size());
-                for (UUID cid : tc.orderedCarriages()) {
-                    if (activeInputs.containsKey(cid)) {
-                        liveMembers.add(cid);
-                    }
-                }
-                if (!liveMembers.isEmpty()) {
-                    trainOrder.put(tc.trainId(), liveMembers);
-                }
-            }
-        }
-        Set<UUID> assigned = new HashSet<>();
-        for (List<UUID> members : trainOrder.values()) {
-            assigned.addAll(members);
-        }
-        for (CarriageInput in : activeInputs.values()) {
-            if (!assigned.contains(in.carriageId())) {
-                trainOrder.computeIfAbsent(in.trainId(), k -> new ArrayList<>()).add(in.carriageId());
-            }
-        }
-
-        for (List<UUID> group : trainOrder.values()) {
-            runtimeAccess.groups.add(List.copyOf(group));
-            for (int i = 0; i + 1 < group.size(); i++) {
-                UUID carA = group.get(i);
-                UUID carB = group.get(i + 1);
-                BodyPose poseA = runtimeAccess.bodyPoses.get(carA);
-                BodyPose poseB = runtimeAccess.bodyPoses.get(carB);
-                if (poseA == null || poseB == null) continue;
-                CouplingEndpoint epA = chooseFacingEndpoint(carA, poseA, poseB.position());
-                CouplingEndpoint epB = chooseFacingEndpoint(carB, poseB, poseA.position());
-                if (epA != null && epB != null) {
-                    runtimeAccess.connections.add(new CouplingConnection(epA.id(), epB.id()));
-                }
-            }
-        }
-
-        // Detect local consist merges (coupling impact) purely from client consist membership + prior velocities
-        Set<UUID> coupledHandled = new HashSet<>();
+        buildGroups(compositions);
         if (enabled && safeIntensity > 0.0) {
             for (List<UUID> group : runtimeAccess.groups) {
-                if (group.size() < 2) continue;
-                Set<UUID> priorTrains = new HashSet<>();
-                boolean anySnapped = false;
-                for (UUID cid : group) {
-                    CarriageInput in = activeInputs.get(cid);
-                    if (in != null && in.snapped()) {
-                        anySnapped = true;
-                        break;
-                    }
-                    UUID prior = prevTrainByCarriage.get(cid);
-                    if (prior != null) {
-                        priorTrains.add(prior);
-                    }
+                if (hasMerged(group) && applyImpact(group)) resetSpeed.removeAll(group);
+            }
+        }
+        for (UUID id : resetSpeed) motion.resetSpeedHistory(id);
+        motion.tick(safeDt, enabled, safeIntensity, safeFallback, suppressed, history.keySet());
+        for (CarState car : runtimeAccess.active.values()) {
+            UUID id = car.input.carriageId();
+            HuntingFrame raw = motion.frame(id);
+            currFrames.put(id, raw.isZero() || !car.input.reversed() ? raw : raw.reversed());
+            car.lastTrain = car.input.trainId();
+            car.lastVelocity = computeWorldVelocity(car.definition, car.input.speedMps());
+        }
+    }
+
+    private void prepareCarriage(CarriageInput input, double dt, Set<UUID> resetSpeed) {
+        UUID id = input.carriageId();
+        CarState car = history.computeIfAbsent(id, ignored -> new CarState());
+        if (input.snapped() || car.input == null || car.input.reversed() != input.reversed()) resetSpeed.add(id);
+
+        double sign = input.reversed() ? -1.0 : 1.0;
+        double limit = Math.max(8.0, Math.abs(input.speedMps()) * dt * 3.0);
+        for (BogeyInput bogey : input.bogeys()) {
+            runtimeAccess.bogeys.computeIfAbsent(bogey.bogeyId(), ignored -> new BogeyMotion())
+                    .sample(bogey, runtimeAccess.tick, sign, input.snapped(), limit);
+        }
+        if (!car.matches(input)) {
+            if (car.mounts != null) {
+                for (BogeyInput old : car.mounts) {
+                    var prior = runtimeAccess.bogeys.get(old.bogeyId());
+                    if (prior != null && prior.lastTick != runtimeAccess.tick) runtimeAccess.bogeys.remove(old.bogeyId());
                 }
-                if (!anySnapped && priorTrains.size() >= 2) {
-                    Map<UUID, Vector> oldVels = new LinkedHashMap<>();
-                    boolean hasVelocityDelta = false;
-                    Vector firstVel = null;
-                    for (UUID cid : group) {
-                        Vector prevV = prevWorldVelByCarriage.get(cid);
-                        if (prevV != null) {
-                            oldVels.put(cid, prevV);
-                            if (firstVel == null) {
-                                firstVel = prevV;
-                            } else {
-                                Vector diff = prevV.subtract(firstVel);
-                                if (diff.dot(diff) > 1e-6) {
-                                    hasVelocityDelta = true;
-                                }
-                            }
-                        }
-                    }
-                    if (hasVelocityDelta) {
-                        motion.coupled(new CouplingImpact(oldVels), group);
-                        coupledHandled.addAll(group);
+            }
+            car.definition = buildDefinition(input);
+            car.mounts = List.copyOf(input.bogeys());
+        }
+        car.input = input;
+        car.pose = input.reversed() ? unreverseBodyPose(input.bodyPose()) : input.bodyPose();
+        runtimeAccess.active.put(id, car);
+        for (var endpoint : car.definition.baseCouplings()) runtimeAccess.registerEndpoint(id, endpoint, car.pose);
+    }
+
+    private CarriageDefinition buildDefinition(CarriageInput in) {
+        List<BogeyDefinition> bogeyDefs = new ArrayList<>(in.bogeys().size());
+        double minMountZ = Double.POSITIVE_INFINITY;
+        double maxMountZ = Double.NEGATIVE_INFINITY;
+        for (BogeyInput b : in.bogeys()) {
+            Point3 alignedMount = in.reversed()
+                    ? new Point3(-b.bodyMount().x(), b.bodyMount().y(), -b.bodyMount().z())
+                    : b.bodyMount();
+            BogeySpec spec = lookupSpec(b.modelId());
+            BogeyMount mount = new BogeyMount(
+                    alignedMount,
+                    ORIGIN,
+                    spec.mountType(),
+                    spec.lateralLimit());
+            String safeModelId = (b.modelId() != null && !b.modelId().isBlank()) ? b.modelId() : "hexie:cw2";
+            bogeyDefs.add(new BogeyDefinition(
+                    b.bogeyId(),
+                    safeModelId,
+                    -alignedMount.z(),
+                    spec.geometry(),
+                    spec.parameters(),
+                    mount,
+                    b.reversed() ^ in.reversed()));
+            minMountZ = Math.min(minMountZ, alignedMount.z());
+            maxMountZ = Math.max(maxMountZ, alignedMount.z());
+        }
+        double frontExtent = Math.max(1.5, -minMountZ + DEFAULT_END_MARGIN);
+        double rearExtent = Math.max(1.5, maxMountZ + DEFAULT_END_MARGIN);
+        CouplingEndpoint northEp = endpoint(in, CouplingFacing.NORTH, -frontExtent);
+        CouplingEndpoint southEp = endpoint(in, CouplingFacing.SOUTH, rearExtent);
+        return new CarriageDefinition(in.carriageId(), bogeyDefs, List.of(northEp, southEp), rearExtent, frontExtent);
+    }
+
+    private void buildGroups(Collection<TrainComposition> compositions) {
+        Map<UUID, List<UUID>> order = new LinkedHashMap<>();
+        Set<UUID> assigned = new HashSet<>();
+        if (compositions != null) {
+            for (TrainComposition train : compositions) {
+                if (train == null) continue;
+                for (UUID id : train.orderedCarriages()) {
+                    if (runtimeAccess.active.containsKey(id)) {
+                        order.computeIfAbsent(train.trainId(), ignored -> new ArrayList<>()).add(id);
+                        assigned.add(id);
                     }
                 }
             }
         }
+        for (CarState car : runtimeAccess.active.values()) {
+            UUID id = car.input.carriageId();
+            if (!assigned.contains(id)) order.computeIfAbsent(car.input.trainId(), ignored -> new ArrayList<>()).add(id);
+        }
 
-        for (UUID cid : resetSpeedIds) {
-            if (!coupledHandled.contains(cid)) {
-                motion.resetSpeedHistory(cid);
+        for (List<UUID> group : order.values()) {
+            runtimeAccess.groups.add(List.copyOf(group));
+            for (int i = 1; i < group.size(); i++) {
+                CarState a = runtimeAccess.active.get(group.get(i - 1));
+                CarState b = runtimeAccess.active.get(group.get(i));
+                runtimeAccess.connections.add(new CouplingConnection(
+                        a.facing(b.pose.position()).id(), b.facing(a.pose.position()).id()));
             }
         }
+    }
 
-        motion.tick(safeDt, enabled, safeIntensity, safeFallback, suppressed, cachedDefinitions.keySet());
-
-        // Extract rendered frames (re-applying carriage reversal where needed) & update history
-        for (CarriageInput in : activeInputs.values()) {
-            UUID cid = in.carriageId();
-            HuntingFrame raw = motion.frame(cid);
-            HuntingFrame effective = (raw.isZero() || !in.reversed()) ? raw : raw.reversed();
-            currFrames.put(cid, effective);
-            prevTrainByCarriage.put(cid, in.trainId());
-            prevReversedByCarriage.put(cid, in.reversed());
-            prevWorldVelByCarriage.put(cid, computeWorldVelocity(cid, in.speedMps()));
+    private boolean hasMerged(List<UUID> group) {
+        if (group.size() < 2) return false;
+        UUID first = null;
+        boolean merged = false;
+        for (UUID id : group) {
+            CarState car = runtimeAccess.active.get(id);
+            if (car.input.snapped()) return false;
+            if (first == null) first = car.lastTrain;
+            else if (car.lastTrain != null && !first.equals(car.lastTrain)) merged = true;
         }
+        return merged;
+    }
 
+    private boolean applyImpact(List<UUID> group) {
+        Map<UUID, Vector> velocities = new LinkedHashMap<>();
+        Vector first = null;
+        boolean different = false;
+        for (UUID id : group) {
+            Vector velocity = runtimeAccess.active.get(id).lastVelocity;
+            if (velocity == null) continue;
+            velocities.put(id, velocity);
+            if (first == null) first = velocity;
+            else if (!different) {
+                Vector diff = velocity.subtract(first);
+                different = diff.dot(diff) > 1e-6;
+            }
+        }
+        if (different) motion.coupled(new CouplingImpact(velocities), group);
+        return different;
     }
 
     private BogeySpec lookupSpec(String modelId) {
@@ -407,20 +364,10 @@ public final class ClientHuntingController {
         return resolved != null ? resolved : BogeySpec.DEFAULT;
     }
 
-    private CouplingEndpoint chooseFacingEndpoint(UUID carId, BodyPose pose, Vector targetPos) {
-        CarriageDefinition def = runtimeAccess.definitions.get(carId);
-        if (def == null || def.baseCouplings().size() < 2) return null;
-        Vector northDir = pose.rotate(new Point3(0.0, 0.0, -1.0));
-        Vector toTarget = targetPos.subtract(pose.position());
-        return northDir.dot(toTarget) >= 0.0 ? def.baseCouplings().get(0) : def.baseCouplings().get(1);
-    }
-
-    private Vector computeWorldVelocity(UUID carId, double speedMps) {
-        CarriageDefinition def = runtimeAccess.definitions.get(carId);
-        if (def == null || def.bogeys().isEmpty()) return new Vector(0.0, 0.0, 0.0);
+    private Vector computeWorldVelocity(CarriageDefinition def, double speedMps) {
         double x = 0.0, y = 0.0, z = 0.0;
         for (BogeyDefinition b : def.bogeys()) {
-            Vector t = runtimeAccess.bogeyTangents.get(b.id());
+            Vector t = runtimeAccess.bogeyTangent(b.id());
             if (t != null) {
                 x += t.x();
                 y += t.y();
@@ -483,97 +430,40 @@ public final class ClientHuntingController {
     }
 
     private static final class LocalRuntimeAccess implements VehicleHuntingMotion.RuntimeAccess {
-        final Map<UUID, CarriageDefinition> definitions = new LinkedHashMap<>();
-        final Map<UUID, Double> speeds = new HashMap<>();
-        final Map<UUID, Double> bogeyDistances = new HashMap<>();
-        final Map<UUID, BodyPose> bodyPoses = new HashMap<>();
-        final Map<UUID, Vector> bogeyTangents = new HashMap<>();
-        final Map<UUID, EndpointPose> endpointPoses = new HashMap<>();
-        final Map<UUID, UUID> endpointOwners = new HashMap<>();
-        final Map<UUID, CouplingEndpoint> endpoints = new HashMap<>();
+        private record Endpoint(UUID owner, CouplingEndpoint definition, EndpointPose pose) {}
+
+        long tick;
+        final Map<UUID, BogeyMotion> bogeys = new HashMap<>();
+        final Map<UUID, CarState> active = new LinkedHashMap<>();
+        final Map<UUID, Endpoint> endpoints = new HashMap<>();
         final List<List<UUID>> groups = new ArrayList<>();
         final List<CouplingConnection> connections = new ArrayList<>();
 
-        void clear() {
-            definitions.clear();
-            speeds.clear();
-            bogeyDistances.clear();
-            bodyPoses.clear();
-            bogeyTangents.clear();
-            endpointPoses.clear();
-            endpointOwners.clear();
+        void clearTick() {
+            tick++;
+            active.clear();
             endpoints.clear();
             groups.clear();
             connections.clear();
         }
 
-        void registerEndpoint(UUID ownerId, CouplingEndpoint ep, BodyPose body) {
-            endpoints.put(ep.id(), ep);
-            endpointOwners.put(ep.id(), ownerId);
-            endpointPoses.put(ep.id(), new EndpointPose(
-                    body.transform(ep.localPivot()),
-                    body.transform(ep.localStart()),
-                    body.transform(ep.localComplete())));
+        void registerEndpoint(UUID owner, CouplingEndpoint ep, BodyPose body) {
+            var pose = new EndpointPose(body.transform(ep.localPivot()), body.transform(ep.localStart()),
+                    body.transform(ep.localComplete()));
+            endpoints.put(ep.id(), new Endpoint(owner, ep, pose));
         }
 
-        @Override
-        public Set<UUID> carriageIds() {
-            return definitions.keySet();
-        }
-
-        @Override
-        public CarriageDefinition definition(UUID carriageId) {
-            return definitions.get(carriageId);
-        }
-
-        @Override
-        public double speed(UUID carriageId) {
-            return speeds.getOrDefault(carriageId, 0.0);
-        }
-
-        @Override
-        public double motionDistance(UUID bogeyId) {
-            return bogeyDistances.getOrDefault(bogeyId, 0.0);
-        }
-
-        @Override
-        public double wheelPowerMultiplier(UUID carriageId) {
-            return 1.0;
-        }
-
-        @Override
-        public BodyPose bodyPose(UUID carriageId) {
-            return bodyPoses.get(carriageId);
-        }
-
-        @Override
-        public Vector bogeyTangent(UUID bogeyId) {
-            return bogeyTangents.get(bogeyId);
-        }
-
-        @Override
-        public EndpointPose endpointPose(UUID endpointId) {
-            return endpointPoses.get(endpointId);
-        }
-
-        @Override
-        public List<List<UUID>> consistGroups() {
-            return groups;
-        }
-
-        @Override
-        public List<CouplingConnection> connections() {
-            return connections;
-        }
-
-        @Override
-        public UUID endpointOwner(UUID endpointId) {
-            return endpointOwners.get(endpointId);
-        }
-
-        @Override
-        public CouplingEndpoint endpoint(UUID endpointId) {
-            return endpoints.get(endpointId);
-        }
+        @Override public Set<UUID> carriageIds() { return active.keySet(); }
+        @Override public CarriageDefinition definition(UUID id) { return active.get(id).definition; }
+        @Override public double speed(UUID id) { return active.get(id).input.speedMps(); }
+        @Override public double motionDistance(UUID id) { return bogeys.get(id).distance; }
+        @Override public double wheelPowerMultiplier(UUID id) { return 1.0; }
+        @Override public BodyPose bodyPose(UUID id) { return active.get(id).pose; }
+        @Override public Vector bogeyTangent(UUID id) { return bogeys.get(id).tangent; }
+        @Override public EndpointPose endpointPose(UUID id) { return endpoints.get(id).pose(); }
+        @Override public List<List<UUID>> consistGroups() { return groups; }
+        @Override public List<CouplingConnection> connections() { return connections; }
+        @Override public UUID endpointOwner(UUID id) { return endpoints.get(id).owner(); }
+        @Override public CouplingEndpoint endpoint(UUID id) { return endpoints.get(id).definition(); }
     }
 }

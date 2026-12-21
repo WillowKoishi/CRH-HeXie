@@ -2,8 +2,6 @@ package willow.train.hexie.running.sync;
 
 import java.util.ArrayList;
 import java.util.Collection;
-import java.util.Comparator;
-import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -15,9 +13,10 @@ import java.util.UUID;
 import java.util.function.Function;
 import willow.train.hexie.base.math.Point3;
 import willow.train.hexie.consist.model.ConsistTopology;
-import willow.train.hexie.consist.model.DerailState;
 import willow.train.hexie.consist.sync.RegionSync;
 import willow.train.hexie.running.runtime.TrainSimulationWorld;
+import willow.train.hexie.running.runtime.TrainSimulationWorld.RoutePages;
+import willow.train.hexie.running.runtime.TrainSimulationWorld.TrainMotionStatus;
 import willow.train.hexie.running.sync.TrainMotionProtocol.TrainMetaMsg;
 import willow.train.hexie.running.sync.TrainMotionProtocol.TrainMotionBatchMsg;
 import willow.train.hexie.running.sync.TrainMotionProtocol.TrainMotionEntry;
@@ -67,18 +66,37 @@ public final class ServerTrainSyncScheduler {
         }
     }
 
-    private record SentTrainState(
-            long lastSentTick,
-            float lastSpeed,
-            float lastAccel,
-            boolean lastStopped,
-            DerailState.Status lastDerailStatus,
-            int lastRouteRevision,
-            boolean lastUsedFallback,
-            long lastRegionsVersion) {}
+    /** Everything retained for a train leaves together when the player stops tracking it. */
+    private static final class TrackedTrain {
+        TrainMotionStatus sent;
+        long lastSentTick;
+        long regionsVersion;
+        boolean fallback;
+        boolean waitingForPages;
+        RoutePages route;
+
+        Set<RegionKey> pinned() {
+            return route == null ? Set.of() : route.regions();
+        }
+
+        boolean needsMotion(TrainMotionStatus status, long tick) {
+            if (sent == null || sent.metaRevision() != status.metaRevision()
+                    || sent.derailStatus() != status.derailStatus() || sent.routeRevision() != status.routeRevision()
+                    || sent.stopped() != status.stopped()
+                    || Math.abs(status.speedMps() - sent.speedMps()) > SPEED_DELTA_TRIGGER_MPS
+                    || Math.abs(status.accelMps2() - sent.accelMps2()) > ACCEL_DELTA_TRIGGER_MPS2) return true;
+            int interval = Math.abs(status.speedMps()) >= HIGH_SPEED_HEARTBEAT_THRESHOLD_MPS
+                    ? HIGH_SPEED_HEARTBEAT_INTERVAL_TICKS : MOVING_HEARTBEAT_INTERVAL_TICKS;
+            return !status.stopped() && tick - lastSentTick >= interval;
+        }
+
+        boolean waitingOnSameRoute(TrainMotionStatus status) {
+            return fallback && waitingForPages && !pinned().isEmpty()
+                    && sent.derailStatus() == status.derailStatus() && sent.routeRevision() == status.routeRevision();
+        }
+    }
 
     private static final class PlayerSyncState {
-        String dimensionId;
         String lastRegionDim;
         int lastRegionCenterX = Integer.MIN_VALUE;
         int lastRegionCenterZ = Integer.MIN_VALUE;
@@ -86,16 +104,37 @@ public final class ServerTrainSyncScheduler {
         final RegionSync.Subscription subscription;
         final RegionSendQueue regions = new RegionSendQueue();
         final Set<RegionKey> windowRegions = new LinkedHashSet<>();
-        final Map<UUID, Set<RegionKey>> trainPinnedRegions = new HashMap<>();
         final Set<RegionKey> activeRegions = new LinkedHashSet<>();
         long activeRegionsVersion = 0L;
-        final Map<UUID, Long> sentMetaRevisions = new HashMap<>();
-        final Map<UUID, SentTrainState> visibleTrains = new LinkedHashMap<>();
+        final Map<UUID, TrackedTrain> visibleTrains = new LinkedHashMap<>();
         boolean l1MapSubscribed;
         String l1MapDim;
 
         PlayerSyncState() {
             this.subscription = new RegionSync.Subscription(key -> safeSnapshot(currentSnapshotProvider, key));
+        }
+
+        void subscribeAll(Set<RegionKey> keys) {
+            for (RegionKey key : keys) {
+                if (!activeRegions.add(key)) continue;
+                activeRegionsVersion++;
+                regions.snapshot(subscription.subscribe(key), false);
+            }
+        }
+
+        /** Both the player window and live train routes keep regions subscribed. */
+        void releaseUnusedRegions() {
+            var retained = new LinkedHashSet<>(windowRegions);
+            for (TrackedTrain train : visibleTrains.values()) retained.addAll(train.pinned());
+            var it = activeRegions.iterator();
+            while (it.hasNext()) {
+                RegionKey key = it.next();
+                if (retained.contains(key)) continue;
+                it.remove();
+                activeRegionsVersion++;
+                subscription.unsubscribe(key);
+                regions.leave(key);
+            }
         }
     }
 
@@ -159,7 +198,6 @@ public final class ServerTrainSyncScheduler {
             throw new IllegalArgumentException("Non-finite player position");
         }
         PlayerSyncState state = players.computeIfAbsent(playerId, ignored -> new PlayerSyncState());
-        state.dimensionId = dimensionId;
         state.currentSnapshotProvider = snapshotProvider;
 
         int chunkX = (int) Math.floor(playerX / 16.0);
@@ -173,7 +211,7 @@ public final class ServerTrainSyncScheduler {
             return;
         }
         if (!dimensionId.equals(state.lastRegionDim)) {
-            state.trainPinnedRegions.clear();
+            for (TrackedTrain train : state.visibleTrains.values()) train.route = null;
         }
         state.lastRegionDim = dimensionId;
         state.lastRegionCenterX = regionX;
@@ -182,43 +220,14 @@ public final class ServerTrainSyncScheduler {
         Id dim = Id.parse(dimensionId);
         RegionKey center = RegionKey.fromChunk(dim, networkId, chunkX, chunkZ);
 
-        Set<RegionKey> target = new LinkedHashSet<>();
+        state.windowRegions.clear();
         for (int dx = -regionRadius; dx <= regionRadius; dx++) {
             for (int dz = -regionRadius; dz <= regionRadius; dz++) {
-                target.add(new RegionKey(dim, networkId, center.regionX() + dx, center.regionZ() + dz));
+                state.windowRegions.add(new RegionKey(dim, networkId, center.regionX() + dx, center.regionZ() + dz));
             }
         }
-        state.windowRegions.clear();
-        state.windowRegions.addAll(target);
-
-        // Preserve any L0 regions still pinned by currently visible on-track trains so crossing a
-        // region boundary at high speed NEVER evicts a live route edge or forces 5 Hz fallback!
-        Set<RegionKey> retained = new LinkedHashSet<>(target);
-        for (Set<RegionKey> pinned : state.trainPinnedRegions.values()) {
-            retained.addAll(pinned);
-        }
-
-        // Unsubscribe departed regions first
-        List<RegionKey> departed = new ArrayList<>();
-        for (RegionKey existing : state.activeRegions) {
-            if (!retained.contains(existing)) {
-                departed.add(existing);
-            }
-        }
-        for (RegionKey oldKey : departed) {
-            state.activeRegions.remove(oldKey);
-            state.activeRegionsVersion++;
-            state.subscription.unsubscribe(oldKey);
-            state.regions.leave(oldKey);
-        }
-
-        // Subscribe newly entered regions
-        for (RegionKey key : target) {
-            if (state.activeRegions.add(key)) {
-                state.activeRegionsVersion++;
-                state.regions.snapshot(state.subscription.subscribe(key), false);
-            }
-        }
+        state.releaseUnusedRegions();
+        state.subscribeAll(state.windowRegions);
     }
 
     /** Routes each {@link RegionPatch} strictly to players currently subscribed to {@code patch.key()}. */
@@ -265,220 +274,121 @@ public final class ServerTrainSyncScheduler {
         Objects.requireNonNull(sim, "sim");
 
         PlayerSyncState state = players.computeIfAbsent(playerId, ignored -> new PlayerSyncState());
-        state.dimensionId = playerDim;
 
         double enterRadiusSq = trainAoiRadiusM * trainAoiRadiusM;
         double exitRadiusSq = trainAoiExitRadiusM * trainAoiExitRadiusM;
         Set<UUID> forced = forceVisibleTrainIds == null ? Set.of() : forceVisibleTrainIds;
 
-        // 1. Determine visible trains in playerDim with entry/exit hysteresis
-        Set<UUID> nowVisible = new LinkedHashSet<>();
+        Set<UUID> visible = new LinkedHashSet<>();
         for (ConsistTopology topo : sim.consists().allConsists()) {
-            UUID trainId = topo.trainId();
-            if (!topo.isInDimension(playerDim)) continue;
-            if (sim.runtimeState(trainId).isEmpty()) continue;
+            UUID id = topo.trainId();
+            if (!topo.isInDimension(playerDim) || sim.runtimeState(id).isEmpty()) continue;
+            double limit = state.visibleTrains.containsKey(id) ? exitRadiusSq : enterRadiusSq;
+            if (forced.contains(id) || sim.minCarriageDistanceSq(id, playerPos) <= limit) visible.add(id);
+        }
+        return new PlayerTick(state, sim, serverTick).run(visible, forced);
+    }
 
-            boolean wasVisible = state.visibleTrains.containsKey(trainId);
-            boolean isForced = forced.contains(trainId);
-            if (isForced) {
-                nowVisible.add(trainId);
-                continue;
+    /** The train list and track pages share one player budget for the entire server tick. */
+    private static final class PlayerTick {
+        private final PlayerSyncState state;
+        private final TrainSimulationWorld sim;
+        private final long tick;
+        private final List<byte[]> regions = new ArrayList<>();
+        private final List<TrainMetaMsg> metadata = new ArrayList<>();
+        private final List<TrainMotionEntry> updates = new ArrayList<>();
+        private final List<UUID> removed = new ArrayList<>();
+        private boolean pinsReleased;
+
+        PlayerTick(PlayerSyncState state, TrainSimulationWorld sim, long tick) {
+            this.state = state;
+            this.sim = sim;
+            this.tick = tick;
+        }
+
+        PlayerTickOutput run(Set<UUID> visible, Set<UUID> forced) {
+            removeDeparted(visible);
+            state.regions.beginTick(tick);
+            // Stable priority without sorting or copying the visible set.
+            if (!forced.isEmpty()) {
+                for (UUID id : visible) if (forced.contains(id)) update(id);
             }
-            double minDistSq = sim.minCarriageDistanceSq(trainId, playerPos);
-            double limitSq = wasVisible ? exitRadiusSq : enterRadiusSq;
-            if (minDistSq <= limitSq) {
-                nowVisible.add(trainId);
+            for (UUID id : visible) if (!forced.contains(id)) update(id);
+
+            if (pinsReleased && !state.windowRegions.isEmpty()) state.releaseUnusedRegions();
+            state.regions.drainBackground(regions);
+            if (updates.isEmpty() && removed.isEmpty() && metadata.isEmpty() && regions.isEmpty()) {
+                return PlayerTickOutput.EMPTY;
+            }
+            Optional<TrainMotionBatchMsg> batch = updates.isEmpty() && removed.isEmpty()
+                    ? Optional.empty() : Optional.of(new TrainMotionBatchMsg(tick, updates, removed));
+            return new PlayerTickOutput(metadata, batch, regions);
+        }
+
+        private void removeDeparted(Set<UUID> visible) {
+            var it = state.visibleTrains.entrySet().iterator();
+            while (it.hasNext()) {
+                var entry = it.next();
+                if (visible.contains(entry.getKey())) continue;
+                removed.add(entry.getKey());
+                if (!entry.getValue().pinned().isEmpty()) pinsReleased = true;
+                it.remove();
             }
         }
 
-        // 2. Collect removed / AOI-exited trains
-        List<UUID> removedTrainIds = new ArrayList<>();
-        boolean pinnedChanged = false;
-        for (UUID previouslyVisible : List.copyOf(state.visibleTrains.keySet())) {
-            if (!nowVisible.contains(previouslyVisible)) {
-                removedTrainIds.add(previouslyVisible);
-                state.visibleTrains.remove(previouslyVisible);
-                state.sentMetaRevisions.remove(previouslyVisible);
-                if (state.trainPinnedRegions.remove(previouslyVisible) != null) {
-                    pinnedChanged = true;
-                }
+        private void update(UUID id) {
+            TrainMotionStatus status = sim.probeTrainMotionStatus(id).orElse(null);
+            if (status == null) return;
+            TrackedTrain cached = state.visibleTrains.get(id);
+            TrackedTrain train = cached == null ? new TrackedTrain() : cached;
+            if (train.sent == null || train.sent.metaRevision() != status.metaRevision()) {
+                TrainMetaMsg message = sim.extractTrainMeta(id).orElse(null);
+                if (message == null) return;
+                metadata.add(message);
             }
+
+            boolean motionDue = train.needsMotion(status, tick);
+            if (!motionDue && !routeNeedsRefresh(train, status)) return;
+            boolean sendRoute = train.sent == null || train.fallback || train.sent.routeRevision() != status.routeRevision();
+            TrainMotionEntry entry = sim.extractTrainMotionUpdate(id, sendRoute, route -> sendRegions(train, route))
+                    .orElse(null);
+            if (entry == null) return;
+
+            train.regionsVersion = state.activeRegionsVersion;
+            boolean fallback = !entry.fallbackPoses().isEmpty();
+            if (!motionDue && train.fallback == fallback) return;
+            updates.add(entry);
+            train.sent = status;
+            train.fallback = fallback;
+            train.lastSentTick = tick;
+            if (cached == null) state.visibleTrains.put(id, train);
         }
 
-        // 3. Emit metadata changes, on-demand train L0 regions, & gated motion updates for each visible train
-        state.regions.beginTick(serverTick);
-        List<byte[]> regionPayloads = new ArrayList<>();
-        List<TrainMetaMsg> metaMessages = new ArrayList<>();
-        List<TrainMotionEntry> updatedTrains = new ArrayList<>();
-
-        // The rider's own train takes precedence over other trains entering the AOI this tick.
-        Collection<UUID> sendOrder = nowVisible;
-        if (!forced.isEmpty() && nowVisible.size() > 1) {
-            var ordered = new ArrayList<>(nowVisible);
-            ordered.sort(Comparator.comparing(id -> !forced.contains(id)));
-            sendOrder = ordered;
-        }
-        for (UUID trainId : sendOrder) {
-            Optional<TrainSimulationWorld.TrainMotionStatus> statusOpt = sim.probeTrainMotionStatus(trainId);
-            if (statusOpt.isEmpty()) continue;
-            TrainSimulationWorld.TrainMotionStatus status = statusOpt.get();
-
-            Long prevMetaRev = state.sentMetaRevisions.get(trainId);
-            boolean metaChanged = prevMetaRev == null || prevMetaRev.longValue() != status.metaRevision();
-            if (metaChanged) {
-                Optional<TrainMetaMsg> metaOpt = sim.extractTrainMeta(trainId);
-                if (metaOpt.isEmpty()) continue;
-                metaMessages.add(metaOpt.get());
-                state.sentMetaRevisions.put(trainId, status.metaRevision());
+        private boolean routeNeedsRefresh(TrackedTrain train, TrainMotionStatus status) {
+            if (train.regionsVersion != state.activeRegionsVersion) return true;
+            // A stationary train can switch back to scalar motion as soon as its last fragment arrives.
+            if (train.waitingOnSameRoute(status) && state.activeRegions.containsAll(train.pinned())) {
+                state.regions.drain(train.pinned(), regions);
+                return state.regions.ready(train.pinned());
             }
-
-            SentTrainState prev = state.visibleTrains.get(trainId);
-            boolean newlyEntered = (prev == null);
-            boolean derailChanged = prev != null && prev.lastDerailStatus != status.derailStatus();
-            boolean routeChanged = prev != null && prev.lastRouteRevision != status.routeRevision();
-            boolean speedChanged = prev != null
-                    && Math.abs(status.speedMps() - prev.lastSpeed) > SPEED_DELTA_TRIGGER_MPS;
-            boolean accelChanged = prev != null
-                    && Math.abs(status.accelMps2() - prev.lastAccel) > ACCEL_DELTA_TRIGGER_MPS2;
-            boolean stopTransition = prev != null && prev.lastStopped != status.stopped();
-            int heartbeatInterval = Math.abs(status.speedMps()) >= HIGH_SPEED_HEARTBEAT_THRESHOLD_MPS
-                    ? HIGH_SPEED_HEARTBEAT_INTERVAL_TICKS
-                    : MOVING_HEARTBEAT_INTERVAL_TICKS;
-            boolean movingHeartbeat = !status.stopped()
-                    && prev != null
-                    && (serverTick - prev.lastSentTick) >= heartbeatInterval;
-            boolean regionsChanged = prev != null && prev.lastRegionsVersion != state.activeRegionsVersion;
-            boolean waitingForRoute = false;
-            boolean routeBecameReady = false;
-            if (prev != null && prev.lastUsedFallback && !derailChanged && !routeChanged) {
-                // Drain the pinned route at its normal priority without rebuilding a pose just to
-                // poll for completion. A real motion trigger must still send the fallback.
-                Set<RegionKey> pinned = state.trainPinnedRegions.get(trainId);
-                if (pinned != null && state.activeRegions.containsAll(pinned)) {
-                    state.regions.drain(pinned, regionPayloads);
-                    routeBecameReady = state.regions.ready(pinned);
-                    waitingForRoute = !routeBecameReady;
-                    regionsChanged = routeBecameReady;
-                }
-            }
-
-            // Fast-path: avoid calling extractTrainMotionSnapshot at 20 Hz on non-trigger ticks!
-            if (!newlyEntered && !metaChanged && !derailChanged && !routeChanged
-                    && !speedChanged && !accelChanged && !stopTransition && !movingHeartbeat && !regionsChanged) {
-                continue;
-            }
-
-            boolean derailedStatus = status.derailStatus() == DerailState.Status.DERAILED;
-            boolean wantRouteEdgesUpfront = !derailedStatus && (newlyEntered || routeChanged || routeBecameReady);
-            boolean wantPosesUpfront = derailedStatus || waitingForRoute;
-            Optional<TrainSimulationWorld.TrainMotionSnapshot> probeOpt =
-                    sim.extractTrainMotionSnapshot(trainId, wantRouteEdgesUpfront, wantPosesUpfront);
-            if (probeOpt.isEmpty()) continue;
-            TrainSimulationWorld.TrainMotionSnapshot probe = probeOpt.get();
-            TrainMotionEntry probeEntry = probe.entry();
-
-            boolean derailed = probeEntry.derailStatus() == DerailState.Status.DERAILED;
-            // A subscription is only usable once every fragment has gone out ahead of motion.
-            if (!derailed && probeEntry.onTrack() && !probe.requiredRegions().isEmpty()) {
-                Set<RegionKey> prevPinned = state.trainPinnedRegions.put(trainId, probe.requiredRegions());
-                if (prevPinned != null && !prevPinned.equals(probe.requiredRegions())) {
-                    pinnedChanged = true;
-                }
-                if (state.currentSnapshotProvider != null && !state.activeRegions.containsAll(probe.requiredRegions())) {
-                    for (RegionKey reqKey : probe.requiredRegions()) {
-                        if (state.activeRegions.add(reqKey)) {
-                            state.activeRegionsVersion++;
-                            state.regions.snapshot(state.subscription.subscribe(reqKey), false);
-                        }
-                    }
-                }
-                state.regions.drain(probe.requiredRegions(), regionPayloads);
-            } else if (state.trainPinnedRegions.remove(trainId) != null) {
-                pinnedChanged = true;
-            }
-
-            boolean hasAllRegions = probeEntry.onTrack()
-                    && !probe.requiredRegions().isEmpty()
-                    && state.regions.ready(probe.requiredRegions());
-            boolean needFallback = derailed || !hasAllRegions;
-            boolean fallbackFlipped = prev != null && prev.lastUsedFallback != needFallback;
-
-            boolean shouldSendMotion = newlyEntered
-                    || metaChanged
-                    || derailChanged
-                    || fallbackFlipped
-                    || routeChanged
-                    || speedChanged
-                    || accelChanged
-                    || stopTransition
-                    || movingHeartbeat;
-
-            if (shouldSendMotion) {
-                boolean includeRouteEdges = !needFallback
-                        && probeEntry.onTrack()
-                        && (newlyEntered || routeChanged || fallbackFlipped);
-                boolean alreadyHasRoute = !includeRouteEdges || wantRouteEdgesUpfront;
-                boolean alreadyHasFallback = needFallback == wantPosesUpfront;
-                TrainMotionEntry finalEntry;
-                if (!alreadyHasRoute || !alreadyHasFallback) {
-                    finalEntry = sim.extractTrainMotionSnapshot(trainId, includeRouteEdges, needFallback)
-                            .map(TrainSimulationWorld.TrainMotionSnapshot::entry)
-                            .orElse(probeEntry);
-                } else {
-                    finalEntry = probeEntry;
-                }
-                updatedTrains.add(finalEntry);
-                state.visibleTrains.put(trainId, new SentTrainState(
-                        serverTick,
-                        finalEntry.speedMps(),
-                        finalEntry.accelMps2(),
-                        finalEntry.stopped(),
-                        finalEntry.derailStatus(),
-                        finalEntry.routeRevision(),
-                        needFallback,
-                        state.activeRegionsVersion));
-            } else if (regionsChanged && prev != null) {
-                // Regions changed without flipping fallback state; advance lastRegionsVersion so next tick fast-exits.
-                state.visibleTrains.put(trainId, new SentTrainState(
-                        prev.lastSentTick, prev.lastSpeed, prev.lastAccel, prev.lastStopped,
-                        prev.lastDerailStatus, prev.lastRouteRevision, prev.lastUsedFallback,
-                        state.activeRegionsVersion));
-            }
+            return false;
         }
 
-        // Release any train-pinned L0 regions that are no longer needed by the spatial window or any visible train
-        if (pinnedChanged && !state.windowRegions.isEmpty()) {
-            Set<RegionKey> retained = new LinkedHashSet<>(state.windowRegions);
-            for (Set<RegionKey> pinned : state.trainPinnedRegions.values()) {
-                retained.addAll(pinned);
+        private boolean sendRegions(TrackedTrain train, RoutePages route) {
+            Set<RegionKey> keys = route.regions();
+            // Keep a verified route until the graph or this player's delivered pages change.
+            if (train.route == route && !train.fallback && train.regionsVersion == state.activeRegionsVersion) {
+                return true;
             }
-            List<RegionKey> orphaned = null;
-            for (RegionKey existing : state.activeRegions) {
-                if (!retained.contains(existing)) {
-                    if (orphaned == null) orphaned = new ArrayList<>(4);
-                    orphaned.add(existing);
-                }
-            }
-            if (orphaned != null) {
-                for (RegionKey oldKey : orphaned) {
-                    state.activeRegions.remove(oldKey);
-                    state.activeRegionsVersion++;
-                    state.subscription.unsubscribe(oldKey);
-                    state.regions.leave(oldKey);
-                }
-            }
+            train.waitingForPages = false;
+            if (!train.pinned().isEmpty() && !train.pinned().equals(keys)) pinsReleased = true;
+            train.route = route;
+            if (keys.isEmpty()) return false;
+            if (state.currentSnapshotProvider != null) state.subscribeAll(keys);
+            state.regions.drain(keys, regions);
+            train.waitingForPages = !state.regions.ready(keys);
+            return !train.waitingForPages && state.regions.hasGeometry(route);
         }
-
-        state.regions.drainBackground(regionPayloads);
-        if (updatedTrains.isEmpty() && removedTrainIds.isEmpty()) {
-            return (metaMessages.isEmpty() && regionPayloads.isEmpty())
-                    ? PlayerTickOutput.EMPTY
-                    : new PlayerTickOutput(metaMessages, Optional.empty(), regionPayloads);
-        }
-        return new PlayerTickOutput(
-                metaMessages,
-                Optional.of(new TrainMotionBatchMsg(serverTick, updatedTrains, removedTrainIds)),
-                regionPayloads);
     }
 
     public boolean isPlayerTrackingTrain(UUID playerId, UUID trainId) {

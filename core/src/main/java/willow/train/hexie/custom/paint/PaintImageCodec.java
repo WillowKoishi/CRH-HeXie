@@ -6,6 +6,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import javax.imageio.ImageIO;
+import willow.train.hexie.base.asset.AssetKind;
 import willow.train.hexie.custom.paint.PaintTypes.PaintLimits;
 import willow.train.hexie.custom.paint.PaintTypes.PaintResolution;
 
@@ -22,10 +23,7 @@ public final class PaintImageCodec {
         if (pngBytes == null || pngBytes.length == 0 || pngBytes.length > PaintLimits.MAX_PNG_BYTES) {
             return null;
         }
-        if (pngBytes.length < 24 || (pngBytes[0] & 0xFF) != 0x89 || pngBytes[1] != 0x50
-                || pngBytes[2] != 0x4E || pngBytes[3] != 0x47) {
-            return null;
-        }
+        if (pngBytes.length < 24 || !AssetKind.hasPngSignature(pngBytes)) return null;
         // A small compressed sticker or workbench PNG can still have a large pixel buffer.
         // Check the dimensions in the PNG IHDR before asking ImageIO to allocate it.
         ByteBuffer header = ByteBuffer.wrap(pngBytes);

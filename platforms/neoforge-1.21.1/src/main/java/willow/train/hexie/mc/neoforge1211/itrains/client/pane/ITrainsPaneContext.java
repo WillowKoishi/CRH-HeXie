@@ -8,6 +8,7 @@ import net.minecraft.client.gui.components.AbstractWidget;
 import net.minecraft.client.gui.components.EditBox;
 import willow.train.hexie.itrains.ITrainsCategory;
 import willow.train.hexie.itrains.ITrainsDraftState;
+import willow.train.hexie.mc.neoforge1211.base.TextInputScreen;
 
 /**
  * Controlled bridge provided by {@code ITrainsScreen} to each category / overview pane,
@@ -40,6 +41,9 @@ public interface ITrainsPaneContext {
 
     String trainName();
 
+    /** The current editor can be a 32-car window of a longer train. */
+    default int totalConsistSize() { return allDrafts().length; }
+
     boolean isAssembledTrain();
 
     boolean isCompact();
@@ -65,6 +69,12 @@ public interface ITrainsPaneContext {
     <T extends AbstractWidget> T addWidget(T widget);
 
     EditBox addBox(int x, int y, int w, int h, String value, int maxLen);
+
+    default EditBox addTextBox(int x, int y, int w, int h, String value, int maxCodePoints) {
+        EditBox box = addBox(x, y, w, h, "", maxCodePoints * 2);
+        TextInputScreen.setCodePointLimitedText(box, value, maxCodePoints);
+        return box;
+    }
 
     EditBox addHintBox(int x, int y, int w, int h, String value, int maxLen, String hint);
 

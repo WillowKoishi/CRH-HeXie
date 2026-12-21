@@ -363,75 +363,57 @@ public final class FreePaintViewportController extends PaintViewport {
         }
         Vec start = invModelTransform.transformPosition(new Vec(screenMouseX, screenMouseY, 2000.0));
         Vec end = invModelTransform.transformPosition(new Vec(screenMouseX, screenMouseY, -2000.0));
-        if (!Double.isFinite(start.x()) || !Double.isFinite(start.y()) || !Double.isFinite(start.z())
-                || !Double.isFinite(end.x()) || !Double.isFinite(end.y()) || !Double.isFinite(end.z())) {
-            return null;
-        }
-        Vec rawDir = end.sub(start);
-        double lenSq = rawDir.lengthSquared();
+        Vec delta = end.sub(start);
+        double lenSq = delta.lengthSquared();
         if (!Double.isFinite(lenSq) || lenSq < 1e-10) return null;
-        double invLen = 1.0 / Math.sqrt(lenSq);
-        double rdx = rawDir.x() * invLen;
-        double rdy = rawDir.y() * invLen;
-        double rdz = rawDir.z() * invLen;
+        Vec dir = delta.scale(1.0 / Math.sqrt(lenSq));
 
-        PanelConfig geomCfg = PanelConfig.DEFAULT.withGeometry(thickness, depthOffset);
-        double minZ = geomCfg.minAlongNormal();
-        double maxZ = geomCfg.maxAlongNormal();
+        PanelConfig panel = PanelConfig.DEFAULT.withGeometry(thickness, depthOffset);
+        double minZ = panel.minAlongNormal();
+        double maxZ = panel.maxAlongNormal();
+        PanelInterval slab = new PanelInterval();
+        if (!slab.clip(start.x(), dir.x(), 0, 1, PaintFace.LEFT, PaintFace.RIGHT)
+                || !slab.clip(start.y(), dir.y(), 0, 1, PaintFace.BOTTOM, PaintFace.TOP)
+                || !slab.clip(start.z(), dir.z(), minZ, maxZ, PaintFace.BACK, PaintFace.FRONT)
+                || slab.exit < 0) return null;
 
-        double tMin = Double.NEGATIVE_INFINITY;
-        double tMax = Double.POSITIVE_INFINITY;
-        PaintFace enterFace = null;
+        // If the near plane is inside the panel, both the pixel and the normal belong to the exit.
+        boolean inside = slab.enter < 0;
+        PaintFace face = inside ? slab.exitFace : slab.enterFace;
+        if (face == null) return null;
+        Vec point = start.add(dir.scale(inside ? slab.exit : slab.enter));
+        return pixel(face, point.x(), point.y(), point.z(), minZ, maxZ, resSize, panel.thickness());
+    }
 
-        // X slab [0..1]
-        if (Math.abs(rdx) < 1e-8) {
-            if (start.x() < 0.0 || start.x() > 1.0) return null;
-        } else {
-            double t1 = (0.0 - start.x()) / rdx;
-            double t2 = (1.0 - start.x()) / rdx;
-            PaintFace f1 = PaintFace.LEFT;
-            if (t1 > t2) { double tmp = t1; t1 = t2; t2 = tmp; f1 = PaintFace.RIGHT; }
-            if (t1 > tMin) { tMin = t1; enterFace = f1; }
-            if (t2 < tMax) tMax = t2;
-            if (tMin > tMax) return null;
+    /** Strict comparisons keep the X, Y, Z precedence of an edge or corner hit. */
+    private static final class PanelInterval {
+        double enter = Double.NEGATIVE_INFINITY;
+        double exit = Double.POSITIVE_INFINITY;
+        PaintFace enterFace, exitFace;
+
+        boolean clip(double origin, double dir, double min, double max, PaintFace lo, PaintFace hi) {
+            if (Math.abs(dir) < 1e-8) return origin >= min && origin <= max;
+            double a = (min - origin) / dir;
+            double b = (max - origin) / dir;
+            if (Math.min(a, b) > enter) {
+                enter = Math.min(a, b);
+                enterFace = a > b ? hi : lo;
+            }
+            if (Math.max(a, b) < exit) {
+                exit = Math.max(a, b);
+                exitFace = a > b ? lo : hi;
+            }
+            return enter <= exit;
         }
+    }
 
-        // Y slab [0..1]
-        if (Math.abs(rdy) < 1e-8) {
-            if (start.y() < 0.0 || start.y() > 1.0) return null;
-        } else {
-            double t1 = (0.0 - start.y()) / rdy;
-            double t2 = (1.0 - start.y()) / rdy;
-            PaintFace f1 = PaintFace.BOTTOM;
-            if (t1 > t2) { double tmp = t1; t1 = t2; t2 = tmp; f1 = PaintFace.TOP; }
-            if (t1 > tMin) { tMin = t1; enterFace = f1; }
-            if (t2 < tMax) tMax = t2;
-            if (tMin > tMax) return null;
-        }
-
-        // Z slab [minZ..maxZ]
-        if (Math.abs(rdz) < 1e-8) {
-            if (start.z() < minZ || start.z() > maxZ) return null;
-        } else {
-            double t1 = (minZ - start.z()) / rdz;
-            double t2 = (maxZ - start.z()) / rdz;
-            PaintFace f1 = PaintFace.BACK;
-            if (t1 > t2) { double tmp = t1; t1 = t2; t2 = tmp; f1 = PaintFace.FRONT; }
-            if (t1 > tMin) { tMin = t1; enterFace = f1; }
-            if (t2 < tMax) tMax = t2;
-            if (tMin > tMax) return null;
-        }
-
-        if (tMax < 0.0 || enterFace == null) return null;
-        double tHit = tMin >= 0.0 ? tMin : tMax;
-        double hx = start.x() + rdx * tHit;
-        double hy = start.y() + rdy * tHit;
-        double hz = start.z() + rdz * tHit;
+    private static PickHit pixel(PaintFace face, double hx, double hy, double hz,
+                                 double minZ, double maxZ, int resSize, float thickness) {
         double zSpan = Math.max(1e-6, maxZ - minZ);
 
-        // Compute normalized face-local (u, v) in [0..1]^2 matching PaintFaceMath.localQuadCorners(SOUTH, enterFace)
+        // Compute normalized face-local (u, v) in [0..1]^2 matching PaintFaceMath.localQuadCorners(SOUTH, face)
         double u, v;
-        switch (enterFace) {
+        switch (face) {
             case FRONT -> { u = hx; v = 1.0 - hy; }
             case BACK -> { u = 1.0 - hx; v = 1.0 - hy; }
             case TOP -> { u = hx; v = (hz - minZ) / zSpan; }
@@ -442,11 +424,11 @@ public final class FreePaintViewportController extends PaintViewport {
         u = clampDouble(u, 0.0, 0.999999);
         v = clampDouble(v, 0.0, 0.999999);
 
-        int cols = enterFace.effectiveWidth(resSize, thickness);
-        int rows = enterFace.effectiveHeight(resSize, thickness);
+        int cols = face.effectiveWidth(resSize, thickness);
+        int rows = face.effectiveHeight(resSize, thickness);
         int px = clampInt((int) Math.floor(u * cols), 0, cols - 1);
         int py = clampInt((int) Math.floor(v * rows), 0, rows - 1);
-        return new PickHit(enterFace, px, py, u, v);
+        return new PickHit(face, px, py, u, v);
     }
 
     private static double lerp(double t, double a, double b) {

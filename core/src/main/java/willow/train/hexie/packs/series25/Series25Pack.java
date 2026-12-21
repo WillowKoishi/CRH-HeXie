@@ -11,16 +11,16 @@ import willow.train.hexie.running.bogey.BuiltinBogeyModel;
 
 /**
  * Built-in Z11 {@code series25} pack: classic Chinese 25-series passenger carriages
- * (25B, 25G, 25K, 25T, BSP25T, 25Z, and Marshalled 25-series), block-only {@code isolation_door_25bg}
- * ({@code D1-5} / Dir #8), and the universal Janney coupler using canonical {@code "hexie:knuckle"} (Dir #4).
+ * (25B, 25G, 25K, 25T, BSP25T, 25Z and Marshalled), block-only {@code isolation_door_25bg},
+ * and the Janney coupler using {@code hexie:knuckle}.
  */
 public final class Series25Pack implements RollingStockPack {
     public static final String PACK_ID = "series25";
     public static final BlockId GENERAL_JANNEY_COUPLER_ID = BlockId.hexie("general_janney_coupler");
-    /** Block-only 25B/G isolation trapdoor ({@code BlockInit.java:623-626,1516-1521}, D1-5 / Dir #8). */
+    /** Block-only 25B/G isolation trapdoor. */
     public static final BlockId ISOLATION_DOOR_25BG_ID = BlockId.hexie("isolation_door_25bg");
 
-    /** Canonical V3 Janney coupler model &amp; flags verbatim to {@code JanneyCouplerBlock} (Dir #4). */
+    /** Canonical V3 Janney coupler model &amp; flags verbatim to {@code JanneyCouplerBlock}. */
     public static final String JANNEY_COUPLER_MODEL = CouplerAdapterRules.KNUCKLE_MODEL;
     public static final boolean JANNEY_ALLOWS_ADAPTERS = true;
     public static final boolean JANNEY_REQUIRES_READY_STATE = false;

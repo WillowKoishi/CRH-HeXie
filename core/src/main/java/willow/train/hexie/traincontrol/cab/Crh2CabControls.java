@@ -9,7 +9,7 @@ import willow.train.hexie.traincontrol.cab.CabNeutralPositions.Detent;
 
 import static willow.train.hexie.traincontrol.cab.Crh2CabHandle.*;
 
-/** Verbatim pure-Java port of original {@code H:\hexie} {@code Crh2CabControls}. */
+/** CRH2A driving desk controls. */
 public enum Crh2CabControls implements CabTrainControl {
     INSTANCE;
 

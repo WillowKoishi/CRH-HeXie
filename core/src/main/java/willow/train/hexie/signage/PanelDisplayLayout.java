@@ -1,10 +1,10 @@
 package willow.train.hexie.signage;
 
-/**
- * Z8 pure-Java verbatim port of {@code PanelDisplayMount}.
- * Manages the shared left/right attachment zones on a carriage panel for electronic destination
- * signage and electronic carriage-number displays.
- */
+import java.util.Map;
+import willow.train.hexie.base.space.BlockId;
+import willow.train.hexie.base.space.BlockStateData;
+
+/** Shared left/right layout of the electronic sign and carriage number on a panel. */
 public enum PanelDisplayLayout {
     NONE("none", 0, true),
     NUMBER_LEFT("number_left", 1, true),
@@ -15,6 +15,46 @@ public enum PanelDisplayLayout {
     SIGN_LEFT_NUMBER_RIGHT("sign_left_number_right", 3, false);
 
     public enum ZoneHit { LEFT_ZONE, RIGHT_ZONE }
+
+    private static final PanelDisplayLayout[] VALUES = values();
+    private static final String RUNTIME_KEY = "displays";
+    private static final String ARCHIVE_KEY = PanelConversionCatalog.PROP_DISPLAY_MOUNT;
+
+    /** A runtime value wins when an archive contains both keys, even when explicitly set to none. */
+    public static String mountName(Map<String, String> properties) {
+        String runtime = properties.get(RUNTIME_KEY);
+        return runtime != null ? runtime : properties.get(ARCHIVE_KEY);
+    }
+
+    /** Older editor files also used "mount". Ignore unrelated block mounting properties. */
+    public static String visibleMount(Map<String, String> properties) {
+        String raw = mountName(properties);
+        if (raw != null) return raw;
+        String legacy = properties.get("mount");
+        return legacy != null && fromName(legacy) != NONE ? legacy : null;
+    }
+
+    /** Multi-block displays draw once, at the root. A dedicated number block needs no mount. */
+    public static PanelDisplayLayout numberLayout(BlockId block, Map<String, String> properties) {
+        if (!"0".equals(properties.getOrDefault("part", "0"))) return NONE;
+        String raw = visibleMount(properties);
+        if ("both".equalsIgnoreCase(raw)) return SIGN_LEFT_NUMBER_RIGHT;
+        var layout = fromName(raw);
+        if (layout.hasNumber()) return layout;
+        return block.path().contains("carriage_number_display") ? NUMBER_LEFT : NONE;
+    }
+
+    public static PanelDisplayLayout fromProperties(Map<String, String> properties) {
+        return fromName(mountName(properties));
+    }
+
+    /** Keep the source schema. Update both aliases together if both were supplied. */
+    BlockStateData applyTo(BlockStateData state) {
+        var properties = state.properties();
+        if (properties.containsKey(RUNTIME_KEY)) state = state.withProperty(RUNTIME_KEY, serializedName);
+        if (properties.containsKey(ARCHIVE_KEY)) state = state.withProperty(ARCHIVE_KEY, serializedName);
+        return state;
+    }
 
     private final String serializedName;
     private final int mask;
@@ -62,7 +102,7 @@ public enum PanelDisplayLayout {
 
     public static PanelDisplayLayout fromName(String name) {
         if (name != null) {
-            for (PanelDisplayLayout l : values()) {
+            for (PanelDisplayLayout l : VALUES) {
                 if (l.serializedName.equals(name)) return l;
             }
         }

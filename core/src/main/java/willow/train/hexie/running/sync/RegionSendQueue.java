@@ -12,6 +12,7 @@ import java.util.Set;
 import willow.train.hexie.consist.sync.ConsistSyncProtocol;
 import willow.train.hexie.consist.sync.ConsistSyncProtocol.RegionMsg;
 import willow.train.hexie.consist.sync.RegionSync;
+import willow.train.hexie.running.runtime.TrainSimulationWorld.RoutePages;
 import willow.train.hexie.track.engine.RegionKey;
 import willow.train.hexie.track.engine.RegionPatch;
 import willow.train.hexie.track.engine.RegionSnapshot;
@@ -92,6 +93,12 @@ final class RegionSendQueue {
         for (var key : keys) {
             if (partial.containsKey(key) || pending.containsKey(key) || sent.page(key).isEmpty()) return false;
         }
+        return true;
+    }
+
+    boolean hasGeometry(RoutePages route) {
+        RegionKey network = route.regions().iterator().next();
+        for (var edge : route.edges()) if (!sent.hasGeometry(network, edge)) return false;
         return true;
     }
 

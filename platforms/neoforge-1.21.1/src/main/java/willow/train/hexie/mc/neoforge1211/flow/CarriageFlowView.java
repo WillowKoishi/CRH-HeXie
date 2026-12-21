@@ -6,10 +6,8 @@ import net.minecraft.client.gui.screens.inventory.CreativeModeInventoryScreen;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.inventory.Slot;
 import willow.train.hexie.flow.CarriageFlowLayout;
-import willow.train.hexie.flow.CarriageFlowMotion;
-
-import static willow.train.hexie.mc.neoforge1211.flow.CarriageFlowPanBounds.BOTTOM;
-import static willow.train.hexie.mc.neoforge1211.flow.CarriageFlowPanBounds.TOP;
+import willow.train.hexie.flow.CarriageFlowNavigationState;
+import willow.train.hexie.flow.CarriageFlowNavigationState.SavedState;
 
 public final class CarriageFlowView implements AutoCloseable {
     final CarriageFlowNavigation navigation = new CarriageFlowNavigation(this);
@@ -19,17 +17,16 @@ public final class CarriageFlowView implements AutoCloseable {
 
     final CreativeModeInventoryScreen host;
     final net.minecraft.client.Minecraft minecraft = net.minecraft.client.Minecraft.getInstance();
-    static final int width = 178, height = 146;
+    static final int width = CarriageFlowNavigationState.VIEW_WIDTH;
+    static final int height = CarriageFlowNavigationState.VIEW_HEIGHT;
     CarriageFlowAssets.Catalog catalog;
     final List<CarriageFlowPreview> previews = new ArrayList<>();
     CarriageFlowLayout layout;
     private int generation = -1;
-    float maxLength, focusDistance, visibleRadius;
+    float maxLength, visibleRadius;
     boolean openingPalette;
-    private static final Map<ResourceLocation, Saved> SAVED = new HashMap<>();
+    private static final Map<ResourceLocation, SavedState> SAVED = new HashMap<>();
     final ResourceLocation tab;
-    private record Saved(ResourceLocation model, long index, long phase, boolean open, double pan, double offset,
-                         double velocity, double settlingOffset, double settlingVelocity) {}
 
     public CarriageFlowView(CreativeModeInventoryScreen host) { this.host = host; this.tab = CarriageFlowClient.tabId(host); init(); }
 
@@ -39,16 +36,17 @@ public final class CarriageFlowView implements AutoCloseable {
         float maxWidth = catalog.models().stream().map(m -> (float) m.width()).max(Float::compare).orElse(5f);
         float maxHeight = catalog.models().stream().map(m -> (float) m.height()).max(Float::compare).orElse(6f);
         // Fixed close-up: six blocks occupy 72 GUI pixels, regardless of carriage length.
-        scene.sceneScale = 12;
-        focusDistance = Math.max(0, maxLength / 2 - 3);
+        scene.sceneScale = CarriageFlowNavigationState.DEFAULT_SCENE_SCALE;
         visibleRadius = width / scene.sceneScale + maxWidth + maxHeight;
         scene.stripScale = CarriageFlowScene.STRIP_HEIGHT / 9f;
-        // Leave room for the near end below the track focus with the steeper roof view.
-        scene.trackOriginY = TOP + (BOTTOM - TOP) * .65f;
+        scene.trackOriginY = CarriageFlowNavigationState.DEFAULT_TRACK_ORIGIN_Y;
+        navigation.bind();
     }
 
     private void load() {
-        closeMeshes();
+        // During a resource reload the current view can be newer than the tab snapshot.
+        SavedState saved = layout != null ? navigation.save() : SAVED.get(tab);
+        releasePreviews();
         generation = CarriageFlowClient.resourceGeneration;
         CarriageFlowPreviewCache.warmPreviews();
         catalog = CarriageFlowPreviewCache.catalog(CarriageFlowClient.page(host));
@@ -59,49 +57,7 @@ public final class CarriageFlowView implements AutoCloseable {
                     usable.stream().mapToDouble(CarriageFlowAssets.Model::frontGap).toArray(),
                     usable.stream().mapToDouble(CarriageFlowAssets.Model::rearGap).toArray());
         } else layout = null;
-        navigation.selected = 0;
-        navigation.position = navigation.targetPosition = 0;
-        navigation.motion.reset();
-        navigation.panZ = navigation.panTarget = navigation.panVelocity = navigation.lastPanInputTime = 0;
-        navigation.settlingPan = null;
-        navigation.focusStarted = Double.NEGATIVE_INFINITY;
-        navigation.manualPan = false;
-        navigation.panSnapPending = false;
-        navigation.panSnapCaptured = false;
-        gestures.carriagePress = null;
-        Saved saved = tab != null ? SAVED.get(tab) : null;
-        if (layout != null && saved != null) {
-            int match = -1;
-            for (int i = 0; i < usable.size(); i++) if (usable.get(i).id().equals(saved.model())) { match = i; break; }
-            if (match >= 0) {
-                navigation.selected = layout.model(saved.index()) == match ? saved.index() : match;
-                navigation.targetPosition = layout.center(navigation.selected);
-                double offset = saved.offset();
-                double velocity = saved.velocity();
-                // Re-enter a short approach even when the previous train was fully stopped.
-                if (Math.abs(offset) < .02 && Math.abs(velocity) < .1) { offset = -1.2; velocity = 6; }
-                navigation.position = navigation.targetPosition + offset;
-                navigation.motion.restore(navigation.position, velocity, navigation.targetPosition);
-                navigation.phase = saved.phase();
-                navigation.yaw = navigation.fromYaw = navigation.targetYaw = CarriageFlowNavigation.FRONT_YAW + navigation.phase * 90;
-                navigation.shell = navigation.fromShell = navigation.targetShell = saved.open() ? 0 : 1;
-                navigation.panTarget = saved.pan();
-                navigation.panZ = navigation.panTarget + saved.settlingOffset();
-                if (saved.settlingOffset() != 0 || saved.settlingVelocity() != 0) {
-                    navigation.settlingPan = new CarriageFlowMotion();
-                    navigation.settlingPan.restore(navigation.panZ, saved.settlingVelocity(), navigation.panTarget);
-                }
-                navigation.neighborVisibility = 1;
-                navigation.lastInput = CarriageFlowNavigation.now();
-            }
-        }
-        navigation.lastFrame = CarriageFlowNavigation.now();
-        navigation.draggingPan = false;
-        navigation.panSnapPending = false;
-        gestures.carriagePress = null;
-        gestures.stripPress = null;
-        gestures.draggingStrip = false;
-        scene.hovered = null;
+        navigation.restore(saved);
     }
 
     public void render(GuiGraphics gui, int mouseX, int mouseY) {
@@ -114,21 +70,16 @@ public final class CarriageFlowView implements AutoCloseable {
         finally { gui.pose().popPose(); }
     }
 
-    private void closeMeshes() { previews.clear(); }
+    private void releasePreviews() {
+        gestures.cancel();
+        scene.clearHits();
+        previews.clear();
+    }
+
     @Override public void close() {
-        navigation.draggingPan = false;
-        navigation.panSnapPending = false;
-        navigation.panSnapCaptured = false;
-        gestures.carriagePress = null;
-        gestures.stripPress = null;
-        gestures.draggingStrip = false;
         schematic.restoreSchematicSlot();
-        if (tab != null && layout != null) {
-            SAVED.put(tab, new Saved(catalog.models().get(layout.model(navigation.selected)).id(), navigation.selected, navigation.phase, navigation.targetShell < .5f,
-                    navigation.panTarget, navigation.position - navigation.targetPosition, navigation.motion.velocity(), navigation.settlingPan == null ? 0 : navigation.panZ - navigation.panTarget,
-                    navigation.settlingPan == null ? 0 : navigation.settlingPan.velocity()));
-        }
-        closeMeshes();
+        if (tab != null && layout != null) SAVED.put(tab, navigation.save());
+        releasePreviews();
     }
 
     public boolean mouseScrolled(double x, double y, double horizontal, double vertical) {

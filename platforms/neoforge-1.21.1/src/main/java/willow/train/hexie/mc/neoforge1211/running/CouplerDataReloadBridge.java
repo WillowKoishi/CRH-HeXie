@@ -28,6 +28,7 @@ import net.neoforged.neoforge.network.PacketDistributor;
 import willow.train.hexie.HexieCore;
 import willow.train.hexie.base.network.NetworkChannel;
 import willow.train.hexie.base.network.PacketDirection;
+import willow.train.hexie.mc.neoforge1211.codec.BlockStateCodec;
 import willow.train.hexie.mc.neoforge1211.network.NeoForgeNetworkChannel;
 import willow.train.hexie.running.coupler.CouplerCatalog;
 import willow.train.hexie.base.space.payload.CouplerCellData;
@@ -208,11 +209,7 @@ public final class CouplerDataReloadBridge {
         if (property == null) {
             throw new IllegalArgumentException("Unknown property " + name);
         }
-        return propertyValue(state, property);
-    }
-
-    private static <T extends Comparable<T>> String propertyValue(BlockState state, Property<T> property) {
-        return property.getName(state.getValue(property));
+        return BlockStateCodec.valueName(state, property);
     }
 
     private static BlockState applyProperties(BlockState state, Map<String, String> properties) {

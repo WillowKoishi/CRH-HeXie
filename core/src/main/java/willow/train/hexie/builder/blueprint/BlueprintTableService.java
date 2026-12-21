@@ -1,7 +1,10 @@
 package willow.train.hexie.builder.blueprint;
 
 import java.io.IOException;
+import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
@@ -46,7 +49,7 @@ public final class BlueprintTableService {
         List<BlueprintEntry> entries = new ArrayList<>();
         try (var stream = Files.list(blueprintsDir)) {
             for (Path path : stream.toList()) {
-                if (!Files.isRegularFile(path)) continue;
+                if (!Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) continue;
                 String name = path.getFileName().toString();
                 if (!name.endsWith(CrhArchiveCodec.FILE_EXTENSION)) continue;
                 try {
@@ -63,10 +66,42 @@ public final class BlueprintTableService {
         return List.copyOf(entries);
     }
 
-    /**
-     * Exports a loaded Harmony Floppy (single carriage) or Harmony Magneto-Optical Disc (whole consist)
-     * to {@code hexie_blueprints/<sanitizedName>.crh} using zero-copy disk streaming when available.
-     */
+    /** Write beside the destination so a failed or cancelled transfer leaves the old file intact. */
+    public static final class PendingFile implements AutoCloseable {
+        private final Path temporary;
+        private final Path target;
+
+        private PendingFile(Path directory, Path target) throws IOException {
+            this.target = target;
+            Files.createDirectories(directory);
+            temporary = Files.createTempFile(directory, ".hexie-bp-", ".part");
+        }
+
+        public Path path() {
+            return temporary;
+        }
+
+        /** The writer must be closed before publishing, including on Windows. */
+        public Path publish(AssetHash expected) throws IOException {
+            CrhArchiveCodec.readVerifiedHeader(temporary, expected);
+            try {
+                return Files.move(temporary, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            } catch (AtomicMoveNotSupportedException unsupported) {
+                return Files.move(temporary, target, StandardCopyOption.REPLACE_EXISTING);
+            }
+        }
+
+        @Override
+        public void close() throws IOException {
+            Files.deleteIfExists(temporary);
+        }
+    }
+
+    public PendingFile beginWrite(String requestedName) throws IOException {
+        return new PendingFile(blueprintsDir, resolveSafeFile(requestedName));
+    }
+
+    /** Copy the original archive without re-encoding custom carriage data. */
     public Path exportToFile(StorageMediaRef media, String requestedFileName,
                              ContentAssetStore assetStore) throws IOException {
         Objects.requireNonNull(media, "media");
@@ -74,20 +109,18 @@ public final class BlueprintTableService {
         if (media.isEmpty()) {
             throw new IllegalStateException("Cannot export empty storage media");
         }
-        Path target = resolveSafeFile(requestedFileName);
-        Files.createDirectories(blueprintsDir);
-        Optional<Path> blobFile = assetStore.blobFilePath(media.archiveHash());
-        if (blobFile.isPresent()) {
-            CrhArchiveCodec.readHeader(blobFile.get());
-            Files.copy(blobFile.get(), target, StandardCopyOption.REPLACE_EXISTING);
-            return target;
+        try (PendingFile file = beginWrite(requestedFileName)) {
+            var source = assetStore.blobFilePath(media.archiveHash());
+            if (source.isPresent()) {
+                Files.copy(source.get(), file.path(), StandardCopyOption.REPLACE_EXISTING);
+            } else {
+                byte[] bytes = assetStore.get(media.archiveHash())
+                        .orElseThrow(() -> new IOException("Missing .crh archive: " + media.archiveHash()));
+                CrhArchiveCodec.decode(bytes);
+                Files.write(file.path(), bytes);
+            }
+            return file.publish(media.archiveHash());
         }
-        byte[] raw = assetStore.get(media.archiveHash())
-                .orElseThrow(() -> new IOException("Missing .crh archive bytes in store: " + media.archiveHash()));
-        // Verify integrity before writing out to disk
-        CrhArchiveCodec.decode(raw);
-        Files.write(target, raw);
-        return target;
     }
 
     /**
@@ -117,19 +150,51 @@ public final class BlueprintTableService {
         Objects.requireNonNull(targetMedia, "targetMedia");
         Objects.requireNonNull(assetStore, "assetStore");
         CrhArchive archive = CrhArchiveCodec.decode(source);
+        requireCompatible(archive, targetMedia);
+        var hash = assetStore.putFromFile(AssetKind.CRH_ARCHIVE, expectedHash, source);
+        return retainArchive(archive, hash, targetMedia, assetStore);
+    }
 
-        if (targetMedia == StorageMediaRef.MediaKind.FLOPPY && archive.kind() != CrhArchive.Kind.CARRIAGE) {
-            throw new IOException("Cannot import a multi-carriage CONSIST pack onto a Harmony Floppy; use Harmony Magneto-Optical Disc");
+    /** A cache hit and a fresh upload must validate the same media and retain the same assets. */
+    public static StorageMediaRef importStored(AssetHash hash, StorageMediaRef.MediaKind targetMedia,
+                                                ContentAssetStore store) throws IOException {
+        Path file = store.blobFilePath(hash).orElse(null);
+        CrhArchive archive;
+        if (file != null) {
+            archive = CrhArchiveCodec.decodeVerified(file, hash);
+        } else {
+            byte[] bytes = store.get(hash).orElseThrow(() -> new IOException("Missing .crh archive: " + hash));
+            archive = CrhArchiveCodec.decode(bytes);
         }
+        requireCompatible(archive, targetMedia);
+        return retainArchive(archive, hash, targetMedia, store);
+    }
 
-        // Import and retain all embedded assets so GC never evicts live references after the 5-minute grace period
-        for (var e : archive.embeddedAssets().entrySet()) {
-            assetStore.putVerified(e.getValue().kind(), e.getKey(), e.getValue().bytes());
-            assetStore.retain(e.getKey());
+    public static final class IncompatibleMediaException extends IOException {
+        private static final long serialVersionUID = 1L;
+
+        private IncompatibleMediaException() {
+            super("Cannot import a multi-carriage CONSIST pack onto a Harmony Floppy. Use a Harmony Magneto-Optical Disc.");
         }
-        AssetHash archiveHash = assetStore.putFromFile(AssetKind.CRH_ARCHIVE, expectedHash, source);
-        assetStore.retain(archiveHash);
-        return StorageMediaRef.fromArchive(targetMedia, archiveHash, archive);
+    }
+
+    private static void requireCompatible(CrhArchive archive, StorageMediaRef.MediaKind media) throws IOException {
+        if (media == StorageMediaRef.MediaKind.FLOPPY && archive.kind() != CrhArchive.Kind.CARRIAGE) {
+            throw new IncompatibleMediaException();
+        }
+    }
+
+    private static StorageMediaRef retainArchive(CrhArchive archive, AssetHash hash,
+                                                 StorageMediaRef.MediaKind media, ContentAssetStore store) throws IOException {
+        StorageMediaRef ref = StorageMediaRef.fromArchive(media, hash, archive);
+        // Validate and store every blob first. retainAll validates the entire set before changing counts.
+        for (var entry : archive.embeddedAssets().entrySet()) {
+            store.putVerified(entry.getValue().kind(), entry.getKey(), entry.getValue().bytes());
+        }
+        var hashes = new ArrayList<>(archive.embeddedAssets().keySet());
+        hashes.add(hash);
+        store.retainAll(hashes);
+        return ref;
     }
 
     /** Copy-on-write only for an explicit metadata edit. The old archive can belong to other stacks. */
@@ -145,13 +210,11 @@ public final class BlueprintTableService {
         Optional<Path> file = store.blobFilePath(ref.archiveHash());
         if (file.isPresent()) {
             Path sourceFile = file.get();
-            if (!AssetHash.ofFile(sourceFile).equals(ref.archiveHash())) throw new IOException("Archive hash mismatch");
             Path temporary = Files.createTempFile("hexie-credits-", CrhArchiveCodec.FILE_EXTENSION);
             try {
-                CrhArchive updated = CrhArchiveCodec.copyWithMetadata(sourceFile, temporary, title, author, trainName);
-                if (ref.mediaKind() == StorageMediaRef.MediaKind.FLOPPY && updated.kind() != CrhArchive.Kind.CARRIAGE) {
-                    throw new IOException("A floppy cannot contain a consist");
-                }
+                CrhArchive updated = CrhArchiveCodec.copyWithMetadata(sourceFile, temporary, title, author, trainName,
+                        ref.archiveHash());
+                requireCompatible(updated, ref.mediaKind());
                 AssetHash hash = store.putFromFile(AssetKind.CRH_ARCHIVE, null, temporary);
                 return StorageMediaRef.fromArchive(ref.mediaKind(), hash, updated);
             } finally {
@@ -181,15 +244,19 @@ public final class BlueprintTableService {
             throw new IOException("Blueprint file name cannot be empty");
         }
         String trimmed = requestedName.trim();
-        if (trimmed.contains("..") || trimmed.contains("/") || trimmed.contains("\\") || trimmed.contains("\0")) {
+        if (trimmed.contains("..") || trimmed.contains(":") || trimmed.contains("/") || trimmed.contains("\\") || trimmed.contains("\0")) {
             throw new IOException("Invalid path characters in blueprint file name: " + requestedName);
         }
         String withExt = trimmed.endsWith(CrhArchiveCodec.FILE_EXTENSION)
                 ? trimmed : trimmed + CrhArchiveCodec.FILE_EXTENSION;
-        Path resolved = blueprintsDir.resolve(withExt).normalize();
-        if (!resolved.startsWith(blueprintsDir)) {
-            throw new IOException("Path traversal blocked: " + requestedName);
+        try {
+            Path resolved = blueprintsDir.resolve(withExt).normalize();
+            if (!resolved.startsWith(blueprintsDir) || Files.isSymbolicLink(resolved)) {
+                throw new IOException("Invalid blueprint file: " + requestedName);
+            }
+            return resolved;
+        } catch (InvalidPathException ex) {
+            throw new IOException("Invalid blueprint file name", ex);
         }
-        return resolved;
     }
 }

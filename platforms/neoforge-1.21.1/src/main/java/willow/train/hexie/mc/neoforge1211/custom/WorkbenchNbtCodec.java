@@ -28,7 +28,7 @@ import willow.train.hexie.custom.workbench.WorkbenchModels.SceneConfig;
 /**
  * Outer-boundary save-compatible MC 1.21.1 NBT &amp; buffer codecs for `:core` {@link SceneConfig} /
  * {@link ModelWorkbenchCellData} and {@link WorkbenchColliderCellData}, preserving 100% original
- * {@code H:\hexie} world BlockEntity NBT keys ({@code wb_ver}, {@code wb_roots}, {@code wb_colliders},
+ * legacy HeXie world BlockEntity NBT keys ({@code wb_ver}, {@code wb_roots}, {@code wb_colliders},
  * {@code wb_anchor}, {@code wb_sb}, {@code wb_db}) verbatim with strict {@link Node#MAX_DEPTH} recursion guards.
  */
 public final class WorkbenchNbtCodec {
@@ -178,7 +178,7 @@ public final class WorkbenchNbtCodec {
     }
 
     /**
-     * Decodes a {@link Node} tree from NBT with strict recursion guard ({@code [P1-33]}):
+     * Decodes a {@link Node} tree from NBT with strict recursion guard:
      * strictly aborts with {@link IllegalArgumentException} if {@code depth > Node.MAX_DEPTH}
      * or if non-empty {@code "ch"} children are present at {@code depth >= Node.MAX_DEPTH}.
      */
@@ -224,7 +224,7 @@ public final class WorkbenchNbtCodec {
         if (tag.contains("ch", Tag.TAG_LIST)) {
             ListTag list = tag.getList("ch", Tag.TAG_COMPOUND);
             if (!list.isEmpty()) {
-                // CRITICAL [P1-33]: strictly abort recursion at depth >= Node.MAX_DEPTH
+                // strictly abort recursion at depth >= Node.MAX_DEPTH
                 if (depth >= Node.MAX_DEPTH) {
                     throw new IllegalArgumentException("Workbench tree exceeds max depth " + Node.MAX_DEPTH);
                 }
@@ -782,7 +782,7 @@ public final class WorkbenchNbtCodec {
         if (chCount < 0 || chCount > Node.MAX_CHILDREN) {
             throw new IllegalArgumentException("Invalid workbench child count: " + chCount);
         }
-        // CRITICAL [P1-33]: strictly abort recursion if depth >= Node.MAX_DEPTH && chCount > 0
+        // strictly abort recursion if depth >= Node.MAX_DEPTH && chCount > 0
         if (depth >= Node.MAX_DEPTH && chCount > 0) {
             throw new IllegalArgumentException("Workbench tree exceeds max depth " + Node.MAX_DEPTH);
         }

@@ -24,6 +24,26 @@ public interface WorkbenchBox<B> {
 
     record Bounds(float minX, float minY, float minZ, float maxX, float maxY, float maxZ) {}
 
+    /** Bounds are measured from the block corner. Horizontal turns pivot at (0.5, 0.5). */
+    default Bounds rotatedBounds(int steps) {
+        return switch (CellPayload.normalizeQuarterTurns(steps)) {
+            case 1 -> new Bounds(1f - maxZ(), minY(), clean(minX()), 1f - minZ(), maxY(), clean(maxX()));
+            case 2 -> new Bounds(1f - maxX(), minY(), 1f - maxZ(), 1f - minX(), maxY(), 1f - minZ());
+            case 3 -> new Bounds(clean(minZ()), minY(), 1f - maxX(), clean(maxZ()), maxY(), 1f - minX());
+            default -> new Bounds(minX(), minY(), minZ(), maxX(), maxY(), maxZ());
+        };
+    }
+
+    default Bounds mirroredBounds(boolean mirrorX) {
+        return mirrorX
+                ? new Bounds(1f - maxX(), minY(), minZ(), 1f - minX(), maxY(), maxZ())
+                : new Bounds(minX(), minY(), 1f - maxZ(), maxX(), maxY(), 1f - minZ());
+    }
+
+    private static float clean(float v) {
+        return v == 0f ? 0f : v;
+    }
+
     static Bounds normalized(float x0, float y0, float z0, float x1, float y1, float z1) {
         float x = clamp(Math.min(x0, x1));
         float y = clamp(Math.min(y0, y1));

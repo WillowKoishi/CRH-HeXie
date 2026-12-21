@@ -13,7 +13,7 @@ import willow.train.hexie.mc.neoforge1211.running.NeoForgeRunningRegistries;
 import willow.train.hexie.mc.neoforge1211.running.StandaloneBogeyBlock;
 
 /**
- * Pack 9: {@code ss7d} (7 player-breakable + 1 internal P0-4 no-tool blocks — Shaoshan 7D Bo-Bo-Bo
+ * Pack 9: {@code ss7d} (7 player-breakable + 1 internal no-tool blocks — Shaoshan 7D Bo-Bo-Bo
  * electric locomotive, plus alias to {@code ss7d_front_bogey} owned by {@link NeoForgeRunningRegistries}).
  */
 public final class Ss7dPackRegistries {

@@ -30,7 +30,7 @@ import willow.train.hexie.mc.neoforge1211.base.InteractionResults;
 import willow.train.hexie.mc.neoforge1211.carbody.HorizontalBlockBase;
 
 /**
- * Ticket Vending Machine ({@code hexie:ticket_vendor}), strictly matching original {@code H:\hexie}
+ * Ticket Vending Machine ({@code hexie:ticket_vendor}), strictly matching legacy HeXie
  * {@code FacilityBlockInteract.ForTicketVendorBlock} (display block only; no server menu open).
  */
 public class TicketVendorBlock extends BaseEntityBlock implements HexieWrenchable {

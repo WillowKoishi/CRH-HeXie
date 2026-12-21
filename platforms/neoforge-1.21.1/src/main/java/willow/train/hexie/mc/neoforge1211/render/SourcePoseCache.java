@@ -5,7 +5,6 @@ import dev.hexie.renderer.InstanceStyle;
 import dev.hexie.renderer.Pose;
 import dev.hexie.renderer.Vec;
 import it.unimi.dsi.fastutil.longs.Long2IntMap;
-import it.unimi.dsi.fastutil.longs.Long2LongMap;
 import it.unimi.dsi.fastutil.longs.LongSet;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -72,31 +71,46 @@ final class SourcePoseCache {
         slot = 0;
         for (int i = 0; i < count; i++) {
             ActionGroupFrame a = before.get(i), b = after.get(i);
-            if (a != b) {
-                GroupPose base = poses.get(slot);
-                boolean same = a.currentPose().equals(b.currentPose());
-                if (!same || !a.previousMotionPose().equals(b.previousMotionPose())) {
-                    Pose curr = same ? base.evaluatedOrCurr() : HexieV3NeoForgeRenderConsumer.toPose(b.currentPose());
-                    RenderPose prev = b.previousMotionPose().orElse(null);
-                    Optional<Pose> start = prev == null ? Optional.empty()
-                            : prev.equals(a.currentPose()) ? Optional.of(base.evaluatedOrCurr())
-                            : prev.equals(a.previousMotionPose().orElse(null)) ? base.prevForInterp()
-                            : Optional.of(HexieV3NeoForgeRenderConsumer.toPose(prev));
-                    poses.set(slot, new GroupPose(base.groupId(), base.attachParentId(), curr, start, base.style()));
-                }
-            }
+            if (a != b) advancePose(slot, a, b);
             slot++;
             if (fixed.get(slot)) slot++;
         }
         return true;
     }
 
-    boolean available(LongSet claimed, Long2LongMap uploaded) {
+    private void advancePose(int slot, ActionGroupFrame before, ActionGroupFrame after) {
+        boolean same = before.currentPose().equals(after.currentPose());
+        if (same && before.previousMotionPose().equals(after.previousMotionPose())) return;
+
+        GroupPose base = poses.get(slot);
+        Pose current = same ? base.evaluatedOrCurr() : HexieV3NeoForgeRenderConsumer.toPose(after.currentPose());
+        RenderPose previous = after.previousMotionPose().orElse(null);
+        Optional<Pose> start;
+        if (previous == null) start = Optional.empty();
+        else if (previous.equals(before.currentPose())) start = Optional.of(base.evaluatedOrCurr());
+        else if (previous.equals(before.previousMotionPose().orElse(null))) start = base.prevForInterp();
+        else start = Optional.of(HexieV3NeoForgeRenderConsumer.toPose(previous));
+        poses.set(slot, new GroupPose(base.groupId(), base.attachParentId(), current, start, base.style()));
+    }
+
+    /** A cache hit must own every group. Roll back only the IDs added by this attempt. */
+    boolean tryClaim(LongSet claimed, LongSet uploaded) {
         for (int i = 0; i < poses.size(); i++) {
             long id = groupId(i);
-            if (claimed.contains(id) || !uploaded.containsKey(id)) return false;
+            if (!uploaded.contains(id) || !claimed.add(id)) {
+                release(claimed, i);
+                return false;
+            }
         }
         return true;
+    }
+
+    void release(LongSet claimed) {
+        release(claimed, poses.size());
+    }
+
+    private void release(LongSet claimed, int count) {
+        for (int i = 0; i < count; i++) claimed.remove(groupId(i));
     }
 
     boolean intersects(LongSet ids) {

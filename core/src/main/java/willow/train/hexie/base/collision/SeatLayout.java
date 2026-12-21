@@ -1,19 +1,38 @@
 package willow.train.hexie.base.collision;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Objects;
 import java.util.Set;
+import willow.train.hexie.base.math.Quat;
 import willow.train.hexie.base.spatial.model.Cell;
 import willow.train.hexie.base.spatial.model.Face;
 import willow.train.hexie.base.spatial.model.Vec;
 
-/**
- * Pure-Java 4-quadrant hard-seat geometry & persisted seat-tag codec faithfully matching
- * original HeXie's {@code SeatPositions} and {@code HardSeatPosition}.
- */
+/** Seat positions, selection and persisted quadrant indices. */
 public final class SeatLayout {
     public static final double SEAT_MATCH_TOLERANCE = 0.001;
 
+    public static final List<Vec> HARD_SEAT_LOCAL_OFFSETS = List.of(
+            new Vec(-0.25, 0.0, -0.3125),
+            new Vec(0.25, 0.0, -0.3125),
+            new Vec(0.25, 0.0, 0.3125),
+            new Vec(-0.25, 0.0, 0.3125));
+    public static final Vec SOFT_SEAT_LOCAL_OFFSET = new Vec(0.0, -0.5, 0.0);
+
     private SeatLayout() {}
+
+    /** Return feet positions in stable slot order. Rotation is around the displaced block center. */
+    public static List<Vec> freePlacePositions(Cell cell, Quat rotation, boolean hard,
+                                               float offsetX, float offsetY, float offsetZ) {
+        Vec center = new Vec(cell.x() + 0.5 + offsetX, cell.y() + 0.5 + offsetY, cell.z() + 0.5 + offsetZ);
+        if (!hard) return List.of(center.add(rotation.rotate(SOFT_SEAT_LOCAL_OFFSET)));
+        List<Vec> seats = new ArrayList<>(HARD_SEAT_LOCAL_OFFSETS.size());
+        for (Vec offset : HARD_SEAT_LOCAL_OFFSETS) {
+            seats.add(center.add(rotation.rotate(offset.add(SOFT_SEAT_LOCAL_OFFSET))));
+        }
+        return List.copyOf(seats);
+    }
 
     public static boolean isNorthSouth(Face facing) {
         Objects.requireNonNull(facing, "facing");

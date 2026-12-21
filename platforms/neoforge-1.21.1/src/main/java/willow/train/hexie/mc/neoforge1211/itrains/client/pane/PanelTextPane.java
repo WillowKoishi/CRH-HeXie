@@ -22,7 +22,7 @@ public final class PanelTextPane implements ITrainsCategoryPane {
     public void build(ITrainsPaneContext ctx, int x, int y, int w) {
         ITrainsDraftState draft = ctx.draft();
         PanelTextData pt = draft.panelText;
-        ptText = ctx.addBox(x, y + 12, w, 18, pt.text(), 64);
+        ptText = ctx.addTextBox(x, y + 12, w, 18, pt.text(), 64);
 
         ctx.addWidget(AquaButton.toolbar(x, y + 46, 20, 16, Component.literal("-"), b -> stepSize(ctx, -0.25f)));
         ptSize = ctx.addBox(x + 24, y + 46, 62, 16, Float.toString(pt.fontSize()), 12);

@@ -15,6 +15,34 @@ import willow.train.hexie.base.spatial.model.Cell;
 public final class PacketIO {
     private PacketIO() {}
 
+    // Enum.values() clones the array for each field. Keep the wire order private and
+    // associate it with the declaring class, including across different class loaders.
+    private static final ClassValue<Object[]> ENUM_VALUES = new ClassValue<>() {
+        @Override
+        protected Object[] computeValue(Class<?> type) {
+            return type.getEnumConstants();
+        }
+    };
+
+    public static <E extends Enum<E>> E readEnum(DataInput in, Class<E> type, String label) throws IOException {
+        int ordinal = in.readUnsignedByte();
+        Object[] values = ENUM_VALUES.get(type);
+        if (ordinal >= values.length) throw new IOException(invalidOrdinal(label, ordinal));
+        return type.cast(values[ordinal]);
+    }
+
+    /** Older payload codecs report invalid fields as argument errors and truncation as I/O errors. */
+    public static <E extends Enum<E>> E readEnumUnchecked(DataInput in, Class<E> type, String label) throws IOException {
+        int ordinal = in.readUnsignedByte();
+        Object[] values = ENUM_VALUES.get(type);
+        if (ordinal >= values.length) throw new IllegalArgumentException(invalidOrdinal(label, ordinal));
+        return type.cast(values[ordinal]);
+    }
+
+    private static String invalidOrdinal(String label, int ordinal) {
+        return "Invalid " + label + " ordinal: " + ordinal;
+    }
+
     public static void writeUuid(DataOutput out, UUID id) throws IOException {
         out.writeLong(id.getMostSignificantBits());
         out.writeLong(id.getLeastSignificantBits());

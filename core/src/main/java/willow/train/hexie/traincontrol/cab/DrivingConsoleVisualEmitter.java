@@ -314,7 +314,7 @@ public final class DrivingConsoleVisualEmitter {
         return CabDisplayState.speedOnly(0.0);
     }
 
-    /** Static test-bench DMI state matching {@code H:\hexie} {@code DrivingConsoleEntity.displayState()}. */
+    /** Static test-bench DMI state matching legacy HeXie {@code DrivingConsoleEntity.displayState()}. */
     public static CabDisplayState staticBenchDisplayState(boolean automatic, double traction, double brake) {
         return new CabDisplayState(0.0, Map.of(), new DmiState(
                 automatic ? DmiState.Mode.AUTOMATIC : DmiState.Mode.MANUAL,

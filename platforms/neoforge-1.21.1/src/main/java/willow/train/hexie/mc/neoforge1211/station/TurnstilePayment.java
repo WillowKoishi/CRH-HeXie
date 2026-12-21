@@ -7,7 +7,7 @@ import willow.train.hexie.mc.neoforge1211.codec.StationNbtCodec;
 import willow.train.hexie.station.ticketing.TicketSystem;
 
 /**
- * The shared ticket transaction, strictly reproducing original {@code H:\hexie}
+ * The shared ticket transaction, preserving legacy HeXie
  * {@code TurnstilePayment.accept} verbatim via {@link TicketSystem} and {@link StationNbtCodec};
  * each gate retains its own shape and opening animation.
  */

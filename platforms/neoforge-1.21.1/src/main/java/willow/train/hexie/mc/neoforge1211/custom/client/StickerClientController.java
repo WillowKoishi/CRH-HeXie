@@ -6,13 +6,12 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.multiplayer.ClientLevel;
-import net.minecraft.client.renderer.RenderType;
-import net.minecraft.client.renderer.block.model.BakedQuad;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.network.chat.Component;
@@ -22,7 +21,6 @@ import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.RenderShape;
-import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.HitResult;
@@ -30,7 +28,6 @@ import net.minecraft.world.phys.Vec3;
 import net.neoforged.neoforge.client.event.InputEvent;
 import net.neoforged.neoforge.client.event.RenderGuiEvent;
 import net.neoforged.neoforge.client.event.ViewportEvent;
-import net.neoforged.neoforge.client.model.data.ModelData;
 import net.neoforged.neoforge.common.NeoForge;
 import net.neoforged.neoforge.event.level.ChunkEvent;
 import net.neoforged.neoforge.event.level.LevelEvent;
@@ -39,7 +36,6 @@ import willow.train.hexie.base.asset.AssetKind;
 import willow.train.hexie.base.spatial.model.Cell;
 import willow.train.hexie.base.spatial.model.Face;
 import willow.train.hexie.base.spatial.model.Vec;
-import willow.train.hexie.custom.CustomSceneEmitter;
 import willow.train.hexie.custom.sticker.StickerChunkIndex;
 import willow.train.hexie.custom.sticker.StickerData.StickerEntry;
 import willow.train.hexie.custom.sticker.StickerData.StickerMode;
@@ -52,14 +48,10 @@ import willow.train.hexie.custom.sticker.StickerWindowPreviewClipper.SurfaceQuad
 import willow.train.hexie.mc.neoforge1211.custom.CustomNetworkHandlers;
 import willow.train.hexie.mc.neoforge1211.custom.CustomStickerItem;
 import willow.train.hexie.mc.neoforge1211.custom.FreePaintOmniBlock;
-import willow.train.hexie.mc.neoforge1211.custom.FreePaintOmniBlockEntity;
 import willow.train.hexie.mc.neoforge1211.custom.FreePaintPanelBlock;
-import willow.train.hexie.mc.neoforge1211.custom.FreePaintPanelBlockEntity;
 import willow.train.hexie.mc.neoforge1211.custom.FreePaintRoofBlock;
-import willow.train.hexie.mc.neoforge1211.custom.FreePaintRoofBlockEntity;
 import willow.train.hexie.mc.neoforge1211.mixin.CameraAccessor;
 import willow.train.hexie.mc.neoforge1211.world.NeoForgeLevelBlockSpace;
-import willow.train.hexie.render.ProceduralMeshSpec;
 
 /**
  * Thin NeoForge 1.21.1 client adapter for Free Sticker (随心贴), delegating all domain state,
@@ -153,7 +145,7 @@ public final class StickerClientController {
         }
     }
 
-    /** Direct 1-click placement or Free-Camera edit entry (1:1 {@code H:\hexie} parity via {@code :core}). */
+    /** Direct 1-click placement or Free-Camera edit entry (using {@code :core}). */
     public static boolean handleRightClickBlock(BlockPos pos, Direction facing, Vec3 hitLocation, StickerMode mode) {
         Minecraft mc = Minecraft.getInstance();
         if (mc.level == null || mc.player == null || pos == null || facing == null || mode == null) return false;
@@ -163,7 +155,7 @@ public final class StickerClientController {
                 ? new Vec(hitLocation.x, hitLocation.y, hitLocation.z)
                 : StickerPlaneMath.faceCenter(cell, face);
         InteractionOutcome outcome = CORE.handleRightClickBlock(cell, face, hitVec, mode, Screen.hasControlDown());
-        return dispatchOutcome(mc, outcome);
+        return dispatchOutcome(mc, outcome, null);
     }
 
     /** White Brush ({@code hexie:brush}) removal ONLY — never opens settings/editor or places. */
@@ -173,10 +165,16 @@ public final class StickerClientController {
         InteractionOutcome outcome = CORE.handleBrushRemove(
                 NeoForgeLevelBlockSpace.toCell(pos),
                 NeoForgeLevelBlockSpace.toFace(facing));
-        return dispatchOutcome(mc, outcome);
+        return dispatchOutcome(mc, outcome, null);
     }
 
-    private static boolean dispatchOutcome(Minecraft mc, InteractionOutcome outcome) {
+    public static boolean handleCarriagePlacement(UUID carriageId, Cell cell, Face face, Vec hit, StickerMode mode) {
+        if (carriageId == null) return false;
+        var outcome = CORE.preparePlacement(cell, face, hit, mode, Screen.hasControlDown(), System.currentTimeMillis());
+        return dispatchOutcome(Minecraft.getInstance(), outcome, carriageId);
+    }
+
+    private static boolean dispatchOutcome(Minecraft mc, InteractionOutcome outcome, UUID carriageId) {
         return switch (outcome) {
             case InteractionOutcome.Pass ignored -> false;
             case InteractionOutcome.OpenSettings os -> {
@@ -188,15 +186,23 @@ public final class StickerClientController {
                 yield true;
             }
             case InteractionOutcome.PlaceWindow pw -> {
-                if (CustomNetworkHandlers.sendStickerUpsert(pw.entry())) applyOptimisticLocalEntry(pw.entry());
+                if (carriageId != null) {
+                    CustomNetworkHandlers.sendCarriageStickerUpsert(carriageId, pw.entry(), null);
+                } else if (CustomNetworkHandlers.sendStickerUpsert(pw.entry())) {
+                    applyOptimisticLocalEntry(pw.entry());
+                }
                 yield true;
             }
             case InteractionOutcome.PlaceDecal pd -> {
-                CustomClientAssetCache.putLocalBlob(AssetKind.STICKER_PNG, pd.imageHash(), pd.pngBytes());
-                if (!pd.alreadyUploadedInSession() && mc.getConnection() != null) {
-                    if (!CustomNetworkHandlers.sendAssetUpload(AssetKind.STICKER_PNG, pd.imageHash(), pd.pngBytes())) {
-                        yield true;
-                    }
+                byte[] png = pd.pngBytes();
+                if (carriageId != null) {
+                    CustomNetworkHandlers.sendCarriageStickerUpsert(carriageId, pd.entry(), png);
+                    yield true;
+                }
+                CustomClientAssetCache.putLocalBlob(AssetKind.STICKER_PNG, pd.imageHash(), png);
+                if (!pd.alreadyUploadedInSession() && mc.getConnection() != null
+                        && !CustomNetworkHandlers.sendAssetUpload(AssetKind.STICKER_PNG, pd.imageHash(), png)) {
+                    yield true;
                 }
                 if (CustomNetworkHandlers.sendStickerUpsert(pd.entry())) applyOptimisticLocalEntry(pd.entry());
                 yield true;
@@ -278,7 +284,7 @@ public final class StickerClientController {
                 (int) Math.round(uAxis.x()), (int) Math.round(uAxis.y()), (int) Math.round(uAxis.z()));
 
         Set<BlockPos> sampleBlocks = new LinkedHashSet<>();
-        for (Cell c : entry.affectedCells()) {
+        for (Cell c : entry.footprint()) {
             BlockPos bp = NeoForgeLevelBlockSpace.toBlockPos(c);
             sampleBlocks.add(bp);
             if (!window) sampleBlocks.add(bp.relative(NeoForgeLevelBlockSpace.toDirection(face).getOpposite()));
@@ -500,7 +506,7 @@ public final class StickerClientController {
         Set<Cell> out = null;
         BlockPos.MutableBlockPos probe = new BlockPos.MutableBlockPos();
         for (int i = 0, n = wins.size(); i < n; i++) {
-            for (Cell cell : wins.get(i).affectedCells()) {
+            for (Cell cell : wins.get(i).footprint()) {
                 probe.set(cell.x(), cell.y(), cell.z());
                 if (!level.hasChunk(cell.x() >> 4, cell.z() >> 4)) continue;
                 Block b = level.getBlockState(probe).getBlock();

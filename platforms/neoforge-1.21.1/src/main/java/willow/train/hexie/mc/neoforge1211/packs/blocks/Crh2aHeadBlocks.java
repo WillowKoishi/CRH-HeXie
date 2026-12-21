@@ -50,7 +50,6 @@ import willow.train.hexie.carbody.geometry.HeadLayoutMath;
 import willow.train.hexie.carbody.geometry.PackHeadGeometryCatalog.HeadShellKind;
 import willow.train.hexie.mc.neoforge1211.base.HexieBlockEntity;
 import willow.train.hexie.mc.neoforge1211.carbody.PartInstallation;
-import willow.train.hexie.mc.neoforge1211.carbody.PartStructure;
 import willow.train.hexie.mc.neoforge1211.codec.BlockEntityPayloadCodec;
 import willow.train.hexie.mc.neoforge1211.packs.NeoForgePacksRegistries;
 import willow.train.hexie.mc.neoforge1211.packs.crh2a.Crh2aPackRegistries;
@@ -115,7 +114,7 @@ public final class Crh2aHeadBlocks {
     /**
      * State-explicit owner resolver matching {@code PartStructures.OwnerResolver} for
      * {@link Crh2aHeadBlock}, {@link HeadFloor45Block}, and {@code HEAD_MOUNTED}
-     * {@link StandaloneBogeyBlock} at {@link HeadLayoutMath#CRH2A_BOGEY_PART} ({@code P1-23}).
+     * {@link StandaloneBogeyBlock} at {@link HeadLayoutMath#CRH2A_BOGEY_PART}.
      */
     public static BlockPos owner(BlockGetter world, BlockPos pos, BlockState state) {
         if (world == null || pos == null || state == null) return null;
@@ -204,15 +203,15 @@ public final class Crh2aHeadBlocks {
     /**
      * Complete 45-part CRH2A EMU head root block (1:1 to original {@code CRH2HeadBlock}):
      * <ul>
-     *   <li>Implements {@link StaticPlayerShellBlock} ({@link HeadShellKind#CRH2A_HEAD}, {@code P1-21});</li>
+     *   <li>Uses the {@link HeadShellKind#CRH2A_HEAD} player collision shell.</li>
      *   <li>Overrides {@link #ownsCell} to accept a {@code HEAD_MOUNTED} {@link StandaloneBogeyBlock}
-     *       at {@code part == 17} and removes it on head teardown ({@code P1-23});</li>
-     *   <li>Strictly ColoredBrush-only head number editing (zero bare-hand shortcuts, Batch 4 Dir #8).</li>
+     *       at {@code part == 17} and removes it on head teardown;</li>
+     *   <li>Editing a head number requires the colored brush.</li>
      * </ul>
      */
     @EventBusSubscriber(modid = HexieCore.MOD_ID)
     public static class Crh2aHeadBlock extends Block
-            implements EntityBlock, PartStructure, StaticPlayerShellBlock {
+            implements EntityBlock, HeadFloorBlock.Owner, StaticPlayerShellBlock {
         public static final DirectionProperty FACING = PackBlockProperties.FACING;
         public static final int PARTS = HeadLayoutMath.HEAD45_PARTS;
         public static final int ROOT_PART = HeadLayoutMath.HEAD45_ROOT_PART;
@@ -272,6 +271,7 @@ public final class Crh2aHeadBlocks {
             return PackHeadCollisionGeometry.offset45(part, facing);
         }
 
+        @Override
         public Block floorBlock() {
             return Crh2aPackRegistries.CRH2A_HEAD_FLOOR.get();
         }
@@ -295,16 +295,12 @@ public final class Crh2aHeadBlocks {
             return cells;
         }
 
-        /** P1-23: Accepts either the expected floor cell or a {@code HEAD_MOUNTED} bogey at {@code part == 17}. */
+        /** A mounted DT206 takes the place of floor 17 for both lookup and repair. */
         @Override
-        public boolean ownsCell(BlockGetter level, BlockPos root, BlockState rootState,
-                                BlockPos pos, BlockState expected) {
-            BlockState actual = level.getBlockState(pos);
-            if (actual.equals(expected)) {
-                return true;
-            }
-            return pos.equals(bogeyMount(root, rootState.getValue(FACING)))
-                    && isHeadMountedBogey(actual);
+        public boolean matchesCell(BlockPos root, BlockState rootState, BlockPos pos,
+                                   BlockState expected, BlockState actual) {
+            return actual.equals(expected) || (isHeadMountedBogey(actual)
+                    && pos.equals(bogeyMount(root, rootState.getValue(FACING))));
         }
 
         @Override
@@ -322,7 +318,7 @@ public final class Crh2aHeadBlocks {
             return List.of(asItem().getDefaultInstance());
         }
 
-        /** Batch 4 Dir #8: CRH2A head plate editing is strictly ColoredBrush-only (zero bare-hand shortcuts). */
+        /** Only the colored brush starts plate editing. */
         @Override
         protected ItemInteractionResult useItemOn(ItemStack stack, BlockState state, Level level, BlockPos pos,
                                                   Player player, InteractionHand hand, BlockHitResult hit) {
@@ -420,7 +416,7 @@ public final class Crh2aHeadBlocks {
             });
         }
 
-        /** P1-23: Removes every owned floor cell and any {@code HEAD_MOUNTED} bogey at {@code part == 17}. */
+        /** Removes every owned floor cell and any {@code HEAD_MOUNTED} bogey at {@code part == 17}. */
         public static void removeRemainingParts(Level level, BlockPos root, BlockState state,
                                                 Map<BlockPos, BlockState> cells) {
             removeOtherParts(level, root, root, state, cells);

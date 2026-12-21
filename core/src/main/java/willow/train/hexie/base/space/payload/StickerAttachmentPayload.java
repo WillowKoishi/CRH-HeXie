@@ -1,11 +1,11 @@
 package willow.train.hexie.base.space.payload;
 
-import java.util.LinkedHashSet;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import willow.train.hexie.base.asset.AssetHash;
+import willow.train.hexie.base.spatial.StickerFootprint;
 import willow.train.hexie.base.spatial.model.Cell;
 import willow.train.hexie.base.spatial.model.Face;
 import willow.train.hexie.base.spatial.model.Vec;
@@ -55,8 +55,8 @@ public record StickerAttachmentPayload(
             float offsetV
     ) {
         public static final float MIN_SIZE = 1f / 16f;
-        public static final float MAX_SIZE = 16f;
-        public static final float MAX_OFFSET = 16f;
+        public static final float MAX_SIZE = StickerFootprint.MAX_SIZE;
+        public static final float MAX_OFFSET = StickerFootprint.MAX_OFFSET;
 
         public static final WindowParams DEFAULT = new WindowParams(
                 0x999999, 0x000000, 0.380f, 0.095f, 0.185f, 1.185f, 1.185f, -0.063f, -0.188f);
@@ -104,8 +104,8 @@ public record StickerAttachmentPayload(
             float offsetV
     ) {
         public static final float MIN_SIZE = 1f / 16f;
-        public static final float MAX_SIZE = 16f;
-        public static final float MAX_OFFSET = 16f;
+        public static final float MAX_SIZE = StickerFootprint.MAX_SIZE;
+        public static final float MAX_OFFSET = StickerFootprint.MAX_OFFSET;
         public static final int MAX_HASH_LENGTH = 128;
 
         public static final DecalParams DEFAULT = new DecalParams("", 1.0f, 1.0f, 0f, 0f, 0f);
@@ -168,41 +168,31 @@ public record StickerAttachmentPayload(
         return new StickerAttachmentPayload(nextId, kind, faceDir, anchorCell, window, decal, revision);
     }
 
-    /** Computes all coplanar block cells overlapped by this sticker's 2D footprint verbatim to {@code StickerEntry}. */
+    public StickerFootprint footprint() {
+        return kind == Kind.WINDOW
+                ? new StickerFootprint(anchorCell, faceDir, window.width(), window.height(),
+                        window.offsetU(), window.offsetV(), 0)
+                : new StickerFootprint(anchorCell, faceDir, decal.width(), decal.height(),
+                        decal.offsetU(), decal.offsetV(), decal.rotationDegrees());
+    }
+
     public Set<Cell> affectedCells() {
-        float offU;
-        float offV;
-        float hw;
-        float hh;
+        return footprint().cells();
+    }
+
+    /** Move the anchor within the face plane while keeping the sticker in the same place. */
+    public StickerAttachmentPayload reanchor(Cell target) {
+        if (anchorCell.equals(target)) return this;
+        Vec delta = new Vec((double) anchorCell.x() - target.x(), (double) anchorCell.y() - target.y(),
+                (double) anchorCell.z() - target.z());
+        float du = (float) delta.dot(StickerFootprint.axisU(faceDir));
+        float dv = (float) delta.dot(StickerFootprint.axisV(faceDir));
         if (kind == Kind.WINDOW) {
-            offU = window.offsetU();
-            offV = window.offsetV();
-            hw = window.width() * 0.5f;
-            hh = window.height() * 0.5f;
-        } else {
-            offU = decal.offsetU();
-            offV = decal.offsetV();
-            double rad = Math.toRadians(decal.rotationDegrees());
-            double c = Math.abs(Math.cos(rad));
-            double s = Math.abs(Math.sin(rad));
-            hw = (float) ((decal.width() * c + decal.height() * s) * 0.5);
-            hh = (float) ((decal.width() * s + decal.height() * c) * 0.5);
+            return new StickerAttachmentPayload(id, kind, faceDir, target,
+                    window.withOffset(window.offsetU() + du, window.offsetV() + dv), decal, revision);
         }
-        Set<Cell> out = new LinkedHashSet<>();
-        Vec u = PayloadUtil.stickerAxisU(faceDir);
-        Vec v = PayloadUtil.stickerAxisV(faceDir);
-        Vec center = new Vec(anchorCell.x() + 0.5, anchorCell.y() + 0.5, anchorCell.z() + 0.5);
-        int uMin = (int) Math.floor(offU - hw + 0.5 - 1e-4);
-        int uMax = (int) Math.floor(offU + hw + 0.5 - 1e-4);
-        int vMin = (int) Math.floor(offV - hh + 0.5 - 1e-4);
-        int vMax = (int) Math.floor(offV + hh + 0.5 - 1e-4);
-        for (int du = uMin; du <= uMax; du++) {
-            for (int dv = vMin; dv <= vMax; dv++) {
-                Vec p = center.add(u.scale(du)).add(v.scale(dv));
-                out.add(new Cell((int) Math.floor(p.x()), (int) Math.floor(p.y()), (int) Math.floor(p.z())));
-            }
-        }
-        return out;
+        return new StickerAttachmentPayload(id, kind, faceDir, target, window,
+                decal.withOffset(decal.offsetU() + du, decal.offsetV() + dv), revision);
     }
 
     @Override

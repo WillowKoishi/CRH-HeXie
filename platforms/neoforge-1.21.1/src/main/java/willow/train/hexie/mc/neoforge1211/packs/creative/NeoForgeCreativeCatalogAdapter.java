@@ -5,6 +5,8 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
 import javax.annotation.Nullable;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.ResourceLocation;
@@ -28,12 +30,24 @@ import willow.train.hexie.creative.SectionedGridPlanner;
  * {@code :core}.
  */
 public final class NeoForgeCreativeCatalogAdapter {
-    private static volatile CreativeCatalog INSTANCE;
-    private static final Object NO_BACKGROUND = new Object();
-    private static final java.util.concurrent.ConcurrentHashMap<Item, Object> ITEM_BG_CACHE =
-            new java.util.concurrent.ConcurrentHashMap<>(256);
-    private static final java.util.concurrent.ConcurrentHashMap<BlockId, ResourceLocation> BLOCK_ID_RL_CACHE =
-            new java.util.concurrent.ConcurrentHashMap<>(64);
+    private static final ConcurrentHashMap<BlockId, ResourceLocation> BLOCK_ID_RL_CACHE = new ConcurrentHashMap<>(64);
+    private static volatile CatalogState current;
+
+    // The optional registration can finish after the first request for a tab.
+    private static final class CatalogState {
+        final boolean simurail = CreativeCatalog.isSimurailCompatEnabled();
+        final CreativeCatalog catalog = load();
+        final ConcurrentHashMap<Item, Optional<ItemBackgroundSpec>> backgrounds = new ConcurrentHashMap<>(256);
+
+        ItemBackgroundSpec background(Item item) {
+            Optional<ItemBackgroundSpec> known = backgrounds.get(item);
+            if (known != null) return known.orElse(null);
+            ResourceLocation key = BuiltInRegistries.ITEM.getKey(item);
+            ItemBackgroundSpec spec = catalog.itemBackground(toBlockId(key));
+            backgrounds.put(item, Optional.ofNullable(spec));
+            return spec;
+        }
+    }
 
     private NeoForgeCreativeCatalogAdapter() {}
 
@@ -42,17 +56,19 @@ public final class NeoForgeCreativeCatalogAdapter {
      * {@code when_mod_loaded} predicates against {@link ModList}.
      */
     public static CreativeCatalog catalog() {
-        CreativeCatalog current = INSTANCE;
-        if (current == null) {
-            synchronized (NeoForgeCreativeCatalogAdapter.class) {
-                current = INSTANCE;
-                if (current == null) {
-                    current = load();
-                    INSTANCE = current;
-                }
+        return state().catalog;
+    }
+
+    private static CatalogState state() {
+        CatalogState loaded = current;
+        if (loaded != null && loaded.simurail == CreativeCatalog.isSimurailCompatEnabled()) return loaded;
+        synchronized (NeoForgeCreativeCatalogAdapter.class) {
+            loaded = current;
+            if (loaded == null || loaded.simurail != CreativeCatalog.isSimurailCompatEnabled()) {
+                current = loaded = new CatalogState();
             }
+            return loaded;
         }
-        return current;
     }
 
     @Nullable
@@ -123,21 +139,10 @@ public final class NeoForgeCreativeCatalogAdapter {
         return catalog().tab(tabId);
     }
 
-    /** Item identity, rather than category or stack components, controls GUI decoration everywhere. */
+    /** GUI decorations are shared by all stacks of the same item. */
     @Nullable
     public static ItemBackgroundSpec itemBackground(@Nullable ItemStack stack) {
-        if (stack == null || stack.isEmpty()) {
-            return null;
-        }
-        Item item = stack.getItem();
-        Object cached = ITEM_BG_CACHE.get(item);
-        if (cached != null) {
-            return cached == NO_BACKGROUND ? null : (ItemBackgroundSpec) cached;
-        }
-        ResourceLocation key = BuiltInRegistries.ITEM.getKey(item);
-        ItemBackgroundSpec spec = catalog().itemBackground(toBlockId(key));
-        ITEM_BG_CACHE.put(item, spec != null ? spec : NO_BACKGROUND);
-        return spec;
+        return stack == null || stack.isEmpty() ? null : state().background(stack.getItem());
     }
 
     public static List<ItemStack> resolveCategoryStacks(@Nullable BlockId categoryId) {

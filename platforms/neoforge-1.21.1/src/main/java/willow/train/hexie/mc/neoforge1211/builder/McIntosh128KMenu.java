@@ -1,7 +1,6 @@
 package willow.train.hexie.mc.neoforge1211.builder;
 
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 import java.util.List;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.component.DataComponents;
@@ -172,8 +171,8 @@ public final class McIntosh128KMenu extends MediaSlotMenu {
 
     private static String clean(String raw, int bytes) {
         String value = raw == null ? "" : raw.strip();
-        if (value.getBytes(StandardCharsets.UTF_8).length > bytes || value.codePoints().anyMatch(
-                c -> Character.isISOControl(c) || c == 0xa7 || Character.getType(c) == Character.SURROGATE)) {
+        if (!MediaText.fits(value, bytes) || value.codePoints().anyMatch(
+                c -> Character.isISOControl(c) || c == 0xa7)) {
             throw new IllegalArgumentException("Invalid media text");
         }
         return value;

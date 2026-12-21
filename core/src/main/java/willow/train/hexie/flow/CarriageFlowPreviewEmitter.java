@@ -2,7 +2,6 @@ package willow.train.hexie.flow;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import willow.train.hexie.animation.bogey.BogeyRenderEmitter;
@@ -12,7 +11,6 @@ import willow.train.hexie.base.space.BlockId;
 import willow.train.hexie.base.space.BlockStateData;
 import willow.train.hexie.base.space.payload.BogeyCellData;
 import willow.train.hexie.base.space.payload.CellPayload;
-import willow.train.hexie.base.space.payload.CouplerCellData;
 import willow.train.hexie.base.space.payload.FreePlaceCellData;
 import willow.train.hexie.base.space.payload.HeadCellData;
 import willow.train.hexie.base.space.payload.SignageCellData;
@@ -31,13 +29,7 @@ import willow.train.hexie.render.RenderPose;
 import willow.train.hexie.render.VectorTextSurface;
 import willow.train.hexie.running.bogey.BogeyTuning;
 import willow.train.hexie.running.bogey.BuiltinBogeyModel;
-import willow.train.hexie.signage.HeadPlateSurfaceEmitter;
-import willow.train.hexie.signage.PanelDisplayGeometry;
-import willow.train.hexie.signage.PanelDisplayLayout;
-import willow.train.hexie.signage.PanelMarkingProfile;
-import willow.train.hexie.signage.SignDataModels;
-import willow.train.hexie.signage.SignagePanelEnums;
-import willow.train.hexie.signage.SignageSurfaceEmitter;
+import willow.train.hexie.signage.PreviewSignage;
 
 /**
  * Pure-Java API-6 preview emitter, ray-AABB block picker, and Channel E hover-outline builder
@@ -72,7 +64,6 @@ public final class CarriageFlowPreviewEmitter {
     public static final String DEFAULT_TRACK_GEOMETRY = CarriageFlowCatalog.DEFAULT_TRACK_GEOMETRY;
 
     private static final int MAX_RAIL_TILES = 1024;
-    private static final BlockId ENDFACE_25G_ID = BlockId.hexie("carriage25g_endface_dc600");
 
     /** Pure-Java ray-pick result capturing the hit cell, its world-space boxes, and squared ray distance. */
     public record PickHit(
@@ -454,7 +445,11 @@ public final class CarriageFlowPreviewEmitter {
         }
 
         // 5. Dynamic signage & head-plate surfaces
-        emitCellSignageSurfaces(modelTag, cellIdx, cell, outSurfaces);
+        if (PreviewSignage.hasArtwork(cell.blockId(), payload)) {
+            Face facing = parseFacing(cell.properties().get("facing"), Face.NORTH);
+            new PreviewSignage("cflow_" + modelTag + "_" + cellIdx, 0L, 1L, pos, facing)
+                    .emit(cell.blockId(), cell.properties(), payload, cell.markingGeo(), outSurfaces);
+        }
     }
 
     private static void emitBogeyCell(
@@ -525,127 +520,6 @@ public final class CarriageFlowPreviewEmitter {
                 outParts.add(new ModelPartRef(topGeom, "cutout", RenderPose.fromMat4(topMat), InstanceParams.DEFAULT));
             }
         }
-    }
-
-    private static void emitCellSignageSurfaces(
-            String modelTag,
-            int cellIdx,
-            CarriageFlowCatalog.ModelCell cell,
-            List<VectorTextSurface> outSurfaces
-    ) {
-        Cell pos = cell.pos();
-        CellPayload payload = cell.payload();
-        Face facing = parseFacing(cell.properties().get("facing"), Face.NORTH);
-        String idBase = "cflow_" + modelTag + "_" + cellIdx;
-
-        if (payload instanceof SignageCellData.CarriageNoSign cn) {
-            // Authoritative BE leftSide boolean (NEVER reads blockstate "open"!)
-            outSurfaces.add(SignageSurfaceEmitter.buildCarriageNoSignSurface(
-                    idBase + "_cn", 0L, 1L, pos, facing, cn));
-        } else if (payload instanceof SignageCellData.CarriageTypeSign ct) {
-            boolean reversed = "true".equals(cell.properties().get("open"));
-            outSurfaces.add(SignageSurfaceEmitter.buildCarriageTypeSignSurface(
-                    idBase + "_ct", 0L, 1L, pos, facing, reversed, ct));
-        } else if (payload instanceof SignageCellData.LacqueredBoard lb) {
-            outSurfaces.add(SignageSurfaceEmitter.buildLacqueredBoardSurface(
-                    idBase + "_lb", 0L, 1L, pos, facing, lb));
-        } else if (payload instanceof SignageCellData.TrainSpeedSign ts) {
-            String slabRaw = cell.properties().getOrDefault("slab_type", cell.properties().get("type"));
-            SignagePanelEnums.SlabTypes slabType = SignagePanelEnums.SlabTypes.fromName(
-                    slabRaw, SignagePanelEnums.SlabTypes.S25B);
-            outSurfaces.add(SignageSurfaceEmitter.buildTrainSpeedSignSurface(
-                    idBase + "_ts", 0L, 1L, pos, facing, slabType.usesUpperSpeedSignHeight(), ts));
-        } else if (payload instanceof SignageCellData.VehicleMarkingPanel vmp) {
-            CarriageFlowCatalog.VehicleMarkingGeo geo = cell.markingGeo();
-            Face geoFacing = geo != null ? geo.facing() : facing;
-            AABB bounds = geo != null ? geo.bounds() : CarriageFlowCatalog.VehicleMarkingGeo.DEFAULT_BOUNDS;
-            int slots = geo != null ? geo.slots() : 1;
-            RenderPose panelRootPose = SignageSurfaceEmitter.blockFacingPose(pos, geoFacing);
-
-            if (vmp.hasMarkings()) {
-                PanelMarkingProfile profile = PanelMarkingProfile.inferFromModelName(cell.blockId().path());
-                double depth = geo != null ? geo.depth() : profile.markingDepth();
-                double harmonyOffsetY = geo != null ? geo.harmonyOffsetY() : profile.harmonyOffsetY();
-                outSurfaces.add(SignageSurfaceEmitter.buildVehicleMarkingSurface(
-                        idBase + "_vm", 0L, 1L, panelRootPose,
-                        bounds, slots, depth, harmonyOffsetY, profile, vmp));
-            }
-
-            if (!vmp.carriageNumber().isBlank()) {
-                PanelDisplayLayout mount = resolveDisplayMount(cell.properties());
-                if (mount.hasNumber()) {
-                    double depth = geo != null ? geo.depth() : CarriageFlowCatalog.VehicleMarkingGeo.DEFAULT_DEPTH;
-                    outSurfaces.add(buildElectronicNumberSurface(
-                            idBase + "_en", pos, geoFacing, bounds, depth,
-                            mount, cell.properties(), vmp.carriageNumber()));
-                }
-            }
-        } else if (payload instanceof SignageCellData.PassengerPanel pp) {
-            if (!pp.carriageNumber().isBlank()) {
-                PanelDisplayLayout mount = resolveDisplayMount(cell.properties());
-                CarriageFlowCatalog.VehicleMarkingGeo geo = cell.markingGeo();
-                Face geoFacing = geo != null ? geo.facing() : facing;
-                AABB bounds = geo != null ? geo.bounds() : CarriageFlowCatalog.VehicleMarkingGeo.DEFAULT_BOUNDS;
-                double depth = geo != null ? geo.depth() : CarriageFlowCatalog.VehicleMarkingGeo.DEFAULT_DEPTH;
-                outSurfaces.add(buildElectronicNumberSurface(
-                        idBase + "_en", pos, geoFacing, bounds, depth,
-                        mount == PanelDisplayLayout.NONE ? PanelDisplayLayout.NUMBER_LEFT : mount,
-                        cell.properties(), pp.carriageNumber()));
-            }
-        } else if (payload instanceof HeadCellData.Crh2Head crh2) {
-            if (!crh2.number().isBlank()) {
-                outSurfaces.addAll(HeadPlateSurfaceEmitter.buildCrh2aHeadNumberSurfaces(
-                        idBase + "_crh2", 0L, 1L, pos, facing, crh2.number()));
-            }
-        } else if (payload instanceof HeadCellData.Ss7dHead ss7d) {
-            outSurfaces.addAll(HeadPlateSurfaceEmitter.buildSs7dNumberPlateSurfaces(
-                    idBase + "_ss7d", 0L, 1L, pos, facing,
-                    ss7d.digits(), ss7d.depotLabel(), ss7d.endLabel(),
-                    ss7d.depotVisible(), ss7d.hasSidePlates()));
-        } else if (payload instanceof CouplerCellData coupler && coupler.endFace25g().isPresent()) {
-            CouplerCellData.EndFace25gMarkingsData m = coupler.endFace25g().get();
-            SignDataModels.EndFace25gMarkings converted = new SignDataModels.EndFace25gMarkings(
-                    m.depot(), m.capacity(), m.tareWeight(), m.loadWeight(),
-                    m.totalLength(), m.conversionLength(), m.endNumber(),
-                    m.repairDates(), m.repairUnits(), m.emblemColor());
-            outSurfaces.addAll(HeadPlateSurfaceEmitter.buildCarriage25gEndFaceSurfaces(
-                    idBase + "_ef25g", 0L, 1L, pos, facing, converted));
-        } else if (ENDFACE_25G_ID.equals(cell.blockId())) {
-            outSurfaces.addAll(HeadPlateSurfaceEmitter.buildCarriage25gEndFaceSurfaces(
-                    idBase + "_ef25g", 0L, 1L, pos, facing, SignDataModels.EndFace25gMarkings.DEFAULT));
-        }
-    }
-
-    private static VectorTextSurface buildElectronicNumberSurface(
-            String surfaceId,
-            Cell pos,
-            Face facing,
-            AABB bounds,
-            double depth,
-            PanelDisplayLayout mount,
-            Map<String, String> properties,
-            String carriageNumber
-    ) {
-        SignagePanelEnums.PanelDisplayColumnKind col =
-                SignagePanelEnums.PanelDisplayColumnKind.fromName(properties.get("display_column"));
-        double handed = mount.numberLeft() ? 1.0 : -1.0;
-        double localX = 0.5 + col.offset() - handed * PanelDisplayGeometry.NUMBER_OFFSET_X;
-        double localY = bounds.maxY() - PanelDisplayGeometry.DISPLAY_TOP_INSET;
-        double localZ = depth + PanelDisplayGeometry.SURFACE_THICKNESS + 0.002;
-        RenderPose surfPose = SignageSurfaceEmitter.blockFacingPose(pos, facing)
-                .compose(RenderPose.translated(localX, localY, localZ));
-        SignDataModels.PassengerDisplayInfo info =
-                new SignDataModels.PassengerDisplayInfo("", "", "", "", carriageNumber);
-        return SignageSurfaceEmitter.buildPassengerDisplaySurface(
-                surfaceId, 0L, 1L, surfPose, info, true, 0.0);
-    }
-
-    private static PanelDisplayLayout resolveDisplayMount(Map<String, String> properties) {
-        String raw = properties.get("display_mount");
-        if (raw != null) {
-            return PanelDisplayLayout.fromName(raw);
-        }
-        return PanelDisplayLayout.NONE;
     }
 
     private static VectorTextSurface rebindSurface(VectorTextSurface base, long ownerGroupId) {

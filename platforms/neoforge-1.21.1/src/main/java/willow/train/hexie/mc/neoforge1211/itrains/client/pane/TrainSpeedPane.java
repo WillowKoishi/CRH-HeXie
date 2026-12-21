@@ -31,7 +31,7 @@ public final class TrainSpeedPane implements ITrainsCategoryPane {
         int syncY = y + (compact ? 94 : 112);
         int xyRowY = y + (compact ? 121 : 138);
 
-        tsContent = ctx.addBox(x, contentY, w, boxH, ts.content(), 64);
+        tsContent = ctx.addTextBox(x, contentY, w, boxH, ts.content(), 64);
         String[] quickSpeeds = { "120 km/h", "140 km/h", "160 km/h", "200 km/h" };
         int bw = (w - 12) / quickSpeeds.length;
         for (int i = 0; i < quickSpeeds.length; i++) {

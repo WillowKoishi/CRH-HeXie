@@ -2,6 +2,7 @@ package willow.train.hexie.custom.paint;
 
 import java.util.ArrayList;
 import java.util.List;
+import willow.train.hexie.base.spatial.FreePaintBounds;
 import willow.train.hexie.base.spatial.model.AABB;
 import willow.train.hexie.base.spatial.model.Face;
 import willow.train.hexie.custom.paint.PaintTypes.RoofPaintSlot;
@@ -45,6 +46,12 @@ public final class FreePaintRoofGeometry {
     public static final float CROWN_MID_TOTAL = CROWN_SEG4_ARC + CROWN_SEG5_ARC;
 
     private static final float GUTTER_DIAG = 0.42426407f;
+
+    /** Union of all collision shapes, including the tallest closed crown and lowest wall. */
+    public static final AABB COLLISION_ENVELOPE = new AABB(
+            -0.5, FreePaintConfigs.RoofConfig.MIN_VERTICAL_OFFSET / 16f, -0.5,
+            1.5, (18.2f + (FreePaintConfigs.RoofConfig.MAX_WALL_HEIGHT - 5f)
+                    + FreePaintConfigs.RoofConfig.MAX_VERTICAL_OFFSET) / 16f, 1.5);
 
     private FreePaintRoofGeometry() {}
 
@@ -120,35 +127,27 @@ public final class FreePaintRoofGeometry {
         return quads;
     }
 
-    /** Pure-Java collision AABBs matching legacy {@code computeShape} verbatim for Z0 CollisionProvider. */
+    /** The same wall, eave and crown profile as carriage collision, in mesh precision. */
     public static List<AABB> computeCollisionBoxes(Face facing, FreePaintConfigs.RoofConfig cfg, boolean acCutoutOpen) {
         if (cfg == null) cfg = FreePaintConfigs.RoofConfig.DEFAULT;
-        Face dir = isHorizontal(facing) ? facing : Face.EAST;
-        float h = cfg.wallHeight();
-        float vOff = cfg.verticalOffset(), shift = (h - 5.0f) + vOff;
-        List<AABB> boxes = new ArrayList<>(8);
-        if (h > 0.0f) boxes.add(orientedBox(dir, 5.4, vOff, -8.0, 9.0, h + vOff, 8.0));
-        boxes.add(orientedBox(dir, 4.0, 5.0 + shift, -8.0, 9.0, 8.2 + shift, 8.0));
-        boxes.add(orientedBox(dir, -16.0, 8.2 + shift, -8.0, 7.6, 11.0 + shift, 8.0));
-        if (!acCutoutOpen) {
-            boxes.add(orientedBox(dir, -16.0, 11.0 + shift, -8.0, 4.0, 13.6 + shift, 8.0));
-            boxes.add(orientedBox(dir, -16.0, 13.6 + shift, -8.0, -1.5, 15.8 + shift, 8.0));
-            boxes.add(orientedBox(dir, -16.0, 15.8 + shift, -8.0, -7.0, 17.2 + shift, 8.0));
-            boxes.add(orientedBox(dir, -16.0, 17.2 + shift, -8.0, -12.0, 18.2 + shift, 8.0));
-        }
-        return boxes;
+        return FreePaintBounds.roof(facing, cfg.wallHeight(), cfg.verticalOffset(), acCutoutOpen,
+                FreePaintRoofGeometry::orientedBox);
     }
 
     /** Enclosing render AABB covering all generated roof quads (for culling / frustum bounds). */
     public static AABB computeRenderBounds(Face facing, FreePaintConfigs.RoofConfig cfg, boolean acCutoutOpen) {
         if (cfg == null) cfg = FreePaintConfigs.RoofConfig.DEFAULT;
+        return computeRenderBounds(facing, cfg.wallHeight(), cfg.verticalOffset(), cfg.gutterEnabled(), acCutoutOpen);
+    }
+
+    public static AABB computeRenderBounds(
+            Face facing, float h, float vOff, boolean gutter, boolean acCutoutOpen) {
         Face dir = isHorizontal(facing) ? facing : Face.EAST;
-        float h = cfg.wallHeight();
-        float vOff = cfg.verticalOffset();
         float shift = (h - 5.0f) + vOff;
-        float minY = Math.min(vOff, 4.3f + shift);
+        float minY = h > 0.0f ? vOff : 5.0f + shift;
+        if (gutter) minY = Math.min(minY, 4.75f + shift - GUTTER_DIAG);
         float maxY = acCutoutOpen ? (11.0f + shift) : (18.2f + shift);
-        float maxX = cfg.gutterEnabled() ? (9.0f + GUTTER_DIAG) : 9.0f;
+        float maxX = gutter ? (9.0f + GUTTER_DIAG) : 9.0f;
         return orientedBox(dir, -16.0, minY, -8.0, maxX, maxY, 8.0);
     }
 

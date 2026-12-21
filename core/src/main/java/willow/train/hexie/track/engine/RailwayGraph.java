@@ -36,7 +36,27 @@ public final class RailwayGraph {
     private record EdgeVersion(long revision, int slot) {}
     private final Map<Long, EdgeVersion> history = new HashMap<>();
     private List<Long> backendIds;
-    private final Map<Long, Set<Long>> byChunk = new HashMap<>();
+    private final Map<Long, ChunkEdges> byChunk = new HashMap<>();
+
+    /** Return stable snapshots to readers while reusing the same set between edits. */
+    private static final class ChunkEdges {
+        private Set<Long> ids = new LinkedHashSet<>();
+        private Set<Long> snapshot;
+
+        Set<Long> edit() {
+            if (snapshot != null) {
+                ids = new LinkedHashSet<>(ids);
+                snapshot = null;
+            }
+            return ids;
+        }
+
+        Set<Long> snapshot() {
+            if (snapshot == null) snapshot = Collections.unmodifiableSet(ids);
+            return snapshot;
+        }
+    }
+
     private final Map<RegionKey, Page> pages = new HashMap<>();
     private final Map<Long, Set<DirectedEdge>> exits = new HashMap<>();
     private final Map<Long, Map<RegionKey, List<RegionKey>>> portsByNode = new HashMap<>();
@@ -89,7 +109,7 @@ public final class RailwayGraph {
         int slot = previous == null ? history.size() : previous.slot();
         if (previous == null && backendIds != null) backendIds.add(id);
         history.put(id, new EdgeVersion(geometry.geometryRevision(), slot));
-        for (long chunk : track.chunks()) byChunk.computeIfAbsent(chunk, k -> new LinkedHashSet<>()).add(id);
+        for (long chunk : track.chunks()) byChunk.computeIfAbsent(chunk, k -> new ChunkEdges()).edit().add(id);
         for (var key : regions(track)) page(key).edges.add(id);
         exits.computeIfAbsent(geometry.fromNode(), k -> new LinkedHashSet<>()).add(new DirectedEdge(id, Direction.FORWARD));
         exits.computeIfAbsent(geometry.toNode(), k -> new LinkedHashSet<>()).add(new DirectedEdge(id, Direction.BACKWARD));
@@ -99,7 +119,11 @@ public final class RailwayGraph {
         var geometry = track.geometry();
         long id = geometry.edgeId();
         edges.remove(id);
-        for (long chunk : track.chunks()) removeFrom(byChunk, chunk, id);
+        for (long chunk : track.chunks()) {
+            var bucket = byChunk.get(chunk);
+            bucket.edit().remove(id);
+            if (bucket.ids.isEmpty()) byChunk.remove(chunk);
+        }
         for (var key : regions(track)) page(key).edges.remove(id);
         removeFrom(exits, geometry.fromNode(), new DirectedEdge(id, Direction.FORWARD));
         removeFrom(exits, geometry.toNode(), new DirectedEdge(id, Direction.BACKWARD));
@@ -153,7 +177,8 @@ public final class RailwayGraph {
         return page == null ? EndState.NOT_FETCHED : page.availability;
     }
 
-    long loadGeneration() { return loadGeneration; }
+    /** Changes when a page or its edge membership changes, including edits that preserve edge IDs. */
+    public long loadGeneration() { return loadGeneration; }
 
     Set<RegionKey> neighbors(long node) {
         var result = new LinkedHashSet<RegionKey>();
@@ -231,7 +256,15 @@ public final class RailwayGraph {
         switchRegions.put(nodeId, key);
     }
 
-    public Set<Long> edgesInChunk(long chunk) { return Set.copyOf(byChunk.getOrDefault(chunk, Set.of())); }
+    public Set<Long> edgesInChunk(long chunk) {
+        var bucket = byChunk.get(chunk);
+        return bucket == null ? Set.of() : bucket.snapshot();
+    }
+
+    private Set<Long> indexedEdges(long chunk) {
+        var bucket = byChunk.get(chunk);
+        return bucket == null ? Set.of() : bucket.ids;
+    }
 
     public boolean hasEdge(long id) { return edges.containsKey(id); }
 
@@ -258,7 +291,7 @@ public final class RailwayGraph {
      * An edge leaving the chunk can be retained by including its replacement at the new location. */
     public List<RegionPatch> replaceChunk(long chunk, Collection<TrackEdge> replacements,
                                           Map<RegionKey, List<BoundaryPort>> changedBoundaries) {
-        var removed = new LinkedHashSet<>(byChunk.getOrDefault(chunk, Set.of()));
+        var removed = new LinkedHashSet<>(indexedEdges(chunk));
         for (var next : replacements) removed.remove(next.geometry().edgeId());
         return editChunk(chunk, replacements, removed, changedBoundaries);
     }
@@ -266,7 +299,7 @@ public final class RailwayGraph {
     /** A block or backend event with exact hits can leave other tracks in the same chunk alone. */
     public List<RegionPatch> editChunk(long chunk, Collection<TrackEdge> replacements,
                                        Set<Long> removedIds, Map<RegionKey, List<BoundaryPort>> changedBoundaries) {
-        var bucket = byChunk.getOrDefault(chunk, Set.of());
+        var bucket = indexedEdges(chunk);
         if (!bucket.containsAll(removedIds)) throw new IllegalArgumentException("Removal outside edited chunk");
         var affected = new LinkedHashSet<>(removedIds);
         var incoming = new LinkedHashMap<Long, TrackEdge>();

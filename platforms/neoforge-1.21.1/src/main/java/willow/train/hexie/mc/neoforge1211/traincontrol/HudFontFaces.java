@@ -24,7 +24,7 @@ import org.lwjgl.system.MemoryUtil;
 import org.lwjgl.util.freetype.FT_Face;
 import org.lwjgl.util.freetype.FreeType;
 
-/** Verbatim port of original {@code H:\hexie} {@code HudFontFaces}. */
+/** Font faces used by the driving HUD. */
 final class HudFontFaces {
     static final class Face {
         final FontSet set;

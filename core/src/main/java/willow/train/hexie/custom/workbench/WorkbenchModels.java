@@ -19,6 +19,7 @@ import willow.train.hexie.base.collision.CollisionProvider;
 import willow.train.hexie.base.math.Mat4;
 import willow.train.hexie.base.space.payload.ModelWorkbenchCellData;
 import willow.train.hexie.base.space.payload.WorkbenchBox;
+import willow.train.hexie.base.space.payload.WorkbenchPose;
 import willow.train.hexie.base.space.payload.WorkbenchScene;
 import willow.train.hexie.base.spatial.model.AABB;
 import willow.train.hexie.base.spatial.model.Cell;
@@ -33,68 +34,64 @@ import willow.train.hexie.base.spatial.model.Vec;
 public final class WorkbenchModels {
     private WorkbenchModels() {}
 
+    // The cell format owns IDs, transforms and binary ordinals. Editor labels and
+    // cycling order can change independently of the persisted enum order.
     public enum NodeType {
-        STATIC("static"),
-        DOOR("door"),
-        COUPLER("coupler");
+        STATIC(ModelWorkbenchCellData.NodeType.STATIC),
+        DOOR(ModelWorkbenchCellData.NodeType.DOOR),
+        COUPLER(ModelWorkbenchCellData.NodeType.COUPLER);
 
-        private final String id;
-        NodeType(String id) { this.id = id; }
-        public String id() { return id; }
+        private static final NodeType[] ALL = values();
+        private final ModelWorkbenchCellData.NodeType cell;
+
+        NodeType(ModelWorkbenchCellData.NodeType cell) {
+            this.cell = cell;
+        }
+
+        public String id() { return cell.id(); }
 
         public static NodeType fromId(String id) {
-            if (id != null) {
-                for (NodeType t : values()) {
-                    if (t.id.equalsIgnoreCase(id)) return t;
-                }
-            }
-            return STATIC;
+            return fromCellNodeType(ModelWorkbenchCellData.NodeType.fromId(id));
         }
 
         public NodeType next() {
-            NodeType[] all = values();
-            return all[(ordinal() + 1) % all.length];
+            return ALL[(ordinal() + 1) % ALL.length];
         }
     }
 
     /** Emissive lamp role tag for any Model Workbench group or leaf node (inherited by descendants unless overridden). */
     public enum LampMode {
-        OFF("off", "关"),
-        ALWAYS("always", "常亮"),
-        HEADLIGHT("headlight", "前照灯"),
-        TAILLIGHT("taillight", "尾灯");
+        OFF(ModelWorkbenchCellData.LampMode.OFF, "关"),
+        ALWAYS(ModelWorkbenchCellData.LampMode.ALWAYS, "常亮"),
+        HEADLIGHT(ModelWorkbenchCellData.LampMode.HEADLIGHT, "前照灯"),
+        TAILLIGHT(ModelWorkbenchCellData.LampMode.TAILLIGHT, "尾灯");
 
-        private final String id;
+        private static final LampMode[] ALL = values();
+        private final ModelWorkbenchCellData.LampMode cell;
         private final String label;
 
-        LampMode(String id, String label) {
-            this.id = id;
+        LampMode(ModelWorkbenchCellData.LampMode cell, String label) {
+            this.cell = cell;
             this.label = label;
         }
 
-        public String id() { return id; }
+        public String id() { return cell.id(); }
         public String label() { return label; }
 
-        public LampMode next() {
-            LampMode[] all = values();
-            return all[(ordinal() + 1) % all.length];
+        public static LampMode fromId(String id) {
+            return fromCellLampMode(ModelWorkbenchCellData.LampMode.fromId(id));
         }
 
-        public static LampMode fromId(String id) {
-            if (id != null) {
-                for (LampMode m : values()) {
-                    if (m.id.equalsIgnoreCase(id)) return m;
-                }
-            }
-            return OFF;
+        public LampMode next() {
+            return ALL[(ordinal() + 1) % ALL.length];
         }
     }
 
     /** Emissive lamp specification (Hexie Renderer HDR bloom intensity {@code 1.0..2.5}). */
     public record LampSpec(LampMode mode, float intensity) {
-        public static final float MIN_INTENSITY = 1.0f;
-        public static final float MAX_INTENSITY = 2.5f;
-        public static final float DEFAULT_INTENSITY = 1.6f;
+        public static final float MIN_INTENSITY = ModelWorkbenchCellData.LampSpec.MIN_INTENSITY;
+        public static final float MAX_INTENSITY = ModelWorkbenchCellData.LampSpec.MAX_INTENSITY;
+        public static final float DEFAULT_INTENSITY = ModelWorkbenchCellData.LampSpec.DEFAULT_INTENSITY;
         public static final LampSpec NONE = new LampSpec(LampMode.OFF, DEFAULT_INTENSITY);
 
         public LampSpec {
@@ -135,12 +132,12 @@ public final class WorkbenchModels {
             float contactX, float contactY, float contactZ,
             float maxExtension
     ) {
-        public static final String DEFAULT_MODEL_ID = "hexie:knuckle";
-        public static final String LEGACY_KNUCKLE_MODEL = "railways:knuckle";
-        public static final float DEFAULT_MAX_EXTENSION = 0.5f;
-        public static final float MAX_COORD = 16.0f;
-        public static final float MAX_EXTENSION_LIMIT = 4.0f;
-        public static final float GEOMETRY_FACING_EPSILON = 0.05f;
+        public static final String DEFAULT_MODEL_ID = ModelWorkbenchCellData.CouplerSpec.DEFAULT_MODEL_ID;
+        public static final String LEGACY_KNUCKLE_MODEL = ModelWorkbenchCellData.CouplerSpec.LEGACY_KNUCKLE_MODEL;
+        public static final float DEFAULT_MAX_EXTENSION = ModelWorkbenchCellData.CouplerSpec.DEFAULT_MAX_EXTENSION;
+        public static final float MAX_COORD = ModelWorkbenchCellData.CouplerSpec.MAX_COORD;
+        public static final float MAX_EXTENSION_LIMIT = ModelWorkbenchCellData.CouplerSpec.MAX_EXTENSION_LIMIT;
+        public static final float GEOMETRY_FACING_EPSILON = ModelWorkbenchCellData.CouplerSpec.GEOMETRY_FACING_EPSILON;
         public static final CouplerSpec DEFAULT = new CouplerSpec(
                 DEFAULT_MODEL_ID, Face.NORTH, 0f, 0.5f, 0f, 0f, 0.5f, -0.75f, DEFAULT_MAX_EXTENSION);
 
@@ -159,15 +156,7 @@ public final class WorkbenchModels {
         }
 
         public static String canonicalizeModelId(String raw) {
-            if (raw == null) return DEFAULT_MODEL_ID;
-            StringBuilder clean = new StringBuilder(Math.min(raw.length(), 128));
-            raw.codePoints()
-                    .filter(c -> !Character.isISOControl(c) && c != 0xA7 && Character.getType(c) != Character.FORMAT)
-                    .limit(128)
-                    .forEach(clean::appendCodePoint);
-            String trimmed = clean.toString().trim().toLowerCase(Locale.ROOT);
-            if (trimmed.isEmpty()) return DEFAULT_MODEL_ID;
-            return LEGACY_KNUCKLE_MODEL.equals(trimmed) ? DEFAULT_MODEL_ID : trimmed;
+            return ModelWorkbenchCellData.CouplerSpec.canonicalizeModelId(raw);
         }
 
         public CouplerSpec withCouplerModelId(String nextId) {
@@ -185,16 +174,7 @@ public final class WorkbenchModels {
 
         public static Face inferFacingFromGeometry(
                 float pivotX, float pivotZ, float contactX, float contactZ, Face fallback) {
-            float dx = contactX - pivotX;
-            float dz = contactZ - pivotZ;
-            float lenSq = dx * dx + dz * dz;
-            if (!Float.isFinite(lenSq) || lenSq <= GEOMETRY_FACING_EPSILON * GEOMETRY_FACING_EPSILON) {
-                return AnchorTag.normalizeHorizontal(fallback);
-            }
-            if (Math.abs(dz) >= Math.abs(dx)) {
-                return dz <= 0f ? Face.NORTH : Face.SOUTH;
-            }
-            return dx >= 0f ? Face.EAST : Face.WEST;
+            return ModelWorkbenchCellData.CouplerSpec.inferFacingFromGeometry(pivotX, pivotZ, contactX, contactZ, fallback);
         }
 
         public CouplerSpec withFacing(Face nextFacing) {
@@ -255,48 +235,20 @@ public final class WorkbenchModels {
         }
 
         public CouplerSpec rotateCW(int cwSteps) {
-            int s = Math.floorMod(cwSteps, 4);
-            if (s == 0) return this;
-            float[] rp = rotateVec3CW(pivotX, pivotY, pivotZ, s);
-            float[] rc = rotateVec3CW(contactX, contactY, contactZ, s);
-            Face nextFace = facing;
-            for (int i = 0; i < s; i++) {
-                nextFace = switch (nextFace) {
-                    case NORTH -> Face.EAST;
-                    case EAST -> Face.SOUTH;
-                    case SOUTH -> Face.WEST;
-                    default -> Face.NORTH;
-                };
-            }
-            return new CouplerSpec(couplerModelId, nextFace, rp[0], rp[1], rp[2], rc[0], rc[1], rc[2], maxExtension);
+            if (Math.floorMod(cwSteps, 4) == 0) return this;
+            return fromCellCouplerSpec(toCellCouplerSpec(this).rotateCW(cwSteps));
         }
 
         public CouplerSpec mirrorX() {
-            Face nextFace = switch (facing) {
-                case EAST -> Face.WEST;
-                case WEST -> Face.EAST;
-                default -> facing;
-            };
-            return new CouplerSpec(couplerModelId, nextFace,
-                    cleanZero(-pivotX), pivotY, pivotZ,
-                    cleanZero(-contactX), contactY, contactZ, maxExtension);
+            return fromCellCouplerSpec(toCellCouplerSpec(this).mirrorX());
         }
 
         public CouplerSpec mirrorZ() {
-            Face nextFace = switch (facing) {
-                case NORTH -> Face.SOUTH;
-                case SOUTH -> Face.NORTH;
-                default -> facing;
-            };
-            return new CouplerSpec(couplerModelId, nextFace,
-                    pivotX, pivotY, cleanZero(-pivotZ),
-                    contactX, contactY, cleanZero(-contactZ), maxExtension);
+            return fromCellCouplerSpec(toCellCouplerSpec(this).mirrorZ());
         }
 
         public CouplerSpec flipVertical() {
-            return new CouplerSpec(couplerModelId, facing,
-                    pivotX, cleanZero(1.0f - pivotY), pivotZ,
-                    contactX, cleanZero(1.0f - contactY), contactZ, maxExtension);
+            return fromCellCouplerSpec(toCellCouplerSpec(this).flipVertical());
         }
 
         public CouplerSpec translated(float dx, float dy, float dz) {
@@ -348,195 +300,122 @@ public final class WorkbenchModels {
      * </ul>
      */
     public enum RenderLayer {
-        AUTO("auto", "默认"),
-        OPAQUE("opaque", "不透明"),
-        CUTOUT("cutout", "透明"),
-        GLASS("glass", "玻璃");
+        AUTO(ModelWorkbenchCellData.RenderLayer.AUTO, "默认"),
+        OPAQUE(ModelWorkbenchCellData.RenderLayer.OPAQUE, "不透明"),
+        CUTOUT(ModelWorkbenchCellData.RenderLayer.CUTOUT, "透明"),
+        GLASS(ModelWorkbenchCellData.RenderLayer.GLASS, "玻璃");
 
-        private final String id;
+        private static final RenderLayer[] ALL = values();
+        private final ModelWorkbenchCellData.RenderLayer cell;
         private final String label;
 
-        RenderLayer(String id, String label) {
-            this.id = id;
+        RenderLayer(ModelWorkbenchCellData.RenderLayer cell, String label) {
+            this.cell = cell;
             this.label = label;
         }
 
-        public String id() { return id; }
+        public String id() { return cell.id(); }
         public String label() { return label; }
 
-        public RenderLayer next() {
-            RenderLayer[] all = values();
-            return all[(ordinal() + 1) % all.length];
+        public static RenderLayer fromId(String id) {
+            return fromCellRenderLayer(ModelWorkbenchCellData.RenderLayer.fromId(id));
         }
 
-        public static RenderLayer fromId(String id) {
-            if (id != null) {
-                for (RenderLayer l : values()) {
-                    if (l.id.equalsIgnoreCase(id)) return l;
-                }
-            }
-            return AUTO;
+        public RenderLayer next() {
+            return ALL[(ordinal() + 1) % ALL.length];
         }
     }
 
     /** Preset door kinematics modes for top-level {@link NodeType#DOOR} groups in Model Workbench ("忘了"). */
     public enum DoorMotionType {
-        PLUG("plug", "塞拉门"),
-        SLIDING("sliding", "滑动门"),
-        FOLDING("folding", "折页门");
+        PLUG(ModelWorkbenchCellData.DoorMotionType.PLUG, "塞拉门"),
+        SLIDING(ModelWorkbenchCellData.DoorMotionType.SLIDING, "滑动门"),
+        FOLDING(ModelWorkbenchCellData.DoorMotionType.FOLDING, "折页门");
 
-        private final String id;
+        private static final DoorMotionType[] ALL = values();
+        private final ModelWorkbenchCellData.DoorMotionType cell;
         private final String label;
 
-        DoorMotionType(String id, String label) {
-            this.id = id;
+        DoorMotionType(ModelWorkbenchCellData.DoorMotionType cell, String label) {
+            this.cell = cell;
             this.label = label;
         }
 
-        public String id() { return id; }
+        public String id() { return cell.id(); }
         public String label() { return label; }
 
         public static DoorMotionType fromId(String id) {
-            if (id == null) return SLIDING;
-            for (DoorMotionType t : values()) {
-                if (t.id.equalsIgnoreCase(id)) return t;
-            }
-            return SLIDING;
+            return fromCellDoorMotionType(ModelWorkbenchCellData.DoorMotionType.fromId(id));
         }
 
         public DoorMotionType next() {
-            DoorMotionType[] all = values();
-            return all[(ordinal() + 1) % all.length];
+            return ALL[(ordinal() + 1) % ALL.length];
         }
     }
 
     /** Signed cardinal axis used for door slide, plug-outward, and folding-rotation direction settings. */
     public enum DoorDirection {
-        POS_X("+x", "+X", 1f, 0f, 0f, 0, 1f),
-        NEG_X("-x", "-X", -1f, 0f, 0f, 0, -1f),
-        POS_Y("+y", "+Y", 0f, 1f, 0f, 1, 1f),
-        NEG_Y("-y", "-Y", 0f, -1f, 0f, 1, -1f),
-        POS_Z("+z", "+Z", 0f, 0f, 1f, 2, 1f),
-        NEG_Z("-z", "-Z", 0f, 0f, -1f, 2, -1f);
+        POS_X(ModelWorkbenchCellData.DoorDirection.POS_X, 1f),
+        NEG_X(ModelWorkbenchCellData.DoorDirection.NEG_X, -1f),
+        POS_Y(ModelWorkbenchCellData.DoorDirection.POS_Y, 1f),
+        NEG_Y(ModelWorkbenchCellData.DoorDirection.NEG_Y, -1f),
+        POS_Z(ModelWorkbenchCellData.DoorDirection.POS_Z, 1f),
+        NEG_Z(ModelWorkbenchCellData.DoorDirection.NEG_Z, -1f);
 
-        private final String id;
+        private static final DoorDirection[] ALL = values();
+        private final ModelWorkbenchCellData.DoorDirection cell;
         private final String label;
-        private final float dx;
-        private final float dy;
-        private final float dz;
-        private final int axisIndex;
         private final float sign;
 
-        DoorDirection(String id, String label, float dx, float dy, float dz, int axisIndex, float sign) {
-            this.id = id;
-            this.label = label;
-            this.dx = dx;
-            this.dy = dy;
-            this.dz = dz;
-            this.axisIndex = axisIndex;
+        DoorDirection(ModelWorkbenchCellData.DoorDirection cell, float sign) {
+            this.cell = cell;
+            this.label = cell.id().toUpperCase(Locale.ROOT);
             this.sign = sign;
         }
 
-        public String id() { return id; }
+        public String id() { return cell.id(); }
         public String label() { return label; }
-        public float dx() { return dx; }
-        public float dy() { return dy; }
-        public float dz() { return dz; }
-        public int axisIndex() { return axisIndex; }
+        public float dx() { return axisIndex() == 0 ? sign : 0f; }
+        public float dy() { return axisIndex() == 1 ? sign : 0f; }
+        public float dz() { return axisIndex() == 2 ? sign : 0f; }
+        public int axisIndex() { return cell.axisIndex(); }
         public float sign() { return sign; }
 
         public boolean isParallelTo(DoorDirection other) {
-            return other != null && this.axisIndex == other.axisIndex;
+            return other != null && cell.isParallelTo(other.cell);
         }
 
         public DoorDirection opposite() {
-            return switch (this) {
-                case POS_X -> NEG_X;
-                case NEG_X -> POS_X;
-                case POS_Y -> NEG_Y;
-                case NEG_Y -> POS_Y;
-                case POS_Z -> NEG_Z;
-                case NEG_Z -> POS_Z;
-            };
+            return fromCellDoorDirection(cell.opposite());
         }
 
-        /** Picks a clean default perpendicular horizontal outward direction for a given slide direction. */
         public DoorDirection defaultOutwardForSlide() {
-            return switch (this.axisIndex) {
-                case 0 -> NEG_Z; // X slide -> -Z outward
-                case 2 -> POS_X; // Z slide -> +X outward
-                default -> NEG_Z; // Y slide -> -Z outward
-            };
+            return fromCellDoorDirection(cell.defaultOutwardForSlide());
         }
 
-        /** Picks a clean default perpendicular horizontal slide direction for a given outward direction. */
         public DoorDirection defaultSlideForOutward() {
-            return switch (this.axisIndex) {
-                case 0 -> POS_Z; // X outward -> +Z slide
-                case 2 -> POS_X; // Z outward -> +X slide
-                default -> POS_X; // Y outward -> +X slide
-            };
+            return axisIndex() == 0 ? POS_Z : POS_X;
         }
 
         public DoorDirection next() {
-            DoorDirection[] all = values();
-            return all[(ordinal() + 1) % all.length];
+            return ALL[(ordinal() + 1) % ALL.length];
         }
 
-        /** Rotates this signed cardinal axis CW around Y by {@code cwSteps * 90°}: {@code (x, y, z) -> (-z, y, x)}. */
         public DoorDirection rotateCW(int cwSteps) {
-            int s = Math.floorMod(cwSteps, 4);
-            if (s == 0 || axisIndex == 1) return this;
-            DoorDirection cur = this;
-            for (int i = 0; i < s; i++) {
-                cur = switch (cur) {
-                    case POS_X -> POS_Z;
-                    case POS_Z -> NEG_X;
-                    case NEG_X -> NEG_Z;
-                    case NEG_Z -> POS_X;
-                    default -> cur;
-                };
-            }
-            return cur;
+            return fromCellDoorDirection(cell.rotateCW(cwSteps));
         }
 
-        /** Mirrors a polar (translation) direction across YZ plane (flips X: {@code FRONT_BACK}). */
-        public DoorDirection mirrorX() {
-            return axisIndex == 0 ? opposite() : this;
-        }
+        public DoorDirection mirrorX() { return fromCellDoorDirection(cell.mirrorX()); }
+        public DoorDirection mirrorY() { return axisIndex() == 1 ? opposite() : this; }
+        public DoorDirection mirrorZ() { return fromCellDoorDirection(cell.mirrorZ()); }
 
-        /** Mirrors a polar (translation) direction across XZ plane (flips Y: vertical flip). */
-        public DoorDirection mirrorY() {
-            return axisIndex == 1 ? opposite() : this;
-        }
-
-        /** Mirrors a polar (translation) direction across XY plane (flips Z: {@code LEFT_RIGHT}). */
-        public DoorDirection mirrorZ() {
-            return axisIndex == 2 ? opposite() : this;
-        }
-
-        /** Mirrors an axial (rotation-axis) direction across YZ plane (flips Y &amp; Z: {@code FRONT_BACK}). */
-        public DoorDirection mirrorAxialX() {
-            return axisIndex == 0 ? this : opposite();
-        }
-
-        /** Mirrors an axial (rotation-axis) direction across XZ plane (flips X &amp; Z: vertical flip). */
-        public DoorDirection mirrorAxialY() {
-            return axisIndex == 1 ? this : opposite();
-        }
-
-        /** Mirrors an axial (rotation-axis) direction across XY plane (flips X &amp; Y: {@code LEFT_RIGHT}). */
-        public DoorDirection mirrorAxialZ() {
-            return axisIndex == 2 ? this : opposite();
-        }
+        /** A reflected rotation axis changes sign on both of the other axes. */
+        public DoorDirection mirrorAxialX() { return fromCellDoorDirection(cell.mirrorAxialX()); }
+        public DoorDirection mirrorAxialY() { return axisIndex() == 1 ? this : opposite(); }
+        public DoorDirection mirrorAxialZ() { return fromCellDoorDirection(cell.mirrorAxialZ()); }
 
         public static DoorDirection fromId(String id, DoorDirection fallback) {
-            if (id != null) {
-                for (DoorDirection d : values()) {
-                    if (d.id.equalsIgnoreCase(id)) return d;
-                }
-            }
-            return fallback != null ? fallback : POS_X;
+            return fromCellDoorDirection(ModelWorkbenchCellData.DoorDirection.fromId(id, toCellDoorDirection(fallback)));
         }
 
         public static DoorDirection dominantFromVec(float x, float y, float z, DoorDirection fallback) {
@@ -576,13 +455,12 @@ public final class WorkbenchModels {
                 new DoorPreset(DoorMotionType.SLIDING, DoorDirection.POS_X, DoorDirection.NEG_Z);
 
         public DoorPreset {
-            motionType = motionType != null ? motionType : DoorMotionType.SLIDING;
-            moveDirection = moveDirection != null
-                    ? moveDirection
-                    : (motionType == DoorMotionType.FOLDING ? DoorDirection.POS_Y : DoorDirection.POS_X);
-            if (outwardDirection == null || outwardDirection.isParallelTo(moveDirection)) {
-                outwardDirection = moveDirection.defaultOutwardForSlide();
-            }
+            var preset = new ModelWorkbenchCellData.DoorPreset(toCellDoorMotionType(motionType),
+                    moveDirection == null ? null : moveDirection.cell,
+                    outwardDirection == null ? null : outwardDirection.cell);
+            motionType = fromCellDoorMotionType(preset.motionType());
+            moveDirection = fromCellDoorDirection(preset.moveDirection());
+            outwardDirection = fromCellDoorDirection(preset.outwardDirection());
         }
 
         public DoorPreset withMotionType(DoorMotionType nextType) {
@@ -635,20 +513,12 @@ public final class WorkbenchModels {
 
         /** Mirrors this door preset across YZ plane (flips X: Minecraft {@code Mirror.FRONT_BACK}). */
         public DoorPreset mirrorX() {
-            DoorDirection nextMove = motionType == DoorMotionType.FOLDING
-                    ? moveDirection.mirrorAxialX()
-                    : moveDirection.mirrorX();
-            DoorDirection nextOut = outwardDirection.mirrorX();
-            return new DoorPreset(motionType, nextMove, nextOut);
+            return fromCellDoorPreset(toCellDoorPreset(this).mirrorX());
         }
 
         /** Mirrors this door preset across XY plane (flips Z: Minecraft {@code Mirror.LEFT_RIGHT}). */
         public DoorPreset mirrorZ() {
-            DoorDirection nextMove = motionType == DoorMotionType.FOLDING
-                    ? moveDirection.mirrorAxialZ()
-                    : moveDirection.mirrorZ();
-            DoorDirection nextOut = outwardDirection.mirrorZ();
-            return new DoorPreset(motionType, nextMove, nextOut);
+            return fromCellDoorPreset(toCellDoorPreset(this).mirrorZ());
         }
 
         /** Vertically flips this door preset across XZ mid-plane (flips Y: TOP &lt;-&gt; BOTTOM half). */
@@ -881,6 +751,10 @@ public final class WorkbenchModels {
             return new CollisionBox(shortId(), name + "_copy", minX, minY, minZ, maxX, maxY, maxZ, enabled);
         }
 
+        CollisionBox withBounds(WorkbenchBox.Bounds b) {
+            return new CollisionBox(id, name, b.minX(), b.minY(), b.minZ(), b.maxX(), b.maxY(), b.maxZ(), enabled);
+        }
+
         /**
          * Transforms all 8 corners of this anchor-space box by a root door animation matrix {@code animMat}
          * (which operates in anchor-center space {@code (x - 0.5, y, z - 0.5)}) and returns the tight
@@ -891,7 +765,7 @@ public final class WorkbenchModels {
             if (animMat == null || animMat == Mat4.IDENTITY) return this;
             var b = transformedBounds(animMat);
             if (!Float.isFinite(b.minX())) return this;
-            return new CollisionBox(id, name, b.minX(), b.minY(), b.minZ(), b.maxX(), b.maxY(), b.maxZ(), enabled);
+            return withBounds(b);
         }
 
         public AABB toLocalAabb() {
@@ -922,7 +796,7 @@ public final class WorkbenchModels {
     }
 
     /** Pure-Java keyframe matching Z4 {@code DoorKeyframe} smoothstep semantics (zero DAG cycle!). */
-    public record Keyframe(float time, float posX, float posY, float posZ, float rotX, float rotY, float rotZ) {
+    public record Keyframe(float time, float posX, float posY, float posZ, float rotX, float rotY, float rotZ) implements WorkbenchPose.Frame {
         public static final float MAX_OFFSET = 16.0f;
 
         public Keyframe {
@@ -947,30 +821,7 @@ public final class WorkbenchModels {
         }
 
         public static Keyframe sample(List<Keyframe> keyframes, float progress) {
-            if (keyframes == null || keyframes.isEmpty()) return new Keyframe(0f, 0f, 0f, 0f, 0f, 0f, 0f);
-            float t = Float.isFinite(progress) ? Math.max(0f, Math.min(1f, progress)) : 0f;
-            if (keyframes.size() == 1) return keyframes.get(0);
-            Keyframe prev = keyframes.get(0);
-            if (t <= prev.time) return prev;
-            Keyframe last = keyframes.get(keyframes.size() - 1);
-            if (t >= last.time) return last;
-            for (int i = 1; i < keyframes.size(); i++) {
-                Keyframe next = keyframes.get(i);
-                if (t <= next.time) {
-                    float span = next.time - prev.time;
-                    float u = span <= 1e-6f ? 1f : Math.max(0f, Math.min(1f, (t - prev.time) / span));
-                    float s = u * u * (3f - 2f * u);
-                    return new Keyframe(t,
-                            prev.posX + (next.posX - prev.posX) * s,
-                            prev.posY + (next.posY - prev.posY) * s,
-                            prev.posZ + (next.posZ - prev.posZ) * s,
-                            prev.rotX + (next.rotX - prev.rotX) * s,
-                            prev.rotY + (next.rotY - prev.rotY) * s,
-                            prev.rotZ + (next.rotZ - prev.rotZ) * s);
-                }
-                prev = next;
-            }
-            return last;
+            return WorkbenchPose.sample(keyframes, progress, Keyframe::new);
         }
 
         public long signature() {
@@ -1061,7 +912,7 @@ public final class WorkbenchModels {
             List<Keyframe> doorKeyframes, List<CollisionBox> collisionBoxes,
             List<CollisionBox> doorInteractBoxes, AnchorTag anchorTag, DoorPreset doorPreset,
             RenderLayer renderLayer, CouplerSpec couplerSpec, LampSpec lampSpec, float glassOpacity
-    ) implements WorkbenchScene.Part<CollisionBox> {
+    ) implements WorkbenchScene.Branch<Node, CollisionBox> {
         public static final String BUILTIN_CUBE_HASH = ModelWorkbenchCellData.WorkbenchNode.BUILTIN_CUBE_HASH;
         public static final float MAX_POS = ModelWorkbenchCellData.WorkbenchNode.MAX_POS;
         public static final float MAX_SCALE = ModelWorkbenchCellData.WorkbenchNode.MAX_SCALE;
@@ -1307,10 +1158,7 @@ public final class WorkbenchModels {
         }
 
         public Node withChildren(List<Node> nextChildren) {
-            return new Node(id, name, group, visible, locked, posX, posY, posZ, rotX, rotY, rotZ,
-                    scaleX, scaleY, scaleZ, pivotX, pivotY, pivotZ, meshHash, textureHash, sourceFormat,
-                    nextChildren, nodeType, doorDurationTicks, doorKeyframes, collisionBoxes, doorInteractBoxes, anchorTag,
-                    doorPreset, renderLayer, couplerSpec, lampSpec, glassOpacity);
+            return withGeometry(nextChildren, collisionBoxes);
         }
 
         public Node withNodeType(NodeType nextType) {
@@ -1387,9 +1235,14 @@ public final class WorkbenchModels {
         }
 
         public Node withCollisionBoxes(List<CollisionBox> nextBoxes) {
+            return withGeometry(children, nextBoxes);
+        }
+
+        @Override
+        public Node withGeometry(List<Node> nextChildren, List<CollisionBox> nextBoxes) {
             return new Node(id, name, group, visible, locked, posX, posY, posZ, rotX, rotY, rotZ,
                     scaleX, scaleY, scaleZ, pivotX, pivotY, pivotZ, meshHash, textureHash, sourceFormat,
-                    children, nodeType, doorDurationTicks, doorKeyframes, nextBoxes, doorInteractBoxes, anchorTag,
+                    nextChildren, nodeType, doorDurationTicks, doorKeyframes, nextBoxes, doorInteractBoxes, anchorTag,
                     doorPreset, renderLayer, couplerSpec, lampSpec, glassOpacity);
         }
 
@@ -1455,10 +1308,7 @@ public final class WorkbenchModels {
         @Override
         public Mat4 doorAnimationMatrix(float progress) {
             if (nodeType != NodeType.DOOR || doorKeyframes.isEmpty()) return Mat4.IDENTITY;
-            Keyframe kf = Keyframe.sample(doorKeyframes, progress);
-            return composeTransform(kf.posX(), kf.posY(), kf.posZ(),
-                    kf.rotX(), kf.rotY(), kf.rotZ(), 1f, 1f, 1f,
-                    pivotX + posX, pivotY + posY, pivotZ + posZ);
+            return WorkbenchPose.doorAnimation(this, Keyframe.sample(doorKeyframes, progress));
         }
 
         public long collisionSignature(int depth) {
@@ -1669,7 +1519,7 @@ public final class WorkbenchModels {
                     m.get(0, 2), m.get(1, 2), m.get(2, 2), 0.0);
         }
 
-        private static Mat4 safeInvertAffine(Mat4 m) {
+        static Mat4 safeInvertAffine(Mat4 m) {
             if (m == null || m == Mat4.IDENTITY) return Mat4.IDENTITY;
             try {
                 return m.invertAffine();
@@ -2071,13 +1921,7 @@ public final class WorkbenchModels {
     }
 
     public static ModelWorkbenchCellData.RenderLayer toCellRenderLayer(RenderLayer layer) {
-        if (layer == null) return ModelWorkbenchCellData.RenderLayer.AUTO;
-        return switch (layer) {
-            case AUTO -> ModelWorkbenchCellData.RenderLayer.AUTO;
-            case OPAQUE -> ModelWorkbenchCellData.RenderLayer.OPAQUE;
-            case CUTOUT -> ModelWorkbenchCellData.RenderLayer.CUTOUT;
-            case GLASS -> ModelWorkbenchCellData.RenderLayer.GLASS;
-        };
+        return layer == null ? ModelWorkbenchCellData.RenderLayer.AUTO : layer.cell;
     }
 
     public static RenderLayer fromCellRenderLayer(ModelWorkbenchCellData.RenderLayer layer) {
@@ -2107,12 +1951,7 @@ public final class WorkbenchModels {
     }
 
     public static ModelWorkbenchCellData.DoorMotionType toCellDoorMotionType(DoorMotionType type) {
-        if (type == null) return ModelWorkbenchCellData.DoorMotionType.SLIDING;
-        return switch (type) {
-            case PLUG -> ModelWorkbenchCellData.DoorMotionType.PLUG;
-            case SLIDING -> ModelWorkbenchCellData.DoorMotionType.SLIDING;
-            case FOLDING -> ModelWorkbenchCellData.DoorMotionType.FOLDING;
-        };
+        return type == null ? ModelWorkbenchCellData.DoorMotionType.SLIDING : type.cell;
     }
 
     public static DoorMotionType fromCellDoorMotionType(ModelWorkbenchCellData.DoorMotionType type) {
@@ -2125,15 +1964,7 @@ public final class WorkbenchModels {
     }
 
     public static ModelWorkbenchCellData.DoorDirection toCellDoorDirection(DoorDirection dir) {
-        if (dir == null) return ModelWorkbenchCellData.DoorDirection.POS_X;
-        return switch (dir) {
-            case POS_X -> ModelWorkbenchCellData.DoorDirection.POS_X;
-            case NEG_X -> ModelWorkbenchCellData.DoorDirection.NEG_X;
-            case POS_Y -> ModelWorkbenchCellData.DoorDirection.POS_Y;
-            case NEG_Y -> ModelWorkbenchCellData.DoorDirection.NEG_Y;
-            case POS_Z -> ModelWorkbenchCellData.DoorDirection.POS_Z;
-            case NEG_Z -> ModelWorkbenchCellData.DoorDirection.NEG_Z;
-        };
+        return dir == null ? ModelWorkbenchCellData.DoorDirection.POS_X : dir.cell;
     }
 
     public static DoorDirection fromCellDoorDirection(ModelWorkbenchCellData.DoorDirection dir) {
@@ -2173,12 +2004,7 @@ public final class WorkbenchModels {
     }
 
     public static ModelWorkbenchCellData.NodeType toCellNodeType(NodeType type) {
-        if (type == null) return ModelWorkbenchCellData.NodeType.STATIC;
-        return switch (type) {
-            case DOOR -> ModelWorkbenchCellData.NodeType.DOOR;
-            case COUPLER -> ModelWorkbenchCellData.NodeType.COUPLER;
-            case STATIC -> ModelWorkbenchCellData.NodeType.STATIC;
-        };
+        return type == null ? ModelWorkbenchCellData.NodeType.STATIC : type.cell;
     }
 
     public static NodeType fromCellNodeType(ModelWorkbenchCellData.NodeType type) {
@@ -2209,13 +2035,7 @@ public final class WorkbenchModels {
     }
 
     public static ModelWorkbenchCellData.LampMode toCellLampMode(LampMode mode) {
-        if (mode == null) return ModelWorkbenchCellData.LampMode.OFF;
-        return switch (mode) {
-            case ALWAYS -> ModelWorkbenchCellData.LampMode.ALWAYS;
-            case HEADLIGHT -> ModelWorkbenchCellData.LampMode.HEADLIGHT;
-            case TAILLIGHT -> ModelWorkbenchCellData.LampMode.TAILLIGHT;
-            case OFF -> ModelWorkbenchCellData.LampMode.OFF;
-        };
+        return mode == null ? ModelWorkbenchCellData.LampMode.OFF : mode.cell;
     }
 
     public static LampMode fromCellLampMode(ModelWorkbenchCellData.LampMode mode) {
@@ -2249,18 +2069,10 @@ public final class WorkbenchModels {
         ExternalModelImporter.ImportResult res = ExternalModelImporter.importFile(modelFile);
         for (Map.Entry<String, byte[]> entry : res.assetBlobs().entrySet()) {
             byte[] bytes = entry.getValue();
-            AssetKind kind = isPngBytes(bytes) ? AssetKind.WORKBENCH_PNG : AssetKind.WORKBENCH_MESH;
+            AssetKind kind = AssetKind.workbenchKind(bytes);
             AssetHash hash = store.put(kind, bytes);
             store.retain(hash);
         }
         return res.rootNode();
-    }
-
-    private static boolean isPngBytes(byte[] bytes) {
-        return bytes != null && bytes.length >= 8
-                && (bytes[0] & 0xFF) == 0x89
-                && bytes[1] == 'P'
-                && bytes[2] == 'N'
-                && bytes[3] == 'G';
     }
 }

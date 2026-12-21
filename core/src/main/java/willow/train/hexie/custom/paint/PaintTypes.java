@@ -10,7 +10,7 @@ import willow.train.hexie.base.space.payload.FreePaintPanelCellData;
 import willow.train.hexie.base.space.payload.FreePaintRoofCellData;
 
 /**
- * Verbatim Free Paint (随心涂) enums, panel type identifiers, and content-addressing limits.
+ * Free Paint editor controls, panel type identifiers and content limits.
  */
 public final class PaintTypes {
     private PaintTypes() {}
@@ -19,7 +19,7 @@ public final class PaintTypes {
         FRONT, BACK, TOP, BOTTOM, LEFT, RIGHT;
 
         public boolean isSide() {
-            return this == TOP || this == BOTTOM || this == LEFT || this == RIGHT;
+            return toCellFace().isSide();
         }
 
         public int effectiveWidth(int resSize, float thickness) {
@@ -74,12 +74,7 @@ public final class PaintTypes {
         INDEPENDENT, MIRROR_FRONT, DEFAULT_25G_BACK;
 
         public static PaintBackMode byName(String name) {
-            if (name != null && !name.isEmpty()) {
-                for (PaintBackMode m : values()) {
-                    if (m.name().equalsIgnoreCase(name)) return m;
-                }
-            }
-            return INDEPENDENT;
+            return fromCellBackMode(FreePaintPanelCellData.BackMode.byName(name));
         }
 
         public PaintBackMode next() {
@@ -109,12 +104,7 @@ public final class PaintTypes {
         AUTO_EDGE, UNIFIED_SIDE, INDEPENDENT_SIDES;
 
         public static PaintSideMode byName(String name) {
-            if (name != null && !name.isEmpty()) {
-                for (PaintSideMode m : values()) {
-                    if (m.name().equalsIgnoreCase(name)) return m;
-                }
-            }
-            return AUTO_EDGE;
+            return fromCellSideMode(FreePaintPanelCellData.SideMode.byName(name));
         }
 
         public PaintSideMode next() {
@@ -141,18 +131,16 @@ public final class PaintTypes {
     }
 
     public enum PaintResolution {
-        RES_16(16), RES_32(32);
+        RES_16, RES_32;
 
-        private final int size;
-        PaintResolution(int size) { this.size = size; }
-        public int size() { return size; }
+        public int size() { return toCellResolution().size(); }
 
         public static boolean isAllowedSize(int w, int h) {
-            return (w == 16 && h == 16) || (w == 32 && h == 32);
+            return FreePaintPanelCellData.Resolution.isAllowedSize(w, h);
         }
 
         public static PaintResolution fromSize(int size) {
-            return size >= 32 ? RES_32 : RES_16;
+            return fromCellResolution(FreePaintPanelCellData.Resolution.fromSize(size));
         }
 
         public FreePaintPanelCellData.Resolution toCellResolution() {
@@ -165,71 +153,54 @@ public final class PaintTypes {
     }
 
     public enum RoofPaintSlot {
-        WALL_OUTER(Zone.WALL, "WallOuter", 16.0f, true, false),
-        WALL_INNER(Zone.WALL, "WallInner", 16.0f, true, false),
-        EAVE_OUTER(Zone.EAVE, "EaveOuter", 7.0f, false, false),
-        CEILING_SIDE(Zone.EAVE, "CeilingSide", 15.0f, false, false),
-        CEILING_MID(Zone.EAVE, "CeilingMid", 8.0f, false, true),
-        AC_DECK_SIDE(Zone.EAVE, "AcDeckSide", 14.0f, false, false),
-        AC_DECK_MID(Zone.EAVE, "AcDeckMid", 8.0f, false, true),
-        CROWN_SIDE(Zone.CROWN, "CrownSide", 16.0f, false, false),
-        CROWN_MID(Zone.CROWN, "CrownMid", 8.0f, false, true);
+        WALL_OUTER(FreePaintRoofCellData.RoofSlot.WALL_OUTER),
+        WALL_INNER(FreePaintRoofCellData.RoofSlot.WALL_INNER),
+        EAVE_OUTER(FreePaintRoofCellData.RoofSlot.EAVE_OUTER),
+        CEILING_SIDE(FreePaintRoofCellData.RoofSlot.CEILING_SIDE),
+        CEILING_MID(FreePaintRoofCellData.RoofSlot.CEILING_MID),
+        AC_DECK_SIDE(FreePaintRoofCellData.RoofSlot.AC_DECK_SIDE),
+        AC_DECK_MID(FreePaintRoofCellData.RoofSlot.AC_DECK_MID),
+        CROWN_SIDE(FreePaintRoofCellData.RoofSlot.CROWN_SIDE),
+        CROWN_MID(FreePaintRoofCellData.RoofSlot.CROWN_MID);
 
         public enum Zone { WALL, EAVE, CROWN }
 
-        private final Zone zone;
-        private final String nbtKey;
-        private final float baseArcPixels;
-        private final boolean wallHeightSliced;
-        private final boolean midHalf;
+        private final FreePaintRoofCellData.RoofSlot slot;
 
-        RoofPaintSlot(Zone zone, String nbtKey, float baseArcPixels, boolean wallHeightSliced, boolean midHalf) {
-            this.zone = zone;
-            this.nbtKey = nbtKey;
-            this.baseArcPixels = baseArcPixels;
-            this.wallHeightSliced = wallHeightSliced;
-            this.midHalf = midHalf;
+        RoofPaintSlot(FreePaintRoofCellData.RoofSlot slot) {
+            this.slot = slot;
         }
 
-        public Zone zone() { return zone; }
-        public String nbtKey() { return nbtKey; }
-        public float baseArcPixels() { return baseArcPixels; }
-        public boolean isWallHeightSliced() { return wallHeightSliced; }
-        public boolean isMidHalf() { return midHalf; }
+        public Zone zone() {
+            return switch (slot.zone()) {
+                case WALL -> Zone.WALL;
+                case EAVE -> Zone.EAVE;
+                case CROWN -> Zone.CROWN;
+            };
+        }
+
+        public String nbtKey() { return slot.nbtKey(); }
+        public float baseArcPixels() { return slot.baseArcPixels(); }
+        public boolean isWallHeightSliced() { return slot.isWallHeightSliced(); }
+        public boolean isMidHalf() { return slot.isMidHalf(); }
 
         public int effectiveHeight(int resSize, float wallHeight) {
-            float px16 = wallHeightSliced ? Math.max(1.0f, wallHeight) : baseArcPixels;
+            float px16 = isWallHeightSliced() ? Math.max(1.0f, wallHeight) : baseArcPixels();
             int scaled = Math.round(resSize * (px16 / 16.0f));
             return Math.max(1, Math.min(resSize, scaled));
         }
 
         public float maxV(float wallHeight) {
-            float px16 = wallHeightSliced ? Math.max(0.0f, wallHeight) : baseArcPixels;
+            float px16 = isWallHeightSliced() ? Math.max(0.0f, wallHeight) : baseArcPixels();
             return Math.max(0.0f, Math.min(1.0f, px16 / 16.0f));
         }
 
         public static RoofPaintSlot byName(String name) {
-            if (name == null || name.isEmpty()) return null;
-            for (RoofPaintSlot slot : values()) {
-                if (slot.name().equalsIgnoreCase(name) || slot.nbtKey.equalsIgnoreCase(name)) {
-                    return slot;
-                }
-            }
-            return null;
+            return fromCellSlot(FreePaintRoofCellData.RoofSlot.byName(name));
         }
 
         public FreePaintRoofCellData.RoofSlot toCellSlot() {
-            return switch (this) {
-                case WALL_OUTER -> FreePaintRoofCellData.RoofSlot.WALL_OUTER;
-                case WALL_INNER -> FreePaintRoofCellData.RoofSlot.WALL_INNER;
-                case EAVE_OUTER -> FreePaintRoofCellData.RoofSlot.EAVE_OUTER;
-                case CEILING_SIDE -> FreePaintRoofCellData.RoofSlot.CEILING_SIDE;
-                case CEILING_MID -> FreePaintRoofCellData.RoofSlot.CEILING_MID;
-                case AC_DECK_SIDE -> FreePaintRoofCellData.RoofSlot.AC_DECK_SIDE;
-                case AC_DECK_MID -> FreePaintRoofCellData.RoofSlot.AC_DECK_MID;
-                case CROWN_SIDE -> FreePaintRoofCellData.RoofSlot.CROWN_SIDE;
-                case CROWN_MID -> FreePaintRoofCellData.RoofSlot.CROWN_MID;
-            };
+            return slot;
         }
 
         public static RoofPaintSlot fromCellSlot(FreePaintRoofCellData.RoofSlot slot) {
@@ -250,20 +221,18 @@ public final class PaintTypes {
 
     /** Face texture linking mode for Free Paint Omni Block (随心涂·万象方块). */
     public enum OmniFaceMode {
-        INDEPENDENT_6(0, "independent_6"),
-        ALL_SAME(1, "all_same"),
-        TOP_BOTTOM_SIDES(2, "top_bottom_sides");
+        INDEPENDENT_6(FreePaintOmniCellData.FaceMode.INDEPENDENT_6),
+        ALL_SAME(FreePaintOmniCellData.FaceMode.ALL_SAME),
+        TOP_BOTTOM_SIDES(FreePaintOmniCellData.FaceMode.TOP_BOTTOM_SIDES);
 
-        private final int id;
-        private final String serializedName;
+        private final FreePaintOmniCellData.FaceMode cell;
 
-        OmniFaceMode(int id, String serializedName) {
-            this.id = id;
-            this.serializedName = serializedName;
+        OmniFaceMode(FreePaintOmniCellData.FaceMode cell) {
+            this.cell = cell;
         }
 
-        public int id() { return id; }
-        public String serializedName() { return serializedName; }
+        public int id() { return cell.id(); }
+        public String serializedName() { return cell.serializedName(); }
 
         public OmniFaceMode next() {
             return switch (this) {
@@ -274,34 +243,20 @@ public final class PaintTypes {
         }
 
         public PaintFace storageFace(PaintFace face) {
-            if (face == null) return PaintFace.FRONT;
-            return switch (this) {
-                case INDEPENDENT_6 -> face;
-                case ALL_SAME -> PaintFace.FRONT;
-                case TOP_BOTTOM_SIDES -> (face == PaintFace.TOP || face == PaintFace.BOTTOM) ? face : PaintFace.FRONT;
-            };
+            var stored = cell.storageFace(face == null ? null : face.toCellFace());
+            return PaintFace.fromCellFace(stored);
         }
 
         public static OmniFaceMode fromId(int id) {
-            return switch (id) {
-                case 1 -> ALL_SAME;
-                case 2 -> TOP_BOTTOM_SIDES;
-                default -> INDEPENDENT_6;
-            };
+            return fromCellFaceMode(FreePaintOmniCellData.FaceMode.fromId(id));
         }
 
         public static OmniFaceMode fromName(String name) {
-            if ("all_same".equalsIgnoreCase(name)) return ALL_SAME;
-            if ("top_bottom_sides".equalsIgnoreCase(name)) return TOP_BOTTOM_SIDES;
-            return INDEPENDENT_6;
+            return fromCellFaceMode(FreePaintOmniCellData.FaceMode.fromName(name));
         }
 
         public FreePaintOmniCellData.FaceMode toCellFaceMode() {
-            return switch (this) {
-                case INDEPENDENT_6 -> FreePaintOmniCellData.FaceMode.INDEPENDENT_6;
-                case ALL_SAME -> FreePaintOmniCellData.FaceMode.ALL_SAME;
-                case TOP_BOTTOM_SIDES -> FreePaintOmniCellData.FaceMode.TOP_BOTTOM_SIDES;
-            };
+            return cell;
         }
 
         public static OmniFaceMode fromCellFaceMode(FreePaintOmniCellData.FaceMode mode) {
@@ -316,35 +271,32 @@ public final class PaintTypes {
 
     /** Texture UV mapping mode for Free Paint Omni Block (随心涂·万象方块). */
     public enum OmniUvMode {
-        PIXEL_LOCK(0, "pixel_lock"),
-        STRETCH_FIT(1, "stretch_fit");
+        PIXEL_LOCK(FreePaintOmniCellData.UvMode.PIXEL_LOCK),
+        STRETCH_FIT(FreePaintOmniCellData.UvMode.STRETCH_FIT);
 
-        private final int id;
-        private final String serializedName;
+        private final FreePaintOmniCellData.UvMode cell;
 
-        OmniUvMode(int id, String serializedName) {
-            this.id = id;
-            this.serializedName = serializedName;
+        OmniUvMode(FreePaintOmniCellData.UvMode cell) {
+            this.cell = cell;
         }
 
-        public int id() { return id; }
-        public String serializedName() { return serializedName; }
+        public int id() { return cell.id(); }
+        public String serializedName() { return cell.serializedName(); }
 
         public OmniUvMode next() {
             return this == PIXEL_LOCK ? STRETCH_FIT : PIXEL_LOCK;
         }
 
         public static OmniUvMode fromId(int id) {
-            return id == 1 ? STRETCH_FIT : PIXEL_LOCK;
+            return fromCellUvMode(FreePaintOmniCellData.UvMode.fromId(id));
         }
 
         public static OmniUvMode fromName(String name) {
-            if ("stretch_fit".equalsIgnoreCase(name) || "stretch".equalsIgnoreCase(name)) return STRETCH_FIT;
-            return PIXEL_LOCK;
+            return fromCellUvMode(FreePaintOmniCellData.UvMode.fromName(name));
         }
 
         public FreePaintOmniCellData.UvMode toCellUvMode() {
-            return this == STRETCH_FIT ? FreePaintOmniCellData.UvMode.STRETCH_FIT : FreePaintOmniCellData.UvMode.PIXEL_LOCK;
+            return cell;
         }
 
         public static OmniUvMode fromCellUvMode(FreePaintOmniCellData.UvMode mode) {
@@ -409,16 +361,16 @@ public final class PaintTypes {
     public static final class PaintLimits {
         public static final int MAX_PNG_BYTES = 16 * 1024;
         public static final int MAX_BATCH_REQUEST = 16;
-        public static final float MIN_THICKNESS = 1.0f;
-        public static final float MAX_THICKNESS = 16.0f;
-        public static final float DEFAULT_THICKNESS = 2.0f;
-        public static final float MIN_DEPTH_OFFSET = -8.0f;
-        public static final float MAX_DEPTH_OFFSET = 15.0f;
-        public static final float DEFAULT_DEPTH_OFFSET = 0.0f;
-        public static final int MAX_PRESET_NAME_LENGTH = 32;
+        public static final float MIN_THICKNESS = FreePaintPanelCellData.MIN_THICKNESS;
+        public static final float MAX_THICKNESS = FreePaintPanelCellData.MAX_THICKNESS;
+        public static final float DEFAULT_THICKNESS = FreePaintPanelCellData.DEFAULT_THICKNESS;
+        public static final float MIN_DEPTH_OFFSET = FreePaintPanelCellData.MIN_DEPTH_OFFSET;
+        public static final float MAX_DEPTH_OFFSET = FreePaintPanelCellData.MAX_DEPTH_OFFSET;
+        public static final float DEFAULT_DEPTH_OFFSET = FreePaintPanelCellData.DEFAULT_DEPTH_OFFSET;
+        public static final int MAX_PRESET_NAME_LENGTH = FreePaintPanelCellData.MAX_PRESET_NAME_LENGTH;
         public static final int MAX_PRESETS = 256;
         public static final long GC_GRACE_PERIOD_MS = 5L * 60L * 1000L;
-        public static final int DEFAULT_EDGE_COLOR = 0xD8D4C8;
+        public static final int DEFAULT_EDGE_COLOR = FreePaintPanelCellData.DEFAULT_EDGE_COLOR;
         public static final String DEFAULT_25G_PANEL_TEXTURE = "hexie:textures/block/carriage25/25g/carriage25g_panel_bottom.png";
 
         private PaintLimits() {}
@@ -437,9 +389,7 @@ public final class PaintTypes {
         }
 
         public static float quantizeTenth(float value) {
-            if (!Float.isFinite(value)) return 0.0f;
-            int tenths = Math.round(value * 10.0f);
-            return tenths == 0 ? 0.0f : (tenths / 10.0f);
+            return FreePaintPanelCellData.quantizeTenth(value);
         }
 
         public static String formatTenth(float value) {
@@ -459,17 +409,15 @@ public final class PaintTypes {
         }
 
         public static float clampThickness(float thickness) {
-            return quantizeTenth(Math.max(MIN_THICKNESS, Math.min(MAX_THICKNESS, thickness)));
+            return FreePaintPanelCellData.clampThickness(thickness);
         }
 
         public static float clampDepthOffset(float offset) {
-            return quantizeTenth(Math.max(MIN_DEPTH_OFFSET, Math.min(MAX_DEPTH_OFFSET, offset)));
+            return FreePaintPanelCellData.clampDepthOffset(offset);
         }
 
         public static String sanitizePresetName(String raw) {
-            if (raw == null) return "";
-            String trimmed = raw.trim();
-            return trimmed.length() > MAX_PRESET_NAME_LENGTH ? trimmed.substring(0, MAX_PRESET_NAME_LENGTH) : trimmed;
+            return FreePaintPanelCellData.sanitizePresetName(raw);
         }
     }
 }

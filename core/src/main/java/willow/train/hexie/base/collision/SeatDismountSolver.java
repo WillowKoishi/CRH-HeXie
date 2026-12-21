@@ -29,7 +29,7 @@ import willow.train.hexie.base.util.MiniJson;
 
 /**
  * Pure-Java Z0 seat anchor, eye-height, console-alignment, mob-yield occupancy, and safe dismount solver
- * faithfully preserving original {@code H:\hexie} contracts:
+ * faithfully preserving legacy HeXie contracts:
  * <ul>
  *   <li>{@code RZSeatBlock.EYE_HEIGHT = 1.2}, {@code SeatYZBlock.EYE_HEIGHT = 1.2}, and FreePlace seat
  *       eye height {@code 1.2} ({@link #EYE_HEIGHT}).</li>
@@ -52,7 +52,7 @@ import willow.train.hexie.base.util.MiniJson;
 public final class SeatDismountSolver {
 
     // =========================================================================
-    // 1. Verbatim H:\hexie Seat & Eye-Height Constants
+    // 1. Legacy HeXie Seat & Eye-Height Constants
     // =========================================================================
 
     /** Verbatim {@code RZSeatBlock.EYE_HEIGHT} / {@code SeatYZBlock.EYE_HEIGHT} / FreePlace seat eye height (m). */
@@ -97,15 +97,6 @@ public final class SeatDismountSolver {
 
     private static final String FREE_PLACE_HARD_SEAT_MODEL = "hard_seat";
     private static final String FREE_PLACE_SOFT_SEAT_MODEL = "soft_seat";
-
-    /** Verbatim {@code FreePlaceConfig.HARD_SEAT_LOCAL_OFFSETS} relative to block center {@code (0.5, 0, 0.5)}. */
-    private static final Vec[] FREE_PLACE_HARD_SEAT_OFFSETS = {
-            new Vec(-0.25, 0.0, -0.3125),
-            new Vec(0.25, 0.0, -0.3125),
-            new Vec(0.25, 0.0, 0.3125),
-            new Vec(-0.25, 0.0, 0.3125)
-    };
-    private static final Vec FREE_PLACE_SOFT_SEAT_OFFSET = new Vec(0.0, -0.5, 0.0);
 
     /** Verbatim MC {@code Direction.Plane.HORIZONTAL} iteration order ({@code NORTH, EAST, SOUTH, WEST}). */
     private static final Face[] HORIZONTALS = {Face.NORTH, Face.EAST, Face.SOUTH, Face.WEST};
@@ -486,19 +477,7 @@ public final class SeatDismountSolver {
                 Math.toRadians(-cfg.yaw()),
                 Math.toRadians(cfg.pitch()),
                 Math.toRadians(cfg.roll()));
-        double cx = cell.x() + 0.5 + cfg.offsetX();
-        double cy = cell.y() + 0.5 + cfg.offsetY();
-        double cz = cell.z() + 0.5 + cfg.offsetZ();
-        if (isHard) {
-            List<Vec> out = new ArrayList<>(FREE_PLACE_HARD_SEAT_OFFSETS.length);
-            for (Vec loc : FREE_PLACE_HARD_SEAT_OFFSETS) {
-                Vec v = q.rotate(new Vec(loc.x(), -0.5 + loc.y(), loc.z()));
-                out.add(new Vec(cx + v.x(), cy + v.y(), cz + v.z()));
-            }
-            return List.copyOf(out);
-        }
-        Vec v = q.rotate(FREE_PLACE_SOFT_SEAT_OFFSET);
-        return List.of(new Vec(cx + v.x(), cy + v.y(), cz + v.z()));
+        return SeatLayout.freePlacePositions(cell, q, isHard, cfg.offsetX(), cfg.offsetY(), cfg.offsetZ());
     }
 
     /**

@@ -35,10 +35,22 @@ public final class BenchVoidHelperBlock extends Block {
     }
 
     static void runSuppressingOnRemove(Runnable action) {
+        suppressingOnRemove(() -> {
+            action.run();
+            return null;
+        });
+    }
+
+    @FunctionalInterface
+    interface Edit<T, E extends Exception> {
+        T run() throws E;
+    }
+
+    static <T, E extends Exception> T suppressingOnRemove(Edit<T, E> edit) throws E {
         Boolean previous = SUPPRESS_ON_REMOVE.get();
         SUPPRESS_ON_REMOVE.set(Boolean.TRUE);
         try {
-            action.run();
+            return edit.run();
         } finally {
             if (Boolean.TRUE.equals(previous)) {
                 SUPPRESS_ON_REMOVE.set(Boolean.TRUE);

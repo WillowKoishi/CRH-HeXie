@@ -160,6 +160,11 @@ public final class CompiledMesh {
     // The model owns its range lookups. Equal geometry across different models is shared in MeshDiskCache.
     private volatile IndexedLodMesh.Cache indexCache;
 
+    // Keep one identity placement so parallel window cuts share the same immutable
+    // shell and its carriageCut. A fully tagged mesh needs no fallback cell.
+    private record Placement(Cell fallback, CompiledMesh mesh) {}
+    private volatile Placement placement;
+
     IndexedLodMesh.Cache indexCache(boolean create) {
         IndexedLodMesh.Cache cache = indexCache;
         if (cache != null || !create) return cache;
@@ -194,9 +199,41 @@ public final class CompiledMesh {
 
     public boolean diskCacheable() { return diskCacheable; }
 
+    /** Keep the surviving seam positions when a cut or a style partition changes face order. */
     public CompiledMesh withTriangles(List<Tri> replacements) {
-        CompiledMesh result = of(replacements);
-        return diskCacheable ? result : result.withoutDiskCache();
+        if (replacements.isEmpty()) return EMPTY;
+        return fromPositions(replacements, seamPositions(), diskCacheable);
+    }
+
+    private static CompiledMesh fromPositions(List<Tri> faces, Set<Vec> seams, boolean cacheable) {
+        return new CompiledMesh(faces, buildContiguousSubmeshes(faces),
+                remapSeamPositions(faces, seams), false, cacheable);
+    }
+
+    @FunctionalInterface
+    public interface VertexDeformer {
+        Vertex map(int cornerIndex, Vertex source);
+    }
+
+    /** Preserve face order and cell ownership. A seam can split into several positions during deformation. */
+    public CompiledMesh deform(VertexDeformer deformer) {
+        if (isEmpty()) return this;
+        var result = new ArrayList<Tri>(triangles.size());
+        var seams = seamPositions();
+        var moved = seams == null ? null : new HashSet<Vec>(seams.size());
+        int i = 0;
+        for (Tri t : triangles) {
+            Vertex a = deformer.map(i++, t.a);
+            Vertex b = deformer.map(i++, t.b);
+            Vertex c = deformer.map(i++, t.c);
+            result.add(new Tri(t.originalFaceId, a, b, c, t.materialId, t.argb, t.translucent, t.sourceCell));
+            if (seams != null) {
+                if (seams.contains(t.a.pos)) moved.add(a.pos);
+                if (seams.contains(t.b.pos)) moved.add(b.pos);
+                if (seams.contains(t.c.pos)) moved.add(c.pos);
+            }
+        }
+        return new CompiledMesh(result, submeshes, remapSeamPositions(result, moved), false, diskCacheable);
     }
 
     public static CompiledMesh of(List<Tri> triangles) {
@@ -284,7 +321,7 @@ public final class CompiledMesh {
     }
 
     public CompiledMesh canonicalize(VertexPool pool) {
-        return canonical ? this : canonicalize(triangles, seamVertices, diskCacheable, pool);
+        return canonical ? this : canonicalize(triangles, seamPositions(), diskCacheable, pool);
     }
 
     /** Bake once, without building and discarding submesh ranges in the original order. */
@@ -293,14 +330,12 @@ public final class CompiledMesh {
     }
 
     public static CompiledMesh bake(List<Tri> triangles, VertexPool pool) {
-        return canonicalize(triangles, Set.of(), true, pool);
+        return canonicalize(triangles, null, true, pool);
     }
 
-    private static CompiledMesh canonicalize(List<Tri> triangles, Set<Integer> seamVertices,
+    private static CompiledMesh canonicalize(List<Tri> triangles, Set<Vec> seamPositions,
                                              boolean diskCacheable, VertexPool pool) {
         if (triangles.isEmpty()) return EMPTY;
-
-        Set<Vec> seamPositions = seamVertices.isEmpty() ? null : extractSeamPositions(triangles, seamVertices, null);
 
         TreeMap<CanonKey, ArrayList<Tri>> buckets = null;
         // A cut produces consecutive runs of the same material. Keep the last bucket
@@ -363,47 +398,44 @@ public final class CompiledMesh {
         return new CompiledMesh(ordered, subs, remappedSeams, true, diskCacheable);
     }
 
-    private static Set<Vec> extractSeamPositions(List<Tri> tris, Set<Integer> seams, Pose pose) {
-        var seamPositions = new HashSet<Vec>(seams.size() * 2);
-        var oldIndex = new HashMap<Vec, Integer>(tris.size() * 2);
-        int nextIdx = 0;
-        for (var t : tris) {
-            for (int k = 0; k < 3; k++) {
-                Vec p = k == 0 ? t.a.pos : (k == 1 ? t.b.pos : t.c.pos);
-                Integer idx = oldIndex.get(p);
-                if (idx == null) {
-                    idx = nextIdx++;
-                    oldIndex.put(p, idx);
-                    if (seams.contains(idx)) {
-                        seamPositions.add(pose != null ? pose.apply(p) : p);
-                    }
-                }
-            }
-        }
-        return seamPositions;
+    // Seam indices count distinct positions in first-use order, including shared corners.
+    private Set<Vec> seamPositions() {
+        return seamVertices.isEmpty() ? null : extractSeamPositions(triangles, seamVertices, null);
     }
 
-    private static Set<Integer> remapSeamPositions(List<Tri> ordered, Set<Vec> seamPositions) {
-        if (seamPositions == null || seamPositions.isEmpty()) {
-            return Set.of();
-        }
-        var nextSeams = new HashSet<Integer>(seamPositions.size() * 2);
-        var newIndex = new HashMap<Vec, Integer>(ordered.size() * 2);
-        int nextIdx = 0;
-        for (var t : ordered) {
+    private static Set<Vec> extractSeamPositions(List<Tri> faces, Set<Integer> indices, Pose pose) {
+        var result = new HashSet<Vec>(indices.size());
+        var seen = new ObjectOpenHashSet<Vec>();
+        for (Tri face : faces) {
             for (int k = 0; k < 3; k++) {
-                Vec p = k == 0 ? t.a.pos : (k == 1 ? t.b.pos : t.c.pos);
-                Integer idx = newIndex.get(p);
-                if (idx == null) {
-                    idx = nextIdx++;
-                    newIndex.put(p, idx);
-                    if (seamPositions.contains(p)) {
-                        nextSeams.add(idx);
-                    }
+                Vec p = corner(face, k);
+                if (seen.add(p) && indices.contains(seen.size() - 1)) {
+                    result.add(pose == null ? p : pose.apply(p));
+                    if (result.size() == indices.size()) return result;
                 }
             }
         }
-        return nextSeams;
+        return result;
+    }
+
+    private static Set<Integer> remapSeamPositions(List<Tri> faces, Set<Vec> positions) {
+        if (positions == null || positions.isEmpty()) return Set.of();
+        var result = new HashSet<Integer>();
+        var seen = new ObjectOpenHashSet<Vec>();
+        for (Tri face : faces) {
+            for (int k = 0; k < 3; k++) {
+                Vec p = corner(face, k);
+                if (seen.add(p) && positions.contains(p)) {
+                    result.add(seen.size() - 1);
+                    if (result.size() == positions.size()) return result;
+                }
+            }
+        }
+        return result;
+    }
+
+    private static Vec corner(Tri face, int k) {
+        return (k == 0 ? face.a : k == 1 ? face.b : face.c).pos;
     }
 
     private static Vertex normalizeVertex(Vertex v, Tri face) {
@@ -455,15 +487,31 @@ public final class CompiledMesh {
         return transform(pose, null);
     }
 
+    private CompiledMesh withFallbackCell(Cell block) {
+        Placement known = placement;
+        if (known != null && (known.mesh == this || block.equals(known.fallback))) return known.mesh;
+        synchronized (this) {
+            known = placement;
+            if (known != null && (known.mesh == this || block.equals(known.fallback))) return known.mesh;
+            // Merging and material sorting can interleave tagged and untagged faces.
+            ArrayList<Tri> tagged = null;
+            for (int i = 0; i < triangles.size(); i++) {
+                Tri face = triangles.get(i);
+                if (face.sourceCell != null) continue;
+                if (tagged == null) tagged = new ArrayList<>(triangles);
+                tagged.set(i, face.withSourceCell(block));
+            }
+            CompiledMesh result = tagged == null ? this
+                    : new CompiledMesh(tagged, submeshes, seamVertices, canonical, diskCacheable);
+            placement = new Placement(block, result);
+            return result;
+        }
+    }
+
     /** Assign an untagged block model's owner while baking its pose. Precompiled bodies keep their own cells. */
     public CompiledMesh transform(Pose pose, Cell block) {
         if (triangles.isEmpty() || pose == null) return this;
-        if (pose.equals(Pose.IDENTITY)) {
-            if (block == null || triangles.getFirst().sourceCell != null) return this;
-            var tagged = new ArrayList<Tri>(triangles.size());
-            for (Tri t : triangles) tagged.add(t.sourceCell == null ? t.withSourceCell(block) : t);
-            return new CompiledMesh(tagged, submeshes, seamVertices, canonical, diskCacheable);
-        }
+        if (pose.equals(Pose.IDENTITY)) return block == null ? this : withFallbackCell(block);
         var out = new ArrayList<Tri>(triangles.size());
         boolean flip = pose.flipsWinding();
         Tri previous = null, mapped = null;
@@ -518,24 +566,44 @@ public final class CompiledMesh {
     }
 
     public static CompiledMesh merge(List<CompiledMesh> parts) {
-        return merge(parts, false);
+        return merge(parts, false, null);
+    }
+
+    /** Tag each part during the merge so cuts can recover its style without intermediate mesh copies. */
+    public static CompiledMesh mergeWithFaceIds(List<CompiledMesh> parts, int[] faceIds) {
+        if (parts.size() != faceIds.length) throw new IllegalArgumentException("Expected one face ID per part");
+        return merge(parts, false, faceIds);
     }
 
     static CompiledMesh mergeAndBake(List<CompiledMesh> parts) {
-        return merge(parts, true);
+        return merge(parts, true, null);
     }
 
-    private static CompiledMesh merge(List<CompiledMesh> parts, boolean canonical) {
+    private static CompiledMesh merge(List<CompiledMesh> parts, boolean canonical, int[] faceIds) {
         int count = 0;
         for (var part : parts) count = Math.addExact(count, part.triangles.size());
+        if (count == 0) return EMPTY;
         var tris = new ArrayList<Tri>(count);
         boolean cacheable = true;
-        for (var p : parts) {
-            tris.addAll(p.triangles);
-            cacheable &= p.diskCacheable;
+        Set<Vec> seams = null;
+        int i = 0;
+        for (var part : parts) {
+            if (faceIds == null) {
+                tris.addAll(part.triangles);
+            } else {
+                int id = faceIds[i++];
+                for (var t : part.triangles) {
+                    tris.add(new Tri(id, t.a, t.b, t.c, t.materialId, t.argb, t.translucent, t.sourceCell));
+                }
+            }
+            cacheable &= part.diskCacheable;
+            if (!part.seamVertices.isEmpty()) {
+                var positions = part.seamPositions();
+                if (seams == null) seams = positions;
+                else seams.addAll(positions);
+            }
         }
-        CompiledMesh merged = canonical ? bake(tris) : of(tris);
-        return cacheable ? merged : merged.withoutDiskCache();
+        return canonical ? canonicalize(tris, seams, cacheable, null) : fromPositions(tris, seams, cacheable);
     }
 
     /** An opening can add thousands of faces. GPU backends only need the compiled mesh.
@@ -578,7 +646,8 @@ public final class CompiledMesh {
         var indexByKey = new LinkedHashMap<Vec, Integer>();
         int k = 0;
         for (var t : triangles) {
-            for (var p : List.of(t.a.pos, t.b.pos, t.c.pos)) {
+            for (int i = 0; i < 3; i++) {
+                Vec p = corner(t, i);
                 int idx = indexByKey.computeIfAbsent(p, v -> {
                     verts.add(v);
                     return verts.size() - 1;

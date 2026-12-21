@@ -11,6 +11,7 @@ public final class ArcLengthTable {
     // A few coordinate ULPs even at the world border. Only synthetic stations may be skipped.
     private static final double STATION_EPSILON_M = 1e-8;
 
+    private final EdgeGeometry source;
     private final double[] distances;
     private final List<Point3> points;
     private final double[] rolls; // null when edge has no cant (zero overhead)
@@ -19,6 +20,7 @@ public final class ArcLengthTable {
     private final double[] tanZ;
 
     private ArcLengthTable(EdgeGeometry edge) {
+        this.source = edge;
         var offsets = new ArrayList<Double>();
         points = new ArrayList<>();
         boolean hasCant = edge.hasCant();
@@ -292,15 +294,16 @@ public final class ArcLengthTable {
         }
 
         public ArcLengthTable get(EdgeGeometry edge) {
+            // A removed edge may be recreated with the same ID and initial revision.
             var key = new Key(edge.edgeId(), edge.geometryRevision());
             synchronized (this) {
                 ArcLengthTable existing = tables.get(key);
-                if (existing != null) return existing;
+                if (existing != null && existing.source.equals(edge)) return existing;
             }
             ArcLengthTable created = new ArcLengthTable(edge);
             synchronized (this) {
                 ArcLengthTable existing = tables.get(key);
-                if (existing != null) return existing;
+                if (existing != null && existing.source.equals(edge)) return existing;
                 tables.put(key, created);
                 while (tables.size() > capacity) {
                     var it = tables.entrySet().iterator();

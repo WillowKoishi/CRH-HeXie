@@ -152,9 +152,11 @@ public final class LegacySnapshotReader {
         Set<UUID> fallbackAssemblies = new HashSet<>();
         for (var group : inbox.groups().values()) {
             for (var train : group) {
-                if (train.getList("HeXieCarriages", Tag.TAG_COMPOUND).isEmpty()) fallbackAssemblies.add(train.getUUID("HeXieAssembly"));
-                for (Tag entry : train.getList("HeXieCarriages", Tag.TAG_COMPOUND)) {
-                    if (((CompoundTag) entry).hasUUID("Id")) ids.add(((CompoundTag) entry).getUUID("Id"));
+                var refs = train.getList("HeXieCarriages", Tag.TAG_COMPOUND);
+                if (refs.isEmpty()) fallbackAssemblies.add(train.getUUID("HeXieAssembly"));
+                for (Tag entry : refs) {
+                    var car = (CompoundTag) entry;
+                    if (car.hasUUID("Id")) ids.add(car.getUUID("Id"));
                 }
             }
         }
@@ -193,47 +195,26 @@ public final class LegacySnapshotReader {
                 ? root.getString("Dimension")
                 : fallbackDimensionId;
 
-        if (root.contains("Assemblies", Tag.TAG_LIST)) {
-            ListTag list = root.getList("Assemblies", Tag.TAG_COMPOUND);
-            for (int i = 0; i < list.size(); i++) {
-                CompoundTag tag = list.getCompound(i);
-                if (!tag.hasUUID("Id")) {
-                    continue;
-                }
-                UUID assemblyId = tag.getUUID("Id");
-                UUID owner = tag.hasUUID("Owner") ? tag.getUUID("Owner") : new UUID(0L, 0L);
-                BlockPos station = readIntArrayPos(tag, "Station");
-                Direction forward = Direction.byName(tag.getString("Forward"));
-                if (forward == null || forward.getAxis() == Direction.Axis.Y) {
-                    forward = Direction.NORTH;
-                }
-                List<UUID> refs = new ArrayList<>();
-                if (tag.contains("Carriages", Tag.TAG_LIST)) {
-                    ListTag refList = tag.getList("Carriages", Tag.TAG_COMPOUND);
-                    for (int j = 0; j < refList.size(); j++) {
-                        CompoundTag ref = refList.getCompound(j);
-                        if (ref.hasUUID("Id")) {
-                            refs.add(ref.getUUID("Id"));
-                        }
-                    }
-                }
-                if (fallbackAssemblies.contains(assemblyId)) ids.addAll(refs);
-                if (refs.stream().anyMatch(ids::contains)) {
-                    assemblies.put(assemblyId, new SnapshotAssembly(assemblyId, owner, dimId, station, forward, List.copyOf(refs)));
-                }
+        for (Tag value : root.getList("Assemblies", Tag.TAG_COMPOUND)) {
+            var tag = (CompoundTag) value;
+            if (!tag.hasUUID("Id")) continue;
+            UUID id = tag.getUUID("Id");
+            var refs = new ArrayList<UUID>();
+            for (Tag ref : tag.getList("Carriages", Tag.TAG_COMPOUND)) {
+                var car = (CompoundTag) ref;
+                if (car.hasUUID("Id")) refs.add(car.getUUID("Id"));
             }
+            if (fallbackAssemblies.contains(id)) ids.addAll(refs);
+            if (refs.stream().noneMatch(ids::contains)) continue;
+            UUID owner = tag.hasUUID("Owner") ? tag.getUUID("Owner") : new UUID(0L, 0L);
+            assemblies.put(id, new SnapshotAssembly(id, owner, dimId, readIntArrayPos(tag, "Station"),
+                    horizontal(tag, "Forward", Direction.NORTH), List.copyOf(refs)));
         }
-
-        if (root.contains("Carriages", Tag.TAG_LIST)) {
-            ListTag list = root.getList("Carriages", Tag.TAG_COMPOUND);
-            for (int i = 0; i < list.size(); i++) {
-                CompoundTag tag = list.getCompound(i);
-                if (!tag.hasUUID("Id") || !ids.contains(tag.getUUID("Id"))) continue;
-                SnapshotCarriage parsed = parseSnapshotCarriage(tag, dimId);
-                if (parsed != null) {
-                    carriages.put(parsed.id(), parsed);
-                }
-            }
+        for (Tag value : root.getList("Carriages", Tag.TAG_COMPOUND)) {
+            var tag = (CompoundTag) value;
+            if (!tag.hasUUID("Id") || !ids.contains(tag.getUUID("Id"))) continue;
+            SnapshotCarriage parsed = parseSnapshotCarriage(tag, dimId);
+            if (parsed != null) carriages.put(parsed.id(), parsed);
         }
 
         return new DimensionSnapshots(dimId, carriages, assemblies);
@@ -250,197 +231,181 @@ public final class LegacySnapshotReader {
                 : fallbackDimensionId;
         BlockPos origin = readIntArrayPos(tag, "Origin");
 
-        List<RawBlock> blocks = new ArrayList<>();
-        ListTag blockList = tag.getList("Blocks", Tag.TAG_COMPOUND);
-        for (int i = 0; i < blockList.size(); i++) {
-            CompoundTag bt = blockList.getCompound(i);
-            BlockPos pos = readPosFlexible(bt, "Pos");
-            CompoundTag stateTag = bt.getCompound("State");
-            String name = stateTag.getString("Name");
-            if (name.isBlank()) {
-                continue;
-            }
-            Map<String, String> props = new LinkedHashMap<>();
-            if (stateTag.contains("Properties", Tag.TAG_COMPOUND)) {
-                CompoundTag propTag = stateTag.getCompound("Properties");
-                for (String key : propTag.getAllKeys()) {
-                    props.put(key, propTag.getString(key));
-                }
-            }
-            CompoundTag beTag = bt.contains("BlockEntity", Tag.TAG_COMPOUND)
-                    ? bt.getCompound("BlockEntity").copy()
-                    : null;
-            blocks.add(new RawBlock(pos, name, props, beTag));
+        var blocks = new ArrayList<RawBlock>();
+        for (var value : tag.getList("Blocks", Tag.TAG_COMPOUND)) {
+            var block = (CompoundTag) value;
+            RawBlock raw = readBlock(block, readPosFlexible(block, "Pos", BlockPos.ZERO), null);
+            if (raw != null) blocks.add(raw);
         }
-
-        List<BlockPos> supports = new ArrayList<>();
-        if (tag.contains("Supports", Tag.TAG_LIST)) {
-            ListTag supList = tag.getList("Supports", Tag.TAG_COMPOUND);
-            for (int i = 0; i < supList.size(); i++) {
-                supports.add(readPosFlexible(supList.getCompound(i), "Pos"));
-            }
+        var supports = new ArrayList<BlockPos>();
+        for (var value : tag.getList("Supports", Tag.TAG_COMPOUND)) {
+            supports.add(readPosFlexible((CompoundTag) value, "Pos", BlockPos.ZERO));
         }
         return new SnapshotCarriage(id, dimId, origin, List.copyOf(blocks), List.copyOf(supports));
     }
 
+    /** Missing optional sections are common. A malformed one must keep the group pending for retry. */
     public static CreateTrainLegacyLink readTrain(CompoundTag trainTag) {
         if (!LegacyTrainInbox.managed(trainTag)) throw new IllegalArgumentException("Not a managed train");
-        boolean hasCarriages = trainTag.contains("HeXieCarriages", Tag.TAG_LIST);
-        UUID trainId = trainTag.getUUID("Id");
-        UUID assemblyId = trainTag.getUUID("HeXieAssembly");
-        UUID motionOwnerId = trainTag.hasUUID("HeXieMotionOwner") ? trainTag.getUUID("HeXieMotionOwner") : trainId;
-        String motionDim = trainTag.contains("HeXieMotionDimension", Tag.TAG_STRING)
-                ? trainTag.getString("HeXieMotionDimension")
-                : null;
-        List<UUID> carriageIds = new ArrayList<>();
-        if (hasCarriages) {
-            ListTag carList = trainTag.getList("HeXieCarriages", Tag.TAG_COMPOUND);
-            for (int j = 0; j < carList.size(); j++) {
-                CompoundTag entry = carList.getCompound(j);
-                if (entry.hasUUID("Id")) {
-                    carriageIds.add(entry.getUUID("Id"));
-                }
-            }
-        }
-        Map<UUID, CarriageSourceInfo> sources = new LinkedHashMap<>();
-        List<RuntimeCarriageEntry> runtimeCars = new ArrayList<>();
-        List<CouplingConnection> connections = new ArrayList<>();
-        boolean explicitConnections = false;
-        LegacySavedRoute savedRoute = null;
-        LegacyRuntimePlacement placement = null;
-        Set<UUID> derailedCarriages = new HashSet<>();
-        List<LegacyCabModule> cabModules = new ArrayList<>();
-        if (trainTag.contains("HeXieMotion", Tag.TAG_COMPOUND)) {
-            CompoundTag motionTag = trainTag.getCompound("HeXieMotion");
-            Direction fallbackForward = Direction.byName(motionTag.getString("Forward"));
-            if (fallbackForward == null || fallbackForward.getAxis() == Direction.Axis.Y) {
-                fallbackForward = Direction.NORTH;
-            }
-            if (motionTag.contains("Route", Tag.TAG_COMPOUND)) {
-                CompoundTag routeTag = motionTag.getCompound("Route");
-                String routeDim = routeTag.contains("Dimension", Tag.TAG_STRING)
-                        ? routeTag.getString("Dimension")
-                        : motionDim;
-                ListTag nodes = routeTag.getList("Nodes", Tag.TAG_COMPOUND);
-                if (nodes.size() >= 2) {
-                    List<UUID> graphIds = new ArrayList<>();
-                    for (Tag graph : routeTag.getList("Graphs", Tag.TAG_COMPOUND))
-                        graphIds.add(((CompoundTag) graph).getUUID("Id"));
-                    if (graphIds.isEmpty() && routeTag.hasUUID("Graph")) graphIds.add(routeTag.getUUID("Graph"));
-                    savedRoute = new LegacySavedRoute(routeDim, List.copyOf(graphIds),
-                            nodes.stream().map(CompoundTag.class::cast).toList());
-                }
-            }
-            if (motionTag.contains("CarriageSources", Tag.TAG_LIST)) {
-                ListTag srcList = motionTag.getList("CarriageSources", Tag.TAG_COMPOUND);
-                for (int j = 0; j < srcList.size(); j++) {
-                    CompoundTag s = srcList.getCompound(j);
-                    if (!s.hasUUID("Carriage")) {
-                        continue;
-                    }
-                    UUID cid = s.getUUID("Carriage");
-                    UUID srcAsm = s.hasUUID("Assembly") ? s.getUUID("Assembly") : assemblyId;
-                    Direction fwd = Direction.byName(s.getString("Forward"));
-                    if (fwd == null || fwd.getAxis() == Direction.Axis.Y) {
-                        fwd = fallbackForward;
-                    }
-                    Direction modelFwd = Direction.byName(s.getString("ModelForward"));
-                    if (modelFwd != null && modelFwd.getAxis() == Direction.Axis.Y) {
-                        modelFwd = null;
-                    }
-                    sources.put(cid, new CarriageSourceInfo(cid, srcAsm, fwd, modelFwd));
-                }
-            }
-            for (var value : motionTag.getList("DerailedCarriages", Tag.TAG_COMPOUND)) {
-                var entry = (CompoundTag) value;
-                if (!entry.hasUUID("Carriage")) throw new IllegalArgumentException("Missing derailed carriage ID");
-                derailedCarriages.add(entry.getUUID("Carriage"));
-            }
-            if (motionTag.contains("Runtime", Tag.TAG_COMPOUND)) {
-                CompoundTag rtTag = motionTag.getCompound("Runtime");
-                if (rtTag.contains("Placement", Tag.TAG_COMPOUND)) placement = new LegacyRuntimePlacement(rtTag);
-                if (rtTag.contains("Carriages", Tag.TAG_LIST)) {
-                    ListTag rcList = rtTag.getList("Carriages", Tag.TAG_COMPOUND);
-                    for (int j = 0; j < rcList.size(); j++) {
-                        CompoundTag rc = rcList.getCompound(j);
-                        if (rc.hasUUID("Id")) {
-                            UUID carUuid = rc.getUUID("Id");
-                            if (motionTag.getInt("Version") == 1)
-                                sources.put(carUuid, new CarriageSourceInfo(carUuid, motionTag.getUUID("Assembly"),
-                                        fallbackForward, null));
-                            double carDist = readRuntimeDouble(rc, "Distance");
-                            double carSpeed = readRuntimeDouble(rc, "Speed");
-                            if (!Double.isFinite(carSpeed)) carSpeed = 0.0;
-                            // Only archives without a solved placement need a deployment anchor.
-                            double midpoint = carDist;
-                            if (placement == null) {
-                                ListTag bogeys = rc.getList("Bogeys", Tag.TAG_COMPOUND);
-                                double sum = 0;
-                                for (Tag value : bogeys) {
-                                    var b = (CompoundTag) value;
-                                    sum += readRuntimeDouble(b, "Offset") + readRuntimeDouble(b.getCompound("TrackPivot"), "Z");
-                                }
-                                if (!bogeys.isEmpty()) midpoint += sum / bogeys.size();
-                            }
-                            double floorOffset = readRuntimeDouble(rc, "FloorOffset");
-                            List<CouplingEndpoint> endpoints = new ArrayList<>();
-                            for (Tag endpoint : rc.getList("Endpoints", Tag.TAG_COMPOUND)) {
-                                endpoints.add(readEndpoint((CompoundTag) endpoint, floorOffset, rtTag.getInt("Version")));
-                            }
-                            runtimeCars.add(new RuntimeCarriageEntry(
-                                    carUuid, carDist, midpoint,
-                                    carSpeed, List.copyOf(endpoints)));
-                        }
-                    }
-                }
-                explicitConnections = rtTag.contains("Connections", Tag.TAG_LIST);
-                for (Tag entry : rtTag.getList("Connections", Tag.TAG_COMPOUND)) {
-                    CompoundTag connection = (CompoundTag) entry;
-                    connections.add(new CouplingConnection(connection.getUUID("First"), connection.getUUID("Second")));
-                }
-            }
-            String cabKey = motionTag.contains("CabModules", Tag.TAG_LIST)
-                    ? "CabModules"
-                    : (motionTag.contains("AutomaticCabs", Tag.TAG_LIST) ? "AutomaticCabs" : null);
-            if (cabKey != null) {
-                ListTag cabList = motionTag.getList(cabKey, Tag.TAG_COMPOUND);
-                for (int j = 0; j < cabList.size(); j++) {
-                    CompoundTag cab = cabList.getCompound(j);
-                    if (!cab.hasUUID("Carriage") || !cab.contains("Position")) {
-                        continue;
-                    }
-                    UUID cabCarId = cab.getUUID("Carriage");
-                    BlockPos cabPos = readPosFlexible(cab, "Position");
-                    CompoundTag controls = cab.contains("Controls", Tag.TAG_COMPOUND)
-                            ? cab.getCompound("Controls").copy()
-                            : null;
-                    CompoundTag timetableExec = cab.contains("TimetableExecution", Tag.TAG_COMPOUND)
-                            ? cab.getCompound("TimetableExecution").copy()
-                            : null;
-                    long inputSeq = cab.contains("InputSequence", Tag.TAG_ANY_NUMERIC)
-                            ? Math.max(0L, cab.getLong("InputSequence"))
-                            : 0L;
-                    cabModules.add(new LegacyCabModule(cabCarId, cabPos, controls, timetableExec, inputSeq));
-                }
-            }
-        }
-        return new CreateTrainLegacyLink(
-                trainId, assemblyId, motionOwnerId, motionDim,
-                List.copyOf(carriageIds), Map.copyOf(sources), List.copyOf(runtimeCars),
-                List.copyOf(connections), explicitConnections, trainTag.getBoolean("HeXieNativeWheelOrder"),
-                savedRoute, placement, Set.copyOf(derailedCarriages),
-                List.copyOf(cabModules));
+        UUID train = requiredId(trainTag, "Id");
+        UUID assembly = trainTag.getUUID("HeXieAssembly");
+        UUID owner = trainTag.hasUUID("HeXieMotionOwner") ? trainTag.getUUID("HeXieMotionOwner") : train;
+        String dimension = trainTag.contains("HeXieMotionDimension", Tag.TAG_STRING)
+                ? trainTag.getString("HeXieMotionDimension") : null;
+        var motion = compound(trainTag, "HeXieMotion");
+        var runtime = compound(motion, "Runtime");
+        var saved = runtime.contains("Placement") ? new LegacyRuntimePlacement(runtime) : null;
+        var cars = readRuntimeCars(runtime, saved == null);
+        var connections = records(runtime, "Connections");
+        return new CreateTrainLegacyLink(train, assembly, owner, dimension,
+                readIds(records(trainTag, "HeXieCarriages")), readSources(motion, assembly, cars), cars,
+                readConnections(connections), runtime.contains("Connections"), trainTag.getBoolean("HeXieNativeWheelOrder"),
+                readRoute(motion, dimension), saved, readDerailed(motion), readCabs(motion));
     }
 
-    // Runtime endpoints are already route-oriented and floor-adjusted. Undo the height
-    // adjustment here so the new CarriageDefinition applies it exactly once.
+    private static LegacySavedRoute readRoute(CompoundTag motion, String dimension) {
+        var route = compound(motion, "Route");
+        var nodes = records(route, "Nodes");
+        if (nodes.size() < 2) return null;
+        var graphs = readIds(records(route, "Graphs"));
+        if (graphs.isEmpty() && route.hasUUID("Graph")) graphs = List.of(route.getUUID("Graph"));
+        String dim = route.contains("Dimension", Tag.TAG_STRING) ? route.getString("Dimension") : dimension;
+        return new LegacySavedRoute(dim, graphs, nodes.stream().map(node -> ((CompoundTag) node).copy()).toList());
+    }
+
+    private static Map<UUID, CarriageSourceInfo> readSources(CompoundTag motion, UUID assembly,
+                                                             List<RuntimeCarriageEntry> cars) {
+        var result = new LinkedHashMap<UUID, CarriageSourceInfo>();
+        Direction forward = horizontal(motion, "Forward", Direction.NORTH);
+        for (var tag : records(motion, "CarriageSources")) {
+            var source = (CompoundTag) tag;
+            UUID id = requiredId(source, "Carriage");
+            UUID origin = source.hasUUID("Assembly") ? source.getUUID("Assembly") : assembly;
+            var info = new CarriageSourceInfo(id, origin, horizontal(source, "Forward", forward),
+                    horizontal(source, "ModelForward", null));
+            if (result.putIfAbsent(id, info) != null) throw new IllegalArgumentException("Duplicate carriage source " + id);
+        }
+        // Version 1 used the motion owner's assembly and direction for every car.
+        if (motion.getInt("Version") == 1 && !cars.isEmpty()) {
+            UUID origin = requiredId(motion, "Assembly");
+            for (var car : cars) {
+                UUID id = car.carriageId();
+                result.put(id, new CarriageSourceInfo(id, origin, forward, null));
+            }
+        }
+        return Map.copyOf(result);
+    }
+
+    private static Direction horizontal(CompoundTag tag, String key, Direction fallback) {
+        Direction direction = Direction.byName(tag.getString(key));
+        return direction != null && direction.getAxis().isHorizontal() ? direction : fallback;
+    }
+
+    private static List<RuntimeCarriageEntry> readRuntimeCars(CompoundTag runtime, boolean inferMidpoint) {
+        var cars = records(runtime, "Carriages");
+        var result = new ArrayList<RuntimeCarriageEntry>(cars.size());
+        int version = runtime.getInt("Version");
+        for (var tag : cars) {
+            var car = (CompoundTag) tag;
+            UUID id = requiredId(car, "Id");
+            double distance = readRuntimeDouble(car, "Distance");
+            double speed = readRuntimeDouble(car, "Speed");
+            double midpoint = inferMidpoint ? bogeyMidpoint(car, distance) : distance;
+            double floor = readRuntimeDouble(car, "FloorOffset");
+            var endpoints = new ArrayList<CouplingEndpoint>(2);
+            for (var endpoint : records(car, "Endpoints")) {
+                endpoints.add(readEndpoint((CompoundTag) endpoint, floor, version));
+            }
+            result.add(new RuntimeCarriageEntry(id, distance, midpoint, speed, List.copyOf(endpoints)));
+        }
+        return List.copyOf(result);
+    }
+
+    private static double bogeyMidpoint(CompoundTag car, double distance) {
+        var bogeys = records(car, "Bogeys");
+        if (bogeys.isEmpty()) return distance;
+        double sum = 0;
+        for (var tag : bogeys) {
+            var bogey = (CompoundTag) tag;
+            sum += readRuntimeDouble(bogey, "Offset") + readRuntimeDouble(compound(bogey, "TrackPivot"), "Z");
+        }
+        double midpoint = distance + sum / bogeys.size();
+        if (!Double.isFinite(midpoint)) throw new IllegalArgumentException("Non-finite legacy bogey midpoint");
+        return midpoint;
+    }
+
+    private static List<CouplingConnection> readConnections(ListTag entries) {
+        var result = new ArrayList<CouplingConnection>(entries.size());
+        for (var tag : entries) {
+            var edge = (CompoundTag) tag;
+            result.add(new CouplingConnection(requiredId(edge, "First"), requiredId(edge, "Second")));
+        }
+        return List.copyOf(result);
+    }
+
+    private static Set<UUID> readDerailed(CompoundTag motion) {
+        Set<UUID> ids = new HashSet<>();
+        for (var tag : records(motion, "DerailedCarriages")) {
+            UUID id = requiredId((CompoundTag) tag, "Carriage");
+            if (!ids.add(id)) throw new IllegalArgumentException("Duplicate derailed carriage " + id);
+        }
+        return Set.copyOf(ids);
+    }
+
+    private static List<LegacyCabModule> readCabs(CompoundTag motion) {
+        String key = motion.contains("CabModules") ? "CabModules" : "AutomaticCabs";
+        var entries = records(motion, key);
+        if (entries.isEmpty()) return List.of();
+        record Location(UUID car, BlockPos pos) {}
+        var loaded = new HashSet<Location>();
+        var result = new ArrayList<LegacyCabModule>(entries.size());
+        for (var tag : entries) {
+            var cab = (CompoundTag) tag;
+            UUID id = requiredId(cab, "Carriage");
+            BlockPos pos = requiredPosition(cab, "Position");
+            if (!loaded.add(new Location(id, pos))) throw new IllegalArgumentException("Duplicate cab in " + id + " at " + pos);
+            result.add(new LegacyCabModule(id, pos, copyOptional(cab, "Controls"), copyOptional(cab, "TimetableExecution"),
+                    Math.max(0L, cab.getLong("InputSequence"))));
+        }
+        return List.copyOf(result);
+    }
+
+    private static List<UUID> readIds(ListTag entries) {
+        var ids = new ArrayList<UUID>(entries.size());
+        for (var tag : entries) ids.add(requiredId((CompoundTag) tag, "Id"));
+        return List.copyOf(ids);
+    }
+
+    private static UUID requiredId(CompoundTag tag, String key) {
+        if (!tag.hasUUID(key)) throw new IllegalArgumentException("Missing legacy UUID " + key);
+        return tag.getUUID(key);
+    }
+
+    static ListTag records(CompoundTag tag, String key) {
+        Tag value = tag.get(key);
+        if (value == null) return new ListTag();
+        if (value instanceof ListTag list && (list.isEmpty() || list.get(0) instanceof CompoundTag)) return list;
+        throw new IllegalArgumentException("Invalid legacy list " + key);
+    }
+
+    private static CompoundTag compound(CompoundTag tag, String key) {
+        Tag value = tag.get(key);
+        if (value == null) return new CompoundTag();
+        if (value instanceof CompoundTag nested) return nested;
+        throw new IllegalArgumentException("Invalid legacy compound " + key);
+    }
+
+    private static CompoundTag copyOptional(CompoundTag tag, String key) {
+        return tag.contains(key) ? compound(tag, key).copy() : null;
+    }
+
     private static CouplingEndpoint readEndpoint(CompoundTag tag, double floorOffset, int version) {
         String model = tag.contains("Model") ? tag.getString("Model") : CouplingEndpoint.DEFAULT_MODEL;
         CompoundTag axis = tag.getCompound(tag.contains("Axis", Tag.TAG_COMPOUND) ? "Axis" : "Pivot");
         CouplerAdapter adapter = null;
         if (tag.contains("Adapter", Tag.TAG_COMPOUND)) {
             CompoundTag data = tag.getCompound("Adapter");
-            ListTag layers = data.getList("Layers", Tag.TAG_COMPOUND);
+            ListTag layers = records(data, "Layers");
             List<CouplerAdapter> parts = new ArrayList<>();
             if (layers.isEmpty()) parts.add(readAdapter(data));
             else for (Tag layer : layers) parts.add(readAdapter((CompoundTag) layer));
@@ -459,7 +424,7 @@ public final class LegacySnapshotReader {
                     v.contains("Moving") ? renderState(v.getCompound("Moving")) : null, origin,
                     point(v.getCompound("Offset")));
         }
-        return new CouplingEndpoint(tag.getUUID("Id"), cell,
+        return new CouplingEndpoint(requiredId(tag, "Id"), cell,
                 CouplingFacing.valueOf(tag.getString("Facing")),
                 centerAxis, point(tag.getCompound("Start")).plus(up), complete,
                 CouplingKind.valueOf(tag.getString("Kind")),
@@ -468,10 +433,23 @@ public final class LegacySnapshotReader {
     }
 
     private static CouplingEndpoint.RenderState renderState(CompoundTag tag) {
-        var props = tag.getCompound("Properties");
+        return new CouplingEndpoint.RenderState(tag.getString("Block"), properties(tag));
+    }
+
+    private static Map<String, String> properties(CompoundTag state) {
+        var props = state.getCompound("Properties");
         Map<String, String> values = new LinkedHashMap<>();
         for (String key : props.getAllKeys()) values.put(key, props.getString(key));
-        return new CouplingEndpoint.RenderState(tag.getString("Block"), values);
+        return values;
+    }
+
+    private static RawBlock readBlock(CompoundTag tag, BlockPos pos, RawBlock previous) {
+        var state = tag.getCompound("State");
+        String name = state.getString("Name");
+        if (name.isBlank()) return null;
+        CompoundTag entity = tag.contains("BlockEntity", Tag.TAG_COMPOUND) ? tag.getCompound("BlockEntity").copy()
+                : previous != null && name.equals(previous.blockName()) ? previous.blockEntityTag() : null;
+        return new RawBlock(pos, name, properties(state), entity);
     }
 
     private static CouplerAdapter readAdapter(CompoundTag tag) {
@@ -492,9 +470,8 @@ public final class LegacySnapshotReader {
      * the raw 64-bit pattern to {@code ±4.6e18}!
      */
     static double readRuntimeDouble(CompoundTag tag, String key) {
-        if (tag == null || !tag.contains(key)) {
-            return 0.0;
-        }
+        if (tag == null || !tag.contains(key)) return 0.0;
+        if (!tag.contains(key, Tag.TAG_ANY_NUMERIC)) throw new IllegalArgumentException("Invalid legacy motion number " + key);
         double val = tag.contains(key, Tag.TAG_LONG) ? Double.longBitsToDouble(tag.getLong(key)) : tag.getDouble(key);
         if (!Double.isFinite(val)) throw new IllegalArgumentException("Non-finite legacy motion field " + key);
         return val;
@@ -523,52 +500,21 @@ public final class LegacySnapshotReader {
     /** Applies legacy {@code WorkingState.ChangedBlocks} overrides onto snapshot blocks. */
     public static Map<BlockPos, RawBlock> applyWorkingStateChanges(List<RawBlock> baseBlocks, CompoundTag workingState) {
         Map<BlockPos, RawBlock> byPos = new LinkedHashMap<>();
-        for (RawBlock rb : baseBlocks) {
-            byPos.put(rb.localPos(), rb);
+        for (var block : baseBlocks) byPos.put(block.localPos(), block);
+        if (workingState == null) return byPos;
+        for (var value : records(workingState, "ChangedBlocks")) {
+            var item = (CompoundTag) value;
+            BlockPos pos = requiredPosition(item, "Pos");
+            RawBlock changed = readBlock(item, pos, byPos.get(pos));
+            if (changed != null) byPos.put(pos, changed);
         }
-        if (workingState == null) {
-            return byPos;
-        }
-        if (workingState.contains("ChangedBlocks", Tag.TAG_LIST)) {
-            ListTag changed = workingState.getList("ChangedBlocks", Tag.TAG_COMPOUND);
-            for (int i = 0; i < changed.size(); i++) {
-                CompoundTag item = changed.getCompound(i);
-                BlockPos pos = readPosFlexible(item, "Pos");
-                CompoundTag stateTag = item.getCompound("State");
-                String name = stateTag.getString("Name");
-                if (name.isBlank()) {
-                    continue;
-                }
-                Map<String, String> props = new LinkedHashMap<>();
-                if (stateTag.contains("Properties", Tag.TAG_COMPOUND)) {
-                    CompoundTag propTag = stateTag.getCompound("Properties");
-                    for (String k : propTag.getAllKeys()) {
-                        props.put(k, propTag.getString(k));
-                    }
-                }
-                RawBlock prevBlock = byPos.get(pos);
-                CompoundTag beTag = item.contains("BlockEntity", Tag.TAG_COMPOUND)
-                        ? item.getCompound("BlockEntity").copy()
-                        : (prevBlock != null && name.equals(prevBlock.blockName()) ? prevBlock.blockEntityTag() : null);
-                byPos.put(pos, new RawBlock(pos, name, props, beTag));
-            }
-        }
-        if (workingState.contains("Actors", Tag.TAG_LIST)) {
-            ListTag actors = workingState.getList("Actors", Tag.TAG_COMPOUND);
-            for (int i = 0; i < actors.size(); i++) {
-                CompoundTag actor = actors.getCompound(i);
-                if (!actor.contains("BlockEntity", Tag.TAG_COMPOUND)) {
-                    continue;
-                }
-                BlockPos pos = readPosFlexible(actor, "Pos");
-                RawBlock existing = byPos.get(pos);
-                if (existing != null) {
-                    byPos.put(pos, new RawBlock(
-                            existing.localPos(),
-                            existing.blockName(),
-                            existing.properties(),
-                            actor.getCompound("BlockEntity").copy()));
-                }
+        for (var value : records(workingState, "Actors")) {
+            var actor = (CompoundTag) value;
+            if (!actor.contains("BlockEntity", Tag.TAG_COMPOUND)) continue;
+            BlockPos pos = requiredPosition(actor, "Pos");
+            var current = byPos.get(pos);
+            if (current != null) {
+                byPos.put(pos, new RawBlock(pos, current.blockName(), current.properties(), actor.getCompound("BlockEntity").copy()));
             }
         }
         return byPos;
@@ -588,29 +534,26 @@ public final class LegacySnapshotReader {
     }
 
     private static BlockPos readIntArrayPos(CompoundTag tag, String key) {
-        if (tag.contains(key, Tag.TAG_INT_ARRAY)) {
-            int[] arr = tag.getIntArray(key);
-            if (arr.length == 3) {
-                return new BlockPos(arr[0], arr[1], arr[2]);
-            }
-        }
-        return BlockPos.ZERO;
+        return position(tag.getIntArray(key), BlockPos.ZERO);
     }
 
-    private static BlockPos readPosFlexible(CompoundTag tag, String key) {
-        if (tag.contains(key, Tag.TAG_INT_ARRAY)) {
-            int[] arr = tag.getIntArray(key);
-            if (arr.length == 3) {
-                return new BlockPos(arr[0], arr[1], arr[2]);
-            }
+    private static BlockPos position(int[] pos, BlockPos fallback) {
+        return pos.length == 3 ? new BlockPos(pos[0], pos[1], pos[2]) : fallback;
+    }
+
+    private static BlockPos readPosFlexible(CompoundTag tag, String key, BlockPos fallback) {
+        if (tag.contains(key, Tag.TAG_LONG)) return BlockPos.of(tag.getLong(key));
+        if (tag.get(key) instanceof CompoundTag pos) {
+            if (fallback == null && (!pos.contains("X", Tag.TAG_ANY_NUMERIC)
+                    || !pos.contains("Y", Tag.TAG_ANY_NUMERIC) || !pos.contains("Z", Tag.TAG_ANY_NUMERIC))) return null;
+            return new BlockPos(pos.getInt("X"), pos.getInt("Y"), pos.getInt("Z"));
         }
-        if (tag.contains(key, Tag.TAG_COMPOUND)) {
-            CompoundTag c = tag.getCompound(key);
-            return new BlockPos(c.getInt("X"), c.getInt("Y"), c.getInt("Z"));
-        }
-        if (tag.contains(key, Tag.TAG_LONG)) {
-            return BlockPos.of(tag.getLong(key));
-        }
-        return BlockPos.ZERO;
+        return position(tag.getIntArray(key), fallback);
+    }
+
+    private static BlockPos requiredPosition(CompoundTag tag, String key) {
+        BlockPos pos = readPosFlexible(tag, key, null);
+        if (pos == null) throw new IllegalArgumentException("Invalid legacy position " + key);
+        return pos;
     }
 }

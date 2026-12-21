@@ -5,7 +5,7 @@ import java.util.Objects;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Predicate;
 
-/** Verbatim pure-Java port of original {@code H:\hexie} {@code TractionPowerSources}. */
+/** Traction power sources understood by the vehicle configuration. */
 public final class TractionPowerSources {
     private static final List<Predicate<?>> SOURCES = new CopyOnWriteArrayList<>();
 

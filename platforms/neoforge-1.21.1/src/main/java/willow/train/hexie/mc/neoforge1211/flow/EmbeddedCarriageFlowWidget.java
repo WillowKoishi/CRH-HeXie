@@ -29,8 +29,14 @@ import org.joml.Matrix4f;
 import org.joml.Vector3f;
 import org.lwjgl.glfw.GLFW;
 import willow.train.hexie.HexieCore;
+import willow.train.hexie.base.spatial.model.Vec;
 import willow.train.hexie.flow.CarriageFlowLayout;
-import willow.train.hexie.flow.CarriageFlowMotion;
+import willow.train.hexie.flow.CarriageFlowNavigationState;
+import willow.train.hexie.flow.CarriageFlowNavigationState.ModelDims;
+import willow.train.hexie.flow.CarriageFlowPanBounds.Viewport;
+
+import static willow.train.hexie.flow.CarriageFlowNavigationState.CAMERA_PITCH;
+import static willow.train.hexie.flow.CarriageFlowNavigationState.PAN_DRAG_SLOP;
 
 /**
  * Viewport-parameterized, Mac OS 7 styled embeddable 3D CarriageFlow viewer for {@code .crh}
@@ -56,15 +62,7 @@ public final class EmbeddedCarriageFlowWidget implements AutoCloseable {
     private static final int CONTROL_GUTTER_W = 19; // 1px divider + 2px pad + 14px button + 2px pad
     private static final int CONTROL_COUNT = 5;
 
-    private static final int PAN_DRAG_SLOP = 3;
     private static final int STRIP_CLICK_SLOP = 3;
-    private static final float FRONT_YAW = 142f;
-    private static final float CAMERA_PITCH = 44f;
-    private static final double PAN_INERTIA_DAMPING = 6.5;
-    private static final double PAN_MAX_SPEED = 18.0;
-    private static final double PAN_STOP_SPEED = 0.08;
-    private static final double PAN_RESTRICTED_SNAP_DISTANCE = 9.0;
-    private static final double FOCUS_FADE_SECONDS = 0.35;
 
     // Texture-backed Mac OS 7 widget sprite atlas (256x256)
     static final ResourceLocation WIDGETS_TEX = ResourceLocation.fromNamespaceAndPath(
@@ -90,7 +88,7 @@ public final class EmbeddedCarriageFlowWidget implements AutoCloseable {
     private static final int COL_OUTLINE_GOLD = 0xFFFFD36B;
 
     private record StripEntry(long index, double left, double right) {}
-    private record CarriagePress(double mouseX, double mouseY, double pressedAt, long index,
+    private record CarriagePress(double mouseX, double mouseY, double pressedAt,
                                  CarriageFlowPreview.Hit hit) {}
     private record StripPress(double mouseX, double mouseY, double position, double clickSlopX,
                               @Nullable StripEntry entry) {
@@ -126,26 +124,8 @@ public final class EmbeddedCarriageFlowWidget implements AutoCloseable {
     private int acquiredCacheEpoch = -1;
     private int acquiredResourceGen = -1;
 
-    // Navigation & animation state
-    private long selected;
-    private double position, targetPosition;
-    private double lastFrame = now(), lastInput = -100.0;
-    private final CarriageFlowMotion motion = new CarriageFlowMotion();
-    private float neighborVisibility = 0.25f;
-
-    private long phase;
-    private double yaw = FRONT_YAW, fromYaw = FRONT_YAW, targetYaw = FRONT_YAW, viewStarted;
-    private float shell = 1f, fromShell = 1f, targetShell = 1f;
-    private double currentFocusZ;
-
-    private double panZ, panTarget, panVelocity, lastPanInputTime;
-    private double panDragStartX, panDragStartY, panDragStartPosition, panDirectionY;
-    private int panScreenDirection;
-    private boolean panDraggedRight, manualPan;
-    private @Nullable CarriageFlowMotion settlingPan;
-    private long previousFocus;
-    private double focusStarted = Double.NEGATIVE_INFINITY;
-    private boolean draggingPan, panSnapPending, panSnapCaptured;
+    private final CarriageFlowNavigationState nav = new CarriageFlowNavigationState(now());
+    private final Projection projection = new Projection();
 
     // Gesture & hover state
     private @Nullable CarriagePress carriagePress;
@@ -223,15 +203,13 @@ public final class EmbeddedCarriageFlowWidget implements AutoCloseable {
 
     /** Replaces the displayed models. Cached previews are ready on the next render. */
     public void setModels(@Nullable List<CarriageFlowAssets.Model> models) {
+        List<CarriageFlowAssets.Model> next = models == null ? List.of() : List.copyOf(models);
         cancelLoad();
-        releaseLeases();
-        activeModels.clear();
-        activeMetrics.clear();
-        layout = null;
-        sourceModels = models == null ? List.of() : List.copyOf(models);
-        resetNavigationState();
+        sourceModels = next;
+        nav.reset(now());
+        if (next.isEmpty()) releasePreviews();
+        else startPreviews(-1);
         recomputeGeometry();
-        if (!sourceModels.isEmpty()) startPreviews(-1);
     }
 
     public void loadFile(@Nullable Path crhFile) {
@@ -269,7 +247,7 @@ public final class EmbeddedCarriageFlowWidget implements AutoCloseable {
         if (layout == null || activeModels.isEmpty()) {
             return -1;
         }
-        return clampModelIndex(selected);
+        return clampModelIndex(nav.selected());
     }
 
     /** Returns the currently selected carriage model, or {@code null} if empty. */
@@ -302,8 +280,6 @@ public final class EmbeddedCarriageFlowWidget implements AutoCloseable {
     @Override
     public void close() {
         clearModels();
-        hoveredTransform = null;
-        stripEntries.clear();
     }
 
     // -------------------------------------------------------------------------
@@ -336,7 +312,7 @@ public final class EmbeddedCarriageFlowWidget implements AutoCloseable {
             return;
         }
 
-        long previewIndex = draggingStrip ? clampIndex(stripSelection) : clampIndex(selected);
+        long previewIndex = draggingStrip ? clampIndex(stripSelection) : clampIndex(nav.selected());
         int previewModelIdx = clampModelIndex(previewIndex);
 
         // 1. Top miniature horizontal carriage strip
@@ -385,12 +361,12 @@ public final class EmbeddedCarriageFlowWidget implements AutoCloseable {
             leases.get(previewModelIdx).preview().renderRails(sideTrack, railCopies);
 
             double stripRadius = (stripW / 2.0) / stripScale + maxLength / 2.0;
-            long stripFirst = Math.max(0L, layout.floorIndex(position - stripRadius));
-            long stripLast = Math.min(activeModels.size() - 1L, layout.floorIndex(position + stripRadius) + 1L);
+            long stripFirst = Math.max(0L, layout.floorIndex(nav.position() - stripRadius));
+            long stripLast = Math.min(activeModels.size() - 1L, layout.floorIndex(nav.position() + stripRadius) + 1L);
             for (long index = stripFirst; index <= stripLast; index++) {
                 int mIdx = clampModelIndex(index);
-                CrhBlueprintFlowAdapter.CarriagePlacementMetrics m = metricsAt(mIdx);
-                double cx = stripCenterX + (layout.center(index) - position) * stripScale;
+                CrhBlueprintFlowAdapter.CarriagePlacementMetrics m = activeMetrics.get(mIdx);
+                double cx = stripCenterX + (layout.center(index) - nav.position()) * stripScale;
                 double half = m.visualLength() * stripScale / 2.0;
                 if (cx + half < stripLeft || cx - half > stripRight) {
                     continue;
@@ -407,7 +383,7 @@ public final class EmbeddedCarriageFlowWidget implements AutoCloseable {
             // Texture-backed amber focus indicator triangle pointing cleanly up to the rail underside
             int markerX = Math.round(stripCenterX);
             if (draggingStrip) {
-                markerX += (int) Math.round((layout.center(previewIndex) - position) * stripScale);
+                markerX += (int) Math.round((layout.center(previewIndex) - nav.position()) * stripScale);
             }
             markerX = Mth.clamp(markerX, stripLeft + FLOW_MARKER_W / 2, stripRight - (FLOW_MARKER_W + 1) / 2);
             RenderSystem.enableBlend();
@@ -429,43 +405,40 @@ public final class EmbeddedCarriageFlowWidget implements AutoCloseable {
         gui.flush();
         gui.enableScissor(sceneLeft, sceneTop, sceneRight, sceneBottom);
         try {
-            double effectiveFocusZ = currentFocusZ + panZ;
-            Matrix4f camera = new Matrix4f(gui.pose().last().pose()).mul(localCamera(panZ));
+            double effectiveFocusZ = nav.focusZ() + nav.panZ();
+            Matrix4f camera = new Matrix4f(gui.pose().last().pose()).mul(localCamera(nav.panZ()));
             int railCopies = Math.max(1, (int) Math.ceil(visibleRadius / 64.0f));
             leases.get(previewModelIdx).preview().renderRails(camera, railCopies);
 
-            double sceneCenter = position + effectiveFocusZ + panZ;
+            double sceneCenter = nav.position() + effectiveFocusZ;
             long first = Math.max(0L, layout.floorIndex(sceneCenter - visibleRadius - maxLength / 2.0));
             long last = Math.min(activeModels.size() - 1L, layout.floorIndex(sceneCenter + visibleRadius + maxLength / 2.0) + 1L);
-            float focusBlend = draggingStrip
-                    ? 1f
-                    : (float) CarriageFlowLayout.ease((lastFrame - focusStarted) / FOCUS_FADE_SECONDS);
+            float focusBlend = nav.focusBlend(draggingStrip);
 
-            boolean allowPick = !draggingPan
+            boolean allowPick = !nav.draggingPan()
                     && stripPress == null
                     && mouseX >= sceneLeft && mouseX < sceneRight
                     && mouseY >= sceneTop && mouseY < sceneBottom
-                    && Math.abs(position - targetPosition) < 0.02
-                    && (shell > 0.995f || shell < 0.005f);
+                    && nav.isHoverPickReady();
 
             for (long index = first; index <= last; index++) {
                 int mIdx = clampModelIndex(index);
-                CrhBlueprintFlowAdapter.CarriagePlacementMetrics m = metricsAt(mIdx);
+                CrhBlueprintFlowAdapter.CarriagePlacementMetrics m = activeMetrics.get(mIdx);
                 Matrix4f transform = new Matrix4f(camera).translate(
                         (float) -m.alignX(),
                         (float) m.alignY(),
-                        (float) (layout.center(index) - position - m.alignZ()));
+                        (float) (layout.center(index) - nav.position() - m.alignZ()));
                 boolean focused = index == previewIndex;
                 if (focused) {
                     selectedTransform = new Matrix4f(transform);
                 }
-                float emphasis = focused ? focusBlend : (index == previousFocus ? 1f - focusBlend : 0f);
+                float emphasis = focused ? focusBlend : (index == nav.previousFocus() ? 1f - focusBlend : 0f);
                 leases.get(mIdx).preview().render(
                         transform,
-                        Mth.lerp(emphasis, neighborVisibility, 1f),
-                        Mth.lerp(emphasis, 1f, shell));
+                        Mth.lerp(emphasis, nav.neighborVisibility(), 1f),
+                        Mth.lerp(emphasis, 1f, nav.shell()));
                 if (focused && allowPick) {
-                    hovered = leases.get(mIdx).preview().pick(transform, mouseX, mouseY, shell > 0.5f);
+                    hovered = leases.get(mIdx).preview().pick(transform, mouseX, mouseY, nav.shell() > 0.5f);
                     hoveredTransform = transform;
                 }
             }
@@ -480,7 +453,7 @@ public final class EmbeddedCarriageFlowWidget implements AutoCloseable {
 
     private void renderControls(GuiGraphics gui, int mouseX, int mouseY) {
         boolean enabled = layout != null && !activeModels.isEmpty();
-        boolean shellClosed = targetShell > 0.5f;
+        boolean shellClosed = nav.targetShell() > 0.5f;
         int hoveredControl = controlAt(mouseX, mouseY);
         RenderSystem.enableBlend();
         RenderSystem.defaultBlendFunc();
@@ -511,7 +484,7 @@ public final class EmbeddedCarriageFlowWidget implements AutoCloseable {
             return;
         }
 
-        long idx = draggingStrip ? clampIndex(stripSelection) : clampIndex(selected);
+        long idx = draggingStrip ? clampIndex(stripSelection) : clampIndex(nav.selected());
         int displayNum = clampModelIndex(idx) + 1;
         String indexBadge = displayNum + "/" + activeModels.size();
         gui.drawString(font, indexBadge, cursorX, ty, COL_INK, false);
@@ -625,12 +598,12 @@ public final class EmbeddedCarriageFlowWidget implements AutoCloseable {
 
     public boolean mouseClicked(double mouseX, double mouseY, int button) {
         if (button == GLFW.GLFW_MOUSE_BUTTON_LEFT) {
-            panSnapCaptured = false;
+            nav.clearPanSnapCaptured();
         }
         int control = controlAt(mouseX, mouseY);
         if (control >= 0) {
             if (button == GLFW.GLFW_MOUSE_BUTTON_LEFT && layout != null) {
-                activateControl(control);
+                activateControl(control, true);
             }
             return true;
         }
@@ -642,35 +615,31 @@ public final class EmbeddedCarriageFlowWidget implements AutoCloseable {
                     break;
                 }
             }
-            double center = layout.center(selected);
+            double center = layout.center(nav.selected());
             double spacing = activeModels.size() > 1
                     ? Math.min(
-                            selected > 0 ? center - layout.center(selected - 1) : Double.POSITIVE_INFINITY,
-                            selected < activeModels.size() - 1 ? layout.center(selected + 1) - center : Double.POSITIVE_INFINITY)
-                    : metricsAt(0).visualLength();
+                            nav.selected() > 0 ? center - layout.center(nav.selected() - 1) : Double.POSITIVE_INFINITY,
+                            nav.selected() < activeModels.size() - 1 ? layout.center(nav.selected() + 1) - center : Double.POSITIVE_INFINITY)
+                    : activeMetrics.get(0).visualLength();
             double clickSlopX = Math.min(STRIP_CLICK_SLOP, spacing * stripScale / 2.0);
-            panSnapPending = false;
             carriagePress = null;
-            animate();
-            holdPan();
-            manualPan = false;
-            stripPress = new StripPress(mouseX, mouseY, position, clickSlopX, clicked);
-            stripSelection = selected;
+            nav.beginStripPress(now());
+            stripPress = new StripPress(mouseX, mouseY, nav.position(), clickSlopX, clicked);
+            stripSelection = nav.selected();
             draggingStrip = false;
-            draggingPan = false;
             hovered = null;
             return true;
         }
         if (button == GLFW.GLFW_MOUSE_BUTTON_LEFT && layout != null && overScene(mouseX, mouseY)) {
-            panSnapPending = false;
+            nav.setPanSnapPending(false);
             double pressedAt = now();
             if (hovered != null) {
                 animate();
-                holdPan();
-                carriagePress = new CarriagePress(mouseX, mouseY, pressedAt, selected, hovered);
+                nav.holdPan();
+                carriagePress = new CarriagePress(mouseX, mouseY, pressedAt, hovered);
             } else {
                 carriagePress = null;
-                startPan(mouseX, mouseY, pressedAt);
+                nav.startPan(mouseX, mouseY, pressedAt);
             }
             return true;
         }
@@ -678,35 +647,22 @@ public final class EmbeddedCarriageFlowWidget implements AutoCloseable {
     }
 
     public boolean mouseDragged(double mouseX, double mouseY, int button, double dragX, double dragY) {
-        if (button != GLFW.GLFW_MOUSE_BUTTON_LEFT) {
-            return false;
-        }
-        if (panSnapCaptured) {
-            return true;
-        }
-        if (layout == null) {
-            return false;
-        }
+        if (button != GLFW.GLFW_MOUSE_BUTTON_LEFT) return false;
+        if (nav.panSnapCaptured()) return true;
+        if (layout == null) return false;
         if (stripPress != null) {
             dragStrip(mouseX, mouseY);
             return true;
         }
-        if (carriagePress != null) {
-            double dx = mouseX - carriagePress.mouseX();
-            double dy = mouseY - carriagePress.mouseY();
-            if (!draggingPan) {
-                if (Math.abs(dx) <= PAN_DRAG_SLOP && Math.abs(dy) <= PAN_DRAG_SLOP) {
-                    return true;
-                }
-                startPan(carriagePress.mouseX(), carriagePress.mouseY(), carriagePress.pressedAt());
-            }
-            updatePanDrag(mouseX, mouseY);
-            return true;
+        if (!nav.draggingPan()) {
+            if (carriagePress == null) return false;
+            if (Math.abs(mouseX - carriagePress.mouseX()) <= PAN_DRAG_SLOP
+                    && Math.abs(mouseY - carriagePress.mouseY()) <= PAN_DRAG_SLOP) return true;
+            nav.startPan(carriagePress.mouseX(), carriagePress.mouseY(), carriagePress.pressedAt(), now());
         }
-        if (!draggingPan) {
-            return false;
-        }
-        updatePanDrag(mouseX, mouseY);
+        nav.updatePanDrag(mouseX, mouseY, now());
+        hovered = null;
+        if (nav.panSnapCaptured()) clearSelectionHit();
         return true;
     }
 
@@ -714,8 +670,8 @@ public final class EmbeddedCarriageFlowWidget implements AutoCloseable {
         if (button != GLFW.GLFW_MOUSE_BUTTON_LEFT) {
             return false;
         }
-        if (panSnapCaptured) {
-            panSnapCaptured = false;
+        if (nav.panSnapCaptured()) {
+            nav.clearPanSnapCaptured();
             return true;
         }
         if (stripPress != null) {
@@ -731,9 +687,8 @@ public final class EmbeddedCarriageFlowWidget implements AutoCloseable {
         if (carriagePress != null) {
             CarriagePress press = carriagePress;
             carriagePress = null;
-            if (draggingPan) {
-                draggingPan = false;
-                panSnapPending = true;
+            if (nav.draggingPan()) {
+                nav.releasePan();
             } else if (Math.abs(mouseX - press.mouseX()) <= PAN_DRAG_SLOP
                     && Math.abs(mouseY - press.mouseY()) <= PAN_DRAG_SLOP) {
                 playUiClick();
@@ -749,11 +704,8 @@ public final class EmbeddedCarriageFlowWidget implements AutoCloseable {
             }
             return true;
         }
-        if (!draggingPan) {
-            return false;
-        }
-        draggingPan = false;
-        panSnapPending = true;
+        if (!nav.draggingPan()) return false;
+        nav.releasePan();
         return true;
     }
 
@@ -770,16 +722,15 @@ public final class EmbeddedCarriageFlowWidget implements AutoCloseable {
         }
         int step = delta > 0.0 ? -1 : 1;
         if (overStrip(mouseX, mouseY)) {
-            select(selected + step);
+            select(nav.selected() + step);
             return true;
         }
         if (overScene(mouseX, mouseY)) {
             if (overCarriage(mouseX, mouseY)) {
-                orbitBy(step);
+                nav.setPanSnapPending(false);
+                activateControl(step < 0 ? 1 : 2, false);
             } else {
-                panSnapPending = false;
-                panVelocity = 0.0;
-                panTarget = clampPan(panTarget + step * 0.5);
+                nav.scrollPan(step);
             }
             return true;
         }
@@ -792,163 +743,42 @@ public final class EmbeddedCarriageFlowWidget implements AutoCloseable {
         }
         if (keyCode == GLFW.GLFW_KEY_LEFT || keyCode == GLFW.GLFW_KEY_RIGHT) {
             if (stripPress == null) {
-                select(selected + (keyCode == GLFW.GLFW_KEY_LEFT ? -1 : 1));
+                select(nav.selected() + (keyCode == GLFW.GLFW_KEY_LEFT ? -1 : 1));
             }
             return true;
         }
         if (keyCode == GLFW.GLFW_KEY_SPACE) {
-            toggleShell();
-            playUiClick();
+            nav.setPanSnapPending(false);
+            activateControl(0, true);
             return true;
         }
         return false;
     }
 
-    // -------------------------------------------------------------------------
-    // Navigation, Animation & Viewport-Parameterized Camera Math
-    // -------------------------------------------------------------------------
-
     private void animate() {
-        double time = now();
-        double elapsed = Math.min(0.1, Math.max(0.0, time - lastFrame));
-        lastFrame = time;
-        if (stripPress == null) {
-            double previousPosition = position;
-            motion.advance(elapsed);
-            position = motion.position();
-            if (manualPan) {
-                double shift = previousPosition - position;
-                panZ += shift;
-                panTarget += shift;
-            }
-        }
-        double t = CarriageFlowLayout.ease((time - viewStarted) / 0.8);
-        yaw = fromYaw + (targetYaw - fromYaw) * t;
-        shell = (float) (fromShell + (targetShell - fromShell) * t);
-
-        double desiredFocusZ = targetFocusZFor(selected);
-        currentFocusZ += (desiredFocusZ - currentFocusZ) * (1.0 - Math.exp(-elapsed * 10.0));
-        if (Math.abs(desiredFocusZ - currentFocusZ) < 0.0005) {
-            currentFocusZ = desiredFocusZ;
-        }
-
-        if (settlingPan != null) {
-            settlingPan.target(panTarget);
-            settlingPan.advance(elapsed);
-            panZ = settlingPan.position();
-            if (panZ == panTarget && settlingPan.velocity() == 0.0) {
-                settlingPan = null;
-            }
-        } else if (panSnapPending && Math.abs(panVelocity) >= PAN_STOP_SPEED) {
-            double decay = Math.exp(-PAN_INERTIA_DAMPING * elapsed);
-            double requested = panZ + panVelocity * (1.0 - decay) / PAN_INERTIA_DAMPING;
-            panVelocity *= decay;
-            if (Math.abs(panVelocity) < PAN_STOP_SPEED) {
-                panVelocity = 0.0;
-            }
-            movePan(requested);
-        } else if (!draggingPan) {
-            panVelocity = 0.0;
-            panZ += (panTarget - panZ) * (1.0 - Math.exp(-elapsed * 12.0));
-            if (Math.abs(panTarget - panZ) < 0.0001) {
-                panZ = panTarget;
-            }
-        }
-        if (panSnapPending && !draggingPan && panVelocity == 0.0) {
-            panSnapPending = false;
-        }
-        boolean scrolling = draggingStrip || time - lastInput < 0.16;
-        float opacity = scrolling ? 1f : 0.25f + 0.75f * (float) Math.min(1.0, Math.abs(motion.velocity()) / 12.0);
-        neighborVisibility += (opacity - neighborVisibility) * (float) (1.0 - Math.exp(-elapsed * 12.0));
+        long previous = nav.selected();
+        nav.animate(now(), stripPress != null, draggingStrip);
+        if (previous != nav.selected()) clearSelectionHit();
     }
 
     private void select(long index) {
-        if (layout == null || activeModels.isEmpty()) {
-            return;
-        }
-        long clamped = clampIndex(index);
-        panSnapPending = false;
-        carriagePress = null;
-        animate();
-        draggingPan = false;
-        focusCarriage(clamped);
+        nav.select(index, layout, now(), stripPress != null, draggingStrip);
+        clearSelectionHit();
     }
 
-    private void focusCarriage(long index) {
-        long clamped = clampIndex(index);
-        if (clamped != selected) {
-            manualPan = false;
-            previousFocus = selected;
-            focusStarted = draggingStrip ? Double.NEGATIVE_INFINITY : lastFrame;
-            if (settlingPan == null && (panZ != 0.0 || panVelocity != 0.0)) {
-                settlingPan = new CarriageFlowMotion();
-                settlingPan.restore(panZ, panVelocity, 0.0);
-            }
-            panTarget = 0.0;
-            selected = clamped;
-        }
-        panVelocity = 0.0;
-        targetPosition = layout.center(selected);
-        motion.target(targetPosition);
-        lastInput = now();
+    private void clearSelectionHit() {
+        carriagePress = null;
         selectedTransform = null;
         hovered = null;
+        hoveredTransform = null;
     }
 
-    private void toggleShell() {
-        panSnapPending = false;
-        animate();
-        fromYaw = yaw;
-        fromShell = shell;
-        panVelocity = 0.0;
-        targetShell = targetShell > 0.5f ? 0f : 1f;
-        targetYaw = FRONT_YAW + phase * 90.0;
-        viewStarted = now();
+    private void activateControl(int control, boolean click) {
+        long previous = nav.selected();
+        if (!nav.activateControl(control, now())) return;
+        if (previous != nav.selected()) clearSelectionHit();
         hovered = null;
-    }
-
-    private void orbitBy(int delta) {
-        panSnapPending = false;
-        animate();
-        fromYaw = yaw;
-        fromShell = shell;
-        panVelocity = 0.0;
-        phase += delta < 0 ? -1 : 1;
-        targetYaw = FRONT_YAW + phase * 90.0;
-        viewStarted = now();
-        hovered = null;
-    }
-
-    private void activateControl(int control) {
-        if (layout == null || activeModels.isEmpty()) {
-            return;
-        }
-        animate();
-        if (control >= 3) {
-            double screenX = localCamera(0.0).transformDirection(new Vector3f(0f, 0f, -1f)).x;
-            if (Math.abs(screenX) < 0.0001) {
-                screenX = -Math.sin(Math.toRadians(targetYaw));
-            }
-            double step = (control == 3 ? -1.0 : 1.0) * (screenX >= 0.0 ? 1.0 : -1.0);
-            if ((panTarget - panZ) * step < 0.0) {
-                panTarget = panZ;
-            }
-            panTarget = clampPan(panTarget + step);
-        } else if (control == 0) {
-            fromYaw = yaw;
-            fromShell = shell;
-            targetShell = targetShell > 0.5f ? 0f : 1f;
-            targetYaw = FRONT_YAW + phase * 90.0;
-            viewStarted = now();
-        } else {
-            fromYaw = yaw;
-            fromShell = shell;
-            phase += control == 1 ? -1 : 1;
-            targetYaw = FRONT_YAW + phase * 90.0;
-            viewStarted = now();
-        }
-        hovered = null;
-        playUiClick();
+        if (click) playUiClick();
     }
 
     private void dragStrip(double mx, double my) {
@@ -962,128 +792,49 @@ public final class EmbeddedCarriageFlowWidget implements AutoCloseable {
         double minPos = layout.center(0);
         double maxPos = layout.center(activeModels.size() - 1L);
         double nextPosition = Mth.clamp(stripPress.position() - (mx - stripPress.mouseX()) / stripScale, minPos, maxPos);
-        if (nextPosition != position) {
-            position = nextPosition;
-            stripSelection = clampIndex(layout.selectDuringDrag(stripSelection, position));
-            motion.restore(position, 0.0, targetPosition);
+        if (nextPosition != nav.position()) {
+            nav.setStripDragPosition(nextPosition);
+            stripSelection = clampIndex(layout.selectDuringDrag(stripSelection, nextPosition));
         }
         hovered = null;
     }
 
-    private void holdPan() {
-        settlingPan = null;
-        panTarget = panZ;
-        panVelocity = 0.0;
-    }
-
-    private void startPan(double mx, double my, double startedAt) {
-        panSnapPending = false;
-        animate();
-        holdPan();
-        panDragStartX = mx;
-        panDragStartY = panDirectionY = my;
-        panScreenDirection = 0;
-        panDraggedRight = false;
-        panDragStartPosition = position + panZ;
-        manualPan = true;
-        lastPanInputTime = startedAt;
-        draggingPan = true;
-    }
-
-    private void updatePanDrag(double mx, double my) {
-        animate();
-        double dy = my - panDirectionY;
-        panDraggedRight = mx - panDragStartX > PAN_DRAG_SLOP;
-        if (Math.abs(dy) >= 1.0 || (panScreenDirection == 0 && dy != 0.0)) {
-            panScreenDirection = dy < 0.0 ? -1 : 1;
-            panDirectionY = my;
+    /** Blueprint bounds can be off-center and extend above or below the position of the track. */
+    private final class Projection implements CarriageFlowNavigationState.PreviewProjection {
+        @Override public Vec panDirection() {
+            Vector3f axis = localCamera(0).transformDirection(new Vector3f(0, 0, -1));
+            return new Vec(axis.x, axis.y, axis.z);
         }
-        Vector3f direction = localCamera(0.0).transformDirection(new Vector3f(0f, 0f, -1f));
-        double lengthSq = (double) direction.x * direction.x + (double) direction.y * direction.y;
-        double delta = lengthSq > 1e-8
-                ? ((mx - panDragStartX) * direction.x + (my - panDragStartY) * direction.y) / lengthSq
-                : 0.0;
-        double requested = panDragStartPosition + delta - position;
-        double time = now();
-        double elapsed = time - lastPanInputTime;
-        if (elapsed > 1e-4) {
-            double sampledVelocity = Math.clamp((requested - panZ) / elapsed, -PAN_MAX_SPEED, PAN_MAX_SPEED);
-            panVelocity += (sampledVelocity - panVelocity) * (1.0 - Math.exp(-elapsed * 18.0));
-        }
-        lastPanInputTime = time;
-        hovered = null;
-        movePan(requested);
-    }
 
-    private void movePan(double requested) {
-        if (layout == null || activeModels.isEmpty() || requested == panZ) {
-            return;
+        @Override public double halfVisible(int model, double centerZ, int direction) {
+            var m = activeMetrics.get(model);
+            return panForHalfVisibleInViewport(localCamera(0),
+                    (m.visualMinX() + m.visualMaxX()) * 0.5 - m.alignX(),
+                    (m.visualBottomY() + m.visualTopY()) * 0.5,
+                    centerZ, m.visualWidth(), m.visualHeight(), m.visualLength(),
+                    direction, sceneLeft, sceneRight, sceneTop, sceneBottom);
         }
-        int direction = requested < panZ ? -1 : 1;
-        long neighborIndex = selected + direction;
-        if (neighborIndex < 0L || neighborIndex >= activeModels.size()) {
-            double clamped = clampPan(requested);
-            panZ = panTarget = clamped;
-            if (clamped == requested) {
-                return;
+
+        @Override public double clampPan(double requested) {
+            var m = activeMetrics.get(selectedIndex());
+            Matrix4f camera = localCamera(0);
+            double minX = Double.POSITIVE_INFINITY, maxX = Double.NEGATIVE_INFINITY;
+            double minY = Double.POSITIVE_INFINITY, maxY = Double.NEGATIVE_INFINITY;
+            Vector3f corner = new Vector3f();
+            for (int i = 0; i < 8; i++) {
+                float x = (float) (((i & 4) == 0 ? m.visualMinX() : m.visualMaxX()) - m.alignX());
+                float y = (float) (((i & 2) == 0 ? m.visualMinY() : m.visualMaxY()) + m.alignY());
+                float z = (float) (((i & 1) == 0 ? m.visualMinZ() : m.visualMaxZ()) - m.alignZ());
+                camera.transformPosition(corner.set(x, y, z));
+                minX = Math.min(minX, corner.x);
+                maxX = Math.max(maxX, corner.x);
+                minY = Math.min(minY, corner.y);
+                maxY = Math.max(maxY, corner.y);
             }
-            panVelocity = 0.0;
-            return;
+            Vector3f direction = camera.transformDirection(corner.set(0, 0, -1));
+            return clampPanToViewport(requested, minX, maxX, minY, maxY, direction.x, direction.y,
+                    sceneLeft, sceneRight, sceneTop, sceneBottom, sceneScale);
         }
-        double threshold = panSnapPosition(direction) - position;
-        if (direction * (requested - threshold) < 0.0) {
-            panZ = panTarget = requested;
-            return;
-        }
-        panZ = Math.clamp(threshold, Math.min(panZ, requested), Math.max(panZ, requested));
-        if (draggingPan) {
-            draggingPan = false;
-            panSnapCaptured = true;
-            carriagePress = null;
-        }
-        panSnapPending = false;
-        focusCarriage(neighborIndex);
-    }
-
-    private double panSnapPosition(int direction) {
-        if (panScreenDirection < 0) {
-            if (direction < 0 && panDraggedRight && Math.abs(Math.IEEEremainder(yaw - FRONT_YAW, 360.0)) < 1e-4) {
-                return halfVisiblePanPosition(direction);
-            }
-            double len = metricsAt(clampModelIndex(selected)).visualLength();
-            return panDragStartPosition + direction * len;
-        }
-        if (panScreenDirection == 0) {
-            double center = layout.center(selected);
-            double midpoint = center + (layout.center(selected + direction) - center) / 2.0;
-            double bound = position + clampPan(direction < 0 ? Double.NEGATIVE_INFINITY : Double.POSITIVE_INFINITY);
-            if (direction * (bound - midpoint) >= 0.0) {
-                return midpoint;
-            }
-        }
-        return halfVisiblePanPosition(direction);
-    }
-
-    private double halfVisiblePanPosition(int direction) {
-        double center = layout.center(selected);
-        long neighborIdx = clampIndex(selected + direction);
-        double neighborCenter = layout.center(neighborIdx);
-        CrhBlueprintFlowAdapter.CarriagePlacementMetrics neighborMetrics = metricsAt(clampModelIndex(neighborIdx));
-        double pan = panForHalfVisibleInViewport(
-                localCamera(0.0),
-                (neighborMetrics.visualMinX() + neighborMetrics.visualMaxX()) * 0.5 - neighborMetrics.alignX(),
-                (neighborMetrics.visualBottomY() + neighborMetrics.visualTopY()) * 0.5,
-                neighborCenter - position,
-                neighborMetrics.visualWidth(),
-                neighborMetrics.visualHeight(),
-                neighborMetrics.visualLength(),
-                direction,
-                sceneLeft, sceneRight, sceneTop, sceneBottom);
-        if (Double.isFinite(pan)) {
-            double visiblePos = position + pan;
-            return direction < 0 ? Math.min(center, visiblePos) : Math.max(center, visiblePos);
-        }
-        return center + direction * Math.min(PAN_RESTRICTED_SNAP_DISTANCE, Math.abs(neighborCenter - center) / 2.0);
     }
 
     private Matrix4f localCamera(double pan) {
@@ -1091,44 +842,16 @@ public final class EmbeddedCarriageFlowWidget implements AutoCloseable {
                 .translate(sceneCenterX, trackOriginY, 200f)
                 .scale(sceneScale, -sceneScale, sceneScale)
                 .rotateX((float) Math.toRadians(CAMERA_PITCH))
-                .rotateY((float) Math.toRadians(yaw))
-                .translate(0f, 0f, (float) -(currentFocusZ + pan));
-    }
-
-    private double clampPan(double requested) {
-        if (layout == null || activeModels.isEmpty()) {
-            return 0.0;
-        }
-        CrhBlueprintFlowAdapter.CarriagePlacementMetrics m = metricsAt(clampModelIndex(selected));
-        Matrix4f camera = localCamera(0.0);
-        float[] xs = {(float) (m.visualMinX() - m.alignX()), (float) (m.visualMaxX() - m.alignX())};
-        float[] ys = {(float) (m.visualMinY() + m.alignY()), (float) (m.visualMaxY() + m.alignY())};
-        float[] zs = {(float) (m.visualMinZ() - m.alignZ()), (float) (m.visualMaxZ() - m.alignZ())};
-        double minX = Double.POSITIVE_INFINITY, maxX = Double.NEGATIVE_INFINITY;
-        double minY = Double.POSITIVE_INFINITY, maxY = Double.NEGATIVE_INFINITY;
-        for (int ix = 0; ix < 2; ix++) {
-            for (int iy = 0; iy < 2; iy++) {
-                for (int iz = 0; iz < 2; iz++) {
-                    Vector3f corner = camera.transformPosition(new Vector3f(xs[ix], ys[iy], zs[iz]));
-                    minX = Math.min(minX, corner.x);
-                    maxX = Math.max(maxX, corner.x);
-                    minY = Math.min(minY, corner.y);
-                    maxY = Math.max(maxY, corner.y);
-                }
-            }
-        }
-        Vector3f direction = camera.transformDirection(new Vector3f(0f, 0f, -1f));
-        return clampPanToViewport(
-                requested, minX, maxX, minY, maxY, direction.x, direction.y,
-                sceneLeft, sceneRight, sceneTop, sceneBottom, sceneScale);
+                .rotateY((float) Math.toRadians(nav.yaw()))
+                .translate(0f, 0f, (float) -(nav.focusZ() + pan));
     }
 
     private boolean overCarriage(double mx, double my) {
         if (layout == null || selectedTransform == null || leases.isEmpty()) {
             return false;
         }
-        return leases.get(clampModelIndex(selected)).preview()
-                .pick(selectedTransform, mx, my, shell > 0.5f) != null;
+        return leases.get(clampModelIndex(nav.selected())).preview()
+                .pick(selectedTransform, mx, my, nav.shell() > 0.5f) != null;
     }
 
     private boolean overStrip(double mx, double my) {
@@ -1210,10 +933,7 @@ public final class EmbeddedCarriageFlowWidget implements AutoCloseable {
 
     private void startPreviews(long previous) {
         if (pending != null) pending.close();
-        releaseLeases();
-        activeModels.clear();
-        activeMetrics.clear();
-        layout = null;
+        releasePreviews();
         acquiredCacheEpoch = CrhBlueprintFlowAdapter.cacheEpoch();
         acquiredResourceGen = CarriageFlowClient.resourceGeneration;
         restoreIndex = previous;
@@ -1227,7 +947,7 @@ public final class EmbeddedCarriageFlowWidget implements AutoCloseable {
         CrhBlueprintFlowAdapter.ensureCacheContext(level);
         if (files == null && (acquiredCacheEpoch != CrhBlueprintFlowAdapter.cacheEpoch()
                 || acquiredResourceGen != CarriageFlowClient.resourceGeneration)) {
-            startPreviews(pending != null ? restoreIndex : selected);
+            startPreviews(pending != null ? restoreIndex : nav.selected());
         }
         if (!isLoading()) return;
         long deadline = System.nanoTime() + BUILD_SLICE_NS;
@@ -1256,77 +976,25 @@ public final class EmbeddedCarriageFlowWidget implements AutoCloseable {
                 activeMetrics.stream().mapToDouble(CrhBlueprintFlowAdapter.CarriagePlacementMetrics::visualLength).toArray(),
                 activeModels.stream().mapToDouble(CarriageFlowAssets.Model::frontGap).toArray(),
                 activeModels.stream().mapToDouble(CarriageFlowAssets.Model::rearGap).toArray());
-        if (restoreIndex < 0) {
-            resetNavigationForLoadedModels();
-        } else {
-            selected = clampIndex(restoreIndex);
-            targetPosition = layout.center(selected);
-            position = targetPosition;
-            motion.restore(position, 0.0, targetPosition);
-            currentFocusZ = targetFocusZFor(selected);
-        }
         recomputeGeometry();
+        var dimensions = activeMetrics.stream()
+                .map(m -> new ModelDims(m.visualWidth(), m.visualHeight(), m.visualLength())).toList();
+        nav.bindPreview(layout, dimensions, projection, restoreIndex, now());
     }
 
-    private CrhBlueprintFlowAdapter.CarriagePlacementMetrics metricsAt(int modelIdx) {
-        if (modelIdx >= 0 && modelIdx < activeMetrics.size()) {
-            return activeMetrics.get(modelIdx);
-        }
-        return CrhBlueprintFlowAdapter.metricsFor(activeModels.get(modelIdx));
-    }
-
-    private void releaseLeases() {
-        for (CrhBlueprintFlowAdapter.PreviewLease lease : leases) {
-            lease.close();
-        }
-        leases.clear();
-    }
-
-    private void resetNavigationState() {
-        selected = 0L;
-        previousFocus = 0L;
-        position = 0.0;
-        targetPosition = 0.0;
-        motion.reset();
-        phase = 0L;
-        yaw = fromYaw = targetYaw = FRONT_YAW;
-        shell = fromShell = targetShell = 1f;
-        currentFocusZ = 0.0;
-        panZ = panTarget = panVelocity = lastPanInputTime = 0.0;
-        settlingPan = null;
-        focusStarted = Double.NEGATIVE_INFINITY;
-        manualPan = false;
-        draggingPan = false;
-        panSnapPending = false;
-        panSnapCaptured = false;
-        carriagePress = null;
+    private void releasePreviews() {
+        // Presses, hover hits and strip entries refer to the old meshes.
+        clearSelectionHit();
         stripPress = null;
         draggingStrip = false;
-        hovered = null;
-        selectedTransform = null;
-        lastFrame = now();
-        lastInput = -100.0;
-    }
-
-    private void resetNavigationForLoadedModels() {
-        resetNavigationState();
-        if (layout != null && !activeModels.isEmpty()) {
-            selected = 0L;
-            targetPosition = layout.center(0L);
-            position = targetPosition - 1.2;
-            motion.restore(position, 6.0, targetPosition);
-            currentFocusZ = targetFocusZFor(0L);
-            neighborVisibility = 1f;
-            lastInput = now();
-        }
-    }
-
-    private double targetFocusZFor(long index) {
-        if (activeModels.isEmpty()) {
-            return 0.0;
-        }
-        double len = metricsAt(clampModelIndex(index)).visualLength();
-        return -Math.max(0.0, len / 2.0 - 3.0);
+        stripEntries.clear();
+        nav.cancelInteractions();
+        nav.bindScene(null, List.of(), 0, sceneScale, trackOriginY);
+        layout = null;
+        for (var lease : leases) lease.close();
+        leases.clear();
+        activeModels.clear();
+        activeMetrics.clear();
     }
 
     private long clampIndex(long index) {
@@ -1375,24 +1043,7 @@ public final class EmbeddedCarriageFlowWidget implements AutoCloseable {
     static double clampPanToViewport(
             double value, double minX, double maxX, double minY, double maxY,
             double dx, double dy, double left, double right, double top, double bottom, double margin) {
-        double low = Double.NEGATIVE_INFINITY;
-        double high = Double.POSITIVE_INFINITY;
-        double marginX = Math.min(margin, Math.max(0.0, (right - left) * 0.4));
-        double marginY = Math.min(margin, Math.max(0.0, (bottom - top) * 0.4));
-        double[][] axes = {
-                {minX, maxX, left, right, dx, marginX},
-                {minY, maxY, top, bottom, dy, marginY}
-        };
-        for (double[] axis : axes) {
-            if (Math.abs(axis[4]) < 1e-8) {
-                continue;
-            }
-            double a = (axis[2] + axis[5] - axis[1]) / axis[4];
-            double b = (axis[3] - axis[5] - axis[0]) / axis[4];
-            low = Math.max(low, Math.min(a, b));
-            high = Math.min(high, Math.max(a, b));
-        }
-        return low <= high ? Math.max(low, Math.min(high, value)) : 0.0;
+        return new Viewport(left, right, top, bottom).clamp(value, minX, maxX, minY, maxY, dx, dy, margin);
     }
 
     /** Computes the pan offset at which half of a neighbor carriage intersects the given viewport. */
@@ -1406,42 +1057,7 @@ public final class EmbeddedCarriageFlowWidget implements AutoCloseable {
     static double panForHalfVisibleInViewport(
             Matrix4f camera, double centerX, double centerY, double centerZ, double width, double height, double length,
             int direction, double left, double right, double top, double bottom) {
-        Vector3f center = camera.transformPosition(new Vector3f((float) centerX, (float) centerY, (float) centerZ));
-        Vector3f across = camera.transformDirection(new Vector3f((float) (width / 2.0), 0f, 0f));
-        Vector3f up = camera.transformDirection(new Vector3f(0f, (float) (height / 2.0), 0f));
-        Vector3f along = camera.transformDirection(new Vector3f(0f, 0f, 1f));
-        double[][] axes = {{1, 0}, {0, 1}, {-across.y, across.x}, {-up.y, up.x}};
-        double low = Double.NEGATIVE_INFINITY;
-        double high = Double.POSITIVE_INFINITY;
-        for (double[] axis : axes) {
-            double ax = axis[0];
-            double ay = axis[1];
-            if (ax * ax + ay * ay < 1e-12) {
-                continue;
-            }
-            double viewportCenter = ax * (left + right) / 2.0 + ay * (top + bottom) / 2.0;
-            double radius = Math.abs(ax) * (right - left) / 2.0 + Math.abs(ay) * (bottom - top) / 2.0
-                    + Math.abs(ax * across.x + ay * across.y) + Math.abs(ax * up.x + ay * up.y);
-            double offset = ax * center.x + ay * center.y - viewportCenter;
-            double rate = ax * along.x + ay * along.y;
-            if (Math.abs(rate) < 1e-8) {
-                if (Math.abs(offset) > radius) {
-                    return Double.NaN;
-                }
-                continue;
-            }
-            double a = (-radius - offset) / rate;
-            double b = (radius - offset) / rate;
-            low = Math.max(low, Math.min(a, b));
-            high = Math.min(high, Math.max(a, b));
-        }
-        if (high <= low) {
-            return Double.NaN;
-        }
-        double required = Math.min(length / 2.0, high - low);
-        if (direction < 0) {
-            return length / 2.0 - required - low;
-        }
-        return -length / 2.0 + required - high;
+        return CarriageFlowPanBounds.panForHalfVisible(new Viewport(left, right, top, bottom),
+                camera, centerX, centerY, centerZ, width, height, length, direction);
     }
 }

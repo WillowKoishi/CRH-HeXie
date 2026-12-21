@@ -22,7 +22,7 @@ import willow.train.hexie.mc.neoforge1211.signage.UpperPanelTypes;
  * <ul>
  *   <li>CR200J panel shapes map verbatim from original {@code CR200jPanelBlocks} {@code module_type 0 / 1 / 3}
  *       ({@code 0 -> centered_panel}, {@code 1 -> centered_wide_panel}, {@code 3 -> centered_wide_single_panel});</li>
- *   <li>All 26 blocks retain tool-required {@code metalProps()} (P0-4);</li>
+ *   <li>All 26 blocks retain tool-required {@code metalProps()};</li>
  *   <li>{@code ladder_marshalled_cr200j} uses {@link WindowAndLadderBlocks.Train25LadderBlock} and is never climbable;</li>
  *   <li>5 bottom/upper/slab conversion mappings wire into Z8 {@code PanelConversionRegistry}.</li>
  * </ul>
@@ -72,7 +72,7 @@ public final class Cr200jPackRegistries {
         regPart("panel_cr200j_marshalled_top_3",
                 () -> new FacingAndHingeBlocks.GlassFacingHingeBlock(metalProps(), edgePanel1));
 
-        // CR200jPanelBlocks verbatim from H:\hexie BlockInit.java (module_type 0 / 1 / 3):
+        // CR200jPanelBlocks from legacy HeXie BlockInit.java (module_type 0 / 1 / 3):
         //   module_type == 0 -> centered_panel
         //   module_type == 1 -> centered_wide_panel
         //   module_type == 3 -> centered_wide_single_panel

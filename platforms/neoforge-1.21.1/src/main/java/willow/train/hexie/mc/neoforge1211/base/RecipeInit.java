@@ -8,7 +8,7 @@ import net.neoforged.neoforge.registries.DeferredHolder;
 import net.neoforged.neoforge.registries.DeferredRegister;
 import willow.train.hexie.HexieCore;
 
-/** Verbatim port of original {@code H:\hexie} {@code RecipeInit}. */
+/** Recipe registration for the blueprint table. */
 public class RecipeInit {
     public static final DeferredRegister<RecipeType<?>> RECIPE = DeferredRegister.create(Registries.RECIPE_TYPE, HexieCore.MOD_ID);
 

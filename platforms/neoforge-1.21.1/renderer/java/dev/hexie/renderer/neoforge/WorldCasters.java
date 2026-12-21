@@ -1,231 +1,45 @@
 package dev.hexie.renderer.neoforge;
 
-import dev.hexie.renderer.*;
-import dev.hexie.renderer.mc.*;
+import dev.hexie.renderer.GroupPose;
+import dev.hexie.renderer.LightState;
+import dev.hexie.renderer.Pose;
+import dev.hexie.renderer.StructureRevision;
+import dev.hexie.renderer.Triangle;
+import dev.hexie.renderer.Vec;
+import dev.hexie.renderer.mc.ClientRenderState;
+import dev.hexie.renderer.mc.ForwardLight;
+import dev.hexie.renderer.mc.RenderSettings;
+import dev.hexie.renderer.mc.RendererBackend;
+import dev.hexie.renderer.mc.WorldPoseTable;
+import dev.hexie.renderer.neoforge.ShadowBatch.GeometryRange;
 import dev.hexie.renderer.parse.CompiledMesh;
 import dev.hexie.renderer.sable.ShipSpace;
-import dev.hexie.renderer.neoforge.ShadowBatch.GeometryRange;
-import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
-import java.util.*;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.WeakHashMap;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
-import net.minecraft.client.renderer.RenderType;
-import net.minecraft.client.renderer.block.BlockRenderDispatcher;
-import net.minecraft.client.renderer.block.model.BakedQuad;
-import net.minecraft.client.resources.model.BakedModel;
-import net.minecraft.client.resources.model.MultiPartBakedModel;
-import net.minecraft.client.resources.model.SimpleBakedModel;
-import net.minecraft.client.resources.model.WeightedBakedModel;
-import net.minecraft.core.BlockPos;
-import net.minecraft.core.Direction;
-import net.minecraft.util.RandomSource;
-import net.minecraft.world.level.block.AzaleaBlock;
-import net.minecraft.world.level.block.BambooStalkBlock;
-import net.minecraft.world.level.block.BasePressurePlateBlock;
-import net.minecraft.world.level.block.BaseRailBlock;
-import net.minecraft.world.level.block.Block;
-import net.minecraft.world.level.block.Blocks;
-import net.minecraft.world.level.block.BushBlock;
-import net.minecraft.world.level.block.ButtonBlock;
-import net.minecraft.world.level.block.CarpetBlock;
-import net.minecraft.world.level.block.DiodeBlock;
-import net.minecraft.world.level.block.DoublePlantBlock;
-import net.minecraft.world.level.block.FireBlock;
-import net.minecraft.world.level.block.HalfTransparentBlock;
-import net.minecraft.world.level.block.LanternBlock;
-import net.minecraft.world.level.block.LeavesBlock;
-import net.minecraft.world.level.block.LeverBlock;
-import net.minecraft.world.level.block.PinkPetalsBlock;
-import net.minecraft.world.level.block.RedStoneWireBlock;
-import net.minecraft.world.level.block.RenderShape;
-import net.minecraft.world.level.block.SnowLayerBlock;
-import net.minecraft.world.level.block.StainedGlassPaneBlock;
-import net.minecraft.world.level.block.SweetBerryBushBlock;
-import net.minecraft.world.level.block.TorchBlock;
-import net.minecraft.world.level.block.WallTorchBlock;
-import net.minecraft.world.level.block.WaterlilyBlock;
-import net.minecraft.world.level.block.state.BlockState;
-import net.minecraft.world.level.chunk.LevelChunkSection;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
-import net.minecraft.world.phys.shapes.CollisionContext;
-import net.minecraft.world.phys.shapes.VoxelShape;
-import net.neoforged.neoforge.client.ChunkRenderTypeSet;
-import net.neoforged.neoforge.client.model.data.ModelData;
-import net.neoforged.neoforge.common.Tags;
 
-/**
- * Per-section incrementally cached terrain shadow geometry:
- * - Greedy-merged opaque full cubes (instanced boxes) for fast terrain occlusion
- * - Exact BakedModel opaque & alpha-tested cutout triangles for ALL non-full / cutout vanilla & modded blocks
- *   (leaves, iron bars, copper grates, stairs, slabs, fences, walls, doors, trapdoors, chains, lanterns,
- *   Create tracks/girders/signals/copycats, FramedBlocks slopes/arches, HeXie signals/catenary/windows!)
- * - Cached exact world-space & GPU-instanced triangles for static carriage shells and moving Create trains
- * - Full multi-light emitter extraction & Photon-style atmospheric daylight/weather computation.
- */
+import static dev.hexie.renderer.neoforge.ShadowVertexBuffer.TRI_FLOATS;
+import static dev.hexie.renderer.neoforge.TerrainShadowCache.MAX_CUTOUT_TRIS;
+import static dev.hexie.renderer.neoforge.TerrainShadowCache.MAX_OPAQUE_TRIS;
+
+/** Combines resident terrain, static models, moving groups and ship casters for the forward lighting pass. */
 final class WorldCasters {
     private static final int MAX_FORWARD_LAMPS = 1024;
-    private static final int MAX_BOXES = 65536;
-    private static final int MAX_OPAQUE_TRIS = 393216;
-    private static final int MAX_CUTOUT_TRIS = 196608;
-    private static final int TRI_FLOATS = 3 * GpuShadowMap.TRI_STRIDE_FLOATS; // 18 floats per triangle
-    private static final int SECTION_RADIUS_XZ = 8; // 17x17 chunks = 272x272 blocks (matches 128-block sun shadow + 256x96x256 light grid!)
-    private static final int SECTION_RADIUS_Y = 3;  // 7 sections = 112 blocks tall
-    private static final int MAX_NEW_SECTIONS_PER_FRAME = 20;
-    private static final int MAX_NEW_SECTIONS_FAST_MOVE = 64;
-    private static final long MAX_SCAN_BUDGET_NS = 1_500_000L;      // Smooth 1.5ms/frame when stationary
-    private static final long MAX_SCAN_BUDGET_FAST_NS = 2_500_000L; // Faster 2.5ms/frame catch-up at 200-350 km/h
-    private static final long REPACK_THROTTLE_NS = 90_000_000L;
-    private static final long REPACK_THROTTLE_FAST_NS = 30_000_000L;
-    private static final Direction[] DIRECTIONS = Direction.values();
-    private static final float[] EMPTY_FLOATS = new float[0];
-
-    private static final int STRIP_CLUSTER_SPAN = 2;
-
-    private record StripEmitter(BlockState state, int lx, int ly, int lz, int wx, int wy, int wz,
-                                int emission, boolean isCeilingRoof, double ceilingY) {}
-
-    private static final class StripCluster {
-        final BlockState state;
-        final Block block;
-        final int ly, wy;
-        final boolean isCeilingRoof;
-        final long idPos;
-        int minLx, maxLx, minLz, maxLz;
-        int repLx, repLz;
-        int maxEmission;
-        double sumX, sumY, sumZ;
-        int count;
-        final List<StripEmitter> members = new ArrayList<>(4);
-
-        StripCluster(StripEmitter first) {
-            this.state = first.state;
-            this.block = first.state.getBlock();
-            this.ly = first.ly;
-            this.wy = first.wy;
-            this.isCeilingRoof = first.isCeilingRoof;
-            this.idPos = BlockPos.asLong(first.wx, first.wy, first.wz);
-            this.minLx = this.maxLx = this.repLx = first.lx;
-            this.minLz = this.maxLz = this.repLz = first.lz;
-            this.maxEmission = first.emission;
-            add(first);
-        }
-
-        void add(StripEmitter e) {
-            if (e.lx < minLx) minLx = e.lx;
-            if (e.lx > maxLx) maxLx = e.lx;
-            if (e.lz < minLz) minLz = e.lz;
-            if (e.lz > maxLz) maxLz = e.lz;
-            if (e.emission > maxEmission) maxEmission = e.emission;
-            sumX += e.wx + 0.5;
-            sumY += e.wy + (e.isCeilingRoof ? e.ceilingY : 0.5);
-            sumZ += e.wz + 0.5;
-            count++;
-            members.add(e);
-        }
-    }
-
-    private static final class FloatBuf {
-        float[] data;
-        int size;
-
-        FloatBuf(int initial) {
-            this.data = initial > 0 ? new float[initial] : EMPTY_FLOATS;
-        }
-
-        void ensure(int add) {
-            int need = size + add;
-            if (need <= data.length) return;
-            int cap = Math.max(need, Math.max(288, data.length * 2));
-            data = Arrays.copyOf(data, cap);
-        }
-
-        void pushTri(float ax, float ay, float az, float ua, float va,
-                     float bx, float by, float bz, float ub, float vb,
-                     float cx, float cy, float cz, float uc, float vc, float cutFlag) {
-            ensure(TRI_FLOATS);
-            int o = size;
-            float[] d = data;
-            d[o++] = ax; d[o++] = ay; d[o++] = az; d[o++] = ua; d[o++] = va; d[o++] = cutFlag;
-            d[o++] = bx; d[o++] = by; d[o++] = bz; d[o++] = ub; d[o++] = vb; d[o++] = cutFlag;
-            d[o++] = cx; d[o++] = cy; d[o++] = cz; d[o++] = uc; d[o++] = vc; d[o++] = cutFlag;
-            size = o;
-        }
-
-        void appendTranslated(float[] local, float tx, float ty, float tz) {
-            if (local == null || local.length == 0) return;
-            ensure(local.length);
-            float[] d = data;
-            int o = size;
-            for (int i = 0; i < local.length; i += 6) {
-                d[o++] = local[i] + tx;
-                d[o++] = local[i + 1] + ty;
-                d[o++] = local[i + 2] + tz;
-                d[o++] = local[i + 3];
-                d[o++] = local[i + 4];
-                d[o++] = local[i + 5];
-            }
-            size = o;
-        }
-
-        void appendRaw(float[] src, int len) {
-            if (src == null || len <= 0) return;
-            ensure(len);
-            System.arraycopy(src, 0, data, size, len);
-            size += len;
-        }
-
-        float[] toArray() {
-            return size == 0 ? EMPTY_FLOATS : (size == data.length ? data : Arrays.copyOf(data, size));
-        }
-    }
-
-    /** Cached local-space shadow triangles per BlockState for static JSON/multipart/weighted models (0..5 = Direction, 6 = uncullable). */
-    private static final class CachedBlockModel {
-        static final CachedBlockModel EMPTY = new CachedBlockModel(new float[7][], new float[7][], true, false);
-        static final CachedBlockModel TRANSLUCENT = new CachedBlockModel(new float[7][], new float[7][], true, true);
-        final float[][] opaque;
-        final float[][] cutout;
-        final boolean empty;
-        final boolean skipFallback;
-
-        CachedBlockModel(float[][] opaque, float[][] cutout, boolean empty, boolean skipFallback) {
-            this.opaque = opaque;
-            this.cutout = cutout;
-            this.empty = empty;
-            this.skipFallback = skipFallback;
-        }
-    }
-
-    private record CachedSection(int secX, int secY, int secZ,
-                                 float[] boxes, List<ForwardLight.Lamp> emitters,
-                                 float[] opaqueVerts, float[] cutoutVerts) {
-        static CachedSection empty(int sx, int sy, int sz) {
-            return new CachedSection(sx, sy, sz, EMPTY_FLOATS, List.of(), EMPTY_FLOATS, EMPTY_FLOATS);
-        }
-
-        boolean hasShadowGeometry() {
-            return boxes.length != 0 || !emitters.isEmpty() || opaqueVerts.length != 0 || cutoutVerts.length != 0;
-        }
-
-        // A light-only edit must not invalidate geometry. Compare all UVs and positions
-        // (the previous sampled hash could miss a change to Y, Z or a cutout UV).
-        CachedSection reuseUnchanged(CachedSection old) {
-            float[] b = Arrays.equals(boxes, old.boxes) ? old.boxes : boxes;
-            float[] op = Arrays.equals(opaqueVerts, old.opaqueVerts) ? old.opaqueVerts : opaqueVerts;
-            float[] cut = Arrays.equals(cutoutVerts, old.cutoutVerts) ? old.cutoutVerts : cutoutVerts;
-            if (b == old.boxes && op == old.opaqueVerts && cut == old.cutoutVerts && emitters.equals(old.emitters)) {
-                return old;
-            }
-            return new CachedSection(secX, secY, secZ, b, emitters, op, cut);
-        }
-    }
 
     private record PackedShadow(float[] verts, int opaqueVertCount, long generation) {
         static final PackedShadow EMPTY = new PackedShadow(new float[0], 0, 0);
     }
     private record CachedSectionShadowMesh(RendererBackend.Section section, PackedShadow packed) {}
-    private record StaticSectionCand(long group, RendererBackend.Section section, Pose pose, AABB box) {}
+    private record StaticSectionCand(long group, RendererBackend.Section section, AABB box) {}
+
     private static final class DynamicGroupRef {
         final Long boxedGroup;
         final long group;
@@ -235,15 +49,28 @@ final class WorldCasters {
         Pose localPose = Pose.IDENTITY;
         ClientRenderState.DynamicShadowMesh rigidMesh;
         ClientRenderState.DynamicShadowMesh lastMesh;
+        WorldLightVolume.LocalBounds rigidBounds;
+        List<Triangle> deformation;
+        List<Triangle> lastDeformation;
+        WorldLightVolume.LocalBounds deformedBounds;
+        ClientRenderState.DynamicShadowMesh deformedMesh;
 
-        DynamicGroupRef(Long boxedGroup, long group, RendererBackend.Section section) {
-            this.boxedGroup = boxedGroup;
+        private int row = -1;
+
+        DynamicGroupRef(Long group, RendererBackend.Section section) {
+            this.boxedGroup = group;
             this.group = group;
             this.section = section;
         }
+
+        Pose pose(Map<Long, Pose> world) {
+            if (!(world instanceof WorldPoseTable table)) return world.get(boxedGroup);
+            row = table.row(group, row);
+            return table.poseAt(row);
+        }
     }
 
-    private void resolveRigidShadow(DynamicGroupRef ref, RendererBackend.Snapshot scene, WorldLightVolume volume) {
+    private void resolveRigidShadow(DynamicGroupRef ref) {
         var section = ref.section;
         var instances = section.sharedInstances();
         PackedShadow packed;
@@ -256,7 +83,7 @@ final class WorldCasters {
         } else {
             CompiledMesh mesh = section.compiled();
             packed = mesh != null && !mesh.isEmpty() && mesh.triangles().size() == section.triangles().size()
-                    ? getOrPackCompiledShadowVerts(mesh) : getOrPackSectionShadowVerts(ref.group, section, scene);
+                    ? getOrPackCompiledShadowVerts(mesh) : getOrPackSectionShadowVerts(ref.group, section);
         }
         if (packed.verts().length >= GpuShadowMap.TRI_STRIDE_FLOATS * 3) {
             // A packed generation identifies the actual vertex data, shared by
@@ -266,8 +93,8 @@ final class WorldCasters {
                     packed.verts(), new float[16], GpuShadowMap.TRI_STRIDE_FLOATS, packed.opaqueVertCount());
             // Single instances can carry a separate local transform. In that
             // case the group's box and the uploaded vertices use different axes.
-            if (ref.localPose == Pose.IDENTITY && packed.verts().length >= 1024) {
-                shadowMap.reuseRigidBounds(ref.rigidMesh, volume.rigidBounds(scene, ref.boxedGroup, section));
+            if (ref.localPose == Pose.IDENTITY && packed.verts().length >= 1024 && ref.rigidBounds != null) {
+                shadowMap.reuseRigidBounds(ref.rigidMesh, ref.rigidBounds.box());
             }
         }
         ref.rigidResolved = true;
@@ -287,63 +114,41 @@ final class WorldCasters {
 
     private final float[] linearScratch = new float[9];
 
-    private final ShadowBatch terrainBoxes = new ShadowBatch(0);
-    private final ShadowBatch terrainOpaque = new ShadowBatch(1);
-    private final ShadowBatch terrainCutout = new ShadowBatch(1);
-    private final GpuShadowMap shadowMap = new GpuShadowMap(terrainBoxes, terrainOpaque, terrainCutout);
-    private final Long2ObjectOpenHashMap<CachedSection> sectionCache =
-            new Long2ObjectOpenHashMap<>(2600);
-    private final Map<BlockState, CachedBlockModel> blockModelCache = new IdentityHashMap<>(512);
+    private final TerrainShadowCache terrain = new TerrainShadowCache();
+    private final GpuShadowMap shadowMap = new GpuShadowMap(terrain.boxes, terrain.opaque, terrain.cutout);
     private final Map<Long, CachedSectionShadowMesh> dynamicSectionMeshCache = new HashMap<>();
     private long lastPrunedDynSectionsVer = Long.MIN_VALUE;
     private long cachedPartSecVer = Long.MIN_VALUE;
-    private int cachedPartSecX = Integer.MIN_VALUE, cachedPartSecY = Integer.MIN_VALUE, cachedPartSecZ = Integer.MIN_VALUE;
     private int cachedPartWorldSize = -1;
     private AABB shadowWindow;
     private long cachedStaticWorldTriSig = 17L;
     private final ArrayList<Long> cachedStaticWorldIds = new ArrayList<>();
     private final ArrayList<StaticSectionCand> cachedStaticWorldCands = new ArrayList<>(256);
-    private final ArrayList<DynamicGroupRef> cachedDynamicGroupRefs = new ArrayList<>(64);
+    private final Map<Long, DynamicGroupRef> dynamicGroups = new LinkedHashMap<>();
+    private final List<DynamicGroupRef> deformedGroups = new ArrayList<>();
     private final ArrayList<ClientRenderState.DynamicShadowMesh> dynamicMeshesScratch = new ArrayList<>(64);
+    private final ArrayList<ClientRenderState.DynamicShadowMesh> externalMeshes = new ArrayList<>();
+    private long movingPoseVersion = -1;
+    private Map<Long, List<Triangle>> movingDeformations;
     private final ArrayList<ForwardLight.Lamp> dynamicLampsScratch = new ArrayList<>(64);
     private final ArrayList<ForwardLight.Lamp> lampsScratch = new ArrayList<>(128);
     private final Map<CompiledMesh, PackedShadow> sharedCompiledShadowCache = new WeakHashMap<>();
     // Section instance lists are immutable. Matching every model and local
     // transform permits repeated carriages to share one packed GPU upload.
     private final Map<List<RendererBackend.SharedInstance>, PackedShadow> sharedLayouts = new WeakHashMap<>();
-    private final Set<Long> dirtySections = new HashSet<>();
-    private final Set<Long> pendingDirtySections = new LinkedHashSet<>();
-    private final List<double[]> accumulatedDirtyBounds = new ArrayList<>();
-    private boolean pendingRepack;
-    private boolean pendingGlobalStaticDirty;
-    private long lastRepackNanos;
-    private final FloatBuf combinedOpaqueBuf = new FloatBuf(4096);
-    private final FloatBuf combinedCutoutBuf = new FloatBuf(4096);
+    private final ShadowVertexBuffer combinedOpaqueBuf = new ShadowVertexBuffer(4096);
+    private final ShadowVertexBuffer combinedCutoutBuf = new ShadowVertexBuffer(4096);
     private long cachedBoxSignature;
     private List<ForwardLight.Box> lastShipBoxes = List.of();
     private GeometryRange lastShipRange;
     private List<ForwardLight.Lamp> emitters = List.of(), nearest = List.of();
-    private long terrainTriRevision = 1L;
     private boolean staticWorldAtLimit;
     private GpuShadowMap.PackedStaticTris cachedStaticTris = GpuShadowMap.PackedStaticTris.EMPTY;
     private Vec rankedCenter;
     private long cachedTriSignature = Long.MIN_VALUE;
-    private ClientLevel previous;
-    private int lastCenterSecX = Integer.MIN_VALUE, lastCenterSecY = Integer.MIN_VALUE, lastCenterSecZ = Integer.MIN_VALUE;
-    private boolean windowFullyScanned;
-    private boolean missingScanDeferred;
-    private int unloadedRetryCountdown;
-    private long lastMemoryBytes;
-    private boolean lastExactBlockShapes = true;
-    private record CachedDeformedShadow(RendererBackend.Section section, List<Triangle> trisRef, PackedShadow packed) {}
-    private final Map<Long, CachedDeformedShadow> deformedShadowCache = new HashMap<>();
     private long nextShadowGeneration = 1L;
     private float currentWetness;
     private long lastWetnessNanos;
-    private double lastCamX, lastCamZ;
-    private long lastCamNs;
-    private double smoothVelX, smoothVelZ;
-    private boolean hasLastCam;
 
     void prepareSunPrograms() {
         shadowMap.prepareSunPrograms();
@@ -351,386 +156,87 @@ final class WorldCasters {
 
     void dispose() {
         shadowMap.dispose();
-        dynamicMeshesScratch.clear();
+        externalMeshes.clear();
         dynamicLampsScratch.clear();
-        sectionCache.clear();
-        blockModelCache.clear();
-        dynamicSectionMeshCache.clear();
-        deformedShadowCache.clear();
-        hasLastCam = false;
-        smoothVelX = smoothVelZ = 0.0;
-        cachedStaticWorldCands.clear();
-        cachedStaticWorldIds.clear();
-        cachedDynamicGroupRefs.clear();
-        cachedPartSecVer = Long.MIN_VALUE;
-        cachedPartWorldSize = -1;
-        windowFullyScanned = false;
-        unloadedRetryCountdown = 0;
+        lampsScratch.clear();
+        terrain.clear();
+        clearSections();
         sharedCompiledShadowCache.clear();
-        sharedLayouts.clear();
-        dirtySections.clear();
-        pendingDirtySections.clear();
-        accumulatedDirtyBounds.clear();
-        pendingRepack = false;
-        pendingGlobalStaticDirty = false;
-        lastRepackNanos = 0L;
-        terrainBoxes.finish(null);
-        terrainOpaque.finish(null);
-        terrainCutout.finish(null);
         cachedStaticTris = GpuShadowMap.PackedStaticTris.EMPTY;
-        emitters = List.of();
-        nearest = List.of();
+        emitters = nearest = List.of();
+        rankedCenter = null;
         cachedBoxSignature = 0L;
         lastShipBoxes = List.of();
         lastShipRange = null;
         cachedTriSignature = Long.MIN_VALUE;
-        previous = null;
         currentWetness = 0f;
         lastWetnessNanos = 0L;
     }
 
+    private void resetGroups() {
+        cachedStaticWorldCands.clear();
+        cachedStaticWorldIds.clear();
+        dynamicGroups.clear();
+        deformedGroups.clear();
+        dynamicMeshesScratch.clear();
+        movingPoseVersion = -1;
+        movingDeformations = null;
+    }
+
+    private void clearSections() {
+        resetGroups();
+        cachedPartSecVer = lastPrunedDynSectionsVer = Long.MIN_VALUE;
+        cachedPartWorldSize = -1;
+        cachedStaticWorldTriSig = 17L;
+        shadowWindow = null;
+        dynamicSectionMeshCache.clear();
+        sharedLayouts.clear();
+    }
+
     void prepare(ClientLevel level, RendererBackend.Snapshot scene, WorldLightVolume volume,
-                 RenderSettings settings, boolean sable, int rayBudget) {
-        if (level == null) {
-            ForwardLight.clear();
-            return;
-        }
-        int maxActive = Math.min(MAX_FORWARD_LAMPS, settings.get(RenderSettings.Field.ACTIVE_LIGHTS));
+                 RenderSettings settings, boolean sable) {
+        int maxActive = level == null ? 0 : Math.min(MAX_FORWARD_LAMPS, settings.get(RenderSettings.Field.ACTIVE_LIGHTS));
         if (maxActive <= 0) {
             ForwardLight.clear();
             return;
         }
 
-        var mc = Minecraft.getInstance();
-        Vec focus = Vec.ZERO;
-        if (mc != null && mc.gameRenderer != null && mc.gameRenderer.getMainCamera() != null && mc.gameRenderer.getMainCamera().isInitialized()) {
-            var cp = mc.gameRenderer.getMainCamera().getPosition();
-            focus = new Vec(cp.x, cp.y, cp.z);
-        } else if (mc != null && mc.player != null) {
-            var pp = mc.player.position();
-            focus = new Vec(pp.x, pp.y, pp.z);
-        }
-
-        long memoryBytes = (long) settings.get(RenderSettings.Field.MEMORY_MIB) << 20;
-        int boxLimit = (int) Math.min(MAX_BOXES, Math.max(1024L, memoryBytes / 64));
-
-        // Track smoothed horizontal velocity to shift shadow-caster scanning ahead of high-speed trains (200-350 km/h)!
-        long velNowNs = System.nanoTime();
-        double camSpeedBps = 0.0;
-        double leadX = 0.0, leadZ = 0.0;
-        if (hasLastCam && level == previous) {
-            double dt = Math.max(0.001, (velNowNs - lastCamNs) * 1e-9);
-            if (dt < 0.5) {
-                double dx = focus.x() - lastCamX;
-                double dz = focus.z() - lastCamZ;
-                if (dx * dx + dz * dz < 128.0 * 128.0) {
-                    double alpha = Math.min(1.0, dt * 8.0);
-                    smoothVelX += (dx / dt - smoothVelX) * alpha;
-                    smoothVelZ += (dz / dt - smoothVelZ) * alpha;
-                } else {
-                    smoothVelX = smoothVelZ = 0.0;
-                }
-            } else {
-                smoothVelX = smoothVelZ = 0.0;
-            }
-            camSpeedBps = Math.hypot(smoothVelX, smoothVelZ);
-            if (camSpeedBps > 10.0) {
-                double scale = Math.min(48.0, camSpeedBps * 0.55) / camSpeedBps;
-                leadX = smoothVelX * scale;
-                leadZ = smoothVelZ * scale;
-            }
-        } else {
-            smoothVelX = smoothVelZ = 0.0;
-        }
-        lastCamX = focus.x();
-        lastCamZ = focus.z();
-        lastCamNs = velNowNs;
-        hasLastCam = true;
-        boolean fastMoving = camSpeedBps > 10.0;
-
-        int centerSecX = (int) Math.floor(focus.x() + leadX) >> 4;
-        int centerSecY = Math.clamp((int) Math.floor(focus.y()) >> 4, level.getMinSection(), level.getMaxSection() - 1);
-        int centerSecZ = (int) Math.floor(focus.z() + leadZ) >> 4;
-
-        boolean exactBlockShapes = settings.get(RenderSettings.Field.BLOCK_SHAPE_SHADOWS) != 0;
-        boolean levelChanged = level != previous || memoryBytes != lastMemoryBytes || exactBlockShapes != lastExactBlockShapes;
-        if (levelChanged) {
-            sectionCache.clear();
-            blockModelCache.clear();
-            dynamicSectionMeshCache.clear();
-            sharedLayouts.clear();
-            deformedShadowCache.clear();
-            cachedStaticWorldCands.clear();
-            cachedStaticWorldIds.clear();
-            cachedDynamicGroupRefs.clear();
-            cachedPartSecVer = Long.MIN_VALUE;
-            cachedPartWorldSize = -1;
-            lastPrunedDynSectionsVer = Long.MIN_VALUE;
-            dirtySections.clear();
-            pendingDirtySections.clear();
-            accumulatedDirtyBounds.clear();
-            pendingRepack = true;
-            pendingGlobalStaticDirty = true;
-            missingScanDeferred = false;
-            previous = level;
-            lastMemoryBytes = memoryBytes;
-            lastExactBlockShapes = exactBlockShapes;
-            lastCenterSecX = Integer.MIN_VALUE;
+        Vec focus = cameraFocus();
+        float partial = scene == null ? 0.0f : scene.frame().partialTick();
+        if (terrain.update(level, focus, settings, staticWorldAtLimit)) {
+            clearSections();
             cachedTriSignature = Long.MIN_VALUE;
-            currentWetness = level.getRainLevel(scene != null ? scene.frame().partialTick() : 0f);
+            currentWetness = level.getRainLevel(partial);
             lastWetnessNanos = System.nanoTime();
         }
 
-        dirtySections.clear();
-        ClientRenderState.drainDirtyCasterSections(dirtySections);
-        if (!dirtySections.isEmpty()) {
-            pendingDirtySections.addAll(dirtySections);
+        if (terrain.boxesChanged()) cachedBoxSignature++;
+        externalMeshes.clear();
+        dynamicLampsScratch.clear();
+        ClientRenderState.collectDynamicShadowMeshes(level, focus, partial, externalMeshes, dynamicLampsScratch);
+        collectLamps(scene, focus, maxActive);
+        var sun = daylight(level, partial);
+        var atmo = atmosphere(level, partial, settings);
+        boolean refreshAll = prepareSections(scene, volume, focus);
+        List<double[]> changes = refreshAll ? null : terrain.dirtyBounds();
+        renderShadows(level, focus, settings, sun, sable && scene != null, partial, changes);
+        publish(sun, atmo);
+    }
+
+    private static Vec cameraFocus() {
+        var mc = Minecraft.getInstance();
+        if (mc == null) return Vec.ZERO;
+        var camera = mc.gameRenderer == null ? null : mc.gameRenderer.getMainCamera();
+        if (camera != null && camera.isInitialized()) {
+            var pos = camera.getPosition();
+            return new Vec(pos.x, pos.y, pos.z);
         }
-        boolean windowChanged = centerSecX != lastCenterSecX || centerSecY != lastCenterSecY || centerSecZ != lastCenterSecZ;
+        if (mc.player == null) return Vec.ZERO;
+        var pos = mc.player.position();
+        return new Vec(pos.x, pos.y, pos.z);
+    }
 
-        if (windowChanged) {
-            lastCenterSecX = centerSecX;
-            lastCenterSecY = centerSecY;
-            lastCenterSecZ = centerSecZ;
-            int minX = (centerSecX - SECTION_RADIUS_XZ) << 4;
-            int minY = Math.max(level.getMinBuildHeight(), (centerSecY - SECTION_RADIUS_Y) << 4);
-            int minZ = (centerSecZ - SECTION_RADIUS_XZ) << 4;
-            int maxX = ((centerSecX + SECTION_RADIUS_XZ) << 4) + 15;
-            int maxY = Math.min(level.getMaxBuildHeight() - 1, ((centerSecY + SECTION_RADIUS_Y) << 4) + 15);
-            int maxZ = ((centerSecZ + SECTION_RADIUS_XZ) << 4) + 15;
-            ClientRenderState.setTrackedCasterBounds(minX, minY, minZ, maxX, maxY, maxZ);
-            // An exhausted scan budget must not retain a trail of old windows.
-            pendingDirtySections.removeIf(key -> {
-                int x = ClientRenderState.unpackSectionX(key) << 4;
-                int y = ClientRenderState.unpackSectionY(key) << 4;
-                int z = ClientRenderState.unpackSectionZ(key) << 4;
-                if (x >= minX && x <= maxX && y >= minY && y <= maxY && z >= minZ && z <= maxZ) return false;
-                sectionCache.remove(key);
-                return true;
-            });
-            pendingRepack = true;
-            // Do NOT set pendingGlobalStaticDirty on chunk-border scroll: existing static lamps inside the
-            // station stay cached, while newly scanned outer sections report their exact dirty AABBs below!
-        }
-
-        boolean urgentRepack = levelChanged || windowChanged;
-        int minSecY = Math.max(level.getMinSection(), centerSecY - SECTION_RADIUS_Y);
-        int maxSecY = Math.min(level.getMaxSection() - 1, centerSecY + SECTION_RADIUS_Y);
-
-        // Only seed a new cache. Volume-only edits and distant cutouts also
-        // advance the shared revision but have no local shadow work.
-        if (levelChanged && dirtySections.isEmpty()) {
-            for (int sx = centerSecX - 1; sx <= centerSecX + 1; sx++) {
-                for (int sy = Math.max(minSecY, centerSecY - 1); sy <= Math.min(maxSecY, centerSecY + 1); sy++) {
-                    for (int sz = centerSecZ - 1; sz <= centerSecZ + 1; sz++) {
-                        pendingDirtySections.add(ClientRenderState.packSectionKey(sx, sy, sz));
-                    }
-                }
-            }
-        }
-
-        // One soft deadline for both queues. Never drop unfinished work or clear the last
-        // published shadow while its replacement waits. A single section is indivisible.
-        int scanBudget = (fastMoving || windowChanged || pendingRepack) ? MAX_NEW_SECTIONS_FAST_MOVE : MAX_NEW_SECTIONS_PER_FRAME;
-        long scanStartNs = System.nanoTime();
-        long scanTimeLimitNs = fastMoving ? MAX_SCAN_BUDGET_FAST_NS : MAX_SCAN_BUDGET_NS;
-        int scannedThisFrame = 0;
-        if (levelChanged || windowChanged) {
-            windowFullyScanned = false;
-            unloadedRetryCountdown = 0;
-        }
-        // If one expensive rescan consumed the whole frame, give the next turn to
-        // missing sections. This prevents a continuous stream of edits starving them.
-        if (!pendingDirtySections.isEmpty() && !missingScanDeferred) {
-            int distantRescanned = 0;
-            // Walk nearby updates first. Reserve part of the frame for newly visible
-            // sections while moving, even with a continuous stream of mesh publications.
-            boolean reserveForMissing = !windowFullyScanned && unloadedRetryCountdown == 0;
-            long dirtyBudgetNs = reserveForMissing ? scanTimeLimitNs / 2 : scanTimeLimitNs;
-            int dirtyLimit = reserveForMissing ? scanBudget / 2 : scanBudget;
-            dirtyLoop:
-            for (int pass = 0; pass < 2; pass++) {
-                var it = pendingDirtySections.iterator();
-                while (it.hasNext()) {
-                    long key = it.next();
-                    int sx = ClientRenderState.unpackSectionX(key);
-                    int sy = ClientRenderState.unpackSectionY(key);
-                    int sz = ClientRenderState.unpackSectionZ(key);
-                    if (Math.abs(sx - centerSecX) > SECTION_RADIUS_XZ
-                            || Math.abs(sz - centerSecZ) > SECTION_RADIUS_XZ
-                            || sy < minSecY || sy > maxSecY) {
-                        sectionCache.remove(key);
-                        it.remove();
-                        continue;
-                    }
-                    boolean isNear = Math.abs(sx - centerSecX) <= 2 && Math.abs(sz - centerSecZ) <= 2 && Math.abs(sy - centerSecY) <= 2;
-                    if (isNear != (pass == 0)) continue;
-                    if (!isNear && distantRescanned >= 4) break;
-                    if (scannedThisFrame >= dirtyLimit || (scannedThisFrame > 0 &&
-                            System.nanoTime() - scanStartNs >= dirtyBudgetNs)) break dirtyLoop;
-                    it.remove();
-                    CachedSection old = sectionCache.get(key);
-                    if (old == null) {
-                        windowFullyScanned = false;
-                        unloadedRetryCountdown = 0;
-                        continue;
-                    }
-                    if (!level.hasChunk(sx, sz)) {
-                        sectionCache.remove(key);
-                        windowFullyScanned = false;
-                        if (old.hasShadowGeometry()) {
-                            pendingRepack = true;
-                            if (isNear) urgentRepack = true;
-                        }
-                        continue;
-                    }
-                    LevelChunkSection[] sections = level.getChunk(sx, sz).getSections();
-                    int idx = level.getSectionIndexFromSectionY(sy);
-                    LevelChunkSection sec = (idx >= 0 && idx < sections.length) ? sections[idx] : null;
-                    CachedSection rebuilt = scanSection(level, sec, sx, sy, sz, blockModelCache, exactBlockShapes);
-                    scannedThisFrame++;
-                    if (!isNear) distantRescanned++;
-                    rebuilt = rebuilt.reuseUnchanged(old);
-                    if (rebuilt != old) {
-                        sectionCache.put(key, rebuilt);
-                        pendingRepack = true;
-                        if (isNear) urgentRepack = true;
-                    }
-                }
-            }
-        }
-
-        missingScanDeferred = false;
-        if (!windowFullyScanned) {
-            if (unloadedRetryCountdown > 0) {
-                unloadedRetryCountdown--;
-            } else if (scannedThisFrame > 0 && (scannedThisFrame >= scanBudget ||
-                    System.nanoTime() - scanStartNs >= scanTimeLimitNs)) {
-                missingScanDeferred = true;
-            } else {
-                boolean anyUnloadedChunk = false;
-                boolean hitBudget = false;
-                int camSecX = (int) Math.floor(focus.x()) >> 4;
-                int camSecZ = (int) Math.floor(focus.z()) >> 4;
-                int passes = fastMoving ? 2 : 1;
-                scanLoop:
-                for (int pass = 0; pass < passes && scannedThisFrame < scanBudget; pass++) {
-                    for (int radius = 0; radius <= SECTION_RADIUS_XZ && scannedThisFrame < scanBudget; radius++) {
-                        for (int sx = centerSecX - radius; sx <= centerSecX + radius && scannedThisFrame < scanBudget; sx++) {
-                            for (int sz = centerSecZ - radius; sz <= centerSecZ + radius && scannedThisFrame < scanBudget; sz++) {
-                                if (radius > 0 && Math.abs(sx - centerSecX) != radius && Math.abs(sz - centerSecZ) != radius) continue;
-                                if (fastMoving) {
-                                    double forwardDot = (sx - camSecX) * smoothVelX + (sz - camSecZ) * smoothVelZ;
-                                    boolean inForwardCone = forwardDot >= -camSpeedBps;
-                                    if (pass == 0 && !inForwardCone) continue;
-                                    if (pass == 1 && inForwardCone) continue;
-                                }
-                                if (!level.hasChunk(sx, sz)) {
-                                    anyUnloadedChunk = true;
-                                    continue;
-                                }
-                                LevelChunkSection[] sections = null;
-                                for (int sy = minSecY; sy <= maxSecY; sy++) {
-                                    long key = ClientRenderState.packSectionKey(sx, sy, sz);
-                                    if (sectionCache.containsKey(key)) continue;
-                                    if (sections == null) sections = level.getChunk(sx, sz).getSections();
-                                    int idx = level.getSectionIndexFromSectionY(sy);
-                                    LevelChunkSection sec = (idx >= 0 && idx < sections.length) ? sections[idx] : null;
-                                    CachedSection built = scanSection(level, sec, sx, sy, sz, blockModelCache, exactBlockShapes);
-                                    sectionCache.put(key, built);
-                                    if (built.hasShadowGeometry()) {
-                                        pendingRepack = true;
-                                        if (radius <= 1) urgentRepack = true;
-                                    }
-                                    scannedThisFrame++;
-                                    if (scannedThisFrame >= scanBudget) {
-                                        hitBudget = true;
-                                        break scanLoop;
-                                    }
-                                    if (System.nanoTime() - scanStartNs >= scanTimeLimitNs) {
-                                        hitBudget = true;
-                                        break scanLoop;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                if (!hitBudget) {
-                    if (!anyUnloadedChunk) {
-                        windowFullyScanned = true;
-                    } else {
-                        unloadedRetryCountdown = 15;
-                    }
-                }
-            }
-        }
-
-        ClientRenderState.timings.casterSections += scannedThisFrame;
-
-        // Evict sections far outside the active 17x17x7 window
-        if (windowChanged && sectionCache.size() > 2600) {
-            sectionCache.values().removeIf(s -> Math.abs(s.secX - centerSecX) > SECTION_RADIUS_XZ + 1
-                    || Math.abs(s.secY - centerSecY) > SECTION_RADIUS_Y + 1
-                    || Math.abs(s.secZ - centerSecZ) > SECTION_RADIUS_XZ + 1);
-        }
-
-        long nowNs = System.nanoTime();
-        long repackThrottle = fastMoving ? REPACK_THROTTLE_FAST_NS : REPACK_THROTTLE_NS;
-        boolean cacheChanged = pendingRepack && (urgentRepack || (nowNs - lastRepackNanos >= repackThrottle));
-        accumulatedDirtyBounds.clear();
-        List<double[]> dirtyStaticBoundsForShadow = accumulatedDirtyBounds;
-        if (cacheChanged) {
-            pendingRepack = false;
-            lastRepackNanos = nowNs;
-            if (pendingGlobalStaticDirty) dirtyStaticBoundsForShadow = null;
-            pendingGlobalStaticDirty = false;
-            ClientRenderState.timings.terrainScans++;
-            // Order active sections nearest-first so near shadow geometry & emitters always get highest priority!
-            var activeSections = new ArrayList<CachedSection>(256);
-            for (int sx = centerSecX - SECTION_RADIUS_XZ; sx <= centerSecX + SECTION_RADIUS_XZ; sx++) {
-                for (int sz = centerSecZ - SECTION_RADIUS_XZ; sz <= centerSecZ + SECTION_RADIUS_XZ; sz++) {
-                    for (int sy = minSecY; sy <= maxSecY; sy++) {
-                        CachedSection cs = sectionCache.get(ClientRenderState.packSectionKey(sx, sy, sz));
-                        if (cs != null && cs.hasShadowGeometry()) {
-                            activeSections.add(cs);
-                        }
-                    }
-                }
-            }
-            final double fx = focus.x(), fy = focus.y(), fz = focus.z();
-            activeSections.sort(Comparator.comparingDouble(s -> {
-                double dx = (s.secX << 4) + 8 - fx;
-                double dy = (s.secY << 4) + 8 - fy;
-                double dz = (s.secZ << 4) + 8 - fz;
-                return dx * dx + dy * dy + dz * dz;
-            }));
-
-            var allEmitters = new ArrayList<ForwardLight.Lamp>(64);
-            for (var cs : activeSections) {
-                int x = cs.secX << 4, y = cs.secY << 4, z = cs.secZ << 4;
-                terrainBoxes.select(cs.boxes, boxLimit, x, y, z);
-                terrainOpaque.select(cs.opaqueVerts, MAX_OPAQUE_TRIS * 3, x, y, z);
-                terrainCutout.select(cs.cutoutVerts, MAX_CUTOUT_TRIS * 3, x, y, z);
-                allEmitters.addAll(cs.emitters);
-            }
-            if (terrainBoxes.finish(dirtyStaticBoundsForShadow)) cachedBoxSignature++;
-            boolean opaqueChanged = terrainOpaque.finish(dirtyStaticBoundsForShadow);
-            boolean cutoutChanged = terrainCutout.finish(dirtyStaticBoundsForShadow);
-            // Re-rank static models on camera window changes if the previous
-            // selection filled the budget, even when the terrain itself is unchanged.
-            if (opaqueChanged || cutoutChanged || staticWorldAtLimit) terrainTriRevision++;
-            emitters = allEmitters;
-            rankedCenter = null;
-        }
-
-        var dynamicMeshes = dynamicMeshesScratch;
-        var dynamicLamps = dynamicLampsScratch;
-        dynamicMeshes.clear();
-        dynamicLamps.clear();
-        float partial = scene != null ? scene.frame().partialTick() : 0.0f;
-        ClientRenderState.collectDynamicShadowMeshes(level, focus, partial, dynamicMeshes, dynamicLamps);
-
+    private void collectLamps(RendererBackend.Snapshot scene, Vec focus, int maxActive) {
         var lamps = lampsScratch;
         lamps.clear();
         if (scene != null) {
@@ -748,398 +254,319 @@ final class WorldCasters {
                 if (lamps.size() >= maxActive) break;
             }
         }
-        lamps.addAll(dynamicLamps);
-        var sun = daylight(level, partial);
-        var atmo = atmosphere(level, partial, settings);
-
+        lamps.addAll(dynamicLampsScratch);
+        if (emitters != terrain.emitters()) {
+            emitters = terrain.emitters();
+            rankedCenter = null;
+        }
         if (lamps.size() < maxActive && !emitters.isEmpty()) {
-            Vec quantizedFocus = new Vec(Math.floor(focus.x() / 4.0) * 4.0, Math.floor(focus.y() / 4.0) * 4.0, Math.floor(focus.z() / 4.0) * 4.0);
-            if (!quantizedFocus.equals(rankedCenter)) {
-                record Candidate(ForwardLight.Lamp lamp, double d2) {}
-                nearest = emitters.stream().map(l -> {
-                    Vec d = l.position().minus(quantizedFocus);
-                    return new Candidate(l, d.dot(d));
-                }).sorted(Comparator.comparingDouble(Candidate::d2))
-                        .limit(MAX_FORWARD_LAMPS).map(Candidate::lamp).toList();
-                rankedCenter = quantizedFocus;
-            }
+            rankEmitters(focus);
             lamps.addAll(nearest.subList(0, Math.min(nearest.size(), maxActive - lamps.size())));
         }
-        if (lamps.size() > 1) {
-            final double fx = focus.x(), fy = focus.y(), fz = focus.z();
-            lamps.sort(Comparator.comparingDouble(l -> {
-                Vec p = l.position();
-                double dx = p.x() - fx, dy = p.y() - fy, dz = p.z() - fz;
-                return dx * dx + dy * dy + dz * dz;
-            }));
-        }
+        if (lamps.size() > 1) lamps.sort(Comparator.comparingDouble(l -> distanceSquared(l.position(), focus)));
+    }
 
-        double winMinX = (centerSecX - SECTION_RADIUS_XZ) << 4;
-        double winMinY = minSecY << 4;
-        double winMinZ = (centerSecZ - SECTION_RADIUS_XZ) << 4;
-        double winMaxX = ((centerSecX + SECTION_RADIUS_XZ + 1) << 4);
-        double winMaxY = ((maxSecY + 1) << 4);
-        double winMaxZ = ((centerSecZ + SECTION_RADIUS_XZ + 1) << 4);
+    private static double distanceSquared(Vec a, Vec b) {
+        double x = a.x() - b.x(), y = a.y() - b.y(), z = a.z() - b.z();
+        return x * x + y * y + z * z;
+    }
 
+    private void rankEmitters(Vec focus) {
+        Vec center = new Vec(Math.floor(focus.x() / 4.0) * 4.0, Math.floor(focus.y() / 4.0) * 4.0,
+                Math.floor(focus.z() / 4.0) * 4.0);
+        if (center.equals(rankedCenter)) return;
+        record Candidate(ForwardLight.Lamp lamp, double d2) {}
+        nearest = emitters.stream().map(l -> new Candidate(l, distanceSquared(l.position(), center)))
+                .sorted(Comparator.comparingDouble(Candidate::d2))
+                .limit(MAX_FORWARD_LAMPS).map(Candidate::lamp).toList();
+        rankedCenter = center;
+    }
+
+    /** Returns true when changes outside the terrain edits require a full point-atlas refresh. */
+    private boolean prepareSections(RendererBackend.Snapshot scene, WorldLightVolume volume, Vec focus) {
+        boolean refreshAll = false;
         boolean hasSections = scene != null && !scene.sections().isEmpty();
-        // A section may disappear without any voxel edits. Its shadow must be
-        // removed from the point atlas as well as from the sun map.
-        if (!hasSections && cachedPartSecVer != Long.MIN_VALUE) {
-            if (!cachedStaticWorldCands.isEmpty()) dirtyStaticBoundsForShadow = null;
-            cachedStaticWorldCands.clear();
-            cachedStaticWorldIds.clear();
-            cachedDynamicGroupRefs.clear();
-            cachedPartSecVer = Long.MIN_VALUE;
-            dynamicSectionMeshCache.clear();
-            sharedLayouts.clear();
-            deformedShadowCache.clear();
-            cachedStaticWorldTriSig = 17L;
+        if (hasSections) {
+            refreshAll = partitionSections(scene, volume);
+            collectMovingGroups(scene, volume);
+        } else if (cachedPartSecVer != Long.MIN_VALUE) {
+            refreshAll = !cachedStaticWorldCands.isEmpty();
+            clearSections();
         }
-        int terrainOpaqueFloats = terrainOpaque.count() * GpuShadowMap.TRI_STRIDE_FLOATS;
-        int terrainCutoutFloats = terrainCutout.count() * GpuShadowMap.TRI_STRIDE_FLOATS;
-        boolean hasTerrainTris = terrainOpaqueFloats > 0 || terrainCutoutFloats > 0;
-        if (hasSections || hasTerrainTris) {
-            long triSig = 17L;
-            triSig = triSig * 31L + terrainTriRevision;
-            triSig = triSig * 31L + terrainOpaqueFloats;
-            triSig = triSig * 31L + terrainCutoutFloats;
-            record SectionCand(long group, RendererBackend.Section section, Pose pose, AABB box, double dist2) {}
-            var cands = new ArrayList<SectionCand>();
-            var focusVec3 = new Vec3(focus.x(), focus.y(), focus.z());
-            if (hasSections) {
-                long secVer = ClientRenderState.engine().sectionsVersion();
-                if (secVer != lastPrunedDynSectionsVer) {
-                    lastPrunedDynSectionsVer = secVer;
-                    volume.retainGroupBounds(scene.sections().keySet());
-                    if (!dynamicSectionMeshCache.isEmpty()) {
-                        dynamicSectionMeshCache.keySet().removeIf(gid -> !scene.sections().containsKey(gid));
-                    }
-                    if (!deformedShadowCache.isEmpty()) {
-                        deformedShadowCache.keySet().removeIf(gid -> !scene.sections().containsKey(gid));
-                    }
-                }
-                var worldPoses = scene.world();
-                var deformedMap = scene.deformed();
-                boolean hasDeformed = !deformedMap.isEmpty();
-                int worldPoseSize = worldPoses.size();
-                // Partition static world sections vs dynamic/deformed groups ONCE per (sectionsVersion, chunk window)!
-                // Deformed groups (coupler bellows/cables) are non-SurfaceHostId.World and already live in cachedDynamicGroupRefs,
-                // so active coupled trains NEVER invalidate the static world partition!
-                boolean needRepartition = secVer != cachedPartSecVer
-                        || centerSecX != cachedPartSecX || centerSecY != cachedPartSecY || centerSecZ != cachedPartSecZ
-                        || worldPoseSize != cachedPartWorldSize || staticPosesChanged(scene);
-                if (needRepartition) {
-                    cachedPartSecVer = secVer;
-                    cachedPartSecX = centerSecX;
-                    cachedPartSecY = centerSecY;
-                    cachedPartSecZ = centerSecZ;
-                    cachedPartWorldSize = worldPoseSize;
-                    shadowWindow = new AABB(winMinX, winMinY, winMinZ, winMaxX, winMaxY, winMaxZ);
-                    cachedStaticWorldCands.clear();
-                    cachedStaticWorldIds.clear();
-                    cachedDynamicGroupRefs.clear();
-                    long staticSig = 17L;
-                    for (var entry : scene.sections().entrySet()) {
-                        Long boxedGroup = entry.getKey();
-                        long group = boxedGroup.longValue();
-                        var pose = worldPoses.get(boxedGroup);
-                        var sec = entry.getValue();
-                        if (!hasShadowGeometry(sec)) continue;
-                        boolean isDeformed = hasDeformed && deformedMap.containsKey(boxedGroup);
-                        int groupPrefix = (int) (group >>> 32);
-                        boolean isChunkDynamicWorld = groupPrefix == 0x48584F80   // DoorGroups settled world chunks
-                                || groupPrefix == 0x48585080                      // CouplerGroups settled world chunks
-                                || groupPrefix == 0x48584650;                     // WorldFreePaint per-chunk groups
-                        boolean isStaticWorld = pose != null && !isDeformed && !isChunkDynamicWorld
-                                && (sec.revision().fixedWorldPose()
-                                    || sec.revision().host() instanceof StructureRevision.SurfaceHostId.World)
-                                && pose.isLinearIdentity()
-                                && pose.translation().equals(Vec.ZERO);
-                        if (isStaticWorld) {
-                            cachedStaticWorldIds.add(boxedGroup);
-                            AABB box = volume.groupBounds(scene, boxedGroup, sec, pose, false);
-                            if (box != null && (box.maxX < winMinX || box.minX > winMaxX
-                                    || box.maxY < winMinY || box.minY > winMaxY
-                                    || box.maxZ < winMinZ || box.minZ > winMaxZ)) {
-                                continue;
-                            }
-                            cachedStaticWorldCands.add(new StaticSectionCand(group, sec, pose, box));
-                            staticSig = staticSig * 31L + group;
-                            staticSig = staticSig * 31L + sec.revision().revision();
-                        } else {
-                            cachedDynamicGroupRefs.add(new DynamicGroupRef(boxedGroup, group, sec));
-                        }
-                    }
-                    if (staticSig != cachedStaticWorldTriSig) dirtyStaticBoundsForShadow = null;
-                    cachedStaticWorldTriSig = staticSig;
-                }
-                if (!cachedStaticWorldCands.isEmpty()) triSig = triSig * 31L + cachedStaticWorldTriSig;
 
-                // Only touch the small dynamic/deformed subset per frame, with O(1) primitive Pose fast path!
-                for (int di = 0, ds = cachedDynamicGroupRefs.size(); di < ds; di++) {
-                    var ref = cachedDynamicGroupRefs.get(di);
-                    Long boxedGroup = ref.boxedGroup;
-                    var pose = worldPoses.get(boxedGroup);
-                    if (pose == null) continue;
-                    boolean isDeformed = hasDeformed && deformedMap.containsKey(boxedGroup);
-                    if (!isDeformed && (pose == ref.lastPose || pose.equals(ref.lastPose))) {
-                        if (ref.lastMesh != null) {
-                            dynamicMeshes.add(ref.lastMesh);
-                        }
-                        continue;
-                    }
-                    long group = ref.group;
-                    var sec = ref.section;
-                    boolean inWindow = volume.inWindow(scene, boxedGroup, sec, pose, isDeformed, shadowWindow);
-                    if (!isDeformed) {
-                        ref.lastPose = pose;
-                        ref.lastMesh = null;
-                        if (!inWindow) continue;
-                        if (!ref.rigidResolved) resolveRigidShadow(ref, scene, volume);
-                        if (ref.rigidMesh != null) {
-                            Pose combined = ref.localPose == Pose.IDENTITY ? pose : pose.compose(ref.localPose);
-                            writeModelMatrix(combined, ref.rigidMesh.modelMatrix());
-                            ref.lastMesh = ref.rigidMesh;
-                            dynamicMeshes.add(ref.rigidMesh);
-                        }
-                        continue;
-                    }
-                    if (!inWindow) continue;
-                    // Route deformed groups (e.g. moving coupled train bellows/cables) into tiny per-group DynamicShadowMesh
-                    // instead of dirtying triSig & repacking all 393K static terrain triangles every frame!
-                    List<Triangle> defTris = deformedMap.get(boxedGroup);
-                    if (defTris != null && !defTris.isEmpty()) {
-                        CachedDeformedShadow cds = getOrPackDeformedShadowVerts(group, sec, defTris);
-                        if (cds.packed.verts().length >= GpuShadowMap.TRI_STRIDE_FLOATS * 3) {
-                            dynamicMeshes.add(new ClientRenderState.DynamicShadowMesh(
-                                    0x48455844_00000000L ^ group,
-                                    cds.packed.generation(),
-                                    cds.packed.verts(),
-                                    poseToColumnMajorMat4(pose),
-                                    GpuShadowMap.TRI_STRIDE_FLOATS,
-                                    cds.packed.opaqueVertCount()));
-                        }
-                    }
-                }
-                // Only materialize static world SectionCand wrappers when triSig actually changed (rare chunk/section edits!)
-                if (triSig != cachedTriSignature && !cachedStaticWorldCands.isEmpty()) {
-                    for (int si = 0, ss = cachedStaticWorldCands.size(); si < ss; si++) {
-                        StaticSectionCand sc = cachedStaticWorldCands.get(si);
-                        double d2 = sc.box == null ? 0.0 : sc.box.distanceToSqr(focusVec3);
-                        cands.add(new SectionCand(sc.group, sc.section, sc.pose, sc.box, d2));
-                    }
-                }
-            }
-            if (triSig != cachedTriSignature) {
-                var priorTris = cachedStaticTris;
-                boolean wasAtLimit = staticWorldAtLimit;
-                staticWorldAtLimit = false;
-                if (cands.isEmpty()) {
-                    cachedStaticTris = new GpuShadowMap.PackedStaticTris(
-                            EMPTY_FLOATS, 0, terrainOpaque.ranges(),
-                            EMPTY_FLOATS, 0, terrainCutout.ranges(),
-                            triSig);
-                } else {
-                    cands.sort(Comparator.comparingDouble(SectionCand::dist2));
-                    combinedOpaqueBuf.size = 0;
-                    combinedCutoutBuf.size = 0;
-                    var opBuf = combinedOpaqueBuf;
-                    var cutBuf = combinedCutoutBuf;
-                    // Store only the non-terrain suffix here. The terrain prefix remains resident.
-                    var opRangesOut = new ArrayList<>(terrainOpaque.ranges());
-                    var cutRangesOut = new ArrayList<>(terrainCutout.ranges());
-                    final int maxOpFloats = MAX_OPAQUE_TRIS * TRI_FLOATS - terrainOpaqueFloats;
-                    final int maxCutFloats = MAX_CUTOUT_TRIS * TRI_FLOATS - terrainCutoutFloats;
-                    for (var cand : cands) {
-                        var sharedInsts = cand.section.sharedInstances();
-                        int groupOpFirst = opBuf.size / GpuShadowMap.TRI_STRIDE_FLOATS;
-                        int groupCutFirst = cutBuf.size / GpuShadowMap.TRI_STRIDE_FLOATS;
-                        double minX = Double.POSITIVE_INFINITY, minY = Double.POSITIVE_INFINITY, minZ = Double.POSITIVE_INFINITY;
-                        double maxX = Double.NEGATIVE_INFINITY, maxY = Double.NEGATIVE_INFINITY, maxZ = Double.NEGATIVE_INFINITY;
-                        if (!sharedInsts.isEmpty() && !scene.deformed().containsKey(cand.group)
-                                && cand.box != null
-                                && cand.pose.isLinearIdentity() && cand.pose.translation().equals(Vec.ZERO)) {
-                            PackedShadow ps = sharedInsts.size() == 1 && sharedInsts.getFirst().localPose().equals(Pose.IDENTITY)
-                                    ? getOrPackCompiledShadowVerts(sharedInsts.getFirst().mesh())
-                                    : getOrPackMultiInstanceShadowVerts(cand.group, cand.section, sharedInsts);
-                            float[] pv = ps.verts();
-                            int opFloats = ps.opaqueVertCount() * GpuShadowMap.TRI_STRIDE_FLOATS;
-                            int cutFloats = pv.length - opFloats;
-                            if (opFloats > 0 && opBuf.size < maxOpFloats) {
-                                int take = Math.min(opFloats, ((maxOpFloats - opBuf.size) / TRI_FLOATS) * TRI_FLOATS);
-                                if (take > 0) opBuf.appendRaw(pv, take);
-                            }
-                            if (cutFloats > 0 && cutBuf.size < maxCutFloats) {
-                                int take = Math.min(cutFloats, ((maxCutFloats - cutBuf.size) / TRI_FLOATS) * TRI_FLOATS);
-                                if (take > 0) {
-                                    cutBuf.ensure(take);
-                                    System.arraycopy(pv, opFloats, cutBuf.data, cutBuf.size, take);
-                                    cutBuf.size += take;
-                                }
-                            }
-                        } else if (!sharedInsts.isEmpty() && !scene.deformed().containsKey(cand.group)) {
-                            for (var inst : sharedInsts) {
-                                CompiledMesh cm = inst.mesh();
-                                Pose instPose = inst.localPose().equals(Pose.IDENTITY) ? cand.pose : cand.pose.compose(inst.localPose());
-                                var cmTris = cm.triangles();
-                                for (var sub : cm.submeshes()) {
-                                    if (sub.translucent() || sub.materialId().equals("translucent")
-                                            || sub.materialId().endsWith(":translucent") || sub.materialId().startsWith("decal:")) {
-                                        continue;
-                                    }
-                                    boolean cutout = isCutoutMaterial(sub.materialId());
-                                    FloatBuf target = cutout ? cutBuf : opBuf;
-                                    int limit = cutout ? maxCutFloats : maxOpFloats;
-                                    float flag = cutout ? 1f : 0f;
-                                    for (int i = sub.start(); i < sub.end(); i++) {
-                                        if (target.size >= limit) break;
-                                        var ct = cmTris.get(i);
-                                        Vec wa = instPose.apply(ct.a().pos());
-                                        Vec wb = instPose.apply(ct.b().pos());
-                                        Vec wc = instPose.apply(ct.c().pos());
-                                        target.pushTri(
-                                                (float) wa.x(), (float) wa.y(), (float) wa.z(),
-                                                cutout ? (float) ct.a().u() : 0f, cutout ? (float) ct.a().v() : 0f,
-                                                (float) wb.x(), (float) wb.y(), (float) wb.z(),
-                                                cutout ? (float) ct.b().u() : 0f, cutout ? (float) ct.b().v() : 0f,
-                                                (float) wc.x(), (float) wc.y(), (float) wc.z(),
-                                                cutout ? (float) ct.c().u() : 0f, cutout ? (float) ct.c().v() : 0f,
-                                                flag);
-                                        if (cand.box == null) {
-                                            double ax = wa.x(), ay = wa.y(), az = wa.z();
-                                            double bx = wb.x(), by = wb.y(), bz = wb.z();
-                                            double cx = wc.x(), cy = wc.y(), cz = wc.z();
-                                            minX = Math.min(minX, Math.min(ax, Math.min(bx, cx)));
-                                            minY = Math.min(minY, Math.min(ay, Math.min(by, cy)));
-                                            minZ = Math.min(minZ, Math.min(az, Math.min(bz, cz)));
-                                            maxX = Math.max(maxX, Math.max(ax, Math.max(bx, cx)));
-                                            maxY = Math.max(maxY, Math.max(ay, Math.max(by, cy)));
-                                            maxZ = Math.max(maxZ, Math.max(az, Math.max(bz, cz)));
-                                        }
-                                    }
-                                }
-                            }
-                        } else {
-                            var tris = scene.triangles(cand.group);
-                            CompiledMesh compiled = cand.section.compiled();
-                            boolean useCompiledUv = compiled != null && !compiled.isEmpty() && compiled.triangles().size() == tris.size();
-                            for (var mesh : cand.section.submeshes()) {
-                                if (mesh.translucent() || mesh.material().equals("translucent")
-                                        || mesh.material().endsWith(":translucent") || mesh.material().startsWith("decal:")) {
-                                    continue;
-                                }
-                                boolean cutout = useCompiledUv && isCutoutMaterial(mesh.material());
-                                FloatBuf target = cutout ? cutBuf : opBuf;
-                                int limit = cutout ? maxCutFloats : maxOpFloats;
-                                float flag = cutout ? 1f : 0f;
-                                for (int i = mesh.start(); i < mesh.end(); i++) {
-                                    if (target.size >= limit) break;
-                                    Triangle wt = tris.get(i).transform(cand.pose);
-                                    Vec wa = wt.a(), wb = wt.b(), wc = wt.c();
-                                    if (cutout) {
-                                        var ct = compiled.triangles().get(i);
-                                        target.pushTri(
-                                                (float) wa.x(), (float) wa.y(), (float) wa.z(), (float) ct.a().u(), (float) ct.a().v(),
-                                                (float) wb.x(), (float) wb.y(), (float) wb.z(), (float) ct.b().u(), (float) ct.b().v(),
-                                                (float) wc.x(), (float) wc.y(), (float) wc.z(), (float) ct.c().u(), (float) ct.c().v(),
-                                                flag);
-                                    } else {
-                                        target.pushTri(
-                                                (float) wa.x(), (float) wa.y(), (float) wa.z(), 0f, 0f,
-                                                (float) wb.x(), (float) wb.y(), (float) wb.z(), 0f, 0f,
-                                                (float) wc.x(), (float) wc.y(), (float) wc.z(), 0f, 0f,
-                                                0f);
-                                    }
-                                    if (cand.box == null) {
-                                        Vec lo = wt.low(), hi = wt.high();
-                                        if (lo.x() < minX) minX = lo.x(); if (hi.x() > maxX) maxX = hi.x();
-                                        if (lo.y() < minY) minY = lo.y(); if (hi.y() > maxY) maxY = hi.y();
-                                        if (lo.z() < minZ) minZ = lo.z(); if (hi.z() > maxZ) maxZ = hi.z();
-                                    }
-                                }
-                            }
-                        }
-                        float bx0 = cand.box != null ? (float) cand.box.minX : (float) minX;
-                        float by0 = cand.box != null ? (float) cand.box.minY : (float) minY;
-                        float bz0 = cand.box != null ? (float) cand.box.minZ : (float) minZ;
-                        float bx1 = cand.box != null ? (float) cand.box.maxX : (float) maxX;
-                        float by1 = cand.box != null ? (float) cand.box.maxY : (float) maxY;
-                        float bz1 = cand.box != null ? (float) cand.box.maxZ : (float) maxZ;
-                        int addedOp = (opBuf.size / GpuShadowMap.TRI_STRIDE_FLOATS) - groupOpFirst;
-                        if (addedOp > 0) {
-                            opRangesOut.add(new GeometryRange(terrainOpaque.count() + groupOpFirst, addedOp, bx0, by0, bz0, bx1, by1, bz1));
-                        }
-                        int addedCut = (cutBuf.size / GpuShadowMap.TRI_STRIDE_FLOATS) - groupCutFirst;
-                        if (addedCut > 0) {
-                            cutRangesOut.add(new GeometryRange(terrainCutout.count() + groupCutFirst, addedCut, bx0, by0, bz0, bx1, by1, bz1));
-                        }
-                    }
-                    staticWorldAtLimit = (opBuf.size > 0 && opBuf.size == maxOpFloats)
-                            || (cutBuf.size > 0 && cutBuf.size == maxCutFloats);
-                    cachedStaticTris = new GpuShadowMap.PackedStaticTris(
-                            opBuf.data, opBuf.size / GpuShadowMap.TRI_STRIDE_FLOATS,
-                            opRangesOut.isEmpty() ? List.of() : List.copyOf(opRangesOut),
-                            cutBuf.data, cutBuf.size / GpuShadowMap.TRI_STRIDE_FLOATS,
-                            cutRangesOut.isEmpty() ? List.of() : List.copyOf(cutRangesOut),
-                            triSig);
-                }
-                // A different truncated selection can change shadows outside the
-                // edited terrain sections, including when the entire suffix drops out.
-                if (wasAtLimit || staticWorldAtLimit
-                        || priorTris.opaqueVertCount() != cachedStaticTris.opaqueVertCount()
-                        || priorTris.cutoutVertCount() != cachedStaticTris.cutoutVertCount()) {
-                    dirtyStaticBoundsForShadow = null;
-                }
-                cachedTriSignature = triSig;
-            }
-        } else {
+        int opaqueFloats = terrain.opaque.count() * GpuShadowMap.TRI_STRIDE_FLOATS;
+        int cutoutFloats = terrain.cutout.count() * GpuShadowMap.TRI_STRIDE_FLOATS;
+        if (!hasSections && opaqueFloats == 0 && cutoutFloats == 0) {
             staticWorldAtLimit = false;
             cachedStaticTris = GpuShadowMap.PackedStaticTris.EMPTY;
             cachedTriSignature = Long.MIN_VALUE;
+            return refreshAll;
         }
 
+        long triSig = 17L * 31L + terrain.triangleRevision();
+        triSig = triSig * 31L + opaqueFloats;
+        triSig = triSig * 31L + cutoutFloats;
+        if (!cachedStaticWorldCands.isEmpty()) triSig = triSig * 31L + cachedStaticWorldTriSig;
+        if (triSig == cachedTriSignature) return refreshAll;
+
+        var priorTris = cachedStaticTris;
+        boolean wasAtLimit = staticWorldAtLimit;
+        cachedStaticTris = packStaticModels(focus, triSig, opaqueFloats, cutoutFloats);
+        cachedTriSignature = triSig;
+        // A change in the truncated selection can affect lamps far from the edited terrain.
+        return refreshAll || wasAtLimit || staticWorldAtLimit
+                || priorTris.opaqueVertCount() != cachedStaticTris.opaqueVertCount()
+                || priorTris.cutoutVertCount() != cachedStaticTris.cutoutVertCount();
+    }
+
+    private boolean partitionSections(RendererBackend.Snapshot scene, WorldLightVolume volume) {
+        long secVer = ClientRenderState.engine().sectionsVersion();
+        if (secVer != lastPrunedDynSectionsVer) {
+            lastPrunedDynSectionsVer = secVer;
+            var groups = scene.sections().keySet();
+            volume.retainGroupBounds(groups);
+            dynamicSectionMeshCache.keySet().retainAll(groups);
+        }
+        // Deformed couplers already belong to the dynamic partition. Their motion
+        // alone must not cause every stationary model to be rebuilt.
+        if (secVer == cachedPartSecVer && shadowWindow == terrain.window()
+                && scene.world().size() == cachedPartWorldSize
+                && (sameMovingPoses(scene) || !staticPosesChanged(scene))) return false;
+        cachedPartSecVer = secVer;
+        cachedPartWorldSize = scene.world().size();
+        shadowWindow = terrain.window();
+        resetGroups();
+        long signature = 17L;
+        for (var entry : scene.sections().entrySet()) {
+            Long id = entry.getKey();
+            var section = entry.getValue();
+            if (!hasShadowGeometry(section)) continue;
+            Pose pose = scene.world().get(id);
+            if (!isStaticGroup(id, section, pose) || scene.deformed().containsKey(id)) {
+                dynamicGroups.put(id, new DynamicGroupRef(id, section));
+                continue;
+            }
+            cachedStaticWorldIds.add(id);
+            AABB box = volume.groupBounds(id, section, pose, null);
+            if (box == null || !GeometryBounds.overlaps(box, shadowWindow)) continue;
+            cachedStaticWorldCands.add(new StaticSectionCand(id, section, box));
+            signature = signature * 31L + id;
+            signature = signature * 31L + section.revision().revision();
+        }
+        boolean changed = signature != cachedStaticWorldTriSig;
+        cachedStaticWorldTriSig = signature;
+        return changed;
+    }
+
+    private static boolean isStaticGroup(long group, RendererBackend.Section section, Pose pose) {
+        if (pose == null || !pose.isLinearIdentity() || !pose.translation().equals(Vec.ZERO)) return false;
+        int prefix = (int) (group >>> 32);
+        // Settled doors, couplers and free paint still update independently of the terrain.
+        if (prefix == 0x48584F80 || prefix == 0x48585080 || prefix == 0x48584650) return false;
+        return section.revision().fixedWorldPose()
+                || section.revision().host() instanceof StructureRevision.SurfaceHostId.World;
+    }
+
+    private boolean sameMovingPoses(RendererBackend.Snapshot scene) {
+        var engine = ClientRenderState.engine();
+        return scene == engine.snapshot() && movingPoseVersion == engine.poseVersion()
+                && movingDeformations == scene.deformed();
+    }
+
+    private void collectMovingGroups(RendererBackend.Snapshot scene, WorldLightVolume volume) {
+        // Changes to the terrain window or sections invalidate this list in partitionSections.
+        // A deformation can change even when the group transform is still identical.
+        if (sameMovingPoses(scene)) return;
+        movingPoseVersion = -1;
+        if (scene.deformed() != movingDeformations) bindDeformations(scene.deformed());
+        dynamicMeshesScratch.clear();
+        var worldPoses = scene.world();
+        for (var ref : dynamicGroups.values()) {
+            var pose = ref.pose(worldPoses);
+            if (pose == null) continue;
+            if (ref.deformation == null) collectRigid(volume, ref, pose);
+            else collectDeformed(ref, pose, ref.deformation);
+        }
+        var engine = ClientRenderState.engine();
+        if (scene == engine.snapshot()) movingPoseVersion = engine.poseVersion();
+    }
+
+    // Most groups are rigid. Bind the few sampled groups and keep the original section draw order.
+    private void bindDeformations(Map<Long, List<Triangle>> deformedMap) {
+        movingDeformations = null;
+        for (var ref : deformedGroups) ref.deformation = null;
+        deformedGroups.clear();
+        deformedMap.forEach((id, shape) -> {
+            var ref = dynamicGroups.get(id);
+            if (ref != null) {
+                ref.deformation = shape;
+                deformedGroups.add(ref);
+            }
+        });
+        movingDeformations = deformedMap;
+    }
+
+    private void collectRigid(WorldLightVolume volume, DynamicGroupRef ref, Pose pose) {
+        if (pose != ref.lastPose && !pose.equals(ref.lastPose)) {
+            ref.lastPose = pose;
+            ref.lastMesh = null;
+            if (ref.rigidBounds == null) ref.rigidBounds = volume.rigidBounds(ref.boxedGroup, ref.section);
+            if (!WorldLightVolume.inWindow(ref.rigidBounds, pose, shadowWindow)) return;
+            if (!ref.rigidResolved) resolveRigidShadow(ref);
+            if (ref.rigidMesh != null) {
+                Pose combined = ref.localPose == Pose.IDENTITY ? pose : pose.compose(ref.localPose);
+                writeModelMatrix(combined, ref.rigidMesh.modelMatrix());
+                ref.lastMesh = ref.rigidMesh;
+            }
+        }
+        if (ref.lastMesh != null) dynamicMeshesScratch.add(ref.lastMesh);
+    }
+
+    private void collectDeformed(DynamicGroupRef ref, Pose pose, List<Triangle> shape) {
+        if (shape.isEmpty()) return;
+        if (ref.lastDeformation != shape) {
+            ref.deformedBounds = WorldLightVolume.triangleBounds(ref.section, shape);
+            ref.deformedMesh = null;
+            ref.lastDeformation = shape;
+        }
+        if (!WorldLightVolume.inWindow(ref.deformedBounds, pose, shadowWindow)) return;
+        if (ref.deformedMesh == null) {
+            var packed = packRawShadow(ref.section, shape);
+            ref.deformedMesh = packed.verts().length < GpuShadowMap.TRI_STRIDE_FLOATS * 3 ? null
+                    : new ClientRenderState.DynamicShadowMesh(
+                            0x48455844_00000000L ^ ref.group, packed.generation(), packed.verts(),
+                            new float[16], GpuShadowMap.TRI_STRIDE_FLOATS, packed.opaqueVertCount());
+        }
+        if (ref.deformedMesh != null) {
+            writeModelMatrix(pose, ref.deformedMesh.modelMatrix());
+            dynamicMeshesScratch.add(ref.deformedMesh);
+        }
+    }
+
+    private List<ClientRenderState.DynamicShadowMesh> shadowMeshes() {
+        if (externalMeshes.isEmpty()) return dynamicMeshesScratch;
+        // Providers submit independently each frame, before local train geometry.
+        externalMeshes.addAll(dynamicMeshesScratch);
+        return externalMeshes;
+    }
+
+    private GpuShadowMap.PackedStaticTris packStaticModels(Vec focus, long signature,
+                                                         int terrainOpaqueFloats, int terrainCutoutFloats) {
+        staticWorldAtLimit = false;
+        if (cachedStaticWorldCands.isEmpty()) {
+            return new GpuShadowMap.PackedStaticTris(
+                    ShadowVertexBuffer.EMPTY, 0, terrain.opaque.ranges(),
+                    ShadowVertexBuffer.EMPTY, 0, terrain.cutout.ranges(), signature);
+        }
+        Vec3 camera = new Vec3(focus.x(), focus.y(), focus.z());
+        var candidates = new ArrayList<>(cachedStaticWorldCands);
+        candidates.sort(Comparator.comparingDouble(c -> c.box.distanceToSqr(camera)));
+
+        // Only store the non-terrain suffix. The terrain prefix stays resident.
+        combinedOpaqueBuf.size = combinedCutoutBuf.size = 0;
+        var opaqueRanges = new ArrayList<>(terrain.opaque.ranges());
+        var cutoutRanges = new ArrayList<>(terrain.cutout.ranges());
+        int maxOpaque = MAX_OPAQUE_TRIS * TRI_FLOATS - terrainOpaqueFloats;
+        int maxCutout = MAX_CUTOUT_TRIS * TRI_FLOATS - terrainCutoutFloats;
+        for (var candidate : candidates) {
+            int firstOpaque = combinedOpaqueBuf.vertexCount();
+            int firstCutout = combinedCutoutBuf.vertexCount();
+            appendStaticModel(candidate, maxOpaque, maxCutout);
+            addRange(opaqueRanges, candidate.box, terrain.opaque.count() + firstOpaque,
+                    combinedOpaqueBuf.vertexCount() - firstOpaque);
+            addRange(cutoutRanges, candidate.box, terrain.cutout.count() + firstCutout,
+                    combinedCutoutBuf.vertexCount() - firstCutout);
+            if (combinedOpaqueBuf.size >= maxOpaque && combinedCutoutBuf.size >= maxCutout) break;
+        }
+        staticWorldAtLimit = (maxOpaque > 0 && combinedOpaqueBuf.size == maxOpaque)
+                || (maxCutout > 0 && combinedCutoutBuf.size == maxCutout);
+        return new GpuShadowMap.PackedStaticTris(
+                combinedOpaqueBuf.data, combinedOpaqueBuf.vertexCount(), List.copyOf(opaqueRanges),
+                combinedCutoutBuf.data, combinedCutoutBuf.vertexCount(), List.copyOf(cutoutRanges), signature);
+    }
+
+    private static void addRange(List<GeometryRange> ranges, AABB box, int first, int count) {
+        if (count == 0) return;
+        ranges.add(new GeometryRange(first, count, (float) box.minX, (float) box.minY, (float) box.minZ,
+                (float) box.maxX, (float) box.maxY, (float) box.maxZ));
+    }
+
+    private void appendStaticModel(StaticSectionCand candidate, int maxOpaque, int maxCutout) {
+        // Partitioning guarantees an identity world pose and no deformation.
+        var section = candidate.section;
+        var instances = section.sharedInstances();
+        if (!instances.isEmpty()) {
+            var packed = instances.size() == 1 && instances.getFirst().localPose().equals(Pose.IDENTITY)
+                    ? getOrPackCompiledShadowVerts(instances.getFirst().mesh())
+                    : getOrPackMultiInstanceShadowVerts(candidate.group, section, instances);
+            float[] vertices = packed.verts();
+            int opaque = packed.opaqueVertCount() * GpuShadowMap.TRI_STRIDE_FLOATS;
+            combinedOpaqueBuf.appendTriangles(vertices, 0, opaque, maxOpaque);
+            combinedCutoutBuf.appendTriangles(vertices, opaque, vertices.length - opaque, maxCutout);
+            return;
+        }
+
+        var tris = section.triangles();
+        CompiledMesh compiled = section.compiled();
+        boolean useCompiledUv = compiled != null && !compiled.isEmpty() && compiled.triangles().size() == tris.size();
+        for (var mesh : section.submeshes()) {
+            if (!castsShadow(mesh.material(), mesh.translucent())) continue;
+            boolean cutout = useCompiledUv && isCutoutMaterial(mesh.material());
+            ShadowVertexBuffer target = cutout ? combinedCutoutBuf : combinedOpaqueBuf;
+            int limit = cutout ? maxCutout : maxOpaque;
+            for (int i = mesh.start(); i < mesh.end() && target.size < limit; i++) {
+                var tri = tris.get(i);
+                Vec a = tri.a(), b = tri.b(), c = tri.c();
+                var uv = cutout ? compiled.triangles().get(i) : null;
+                target.pushTri(
+                        (float) a.x(), (float) a.y(), (float) a.z(), cutout ? (float) uv.a().u() : 0f, cutout ? (float) uv.a().v() : 0f,
+                        (float) b.x(), (float) b.y(), (float) b.z(), cutout ? (float) uv.b().u() : 0f, cutout ? (float) uv.b().v() : 0f,
+                        (float) c.x(), (float) c.y(), (float) c.z(), cutout ? (float) uv.c().u() : 0f, cutout ? (float) uv.c().v() : 0f,
+                        cutout ? 1f : 0f);
+            }
+        }
+    }
+
+    private void renderShadows(ClientLevel level, Vec focus, RenderSettings settings, ForwardLight.Sun sun,
+                               boolean includeShips, float partial, List<double[]> dirtyBounds) {
+        AABB window = terrain.window();
         List<ForwardLight.Box> renderBoxes = List.of();
-        List<GeometryRange> renderBoxRanges = terrainBoxes.ranges();
+        List<GeometryRange> renderBoxRanges = terrain.boxes.ranges();
         GeometryRange shipRange = null;
-        if (sable && scene != null) {
+        if (includeShips) {
             var shipBoxes = new ArrayList<ForwardLight.Box>();
-            Vec center = new Vec((winMinX + winMaxX) * 0.5, (winMinY + winMaxY) * 0.5, (winMinZ + winMaxZ) * 0.5);
-            if (ShipSpace.appendCasters(level, center, 128.0, scene.frame().partialTick(), shipBoxes,
-                    Math.max(0, boxLimit - terrainBoxes.count())) && !shipBoxes.isEmpty()) {
-                var combinedRanges = new ArrayList<GeometryRange>(terrainBoxes.ranges().size() + 1);
-                combinedRanges.addAll(terrainBoxes.ranges());
-                double minX = Double.POSITIVE_INFINITY, minY = Double.POSITIVE_INFINITY, minZ = Double.POSITIVE_INFINITY;
-                double maxX = Double.NEGATIVE_INFINITY, maxY = Double.NEGATIVE_INFINITY, maxZ = Double.NEGATIVE_INFINITY;
-                for (var sb : shipBoxes) {
-                    if (sb.low().x() < minX) minX = sb.low().x(); if (sb.high().x() > maxX) maxX = sb.high().x();
-                    if (sb.low().y() < minY) minY = sb.low().y(); if (sb.high().y() > maxY) maxY = sb.high().y();
-                    if (sb.low().z() < minZ) minZ = sb.low().z(); if (sb.high().z() > maxZ) maxZ = sb.high().z();
+            Vec center = new Vec((window.minX + window.maxX) * 0.5, (window.minY + window.maxY) * 0.5,
+                    (window.minZ + window.maxZ) * 0.5);
+            if (ShipSpace.appendCasters(level, center, 128.0, partial, shipBoxes,
+                    Math.max(0, terrain.boxLimit() - terrain.boxes.count())) && !shipBoxes.isEmpty()) {
+                var bounds = new GeometryBounds();
+                for (var box : shipBoxes) {
+                    bounds.include(box.low());
+                    bounds.include(box.high());
                 }
-                shipRange = new GeometryRange(
-                        terrainBoxes.count(), shipBoxes.size(),
-                        (float) minX, (float) minY, (float) minZ,
-                        (float) maxX, (float) maxY, (float) maxZ);
-                combinedRanges.add(shipRange);
+                var combined = new ArrayList<>(renderBoxRanges);
+                addRange(combined, bounds.box(), terrain.boxes.count(), shipBoxes.size());
+                shipRange = combined.getLast();
                 renderBoxes = shipBoxes;
-                renderBoxRanges = combinedRanges;
+                renderBoxRanges = combined;
             }
         }
 
         if (!renderBoxes.equals(lastShipBoxes)) {
-            if (dirtyStaticBoundsForShadow != null) {
-                if (lastShipRange != null) dirtyStaticBoundsForShadow.add(lastShipRange.bounds());
-                if (shipRange != null) dirtyStaticBoundsForShadow.add(shipRange.bounds());
+            if (dirtyBounds != null) {
+                if (lastShipRange != null) dirtyBounds.add(lastShipRange.bounds());
+                if (shipRange != null) dirtyBounds.add(shipRange.bounds());
             }
             lastShipRange = shipRange;
             lastShipBoxes = renderBoxes;
             cachedBoxSignature++;
         }
 
-        // 1. Render Pure-Geometry Sun Shadow Map + 512-Lamp Clustered Point-Light Cubemap Atlas (strictly <= MAP_FACES!)
         shadowMap.render(focus, settings, sun, renderBoxes, renderBoxRanges, cachedBoxSignature,
-                cachedStaticTris, dynamicMeshes, lamps, dirtyStaticBoundsForShadow);
+                cachedStaticTris, shadowMeshes(), lampsScratch, dirtyBounds);
+    }
 
-        // 2. Publish GPU shadow textures, atmosphere & 3D spatial light grid to all 4 forward receivers (Sodium, StandardGeometry, Flywheel, Sable)
+    private void publish(ForwardLight.Sun sun, ForwardLight.Atmosphere atmo) {
         boolean pointValid = shadowMap.isPointValid();
         ForwardLight.publishGpuLighting(
                 sun, atmo,
@@ -1155,162 +582,9 @@ final class WorldCasters {
                 pointValid ? shadowMap.lightGridTexture() : 0,
                 shadowMap.gridOrigin(),
                 pointValid ? shadowMap.publishedPointLampCount() : 0,
-                lamps,
+                lampsScratch,
                 shadowMap.boxCount() * 12 + shadowMap.staticTriCount()
         );
-    }
-
-    /** Scans a single 16x16x16 chunk section: extracts emitters, greedy-merged opaque full cubes,
-     * and exact BakedModel opaque/cutout shadow triangles for ALL non-full vanilla & modded blocks! */
-    private static CachedSection scanSection(ClientLevel level, LevelChunkSection section, int secX, int secY, int secZ,
-                                             Map<BlockState, CachedBlockModel> modelCache, boolean exactBlockShapes) {
-        if (section == null || section.hasOnlyAir()) return CachedSection.empty(secX, secY, secZ);
-        int x0 = secX << 4, y0 = secY << 4, z0 = secZ << 4;
-        boolean[] occ = new boolean[4096];
-        var partial = new ArrayList<ForwardLight.Box>();
-        var emittersOut = new ArrayList<ForwardLight.Lamp>();
-        var stripEmitters = new ArrayList<StripEmitter>();
-        var opBuf = new FloatBuf(0);
-        var cutBuf = new FloatBuf(0);
-        var extraScratch = new ArrayList<ForwardLight.CasterTri>(16);
-        var cell = new BlockPos.MutableBlockPos();
-        var neighborCell = new BlockPos.MutableBlockPos();
-        var rand = RandomSource.create(42L);
-        var mc = Minecraft.getInstance();
-        BlockRenderDispatcher brd = mc != null ? mc.getBlockRenderer() : null;
-        boolean anyFull = false;
-
-        for (int ly = 0; ly < 16; ly++) {
-            int wy = y0 + ly;
-            for (int lz = 0; lz < 16; lz++) {
-                int wz = z0 + lz;
-                int row = (ly * 16 + lz) * 16;
-                for (int lx = 0; lx < 16; lx++) {
-                    BlockState state = section.getBlockState(lx, ly, lz);
-                    if (state.isAir()) continue;
-                    int wx = x0 + lx;
-                    int emission = state.getLightEmission(level, cell.set(wx, wy, wz));
-                    if (emission > 0) {
-                        double ceilingY = ClientRenderState.ceilingEmitterOffsetY(state);
-                        boolean isCeilingRoof = !Double.isNaN(ceilingY);
-                        Block b = state.getBlock();
-                        if (b instanceof TorchBlock || b instanceof LanternBlock) {
-                            emittersOut.add(makeEmitter(state, cell, emission, isCeilingRoof, ceilingY));
-                        } else {
-                            stripEmitters.add(new StripEmitter(state, lx, ly, lz, wx, wy, wz, emission, isCeilingRoof, ceilingY));
-                        }
-                        if (!isCeilingRoof) continue;
-                    }
-                    if (collectCaster(level, section, exactBlockShapes ? brd : null, modelCache, rand, state, cell, neighborCell,
-                            lx, ly, lz, wx, wy, wz, partial, opBuf, cutBuf, extraScratch)) {
-                        occ[row + lx] = true;
-                        anyFull = true;
-                    }
-                }
-            }
-        }
-        if (!stripEmitters.isEmpty()) {
-            // Wall-safe 4x1x4 same-BlockState strip clustering: merges continuous same-side ceiling/wall strips
-            // while keeping opposing left/right ceiling shelves directly above their own side windows!
-            var clusters = new ArrayList<StripCluster>();
-            for (var e : stripEmitters) {
-                StripCluster target = null;
-                Block eb = e.state.getBlock();
-                for (var cl : clusters) {
-                    if (cl.ly != e.ly || !cl.state.equals(e.state) || cl.isCeilingRoof != e.isCeilingRoof) continue;
-                    if (Math.max(cl.maxLx, e.lx) - Math.min(cl.minLx, e.lx) >= STRIP_CLUSTER_SPAN) continue;
-                    if (Math.max(cl.maxLz, e.lz) - Math.min(cl.minLz, e.lz) >= STRIP_CLUSTER_SPAN) continue;
-                    if (isSectionLineBlocked(section, eb, e.ly, cl.repLx, cl.repLz, e.lx, e.lz)) continue;
-                    target = cl;
-                    break;
-                }
-                if (target != null) target.add(e);
-                else clusters.add(new StripCluster(e));
-            }
-            for (var cl : clusters) {
-                double inv = 1.0 / cl.count;
-                double cx = cl.sumX * inv, cy = cl.sumY * inv, cz = cl.sumZ * inv;
-                int clx = (int) Math.floor(cx) - x0;
-                int clz = (int) Math.floor(cz) - z0;
-                if (clx < 0 || clx >= 16 || clz < 0 || clz >= 16
-                        || isSectionCellSolidBlocker(section.getBlockState(clx, cl.ly, clz), cl.block)) {
-                    StripEmitter best = cl.members.getFirst();
-                    double bestD2 = Double.POSITIVE_INFINITY;
-                    for (var m : cl.members) {
-                        double dx = (m.wx + 0.5) - cx, dz = (m.wz + 0.5) - cz;
-                        double d2 = dx * dx + dz * dz;
-                        if (d2 < bestD2) { bestD2 = d2; best = m; }
-                    }
-                    cx = best.wx + 0.5;
-                    cy = best.wy + (best.isCeilingRoof ? best.ceilingY : 0.5);
-                    cz = best.wz + 0.5;
-                }
-                double boost = Math.min(1.28, 1.0 + 0.09 * (cl.count - 1));
-                emittersOut.add(makeClusteredEmitter(cl.state, cl.idPos,
-                        new Vec(cx, cy, cz), cl.maxEmission, cl.isCeilingRoof, boost));
-            }
-        }
-
-        var boxes = new ArrayList<ForwardLight.Box>();
-        if (anyFull) {
-            for (int y = 0; y < 16; y++) {
-                for (int z = 0; z < 16; z++) {
-                    for (int x = 0; x < 16; x++) {
-                        if (!occ[(y * 16 + z) * 16 + x]) continue;
-                        int wx = 1;
-                        while (x + wx < 16 && wx < 4 && occ[(y * 16 + z) * 16 + x + wx]) wx++;
-                        int wz = 1;
-                        outerZ:
-                        while (z + wz < 16 && wz < 4) {
-                            int r = (y * 16 + z + wz) * 16 + x;
-                            for (int dx = 0; dx < wx; dx++) if (!occ[r + dx]) break outerZ;
-                            wz++;
-                        }
-                        int wy = 1;
-                        outerY:
-                        while (y + wy < 16 && wy < 4) {
-                            for (int dz = 0; dz < wz; dz++) {
-                                int r = ((y + wy) * 16 + z + dz) * 16 + x;
-                                for (int dx = 0; dx < wx; dx++) if (!occ[r + dx]) break outerY;
-                            }
-                            wy++;
-                        }
-                        for (int dy = 0; dy < wy; dy++) {
-                            for (int dz = 0; dz < wz; dz++) {
-                                int r = ((y + dy) * 16 + z + dz) * 16 + x;
-                                for (int dx = 0; dx < wx; dx++) occ[r + dx] = false;
-                            }
-                        }
-                        boxes.add(new ForwardLight.Box(
-                                new Vec(x0 + x, y0 + y, z0 + z),
-                                new Vec(x0 + x + wx, y0 + y + wy, z0 + z + wz)));
-                    }
-                }
-            }
-        }
-        if (!partial.isEmpty()) {
-            boxes.addAll(partial.size() <= 48 ? mergeExactBoxes(partial) : partial);
-        }
-        return new CachedSection(secX, secY, secZ,
-                boxes.isEmpty() ? EMPTY_FLOATS : GpuShadowMap.packBoxes(boxes),
-                List.copyOf(emittersOut), opBuf.toArray(), cutBuf.toArray());
-    }
-
-    private static boolean isSectionCellSolidBlocker(BlockState st, Block emitterBlock) {
-        if (st == null || st.isAir() || st.getBlock() == emitterBlock) return false;
-        return st.canOcclude() || st.blocksMotion();
-    }
-
-    private static boolean isSectionLineBlocked(LevelChunkSection section, Block emitterBlock, int ly,
-                                                int x0, int z0, int x1, int z1) {
-        int steps = Math.max(Math.abs(x1 - x0), Math.abs(z1 - z0));
-        if (steps <= 1) return false;
-        for (int i = 1; i < steps; i++) {
-            int ix = (int) Math.round(x0 + (x1 - x0) * (i / (double) steps));
-            int iz = (int) Math.round(z0 + (z1 - z0) * (i / (double) steps));
-            if (isSectionCellSolidBlocker(section.getBlockState(ix, ly, iz), emitterBlock)) return true;
-        }
-        return false;
     }
 
     private static ForwardLight.Sun daylight(ClientLevel level, float partial) {
@@ -1411,394 +685,6 @@ final class WorldCasters {
                 a.z() + (b.z() - a.z()) * c);
     }
 
-    private static ForwardLight.Lamp makeEmitter(BlockState state, BlockPos pos, int emission, boolean isCeilingRoof, double ceilingY) {
-        double x = pos.getX() + .5, y = pos.getY() + .5, z = pos.getZ() + .5;
-        if (state.getBlock() instanceof TorchBlock) {
-            if (state.hasProperty(WallTorchBlock.FACING)) {
-                var face = state.getValue(WallTorchBlock.FACING);
-                x -= .27 * face.getStepX();
-                z -= .27 * face.getStepZ();
-                y = pos.getY() + .92;
-            } else y = pos.getY() + .7;
-        } else if (state.getBlock() instanceof LanternBlock) {
-            y = pos.getY() + (state.getValue(LanternBlock.HANGING) ? .4375 : .3125);
-        } else if (isCeilingRoof) {
-            y = pos.getY() + ceilingY;
-        }
-        return makeClusteredEmitter(state, pos.asLong(), new Vec(x, y, z), emission, isCeilingRoof, 1.0);
-    }
-
-    private static ForwardLight.Lamp makeClusteredEmitter(BlockState state, long lightId, Vec pos, int emission,
-                                                          boolean isCeilingRoof, double intensityBoost) {
-        Vec color;
-        if (state.is(Blocks.SOUL_TORCH) || state.is(Blocks.SOUL_WALL_TORCH) || state.is(Blocks.SOUL_LANTERN)
-                || state.is(Blocks.SOUL_CAMPFIRE) || state.is(Blocks.SOUL_FIRE)) color = new Vec(.22, .72, 1);
-        else if (state.is(Blocks.SEA_LANTERN) || state.is(Blocks.END_ROD) || state.is(Blocks.BEACON)) color = new Vec(.78, .91, 1);
-        else if (state.is(Blocks.REDSTONE_TORCH) || state.is(Blocks.REDSTONE_WALL_TORCH)) color = new Vec(1, .16, .07);
-        else if (isCeilingRoof) color = new Vec(1.0, 0.94, 0.84);
-        else color = new Vec(1.0, 0.62, 0.25);
-        var source = new LightState(lightId, 0, 0, Vec.ZERO, color, 2.8 * intensityBoost * emission / 15.0, emission,
-                true, LightState.LightKind.POINT, 0, 0);
-        return new ForwardLight.Lamp(pos, source, ForwardLight.TARGET_ALL | (isCeilingRoof ? ForwardLight.TARGET_CEILING_DOWN : 0));
-    }
-
-    /**
-     * Exact IterationRP-inspired vanilla & modded block-shape shadow collector:
-     * - Full opaque cubes -> fast greedy-merged 16x16x16 instanced boxes
-     * - Custom HeXie cut-window/shell overrides -> exact triangle emitters
-     * - ALL other vanilla & modded blocks (leaves, iron bars, grates, stairs, slabs, fences, walls, doors,
-     *   trapdoors, chains, lanterns, Create tracks/girders/signals/copycats, FramedBlocks slopes/arches, etc.)
-     *   -> exact BakedModel opaque/cutout shadow triangles with neighbor-face culling & live ModelData!
-     * - EntityBlock-animated blocks with 0 BakedModel quads (chests, beds, shulkers, banners) -> VoxelShape AABB fallback.
-     */
-    private static boolean collectCaster(ClientLevel level, LevelChunkSection section, BlockRenderDispatcher brd,
-                                         Map<BlockState, CachedBlockModel> modelCache, RandomSource rand,
-                                         BlockState state, BlockPos.MutableBlockPos cell, BlockPos.MutableBlockPos neighborCell,
-                                         int lx, int ly, int lz, int x, int y, int z,
-                                         List<ForwardLight.Box> partial, FloatBuf opBuf, FloatBuf cutBuf,
-                                         List<ForwardLight.CasterTri> extraScratch) {
-        RenderShape renderShape = state.getRenderShape();
-        if (renderShape == RenderShape.INVISIBLE) return false;
-        if (ClientRenderState.skipVoxelBox(level, x, y, z, state)) {
-            extraScratch.clear();
-            ClientRenderState.appendExtraCasterTriangles(level, x, y, z, state, extraScratch);
-            for (int i = 0, n = extraScratch.size(); i < n; i++) {
-                var ct = extraScratch.get(i);
-                var t = ct.triangle();
-                boolean isCut = ct.cutoutMode() > 0;
-                FloatBuf dst = isCut ? cutBuf : opBuf;
-                dst.pushTri(
-                        (float) t.a().x(), (float) t.a().y(), (float) t.a().z(), ct.ua(), ct.va(),
-                        (float) t.b().x(), (float) t.b().y(), (float) t.b().z(), ct.ub(), ct.vb(),
-                        (float) t.c().x(), (float) t.c().y(), (float) t.c().z(), ct.uc(), ct.vc(),
-                        isCut ? 1f : 0f);
-            }
-            return false;
-        }
-        if (!state.getFluidState().isEmpty()) return false;
-        Block block = state.getBlock();
-        if (block instanceof StainedGlassPaneBlock || state.is(Blocks.GLASS_PANE) || state.is(Tags.Blocks.GLASS_PANES)) {
-            return false;
-        }
-        cell.set(x, y, z);
-        if (block instanceof HalfTransparentBlock || state.is(Tags.Blocks.GLASS_BLOCKS)) {
-            if (state.getLightBlock(level, cell) < 15) return false;
-        }
-        if (isIgnoredGroundClutter(state, block)) return false;
-
-        // Fast path: true solid full opaque cubes go to the 4x4x4 greedy box merger!
-        if (state.canOcclude() && state.isSolidRender(level, cell)
-                && !(block instanceof LeavesBlock) && !(block instanceof HalfTransparentBlock)) {
-            VoxelShape occShape = state.getOcclusionShape(level, cell);
-            if (Block.isShapeFullBlock(occShape)) {
-                return true;
-            }
-        }
-
-        // Exact BakedModel geometry extraction for ALL non-full / cutout vanilla & modded blocks!
-        if (brd != null && renderShape == RenderShape.MODEL) {
-            BakedModel model = brd.getBlockModel(state);
-            if (model != null) {
-                boolean isLeaves = block instanceof LeavesBlock;
-                int cullMask = computeNeighborCullMask(level, section, neighborCell, lx, ly, lz, x, y, z, isLeaves);
-                Vec3 offset = state.getOffset(level, cell);
-                float ox = x + (float) offset.x;
-                float oy = y + (float) offset.y;
-                float oz = z + (float) offset.z;
-
-                ModelData baseData = state.hasBlockEntity() ? level.getModelData(cell) : ModelData.EMPTY;
-                ModelData modelData = model.getModelData(level, cell, state, baseData == null ? ModelData.EMPTY : baseData);
-                // Cache static models even for BlockEntity blocks (Create tracks, catenary, signs, panels) whenever ModelData is EMPTY!
-                boolean cacheable = (modelData == null || modelData == ModelData.EMPTY)
-                        && isCacheableStaticModel(model);
-
-                boolean emitted;
-                if (cacheable) {
-                    CachedBlockModel cached = modelCache.computeIfAbsent(state, st -> bakeStaticModel(st, model, rand));
-                    emitted = emitCachedModel(cached, cullMask, ox, oy, oz, opBuf, cutBuf);
-                } else {
-                    emitted = emitDynamicModel(state, model, modelData == null ? ModelData.EMPTY : modelData,
-                            rand, cullMask, ox, oy, oz, opBuf, cutBuf);
-                }
-                if (emitted) return false;
-            }
-        }
-
-        // Fallback for ENTITYBLOCK_ANIMATED (chests, beds, shulkers, banners, BER-only modded blocks) or empty models
-        if (!state.canOcclude() && !state.blocksMotion()
-                && state.getVisualShape(level, cell, CollisionContext.empty()).isEmpty()) {
-            return false;
-        }
-        VoxelShape shape = state.getShape(level, cell);
-        if (Block.isShapeFullBlock(shape) && state.canOcclude()) return true;
-        appendShape(state, shape, x, y, z, partial);
-        return false;
-    }
-
-    private static boolean isIgnoredGroundClutter(BlockState state, Block block) {
-        if (block instanceof CarpetBlock || block instanceof PinkPetalsBlock
-                || block instanceof WaterlilyBlock || block instanceof BaseRailBlock
-                || block instanceof BasePressurePlateBlock || block instanceof RedStoneWireBlock
-                || block instanceof DiodeBlock || block instanceof ButtonBlock || block instanceof LeverBlock
-                || block instanceof FireBlock) {
-            return true;
-        }
-        if (block instanceof SnowLayerBlock && state.hasProperty(SnowLayerBlock.LAYERS)
-                && state.getValue(SnowLayerBlock.LAYERS) <= 2) {
-            return true;
-        }
-        // Skip tiny 1-block grass/flowers/crops to keep shadow maps clean and fast, while keeping bushes, azaleas, bamboo & tall plants!
-        return block instanceof BushBlock
-                && !(block instanceof AzaleaBlock)
-                && !(block instanceof SweetBerryBushBlock)
-                && !(block instanceof DoublePlantBlock)
-                && !(block instanceof BambooStalkBlock);
-    }
-
-    private static boolean isCacheableStaticModel(BakedModel model) {
-        return model instanceof SimpleBakedModel || model instanceof MultiPartBakedModel || model instanceof WeightedBakedModel;
-    }
-
-    /** Bit i = 1 means cardinal face DIRECTIONS[i] is completely occluded by an adjacent opaque cube (or leaf for leaves). */
-    private static int computeNeighborCullMask(ClientLevel level, LevelChunkSection section,
-                                               BlockPos.MutableBlockPos npos,
-                                               int lx, int ly, int lz, int wx, int wy, int wz, boolean isLeaves) {
-        int mask = 0;
-        for (int i = 0; i < DIRECTIONS.length; i++) {
-            Direction dir = DIRECTIONS[i];
-            int nlx = lx + dir.getStepX();
-            int nly = ly + dir.getStepY();
-            int nlz = lz + dir.getStepZ();
-            BlockState ns;
-            if ((nlx | nly | nlz) >= 0 && nlx < 16 && nly < 16 && nlz < 16) {
-                ns = section.getBlockState(nlx, nly, nlz);
-            } else {
-                npos.set(wx + dir.getStepX(), wy + dir.getStepY(), wz + dir.getStepZ());
-                ns = level.getBlockState(npos);
-            }
-            if (ns.isAir()) continue;
-            if (isLeaves && ns.getBlock() instanceof LeavesBlock) {
-                mask |= (1 << i);
-                continue;
-            }
-            if (ns.canOcclude() && ns.isSolidRender(level, npos.set(wx + dir.getStepX(), wy + dir.getStepY(), wz + dir.getStepZ()))) {
-                mask |= (1 << i);
-            }
-        }
-        return mask;
-    }
-
-    private static CachedBlockModel bakeStaticModel(BlockState state, BakedModel model, RandomSource rand) {
-        rand.setSeed(42L);
-        ChunkRenderTypeSet layers = model.getRenderTypes(state, rand, ModelData.EMPTY);
-        boolean hasTranslucentOnly = !layers.isEmpty()
-                && !layers.contains(RenderType.solid())
-                && !layers.contains(RenderType.cutout())
-                && !layers.contains(RenderType.cutoutMipped());
-        if (hasTranslucentOnly) return CachedBlockModel.TRANSLUCENT;
-
-        float[][] opBuckets = new float[7][];
-        float[][] cutBuckets = new float[7][];
-        boolean any = false;
-        var opTmp = new FloatBuf(0);
-        var cutTmp = new FloatBuf(0);
-
-        for (int faceIdx = 0; faceIdx < 7; faceIdx++) {
-            Direction dir = faceIdx < 6 ? DIRECTIONS[faceIdx] : null;
-            opTmp.size = 0;
-            cutTmp.size = 0;
-            boolean gotLayerQuad = false;
-            for (RenderType rt : layers) {
-                if (rt == RenderType.translucent() || rt == RenderType.tripwire()) continue;
-                boolean isCut = (rt == RenderType.cutout() || rt == RenderType.cutoutMipped());
-                rand.setSeed(42L);
-                List<BakedQuad> quads = model.getQuads(state, dir, rand, ModelData.EMPTY, rt);
-                if (quads != null && !quads.isEmpty()) {
-                    gotLayerQuad = true;
-                    appendQuads(quads, isCut ? cutTmp : opTmp, 0f, 0f, 0f, isCut ? 1f : 0f);
-                }
-            }
-            if (!gotLayerQuad) {
-                rand.setSeed(42L);
-                List<BakedQuad> fallback = model.getQuads(state, dir, rand, ModelData.EMPTY, null);
-                if (fallback != null && !fallback.isEmpty()) {
-                    boolean isCut = !state.canOcclude();
-                    appendQuads(fallback, isCut ? cutTmp : opTmp, 0f, 0f, 0f, isCut ? 1f : 0f);
-                }
-            }
-            if (opTmp.size > 0) {
-                opBuckets[faceIdx] = opTmp.toArray();
-                any = true;
-            }
-            if (cutTmp.size > 0) {
-                cutBuckets[faceIdx] = cutTmp.toArray();
-                any = true;
-            }
-        }
-        return any ? new CachedBlockModel(opBuckets, cutBuckets, false, false) : CachedBlockModel.EMPTY;
-    }
-
-    private static boolean emitCachedModel(CachedBlockModel cached, int cullMask, float ox, float oy, float oz,
-                                           FloatBuf opBuf, FloatBuf cutBuf) {
-        if (cached.empty) return cached.skipFallback;
-        for (int i = 0; i < 6; i++) {
-            if ((cullMask & (1 << i)) != 0) continue;
-            if (cached.opaque[i] != null) opBuf.appendTranslated(cached.opaque[i], ox, oy, oz);
-            if (cached.cutout[i] != null) cutBuf.appendTranslated(cached.cutout[i], ox, oy, oz);
-        }
-        if (cached.opaque[6] != null) opBuf.appendTranslated(cached.opaque[6], ox, oy, oz);
-        if (cached.cutout[6] != null) cutBuf.appendTranslated(cached.cutout[6], ox, oy, oz);
-        return true;
-    }
-
-    private static boolean emitDynamicModel(BlockState state, BakedModel model, ModelData modelData, RandomSource rand,
-                                            int cullMask, float ox, float oy, float oz, FloatBuf opBuf, FloatBuf cutBuf) {
-        rand.setSeed(42L);
-        ChunkRenderTypeSet layers = model.getRenderTypes(state, rand, modelData);
-        boolean hasTranslucentOnly = !layers.isEmpty()
-                && !layers.contains(RenderType.solid())
-                && !layers.contains(RenderType.cutout())
-                && !layers.contains(RenderType.cutoutMipped());
-        if (hasTranslucentOnly) return true; // intentionally transparent modded glass -> no solid shadow, no AABB fallback!
-
-        int beforeOp = opBuf.size;
-        int beforeCut = cutBuf.size;
-        for (int faceIdx = 0; faceIdx < 7; faceIdx++) {
-            if (faceIdx < 6 && (cullMask & (1 << faceIdx)) != 0) continue;
-            Direction dir = faceIdx < 6 ? DIRECTIONS[faceIdx] : null;
-            boolean gotLayerQuad = false;
-            for (RenderType rt : layers) {
-                if (rt == RenderType.translucent() || rt == RenderType.tripwire()) continue;
-                boolean isCut = (rt == RenderType.cutout() || rt == RenderType.cutoutMipped());
-                rand.setSeed(42L);
-                List<BakedQuad> quads = model.getQuads(state, dir, rand, modelData, rt);
-                if (quads != null && !quads.isEmpty()) {
-                    gotLayerQuad = true;
-                    appendQuads(quads, isCut ? cutBuf : opBuf, ox, oy, oz, isCut ? 1f : 0f);
-                }
-            }
-            if (!gotLayerQuad) {
-                rand.setSeed(42L);
-                List<BakedQuad> fallback = model.getQuads(state, dir, rand, modelData, null);
-                if (fallback != null && !fallback.isEmpty()) {
-                    boolean isCut = !state.canOcclude();
-                    appendQuads(fallback, isCut ? cutBuf : opBuf, ox, oy, oz, isCut ? 1f : 0f);
-                }
-            }
-        }
-        return opBuf.size > beforeOp || cutBuf.size > beforeCut;
-    }
-
-    private static void appendQuads(List<BakedQuad> quads, FloatBuf dst, float ox, float oy, float oz, float cutFlag) {
-        for (int q = 0, qn = quads.size(); q < qn; q++) {
-            BakedQuad quad = quads.get(q);
-            if (quad == null) continue;
-            int[] v = quad.getVertices();
-            if (v == null || v.length < 32) continue;
-            int step = v.length >> 2;
-            float x0 = Float.intBitsToFloat(v[0]) + ox;
-            float y0 = Float.intBitsToFloat(v[1]) + oy;
-            float z0 = Float.intBitsToFloat(v[2]) + oz;
-            float u0 = cutFlag > 0.5f ? Float.intBitsToFloat(v[4]) : 0f;
-            float v0 = cutFlag > 0.5f ? Float.intBitsToFloat(v[5]) : 0f;
-
-            int i1 = step;
-            float x1 = Float.intBitsToFloat(v[i1]) + ox;
-            float y1 = Float.intBitsToFloat(v[i1 + 1]) + oy;
-            float z1 = Float.intBitsToFloat(v[i1 + 2]) + oz;
-            float u1 = cutFlag > 0.5f ? Float.intBitsToFloat(v[i1 + 4]) : 0f;
-            float v1 = cutFlag > 0.5f ? Float.intBitsToFloat(v[i1 + 5]) : 0f;
-
-            int i2 = step * 2;
-            float x2 = Float.intBitsToFloat(v[i2]) + ox;
-            float y2 = Float.intBitsToFloat(v[i2 + 1]) + oy;
-            float z2 = Float.intBitsToFloat(v[i2 + 2]) + oz;
-            float u2 = cutFlag > 0.5f ? Float.intBitsToFloat(v[i2 + 4]) : 0f;
-            float v2 = cutFlag > 0.5f ? Float.intBitsToFloat(v[i2 + 5]) : 0f;
-
-            int i3 = step * 3;
-            float x3 = Float.intBitsToFloat(v[i3]) + ox;
-            float y3 = Float.intBitsToFloat(v[i3 + 1]) + oy;
-            float z3 = Float.intBitsToFloat(v[i3 + 2]) + oz;
-            float u3 = cutFlag > 0.5f ? Float.intBitsToFloat(v[i3 + 4]) : 0f;
-            float v3 = cutFlag > 0.5f ? Float.intBitsToFloat(v[i3 + 5]) : 0f;
-
-            if (triAreaSq(x0, y0, z0, x1, y1, z1, x2, y2, z2) > 1e-9f) {
-                dst.pushTri(x0, y0, z0, u0, v0, x1, y1, z1, u1, v1, x2, y2, z2, u2, v2, cutFlag);
-            }
-            if (triAreaSq(x0, y0, z0, x2, y2, z2, x3, y3, z3) > 1e-9f) {
-                dst.pushTri(x0, y0, z0, u0, v0, x2, y2, z2, u2, v2, x3, y3, z3, u3, v3, cutFlag);
-            }
-        }
-    }
-
-    private static float triAreaSq(float ax, float ay, float az, float bx, float by, float bz, float cx, float cy, float cz) {
-        float abx = bx - ax, aby = by - ay, abz = bz - az;
-        float acx = cx - ax, acy = cy - ay, acz = cz - az;
-        float nx = aby * acz - abz * acy;
-        float ny = abz * acx - abx * acz;
-        float nz = abx * acy - aby * acx;
-        return nx * nx + ny * ny + nz * nz;
-    }
-
-    private static boolean isFlatGroundCover(Block block) {
-        return block instanceof CarpetBlock || block instanceof BaseRailBlock || block instanceof SnowLayerBlock
-                || block instanceof BasePressurePlateBlock || block instanceof RedStoneWireBlock
-                || block instanceof DiodeBlock;
-    }
-
-    private static void appendShape(BlockState state, VoxelShape shape, int wx, int wy, int wz, List<ForwardLight.Box> out) {
-        if (shape.isEmpty()) return;
-        boolean skipThinFloor = isFlatGroundCover(state.getBlock());
-        for (AABB aabb : shape.toAabbs()) {
-            // Skip paper-thin flat ground decorations (rails, carpets, snow layers <= 2px) while preserving thin carriage roof plates!
-            if (aabb.getXsize() <= 1e-6 || aabb.getYsize() <= 1e-6 || aabb.getZsize() <= 1e-6) continue;
-            if (skipThinFloor && aabb.minY <= 1e-4 && aabb.maxY <= 0.13) continue;
-            out.add(new ForwardLight.Box(
-                    new Vec(wx + aabb.minX, wy + aabb.minY, wz + aabb.minZ),
-                    new Vec(wx + aabb.maxX, wy + aabb.maxY, wz + aabb.maxZ)));
-        }
-    }
-
-    /** Exact merge of AABBs sharing two axes identically and touching/overlapping on the third. */
-    private static List<ForwardLight.Box> mergeExactBoxes(List<ForwardLight.Box> input) {
-        var list = new ArrayList<ForwardLight.Box>(new LinkedHashSet<>(input));
-        boolean changed = true;
-        while (changed) {
-            changed = false;
-            for (int i = 0; i < list.size(); i++) {
-                var a = list.get(i);
-                for (int j = i + 1; j < list.size(); j++) {
-                    var b = list.get(j);
-                    ForwardLight.Box merged = tryMerge(a, b);
-                    if (merged != null) {
-                        list.set(i, merged);
-                        list.remove(j);
-                        a = merged;
-                        j--;
-                        changed = true;
-                    }
-                }
-            }
-        }
-        return list;
-    }
-
-    private static boolean eq(double a, double b) { return Math.abs(a - b) <= 1e-9; }
-
-    private static ForwardLight.Box tryMerge(ForwardLight.Box a, ForwardLight.Box b) {
-        boolean sameX = eq(a.low().x(), b.low().x()) && eq(a.high().x(), b.high().x());
-        boolean sameY = eq(a.low().y(), b.low().y()) && eq(a.high().y(), b.high().y());
-        boolean sameZ = eq(a.low().z(), b.low().z()) && eq(a.high().z(), b.high().z());
-        if (sameX && sameY && a.low().z() <= b.high().z() + 1e-9 && b.low().z() <= a.high().z() + 1e-9)
-            return new ForwardLight.Box(Vec.min(a.low(), b.low()), Vec.max(a.high(), b.high()));
-        if (sameX && sameZ && a.low().y() <= b.high().y() + 1e-9 && b.low().y() <= a.high().y() + 1e-9)
-            return new ForwardLight.Box(Vec.min(a.low(), b.low()), Vec.max(a.high(), b.high()));
-        if (sameY && sameZ && a.low().x() <= b.high().x() + 1e-9 && b.low().x() <= a.high().x() + 1e-9)
-            return new ForwardLight.Box(Vec.min(a.low(), b.low()), Vec.max(a.high(), b.high()));
-        return null;
-    }
-
     private static boolean hasShadowGeometry(RendererBackend.Section sec) {
         var shared = sec.sharedInstances();
         if (!shared.isEmpty()) {
@@ -1806,10 +692,7 @@ final class WorldCasters {
                 var subs = shared.get(i).mesh().submeshes();
                 for (int j = 0, ssz = subs.size(); j < ssz; j++) {
                     var sub = subs.get(j);
-                    if (!sub.translucent() && !sub.materialId().equals("translucent")
-                            && !sub.materialId().endsWith(":translucent") && !sub.materialId().startsWith("decal:")) {
-                        return true;
-                    }
+                    if (castsShadow(sub.materialId(), sub.translucent())) return true;
                 }
             }
             return false;
@@ -1817,10 +700,7 @@ final class WorldCasters {
         var subs = sec.submeshes();
         for (int i = 0, sz = subs.size(); i < sz; i++) {
             var mesh = subs.get(i);
-            if (!mesh.translucent() && !mesh.material().equals("translucent")
-                    && !mesh.material().endsWith(":translucent") && !mesh.material().startsWith("decal:")) {
-                return true;
-            }
+            if (castsShadow(mesh.material(), mesh.translucent())) return true;
         }
         return false;
     }
@@ -1937,20 +817,12 @@ final class WorldCasters {
         }
     }
 
-    private PackedShadow getOrPackSectionShadowVerts(long group, RendererBackend.Section sec, RendererBackend.Snapshot scene) {
+    private PackedShadow getOrPackSectionShadowVerts(long group, RendererBackend.Section sec) {
         CachedSectionShadowMesh cached = dynamicSectionMeshCache.get(group);
         if (cached != null && cached.section == sec) return cached.packed;
-        PackedShadow packed = packRawShadow(sec, scene.triangles(group));
+        PackedShadow packed = packRawShadow(sec, sec.triangles());
         dynamicSectionMeshCache.put(group, new CachedSectionShadowMesh(sec, packed));
         return packed;
-    }
-
-    private CachedDeformedShadow getOrPackDeformedShadowVerts(long group, RendererBackend.Section sec, List<Triangle> tris) {
-        CachedDeformedShadow prev = deformedShadowCache.get(group);
-        if (prev != null && prev.section == sec && prev.trisRef == tris) return prev;
-        var built = new CachedDeformedShadow(sec, tris, packRawShadow(sec, tris));
-        deformedShadowCache.put(group, built);
-        return built;
     }
 
     private PackedShadow packRawShadow(RendererBackend.Section sec, List<Triangle> tris) {
@@ -1980,12 +852,6 @@ final class WorldCasters {
         vertices[offset + 1] = (float) p.y();
         vertices[offset + 2] = (float) p.z();
         return offset + GpuShadowMap.TRI_STRIDE_FLOATS;
-    }
-
-    private float[] poseToColumnMajorMat4(Pose p) {
-        float[] matrix = new float[16];
-        writeModelMatrix(p, matrix);
-        return matrix;
     }
 
     private void writeModelMatrix(Pose p, float[] out) {

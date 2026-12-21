@@ -19,11 +19,11 @@ import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.shapes.Shapes;
 import net.minecraft.world.phys.shapes.VoxelShape;
 import willow.train.hexie.animation.part.DoorKinematics;
+import willow.train.hexie.base.asset.HxmbHeader;
 import willow.train.hexie.base.space.payload.ModelWorkbenchCellData;
 import willow.train.hexie.base.space.payload.WorkbenchColliderCellData;
 import willow.train.hexie.base.spatial.model.Cell;
 import willow.train.hexie.custom.workbench.WorkbenchColliderPlanner;
-import willow.train.hexie.custom.workbench.WorkbenchMeshData;
 import willow.train.hexie.custom.workbench.WorkbenchModels;
 import willow.train.hexie.custom.workbench.WorkbenchModels.CollisionBox;
 import willow.train.hexie.custom.workbench.WorkbenchModels.SceneConfig;
@@ -71,17 +71,8 @@ public class ModelWorkbenchBlockEntity extends AnimatedDoorBlockEntity {
         Set<String> direct = cfg.referencedAssetHashes();
         if (direct.isEmpty()) return Set.of();
         Set<String> out = new LinkedHashSet<>(direct);
-        for (String h : direct) {
-            FreePaintServerStore.getAsset(h).ifPresent(bytes -> {
-                if (bytes.length >= 2 && (bytes[0] & 0xFF) == 0x1F && (bytes[1] & 0xFF) == 0x8B) {
-                    try {
-                        WorkbenchMeshData mesh = WorkbenchMeshData.decodeGzip(bytes);
-                        out.addAll(mesh.referencedTextureHashes());
-                    } catch (Exception ignored) {
-                        // Not a valid gzipped .hxmb mesh blob
-                    }
-                }
-            });
+        for (String hash : direct) {
+            FreePaintServerStore.getAsset(hash).ifPresent(bytes -> out.addAll(HxmbHeader.textureHashes(bytes)));
         }
         return Set.copyOf(out);
     }
@@ -201,7 +192,7 @@ public class ModelWorkbenchBlockEntity extends AnimatedDoorBlockEntity {
         return buildShapeFromCoreBoxes(WorkbenchColliderPlanner.clipToCell(boxes, dx, dy, dz));
     }
 
-    private static VoxelShape buildShapeFromCoreBoxes(List<willow.train.hexie.base.spatial.model.AABB> boxes) {
+    static VoxelShape buildShapeFromCoreBoxes(List<willow.train.hexie.base.spatial.model.AABB> boxes) {
         VoxelShape shape = Shapes.empty();
         for (willow.train.hexie.base.spatial.model.AABB b : boxes) {
             shape = Shapes.or(shape, Shapes.create(new AABB(
@@ -236,52 +227,48 @@ public class ModelWorkbenchBlockEntity extends AnimatedDoorBlockEntity {
             // Remove stale colliders no longer covered
             for (Cell staleRel : diff.toRemove()) {
                 BlockPos oldPos = this.worldPosition.offset(staleRel.x(), staleRel.y(), staleRel.z());
-                if (sl.isLoaded(oldPos)
-                        && sl.getBlockEntity(oldPos) instanceof ModelWorkbenchColliderBlockEntity proxy
-                        && this.worldPosition.equals(proxy.anchorPos())) {
+                if (sl.isLoaded(oldPos) && ownsCollider(sl, oldPos)) {
                     sl.setBlock(oldPos, Blocks.AIR.defaultBlockState(), Block.UPDATE_ALL);
                 }
                 spawnedColliders.remove(oldPos);
             }
 
             // Place or update covered cells
-            boolean isOpen = isDoorOpen();
-            Block colliderBlock = NeoForgeCustomRegistries.MODEL_WORKBENCH_COLLIDER.get();
+            BlockState desired = NeoForgeCustomRegistries.MODEL_WORKBENCH_COLLIDER.get().defaultBlockState()
+                    .setValue(ModelWorkbenchColliderBlock.OPEN, isDoorOpen());
             for (Map.Entry<Cell, WorkbenchColliderCellData> entry : diff.toUpsert().entrySet()) {
                 Cell rel = entry.getKey();
-                BlockPos targetPos = this.worldPosition.offset(rel.x(), rel.y(), rel.z());
-                if (!sl.isLoaded(targetPos)) continue;
-                BlockState existing = sl.getBlockState(targetPos);
-                boolean canOccupy = existing.isAir()
-                        || (existing.is(colliderBlock)
-                        && sl.getBlockEntity(targetPos) instanceof ModelWorkbenchColliderBlockEntity p
-                        && this.worldPosition.equals(p.anchorPos()));
-                if (!canOccupy) continue;
-
-                BlockState desiredState = colliderBlock.defaultBlockState()
-                        .setValue(ModelWorkbenchColliderBlock.OPEN, isOpen);
-                if (!existing.equals(desiredState)) {
-                    sl.setBlock(targetPos, desiredState, Block.UPDATE_ALL);
-                }
-                if (sl.getBlockEntity(targetPos) instanceof ModelWorkbenchColliderBlockEntity proxy) {
-                    proxy.configure(entry.getValue());
-                }
-                spawnedColliders.add(targetPos.immutable());
+                BlockPos pos = worldPosition.offset(rel.x(), rel.y(), rel.z());
+                if (!sl.isLoaded(pos)) continue;
+                if (updateCollider(sl, pos, desired, entry.getValue())) spawnedColliders.add(pos);
+                else spawnedColliders.remove(pos);
             }
         });
     }
 
+    private boolean ownsCollider(ServerLevel level, BlockPos pos) {
+        return level.getBlockEntity(pos) instanceof ModelWorkbenchColliderBlockEntity proxy
+                && worldPosition.equals(proxy.anchorPos());
+    }
+
+    private boolean updateCollider(ServerLevel level, BlockPos pos, BlockState desired, WorkbenchColliderCellData data) {
+        BlockState current = level.getBlockState(pos);
+        if (!current.isAir() && !ownsCollider(level, pos)) return false;
+        if (!current.equals(desired) && !level.setBlock(pos, desired, Block.UPDATE_ALL)) return false;
+        if (!(level.getBlockEntity(pos) instanceof ModelWorkbenchColliderBlockEntity proxy)) return false;
+        proxy.configure(data);
+        return true;
+    }
+
     public void syncColliderOpenState(ServerLevel sl, boolean nextOpen) {
+        // Saved positions may have changed owners while their chunk was unloaded.
+        spawnedColliders.removeIf(pos -> sl.isLoaded(pos) && !ownsCollider(sl, pos));
         if (config.hasDoorRoots()) {
-            boolean missing = false;
             for (Cell rel : config.spannedExternalCells()) {
-                if (!spawnedColliders.contains(this.worldPosition.offset(rel.x(), rel.y(), rel.z()))) {
-                    missing = true;
+                if (!spawnedColliders.contains(worldPosition.offset(rel.x(), rel.y(), rel.z()))) {
+                    syncCrossBlockColliders(sl);
                     break;
                 }
-            }
-            if (missing) {
-                syncCrossBlockColliders(sl);
             }
         }
         Block colliderBlock = NeoForgeCustomRegistries.MODEL_WORKBENCH_COLLIDER.get();
@@ -302,9 +289,7 @@ public class ModelWorkbenchBlockEntity extends AnimatedDoorBlockEntity {
         spawnedColliders.clear();
         runInternalColliderMutation(() -> {
             for (BlockPos pos : toRemove) {
-                if (sl.isLoaded(pos)
-                        && sl.getBlockEntity(pos) instanceof ModelWorkbenchColliderBlockEntity proxy
-                        && this.worldPosition.equals(proxy.anchorPos())) {
+                if (sl.isLoaded(pos) && ownsCollider(sl, pos)) {
                     sl.setBlock(pos, Blocks.AIR.defaultBlockState(), Block.UPDATE_ALL);
                 }
             }

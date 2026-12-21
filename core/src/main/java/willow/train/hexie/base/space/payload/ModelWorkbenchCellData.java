@@ -135,20 +135,9 @@ public record ModelWorkbenchCellData(
     public ModelWorkbenchCellData rotateCW(int steps) {
         int s = CellPayload.normalizeQuarterTurns(steps);
         if (s == 0) return this;
-        List<WorkbenchNode> rotatedRoots = new ArrayList<>(roots.size());
-        for (WorkbenchNode root : roots) {
-            rotatedRoots.add(root.rotateRootCW(s));
-        }
-        List<Cell> rotatedOffsets;
-        if (spawnedColliderOffsets.isEmpty()) {
-            rotatedOffsets = List.of();
-        } else {
-            rotatedOffsets = new ArrayList<>(spawnedColliderOffsets.size());
-            for (Cell off : spawnedColliderOffsets) {
-                rotatedOffsets.add(PayloadUtil.rotateCellHorizontalCW(off, s));
-            }
-        }
-        return new ModelWorkbenchCellData(rotatedRoots, version, doorOpen, rotatedOffsets);
+        return new ModelWorkbenchCellData(
+                WorkbenchScene.mapped(roots, root -> root.rotateRootCW(s)), version, doorOpen,
+                WorkbenchScene.mapped(spawnedColliderOffsets, off -> PayloadUtil.rotateCellHorizontalCW(off, s)));
     }
 
     @Override
@@ -183,6 +172,7 @@ public record ModelWorkbenchCellData(
         CUTOUT("cutout"),
         GLASS("glass");
 
+        private static final RenderLayer[] ALL = values();
         private final String id;
 
         RenderLayer(String id) {
@@ -195,7 +185,7 @@ public record ModelWorkbenchCellData(
 
         public static RenderLayer fromId(String id) {
             if (id != null) {
-                for (RenderLayer l : values()) {
+                for (RenderLayer l : ALL) {
                     if (l.id.equalsIgnoreCase(id)) return l;
                 }
             }
@@ -209,6 +199,7 @@ public record ModelWorkbenchCellData(
         SLIDING("sliding"),
         FOLDING("folding");
 
+        private static final DoorMotionType[] ALL = values();
         private final String id;
 
         DoorMotionType(String id) {
@@ -221,7 +212,7 @@ public record ModelWorkbenchCellData(
 
         public static DoorMotionType fromId(String id) {
             if (id != null) {
-                for (DoorMotionType t : values()) {
+                for (DoorMotionType t : ALL) {
                     if (t.id.equalsIgnoreCase(id)) return t;
                 }
             }
@@ -238,6 +229,7 @@ public record ModelWorkbenchCellData(
         POS_Z("+z", 2),
         NEG_Z("-z", 2);
 
+        private static final DoorDirection[] ALL = values();
         private final String id;
         private final int axisIndex;
 
@@ -316,7 +308,7 @@ public record ModelWorkbenchCellData(
 
         public static DoorDirection fromId(String id, DoorDirection fallback) {
             if (id != null) {
-                for (DoorDirection d : values()) {
+                for (DoorDirection d : ALL) {
                     if (d.id.equalsIgnoreCase(id)) return d;
                 }
             }
@@ -371,6 +363,7 @@ public record ModelWorkbenchCellData(
         DOOR("door"),
         COUPLER("coupler");
 
+        private static final NodeType[] ALL = values();
         private final String id;
 
         NodeType(String id) {
@@ -383,7 +376,7 @@ public record ModelWorkbenchCellData(
 
         public static NodeType fromId(String id) {
             if (id != null) {
-                for (NodeType t : values()) {
+                for (NodeType t : ALL) {
                     if (t.id.equalsIgnoreCase(id)) return t;
                 }
             }
@@ -398,6 +391,7 @@ public record ModelWorkbenchCellData(
         HEADLIGHT("headlight"),
         TAILLIGHT("taillight");
 
+        private static final LampMode[] ALL = values();
         private final String id;
 
         LampMode(String id) {
@@ -410,7 +404,7 @@ public record ModelWorkbenchCellData(
 
         public static LampMode fromId(String id) {
             if (id != null) {
-                for (LampMode m : values()) {
+                for (LampMode m : ALL) {
                     if (m.id.equalsIgnoreCase(id)) return m;
                 }
             }
@@ -517,8 +511,8 @@ public record ModelWorkbenchCellData(
             Vec rc = PayloadUtil.rotateVecHorizontalCW(new Vec(contactX, contactY, contactZ), s);
             return new CouplerSpec(
                     couplerModelId, PayloadUtil.rotateFaceCW(facing, s),
-                    (float) rp.x(), (float) rp.y(), (float) rp.z(),
-                    (float) rc.x(), (float) rc.y(), (float) rc.z(),
+                    cleanZero((float) rp.x()), pivotY, cleanZero((float) rp.z()),
+                    cleanZero((float) rc.x()), contactY, cleanZero((float) rc.z()),
                     maxExtension);
         }
 
@@ -607,31 +601,11 @@ public record ModelWorkbenchCellData(
         public CollisionBox rotateCW(int steps) {
             int s = CellPayload.normalizeQuarterTurns(steps);
             if (s == 0) return this;
-            float nx0, nz0, nx1, nz1;
-            switch (s) {
-                case 1 -> {
-                    nx0 = 1.0f - maxZ;
-                    nx1 = 1.0f - minZ;
-                    nz0 = minX;
-                    nz1 = maxX;
-                }
-                case 2 -> {
-                    nx0 = 1.0f - maxX;
-                    nx1 = 1.0f - minX;
-                    nz0 = 1.0f - maxZ;
-                    nz1 = 1.0f - minZ;
-                }
-                case 3 -> {
-                    nx0 = minZ;
-                    nx1 = maxZ;
-                    nz0 = 1.0f - maxX;
-                    nz1 = 1.0f - minX;
-                }
-                default -> {
-                    return this;
-                }
-            }
-            return new CollisionBox(id, name, nx0, minY, nz0, nx1, maxY, nz1, enabled);
+            return withBounds(rotatedBounds(s));
+        }
+
+        public CollisionBox withBounds(WorkbenchBox.Bounds b) {
+            return new CollisionBox(id, name, b.minX(), b.minY(), b.minZ(), b.maxX(), b.maxY(), b.maxZ(), enabled);
         }
 
         /**
@@ -644,7 +618,7 @@ public record ModelWorkbenchCellData(
             if (animMat == null || animMat == Mat4.IDENTITY) return this;
             var b = transformedBounds(animMat);
             if (!Float.isFinite(b.minX())) return this;
-            return new CollisionBox(id, name, b.minX(), b.minY(), b.minZ(), b.maxX(), b.maxY(), b.maxZ(), enabled);
+            return withBounds(b);
         }
 
         private static String shortId() {
@@ -657,7 +631,7 @@ public record ModelWorkbenchCellData(
             float time,
             float posX, float posY, float posZ,
             float rotX, float rotY, float rotZ
-    ) {
+    ) implements WorkbenchPose.Frame {
         public static final float MAX_OFFSET = 16.0f;
 
         public DoorKeyframe {
@@ -685,39 +659,12 @@ public record ModelWorkbenchCellData(
 
         /** Smoothstep keyframe sampler matching {@code WorkbenchModels.Keyframe.sample} verbatim. */
         public static DoorKeyframe sample(List<DoorKeyframe> keyframes, float progress) {
-            if (keyframes == null || keyframes.isEmpty()) return new DoorKeyframe(0f, 0f, 0f, 0f, 0f, 0f, 0f);
-            float t = Float.isFinite(progress) ? Math.max(0f, Math.min(1f, progress)) : 0f;
-            if (keyframes.size() == 1) return keyframes.get(0);
-            DoorKeyframe prev = keyframes.get(0);
-            if (t <= prev.time) return prev;
-            DoorKeyframe last = keyframes.get(keyframes.size() - 1);
-            if (t >= last.time) return last;
-            for (int i = 1; i < keyframes.size(); i++) {
-                DoorKeyframe next = keyframes.get(i);
-                if (t <= next.time) {
-                    float span = next.time - prev.time;
-                    float u = span <= 1e-6f ? 1f : Math.max(0f, Math.min(1f, (t - prev.time) / span));
-                    float s = u * u * (3f - 2f * u);
-                    return new DoorKeyframe(t,
-                            prev.posX + (next.posX - prev.posX) * s,
-                            prev.posY + (next.posY - prev.posY) * s,
-                            prev.posZ + (next.posZ - prev.posZ) * s,
-                            prev.rotX + (next.rotX - prev.rotX) * s,
-                            prev.rotY + (next.rotY - prev.rotY) * s,
-                            prev.rotZ + (next.rotZ - prev.rotZ) * s);
-                }
-                prev = next;
-            }
-            return last;
+            return WorkbenchPose.sample(keyframes, progress, DoorKeyframe::new);
         }
 
         /** Rotates keyframe displacement and conjugates keyframe Euler rotation CW around Y. */
         public DoorKeyframe rotateCW(int steps) {
-            int s = CellPayload.normalizeQuarterTurns(steps);
-            if (s == 0) return this;
-            Vec rp = PayloadUtil.rotateVecHorizontalCW(new Vec(posX, posY, posZ), s);
-            float[] rr = PayloadUtil.conjugateZyxEulerCW(rotX, rotY, rotZ, s);
-            return new DoorKeyframe(time, (float) rp.x(), (float) rp.y(), (float) rp.z(), rr[0], rr[1], rr[2]);
+            return WorkbenchPose.rotateFrame(this, steps, DoorKeyframe::new);
         }
     }
 
@@ -746,7 +693,7 @@ public record ModelWorkbenchCellData(
             CouplerSpec couplerSpec,
             LampSpec lampSpec,
             float glassOpacity
-    ) implements WorkbenchScene.Part<CollisionBox> {
+    ) implements WorkbenchScene.Branch<WorkbenchNode, CollisionBox> {
         public static final String BUILTIN_CUBE_HASH = "builtin:cube";
         public static final float MAX_POS = 32.0f;
         public static final float MAX_SCALE = 32.0f;
@@ -868,89 +815,24 @@ public record ModelWorkbenchCellData(
         public WorkbenchNode rotateRootCW(int steps) {
             int s = CellPayload.normalizeQuarterTurns(steps);
             if (s == 0) return this;
-            Vec rotOrigin = PayloadUtil.rotateVecHorizontalCW(
-                    new Vec(posX + pivotX, posY + pivotY, posZ + pivotZ), s);
-            float nextPosX = (float) rotOrigin.x() - pivotX;
-            float nextPosY = (float) rotOrigin.y() - pivotY;
-            float nextPosZ = (float) rotOrigin.z() - pivotZ;
-            float[] nextRot = PayloadUtil.leftRotateZyxEulerCW(rotX, rotY, rotZ, s);
-
-            List<DoorKeyframe> nextKeyframes;
-            if (doorKeyframes.isEmpty()) {
-                nextKeyframes = List.of();
-            } else {
-                nextKeyframes = new ArrayList<>(doorKeyframes.size());
-                for (DoorKeyframe kf : doorKeyframes) {
-                    nextKeyframes.add(kf.rotateCW(s));
-                }
-            }
-
-            List<CollisionBox> nextBoxes;
-            if (collisionBoxes.isEmpty()) {
-                nextBoxes = List.of();
-            } else {
-                nextBoxes = new ArrayList<>(collisionBoxes.size());
-                for (CollisionBox cb : collisionBoxes) {
-                    nextBoxes.add(cb.rotateCW(s));
-                }
-            }
-
-            List<CollisionBox> nextInteractBoxes;
-            if (doorInteractBoxes.isEmpty()) {
-                nextInteractBoxes = List.of();
-            } else {
-                nextInteractBoxes = new ArrayList<>(doorInteractBoxes.size());
-                for (CollisionBox cb : doorInteractBoxes) {
-                    nextInteractBoxes.add(cb.rotateCW(s));
-                }
-            }
-
-            DoorPreset nextPreset = doorPreset != null ? doorPreset.rotateCW(s) : null;
-            CouplerSpec nextCoupler = couplerSpec != null ? couplerSpec.rotateCW(s) : null;
-            List<WorkbenchNode> nextChildren = rotateSubtreeCollisionBoxesCW(children, s, 1);
-
-            return new WorkbenchNode(
-                    id, name, group, visible, locked,
-                    nextPosX, nextPosY, nextPosZ,
-                    nextRot[0], nextRot[1], nextRot[2],
-                    scaleX, scaleY, scaleZ,
-                    pivotX, pivotY, pivotZ,
-                    meshHash, textureHash, sourceFormat,
-                    nextChildren, nodeType, doorDurationTicks,
-                    nextKeyframes, nextBoxes, nextInteractBoxes, nextPreset, renderLayer,
-                    nextCoupler, lampSpec, glassOpacity);
+            var pose = WorkbenchPose.rotateRoot(this, s);
+            return new WorkbenchNode(id, name, group, visible, locked,
+                    pose.x(), pose.y(), pose.z(), pose.rx(), pose.ry(), pose.rz(),
+                    scaleX, scaleY, scaleZ, pivotX, pivotY, pivotZ, meshHash, textureHash, sourceFormat,
+                    transformChildBoxes(box -> box.rotateCW(s)), nodeType, doorDurationTicks,
+                    WorkbenchScene.mapped(doorKeyframes, k -> k.rotateCW(s)),
+                    WorkbenchScene.mapped(collisionBoxes, box -> box.rotateCW(s)), List.of(),
+                    doorPreset == null ? null : doorPreset.rotateCW(s), renderLayer,
+                    couplerSpec == null ? null : couplerSpec.rotateCW(s), lampSpec, glassOpacity);
         }
 
-        private static List<WorkbenchNode> rotateSubtreeCollisionBoxesCW(List<WorkbenchNode> nodes, int s, int depth) {
-            if (nodes == null || nodes.isEmpty() || depth > MAX_DEPTH) return nodes;
-            boolean anyChanged = false;
-            List<WorkbenchNode> out = new ArrayList<>(nodes.size());
-            for (WorkbenchNode n : nodes) {
-                List<CollisionBox> rotBoxes = n.collisionBoxes();
-                if (!rotBoxes.isEmpty()) {
-                    List<CollisionBox> nb = new ArrayList<>(rotBoxes.size());
-                    for (CollisionBox cb : rotBoxes) nb.add(cb.rotateCW(s));
-                    rotBoxes = nb;
-                    anyChanged = true;
-                }
-                List<WorkbenchNode> rotChildren = rotateSubtreeCollisionBoxesCW(n.children(), s, depth + 1);
-                if (rotChildren != n.children()) anyChanged = true;
-                if (rotBoxes != n.collisionBoxes() || rotChildren != n.children()) {
-                    out.add(new WorkbenchNode(
-                            n.id(), n.name(), n.group(), n.visible(), n.locked(),
-                            n.posX(), n.posY(), n.posZ(),
-                            n.rotX(), n.rotY(), n.rotZ(),
-                            n.scaleX(), n.scaleY(), n.scaleZ(),
-                            n.pivotX(), n.pivotY(), n.pivotZ(),
-                            n.meshHash(), n.textureHash(), n.sourceFormat(),
-                            rotChildren, n.nodeType(), n.doorDurationTicks(),
-                            n.doorKeyframes(), rotBoxes, n.doorInteractBoxes(), n.doorPreset(), n.renderLayer(),
-                            n.couplerSpec(), n.lampSpec(), n.glassOpacity()));
-                } else {
-                    out.add(n);
-                }
-            }
-            return anyChanged ? out : nodes;
+        @Override
+        public WorkbenchNode withGeometry(List<WorkbenchNode> nextChildren, List<CollisionBox> boxes) {
+            return new WorkbenchNode(id, name, group, visible, locked,
+                    posX, posY, posZ, rotX, rotY, rotZ, scaleX, scaleY, scaleZ,
+                    pivotX, pivotY, pivotZ, meshHash, textureHash, sourceFormat,
+                    nextChildren, nodeType, doorDurationTicks, doorKeyframes, boxes, List.of(), doorPreset,
+                    renderLayer, couplerSpec, lampSpec, glassOpacity);
         }
 
         public void collectAssetHashes(Set<AssetHash> out) {
@@ -969,16 +851,7 @@ public record ModelWorkbenchCellData(
         @Override
         public Mat4 doorAnimationMatrix(float progress) {
             if (nodeType != NodeType.DOOR || doorKeyframes.isEmpty()) return Mat4.IDENTITY;
-            DoorKeyframe kf = DoorKeyframe.sample(doorKeyframes, progress);
-            float pivX = pivotX + posX;
-            float pivY = pivotY + posY;
-            float pivZ = pivotZ + posZ;
-            Mat4 m = Mat4.translation(kf.posX() + pivX, kf.posY() + pivY, kf.posZ() + pivZ);
-            if (kf.rotZ() != 0f) m = m.mul(Mat4.rotationZ(Math.toRadians(kf.rotZ())));
-            if (kf.rotY() != 0f) m = m.mul(Mat4.rotationY(Math.toRadians(kf.rotY())));
-            if (kf.rotX() != 0f) m = m.mul(Mat4.rotationX(Math.toRadians(kf.rotX())));
-            if (pivX != 0f || pivY != 0f || pivZ != 0f) m = m.mul(Mat4.translation(-pivX, -pivY, -pivZ));
-            return m;
+            return WorkbenchPose.doorAnimation(this, DoorKeyframe.sample(doorKeyframes, progress));
         }
 
         private static float clampScale(float v) {

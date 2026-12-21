@@ -1,12 +1,11 @@
 package willow.train.hexie.running.runtime;
 
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Map;
+import java.util.NoSuchElementException;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
@@ -38,47 +37,17 @@ final class VehicleRuntimeCouplings {
         this.runtime = runtime;
     }
 
-    private long indexedConsistRevision = -1;
-    private final Map<UUID, UUID> couplingPartners = new HashMap<>();
-
     void captureCouplerVisual(UUID id, CouplingEndpoint.Visual visual) {
         Objects.requireNonNull(visual);
-        var carriage = runtime.car(owner(id));
-        var old = carriage.definition;
-        var updated = old.couplings().stream().map(endpoint -> endpoint.id().equals(id) && endpoint.visual() == null
-                ? new CouplingEndpoint(endpoint.id(), endpoint.blockCenter(), endpoint.facing(), endpoint.axis(),
-                endpoint.start(), endpoint.complete(), endpoint.kind(), endpoint.maxExtension(), endpoint.model(),
-                endpoint.adapter(), visual) : endpoint).toList();
-        if (!updated.equals(old.couplings())) {
-            carriage.definition = new CarriageDefinition(old.id(), old.bogeys(), updated,
-                    old.rearExtent(), old.frontExtent(), old.floorOffset());
-        }
+        if (endpoint(id).visual() == null) updateCouplerVisual(id, visual);
     }
 
     boolean updateCouplerVisual(UUID id, CouplingEndpoint.Visual visual) {
         Objects.requireNonNull(visual);
         var carriage = runtime.car(owner(id));
         var old = carriage.definition;
-        var updated = old.couplings().stream().map(endpoint -> endpoint.id().equals(id)
-                ? new CouplingEndpoint(endpoint.id(), endpoint.blockCenter(), endpoint.facing(), endpoint.axis(),
-                endpoint.start(), endpoint.complete(), endpoint.kind(), endpoint.maxExtension(), endpoint.model(),
-                endpoint.adapter(), visual) : endpoint).toList();
-        if (updated.equals(old.couplings())) return false;
-        carriage.definition = new CarriageDefinition(old.id(), old.bogeys(), updated,
-                old.rearExtent(), old.frontExtent(), old.floorOffset());
-        return true;
-    }
-
-    UUID couplingPartner(UUID endpoint) {
-        if (indexedConsistRevision != runtime.consistRevision) {
-            couplingPartners.clear();
-            for (CouplingConnection connection : runtime.connections) {
-                couplingPartners.put(connection.first(), connection.second());
-                couplingPartners.put(connection.second(), connection.first());
-            }
-            indexedConsistRevision = runtime.consistRevision;
-        }
-        return couplingPartners.get(endpoint);
+        carriage.definition = old.withCouplingVisual(id, visual);
+        return carriage.definition != old;
     }
 
     boolean connected(UUID first, UUID second) { return runtime.group(first).contains(second); }
@@ -95,6 +64,8 @@ final class VehicleRuntimeCouplings {
     void couplingAvailability(Predicate<CouplingEndpoint> available) {
         couplingAvailability = Objects.requireNonNull(available);
     }
+
+    Predicate<CouplingEndpoint> availability() { return couplingAvailability; }
 
     boolean couplingAvailable(CouplingEndpoint endpoint) { return couplingAvailability.test(endpoint); }
 
@@ -116,8 +87,7 @@ final class VehicleRuntimeCouplings {
         Solution connected;
         try {
             var current = VehicleRuntime.distances(runtime.placement);
-            connected = VehicleRuntime.overlay(runtime.placement,
-                    runtime.solveGroups(List.of(runtime.group(owner(first))), current));
+            connected = runtime.solveGroups(List.of(runtime.group(owner(first))), current);
             if (!connected.brokenConnections().isEmpty()) {
                 throw new IllegalStateException("Coupling geometry exceeded allowed extension");
             }
@@ -125,7 +95,7 @@ final class VehicleRuntimeCouplings {
             runtime.connections.remove(runtime.connections.size() - 1);
             throw failure;
         }
-        runtime.commit(connected);
+        runtime.commitGroup(connected);
         runtime.approaches.removeIf(p -> a.contains(owner(p.first())) || a.contains(owner(p.second()))
                 || b.contains(owner(p.first())) || b.contains(owner(p.second())));
         a.velocity(velocity);
@@ -215,23 +185,19 @@ final class VehicleRuntimeCouplings {
         return removed;
     }
 
-    private void replaceCouplerAdapter(UUID endpointId, CouplerAdapter adapter) {
-        var previous = endpoint(endpointId);
-        if (couplingPartner(endpointId) != null || runtime.approaches.stream().anyMatch(a ->
-                a.first().equals(endpointId) || a.second().equals(endpointId))) {
+    void replaceCouplerAdapter(UUID endpointId, CouplerAdapter adapter) {
+        if (runtime.couplingPartner(endpointId) != null || runtime.isCouplingInProgress(endpointId)) {
             throw new IllegalStateException("Release the coupling before changing adapters");
         }
-        CouplingEndpoint updated = previous.withAdapter(adapter);
         Car car = runtime.car(owner(endpointId));
-        CarriageDefinition old = car.definition;
-        car.definition = new CarriageDefinition(old.id(), old.bogeys(), old.couplings().stream()
-                .map(e -> e.id().equals(endpointId) ? updated : e).toList(),
-                old.rearExtent(), old.frontExtent(), old.floorOffset());
+        car.definition = car.definition.withCouplingAdapter(endpointId, adapter);
+        CouplingEndpoint updated = car.definition.coupling(endpointId);
         var endpoints = new LinkedHashMap<>(runtime.placement.endpointPoses());
-        var body = runtime.placement.bodyPoses().get(old.id());
+        var body = runtime.placement.bodyPoses().get(car.definition.id());
         endpoints.put(endpointId, new VehicleConstraintSolver.EndpointPose(body.transform(updated.localPivot()),
                 body.transform(updated.localStart()), body.transform(updated.localComplete())));
-        runtime.placement = new Solution(runtime.placement.bodyPoses(), runtime.placement.bogeyPositions(), endpoints);
+        runtime.placement = new Solution(runtime.placement.bodyPoses(), runtime.placement.bogeyPositions(),
+                endpoints, runtime.placement.brokenConnections());
         runtime.consistRevision++;
     }
 
@@ -284,26 +250,31 @@ final class VehicleRuntimeCouplings {
     }
 
     void validatePair(UUID first, UUID second) {
-        CouplingEndpoint a = endpoint(first), b = endpoint(second);
-        if (first.equals(second) || runtime.group(owner(first)).contains(owner(second))) {
-            throw new IllegalArgumentException("Coupling endpoints must belong to separate consists");
-        }
-        if (runtime.connections.stream().anyMatch(c -> c.first().equals(first) || c.second().equals(first)
-                || c.first().equals(second) || c.second().equals(second))) {
-            throw new IllegalStateException("Occupied coupling endpoint");
-        }
+        validatePair(endpoint(first), endpoint(second), runtime.group(owner(first)) == runtime.group(owner(second)),
+                runtime.couplingPartner(first) != null || runtime.couplingPartner(second) != null);
+    }
+
+    static void validatePair(CouplingEndpoint a, CouplingEndpoint b, boolean sameGroup, boolean occupied) {
+        if (sameGroup) throw new IllegalArgumentException("Coupling endpoints must belong to separate consists");
+        if (occupied) throw new IllegalStateException("Occupied coupling endpoint");
         if (a.kind() != CouplingKind.RIGID || b.kind() != CouplingKind.RIGID) {
             throw new UnsupportedOperationException("Articulated constraints require their own animation/constraint adapter");
         }
         if (!a.matches(b)) throw new IllegalArgumentException("Coupler models do not match");
-        boolean opposing = a.facing() == CouplingFacing.NORTH && b.facing() == CouplingFacing.SOUTH
+        if (!opposing(a, b)) throw new IllegalArgumentException("Endpoints are not aligned in this route frame");
+    }
+
+    static boolean opposing(CouplingEndpoint a, CouplingEndpoint b) {
+        return a.facing() == CouplingFacing.NORTH && b.facing() == CouplingFacing.SOUTH
                 || a.facing() == CouplingFacing.SOUTH && b.facing() == CouplingFacing.NORTH;
-        if (!opposing) throw new IllegalArgumentException("Endpoints are not aligned in this route frame");
     }
 
     boolean manualPair(Group a, Group b) {
-        return runtime.approaches.stream().anyMatch(p -> a.contains(owner(p.first())) && b.contains(owner(p.second()))
-                || b.contains(owner(p.first())) && a.contains(owner(p.second())));
+        for (var approach : runtime.approaches) {
+            UUID first = owner(approach.first()), second = owner(approach.second());
+            if (a.contains(first) && b.contains(second) || a.contains(second) && b.contains(first)) return true;
+        }
+        return false;
     }
 
     boolean involved(CouplingApproach approach, UUID car) {
@@ -317,7 +288,8 @@ final class VehicleRuntimeCouplings {
     }
 
     CouplingEndpoint endpoint(UUID id) {
-        return runtime.car(owner(id)).definition.couplings().stream()
-                .filter(e -> e.id().equals(id)).findFirst().orElseThrow();
+        CouplingEndpoint endpoint = runtime.car(owner(id)).definition.coupling(id);
+        if (endpoint == null) throw new NoSuchElementException("Missing coupling endpoint " + id);
+        return endpoint;
     }
 }

@@ -28,7 +28,6 @@ import willow.train.hexie.base.space.BlockId;
 import willow.train.hexie.base.space.BlockStateData;
 import willow.train.hexie.base.space.payload.BogeyAttachmentPayload;
 import willow.train.hexie.base.space.payload.BogeyCellData;
-import willow.train.hexie.base.space.payload.DoorCellData;
 import willow.train.hexie.base.space.payload.ModelWorkbenchCellData;
 import willow.train.hexie.base.spatial.model.Cell;
 import willow.train.hexie.base.spatial.model.Face;
@@ -136,29 +135,9 @@ public final class WorldVisualEmitter {
         BlockStateData old = previous.state(), state = next.state();
         if (!old.blockId().isHexie() || !old.blockId().equals(state.blockId())) return false;
         String path = state.blockId().path();
-        if (fence(path) || CarriageDynamicVisualEmitter.isObjEndFacePath(path)) {
-            if (!CarriageDynamicVisualEmitter.sameDoorProperties(old, state)
-                    || !CarriageDynamicVisualEmitter.sameDeviceDoor(old, state, fence(path))) return false;
-        } else if (EndFaceDeformEmitter.CARRIAGE25G_ENDFACE_PATH.equals(path)) {
-            if (!CarriageDynamicVisualEmitter.sameDoorProperties(old, state)
-                    || !old.payload().equals(state.payload())) return false;
-        } else if (CarriageDynamicVisualEmitter.isCustomRenderedDoorPath(path)) {
-            if (!CarriageDynamicVisualEmitter.sameDoorProperties(old, state)) return false;
-            if (!old.payload().equals(state.payload())) {
-                var a = old.payloadAs(DoorCellData.class).orElse(null);
-                var b = state.payloadAs(DoorCellData.class).orElse(null);
-                if (a == null || b == null || a.passengerFrame() != b.passengerFrame()
-                        || a.reverseSlide() != b.reverseSlide()) return false;
-            }
-            if ("upper".equals(state.properties().get("half"))) return true;
-        } else if ("model_workbench".equals(path)) {
-            var a = old.payloadAs(ModelWorkbenchCellData.class).orElse(null);
-            var b = state.payloadAs(ModelWorkbenchCellData.class).orElse(null);
-            if (a == null || b == null || !old.properties().equals(state.properties())
-                    || !a.withDoorOpen(b.doorOpen()).equals(b)) return false;
-        } else {
-            return false;
-        }
+        if (!AnimationChanges.worldDoor(old, state, fence(path))) return false;
+        if (CarriageDynamicVisualEmitter.isCustomRenderedDoorPath(path)
+                && "upper".equals(state.properties().get("half"))) return true;
         Cell cell = next.cell();
         Animated entry = active.get(cell);
         if (entry == null || !visibleActive.contains(cell) || !old.equals(entry.cells.get(cell))) return false;
@@ -322,7 +301,7 @@ public final class WorldVisualEmitter {
         var freePaintAttachments = new ArrayList<CarriageAttachmentsMsg.AttachmentEntry>();
         for (StickerEntry sticker : stickers) {
             boolean hitsFreePaint = false;
-            for (Cell cell : sticker.affectedCells()) {
+            for (Cell cell : sticker.footprint()) {
                 if (isFreePaintBlock(still.get(cell))) {
                     hitsFreePaint = true;
                     break;
@@ -429,7 +408,7 @@ public final class WorldVisualEmitter {
             var list = new ArrayList<CarriageAttachmentsMsg.AttachmentEntry>(chunkStickers.size());
             for (StickerEntry sticker : chunkStickers) {
                 boolean hitsFreePaint = false;
-                for (Cell cell : sticker.affectedCells()) {
+                for (Cell cell : sticker.footprint()) {
                     if (isFreePaintBlock(still.get(cell))) {
                         hitsFreePaint = true;
                         break;

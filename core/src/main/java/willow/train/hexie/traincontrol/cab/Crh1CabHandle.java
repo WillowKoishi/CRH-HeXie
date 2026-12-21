@@ -4,7 +4,7 @@ import willow.train.hexie.base.picking.BlockControl;
 import willow.train.hexie.base.picking.ControlState;
 import willow.train.hexie.base.text.TextSpec;
 
-/** Verbatim pure-Java port of original {@code H:\hexie} {@code Crh1CabHandle}: CRH1A's single spring-return controller. */
+/** CRH1A spring-return controller. */
 public enum Crh1CabHandle implements BlockControl.Handle {
     INSTANCE;
 

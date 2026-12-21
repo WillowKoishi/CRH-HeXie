@@ -5,6 +5,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.function.UnaryOperator;
 import willow.train.hexie.base.math.Point3;
 import willow.train.hexie.base.space.payload.BogeyCellData;
 
@@ -235,6 +236,14 @@ public final class CarriageDefinition {
         return cachedEffectiveCouplings;
     }
 
+    /** Solver-space endpoint, or null if this carriage no longer owns it. */
+    public CouplingEndpoint coupling(UUID endpointId) {
+        for (CouplingEndpoint endpoint : cachedEffectiveCouplings) {
+            if (endpoint.id().equals(endpointId)) return endpoint;
+        }
+        return null;
+    }
+
     public double massKg() {
         return cachedMassKg;
     }
@@ -302,14 +311,29 @@ public final class CarriageDefinition {
 
     /** Updates one canonical coupling endpoint's installed adapter without disturbing floor height. */
     public CarriageDefinition withCouplingAdapter(UUID endpointId, CouplerAdapter nextAdapter) {
+        return updateCoupling(endpointId, endpoint -> endpoint.withAdapter(nextAdapter));
+    }
+
+    /** Changing a visual must not round-trip the bogeys or coupling geometry through solver space. */
+    public CarriageDefinition withCouplingVisual(UUID endpointId, CouplingEndpoint.Visual visual) {
+        return updateCoupling(endpointId, endpoint -> new CouplingEndpoint(endpoint.id(), endpoint.blockCenter(),
+                endpoint.facing(), endpoint.axis(), endpoint.start(), endpoint.complete(), endpoint.kind(),
+                endpoint.maxExtension(), endpoint.model(), endpoint.adapter(), visual));
+    }
+
+    private CarriageDefinition updateCoupling(UUID endpointId, UnaryOperator<CouplingEndpoint> change) {
         Objects.requireNonNull(endpointId, "endpointId");
-        var updated = baseCouplings.stream()
-                .map(e -> e.id().equals(endpointId) ? e.withAdapter(nextAdapter) : e)
-                .toList();
-        if (updated.equals(baseCouplings)) {
-            return this;
+        for (int i = 0; i < baseCouplings.size(); i++) {
+            CouplingEndpoint endpoint = baseCouplings.get(i);
+            if (!endpoint.id().equals(endpointId)) continue;
+            CouplingEndpoint next = change.apply(endpoint);
+            if (endpoint.equals(next)) return this;
+
+            var updated = new ArrayList<>(baseCouplings);
+            updated.set(i, next);
+            return withBaseCouplings(updated);
         }
-        return new CarriageDefinition(id, baseBogeys, updated, rearExtent, frontExtent, floorHeight);
+        return this;
     }
 
     /** Keep one geometric end as the rail anchor, independently of scan/list order or velocity. */

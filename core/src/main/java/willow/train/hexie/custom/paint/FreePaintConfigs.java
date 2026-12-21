@@ -10,6 +10,7 @@ import willow.train.hexie.base.space.payload.CellPayload;
 import willow.train.hexie.base.space.payload.FreePaintOmniCellData;
 import willow.train.hexie.base.space.payload.FreePaintPanelCellData;
 import willow.train.hexie.base.space.payload.FreePaintRoofCellData;
+import willow.train.hexie.base.space.payload.PaintedFaces;
 import willow.train.hexie.custom.paint.PaintTypes.OmniFaceMode;
 import willow.train.hexie.custom.paint.PaintTypes.OmniUvMode;
 import willow.train.hexie.custom.paint.PaintTypes.PaintBackMode;
@@ -24,6 +25,10 @@ import willow.train.hexie.custom.paint.PaintTypes.RoofPaintSlot;
  */
 public final class FreePaintConfigs {
     private FreePaintConfigs() {}
+
+    private static String validOrEmpty(String hash) {
+        return hash != null && PaintLimits.isValidHash(hash) ? hash : "";
+    }
 
     /** Shared operations for world blocks, carriage cells and saved presets. */
     public sealed interface PaintConfig permits PanelConfig, RoofConfig, OmniConfig {
@@ -51,7 +56,7 @@ public final class FreePaintConfigs {
             int edgeColorRgb,
             String presetId,
             String presetName
-    ) implements PaintConfig {
+    ) implements PaintConfig, PaintedFaces.Panel {
         public static final String NBT_KEY = "FreePaint";
         public static final int DEFAULT_EDGE_COLOR = PaintLimits.DEFAULT_EDGE_COLOR;
 
@@ -93,10 +98,6 @@ public final class FreePaintConfigs {
                     "", "", "", "", thickness, depthOffset, edgeColorRgb, presetId, presetName);
         }
 
-        private static String validOrEmpty(String hash) {
-            return hash != null && PaintLimits.isValidHash(hash) ? hash : "";
-        }
-
         public boolean hasFrontTexture() {
             return !frontHash.isEmpty();
         }
@@ -106,47 +107,15 @@ public final class FreePaintConfigs {
         }
 
         public String rawHash(PaintFace face) {
-            if (face == null) return "";
-            return switch (face) {
-                case FRONT -> frontHash;
-                case BACK -> backHash;
-                case TOP -> topHash;
-                case BOTTOM -> bottomHash;
-                case LEFT -> leftHash;
-                case RIGHT -> rightHash;
-            };
+            return face == null ? "" : storedHash(face.toCellFace());
         }
 
         public String effectiveBackHash() {
-            return switch (backMode) {
-                case INDEPENDENT -> backHash;
-                case MIRROR_FRONT -> frontHash;
-                case DEFAULT_25G_BACK -> "";
-            };
+            return effectiveHash(PaintFace.BACK);
         }
 
         public String effectiveHash(PaintFace face) {
-            if (face == null) return "";
-            return switch (face) {
-                case FRONT -> frontHash;
-                case BACK -> effectiveBackHash();
-                case TOP -> sideMode == PaintSideMode.AUTO_EDGE ? "" : topHash;
-                case BOTTOM -> switch (sideMode) {
-                    case AUTO_EDGE -> "";
-                    case UNIFIED_SIDE -> topHash;
-                    case INDEPENDENT_SIDES -> bottomHash;
-                };
-                case LEFT -> switch (sideMode) {
-                    case AUTO_EDGE -> "";
-                    case UNIFIED_SIDE -> topHash;
-                    case INDEPENDENT_SIDES -> leftHash;
-                };
-                case RIGHT -> switch (sideMode) {
-                    case AUTO_EDGE -> "";
-                    case UNIFIED_SIDE -> topHash;
-                    case INDEPENDENT_SIDES -> rightHash;
-                };
-            };
+            return face == null ? "" : panelHash(face.toCellFace(), backMode.toCellBackMode(), sideMode.toCellSideMode());
         }
 
         public Set<String> allReferencedHashes() {
@@ -158,23 +127,6 @@ public final class FreePaintConfigs {
             if (!leftHash.isEmpty()) set.add(leftHash);
             if (!rightHash.isEmpty()) set.add(rightHash);
             return set;
-        }
-
-        public float minAlongNormal() {
-            float thick = thickness / 16.0f;
-            float offset = depthOffset / 16.0f;
-            float maxAllowedMin = Math.max(0.0f, 1.0f - thick);
-            return Math.min(offset, maxAllowedMin);
-        }
-
-        public float maxAlongNormal() {
-            return minAlongNormal() + thickness / 16.0f;
-        }
-
-        public boolean hasAnyTexture() {
-            return !frontHash.isEmpty() || !backHash.isEmpty()
-                    || !topHash.isEmpty() || !bottomHash.isEmpty()
-                    || !leftHash.isEmpty() || !rightHash.isEmpty();
         }
 
         public PanelConfig withFrontHash(String hash) {
@@ -298,15 +250,16 @@ public final class FreePaintConfigs {
             String presetId,
             String presetName
     ) implements PaintConfig {
+        private static final RoofPaintSlot[] SLOTS = RoofPaintSlot.values();
         public static final String NBT_KEY = "FreePaintRoof";
-        public static final float MIN_WALL_HEIGHT = 0.0f;
-        public static final float MAX_WALL_HEIGHT = 16.0f;
-        public static final float DEFAULT_WALL_HEIGHT = 5.0f;
-        public static final float MIN_VERTICAL_OFFSET = -8.0f;
-        public static final float MAX_VERTICAL_OFFSET = 8.0f;
-        public static final float DEFAULT_VERTICAL_OFFSET = 0.0f;
-        public static final int DEFAULT_GUTTER_COLOR = 0xE27920;
-        public static final int DEFAULT_EDGE_COLOR = 0x7A7E86;
+        public static final float MIN_WALL_HEIGHT = FreePaintRoofCellData.MIN_WALL_HEIGHT;
+        public static final float MAX_WALL_HEIGHT = FreePaintRoofCellData.MAX_WALL_HEIGHT;
+        public static final float DEFAULT_WALL_HEIGHT = FreePaintRoofCellData.DEFAULT_WALL_HEIGHT;
+        public static final float MIN_VERTICAL_OFFSET = FreePaintRoofCellData.MIN_VERTICAL_OFFSET;
+        public static final float MAX_VERTICAL_OFFSET = FreePaintRoofCellData.MAX_VERTICAL_OFFSET;
+        public static final float DEFAULT_VERTICAL_OFFSET = FreePaintRoofCellData.DEFAULT_VERTICAL_OFFSET;
+        public static final int DEFAULT_GUTTER_COLOR = FreePaintRoofCellData.DEFAULT_GUTTER_COLOR;
+        public static final int DEFAULT_EDGE_COLOR = FreePaintRoofCellData.DEFAULT_EDGE_COLOR;
 
         public static final RoofConfig DEFAULT = new RoofConfig(
                 Map.of(), PaintResolution.RES_16, DEFAULT_WALL_HEIGHT, DEFAULT_VERTICAL_OFFSET,
@@ -315,7 +268,7 @@ public final class FreePaintConfigs {
         public RoofConfig {
             EnumMap<RoofPaintSlot, String> clean = new EnumMap<>(RoofPaintSlot.class);
             if (slotHashes != null) {
-                for (RoofPaintSlot slot : RoofPaintSlot.values()) {
+                for (RoofPaintSlot slot : SLOTS) {
                     String h = slotHashes.get(slot);
                     if (h != null && PaintLimits.isValidHash(h)) clean.put(slot, h);
                 }
@@ -331,11 +284,11 @@ public final class FreePaintConfigs {
         }
 
         public static float clampWallHeight(float h) {
-            return PaintLimits.quantizeTenth(Math.max(MIN_WALL_HEIGHT, Math.min(MAX_WALL_HEIGHT, h)));
+            return FreePaintRoofCellData.clampWallHeight(h);
         }
 
         public static float clampVerticalOffset(float offset) {
-            return PaintLimits.quantizeTenth(Math.max(MIN_VERTICAL_OFFSET, Math.min(MAX_VERTICAL_OFFSET, offset)));
+            return FreePaintRoofCellData.clampVerticalOffset(offset);
         }
 
         public String hash(RoofPaintSlot slot) {
@@ -391,7 +344,7 @@ public final class FreePaintConfigs {
         public Set<String> allReferencedHashes() {
             if (slotHashes.isEmpty()) return Set.of();
             Set<String> set = new LinkedHashSet<>(slotHashes.size());
-            for (RoofPaintSlot slot : RoofPaintSlot.values()) {
+            for (RoofPaintSlot slot : SLOTS) {
                 String h = slotHashes.get(slot);
                 if (h != null && !h.isEmpty()) set.add(h);
             }
@@ -401,7 +354,7 @@ public final class FreePaintConfigs {
         /** Fast deterministic signature for chunk/contraption mesh rebuild checks. */
         public long renderSignature() {
             long h = 17L;
-            for (RoofPaintSlot slot : RoofPaintSlot.values()) {
+            for (RoofPaintSlot slot : SLOTS) {
                 h = h * 31L + Objects.hashCode(slotHashes.getOrDefault(slot, ""));
             }
             h = h * 31L + resolution.ordinal();
@@ -469,7 +422,8 @@ public final class FreePaintConfigs {
             int edgeColorRgb,
             String presetId,
             String presetName
-    ) implements PaintConfig {
+    ) implements PaintConfig, PaintedFaces {
+        private static final PaintFace[] FACES = PaintFace.values();
         public static final String NBT_KEY = "FreePaintOmni";
         public static final float MIN_SIZE = FreePaintOmniCellData.MIN_SIZE;
         public static final float MAX_SIZE = FreePaintOmniCellData.MAX_SIZE;
@@ -508,28 +462,16 @@ public final class FreePaintConfigs {
             presetName = PaintLimits.sanitizePresetName(presetName);
         }
 
-        private static String validOrEmpty(String hash) {
-            return hash != null && PaintLimits.isValidHash(hash) ? hash : "";
-        }
-
         public static float clampSize(float v) {
-            return PaintLimits.quantizeTenth(Math.max(MIN_SIZE, Math.min(MAX_SIZE, v)));
+            return FreePaintOmniCellData.clampSize(v);
         }
 
         public static float clampOffset(float v) {
-            return PaintLimits.quantizeTenth(Math.max(MIN_OFFSET, Math.min(MAX_OFFSET, v)));
+            return FreePaintOmniCellData.clampOffset(v);
         }
 
         public String rawHash(PaintFace face) {
-            if (face == null) return "";
-            return switch (face) {
-                case FRONT -> frontHash;
-                case BACK -> backHash;
-                case TOP -> topHash;
-                case BOTTOM -> bottomHash;
-                case LEFT -> leftHash;
-                case RIGHT -> rightHash;
-            };
+            return face == null ? "" : storedHash(face.toCellFace());
         }
 
         public String effectiveHash(PaintFace face) {
@@ -538,7 +480,7 @@ public final class FreePaintConfigs {
 
         public Map<PaintFace, String> faceHashesMap() {
             EnumMap<PaintFace, String> map = new EnumMap<>(PaintFace.class);
-            for (PaintFace f : PaintFace.values()) {
+            for (PaintFace f : FACES) {
                 String h = rawHash(f);
                 if (!h.isEmpty()) map.put(f, h);
             }
@@ -547,7 +489,7 @@ public final class FreePaintConfigs {
 
         public Set<String> allReferencedHashes() {
             Set<String> set = new LinkedHashSet<>(6);
-            for (PaintFace f : PaintFace.values()) {
+            for (PaintFace f : FACES) {
                 String h = effectiveHash(f);
                 if (!h.isEmpty()) set.add(h);
             }
@@ -555,7 +497,10 @@ public final class FreePaintConfigs {
         }
 
         public boolean hasAnyTexture() {
-            return !allReferencedHashes().isEmpty();
+            for (PaintFace face : FACES) {
+                if (!effectiveHash(face).isEmpty()) return true;
+            }
+            return false;
         }
 
         public OmniConfig withPreset(String nextId, String nextName) {
@@ -581,7 +526,7 @@ public final class FreePaintConfigs {
 
         public long renderSignature() {
             long h = 17L;
-            for (PaintFace f : PaintFace.values()) {
+            for (PaintFace f : FACES) {
                 h = h * 31L + effectiveHash(f).hashCode();
             }
             h = h * 31L + resolution.size();

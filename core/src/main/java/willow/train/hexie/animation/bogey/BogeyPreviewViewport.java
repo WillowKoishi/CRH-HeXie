@@ -18,8 +18,7 @@ import willow.train.hexie.running.bogey.BogeyType;
 /**
  * Pure-Java Channel D {@link Viewport3DRequest} builder for the standalone 3D Bogey Selection screen.
  *
- * <p>Strictly obeys Negative Ban #8 and Zero-Placeholder Rule: ZERO {@code HexieRenderEngine} direct binding,
- * ZERO Create UI dependency, ZERO synthetic gray-box placeholders. Renders the authentic multi-part authored
+ * <p>The preview uses the same authored
  * bogey models (frame, rotating wheelsets, suspension rods/dampers, QJ valve gear) via {@link BogeyRenderEmitter},
  * the authored top/bolster blockstate model via {@link BogeyRenderEmitter#computeTopPlacement},
  * and 16 scrolling standard-gauge track sleepers + steel rails beneath the wheels at 2 m/s.

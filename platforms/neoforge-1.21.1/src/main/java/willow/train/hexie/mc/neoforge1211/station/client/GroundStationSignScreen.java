@@ -50,8 +50,7 @@ public class GroundStationSignScreen extends TextInputScreen<GroundStationSignMe
         for (int i = 0; i < 4; i++) {
             fields[i] = new EditBox(font, leftPos, topPos + 18 + i * 30, fieldWidth, 15,
                     Component.translatable("gui.hexie.ground_station_sign." + LABELS[i]));
-            fields[i].setMaxLength(GroundStationSignService.MAX_TEXT);
-            fields[i].setValue(values[i]);
+            setCodePointLimitedText(fields[i], values[i], GroundStationSignService.MAX_TEXT);
             fields[i].setResponder(value -> preview = null);
             addRenderableWidget(fields[i]);
         }

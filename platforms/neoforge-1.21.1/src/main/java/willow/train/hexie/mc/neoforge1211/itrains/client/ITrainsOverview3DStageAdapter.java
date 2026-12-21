@@ -31,7 +31,6 @@ import net.minecraft.world.level.block.EntityBlock;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.Property;
-import net.minecraft.world.phys.shapes.VoxelShape;
 import org.jetbrains.annotations.Nullable;
 import org.lwjgl.glfw.GLFW;
 import org.lwjgl.opengl.GL11;
@@ -226,6 +225,10 @@ public final class ITrainsOverview3DStageAdapter implements AutoCloseable {
     }
 
     public void onWindowMoved(int dx, int dy) {
+        viewX += dx;
+        viewY += dy;
+        innerX += dx;
+        innerY += dy;
         if (activePopup != null) {
             activePopup.translate(dx, dy);
         }
@@ -979,15 +982,7 @@ public final class ITrainsOverview3DStageAdapter implements AutoCloseable {
     }
 
     private static List<AABB> extractShapeBoxes(BlockState state, Level level, BlockPos pos) {
-        VoxelShape shape = state.getShape(level, pos);
-        if (shape == null || shape.isEmpty()) return List.of();
-        List<net.minecraft.world.phys.AABB> mcBoxes = shape.toAabbs();
-        if (mcBoxes.isEmpty()) return List.of();
-        List<AABB> out = new ArrayList<>(mcBoxes.size());
-        for (net.minecraft.world.phys.AABB box : mcBoxes) {
-            out.add(new AABB(box.minX, box.minY, box.minZ, box.maxX, box.maxY, box.maxZ));
-        }
-        return List.copyOf(out);
+        return NeoForgeLevelBlockSpace.toCoreBoxes(state.getShape(level, pos));
     }
 
     // =========================================================================

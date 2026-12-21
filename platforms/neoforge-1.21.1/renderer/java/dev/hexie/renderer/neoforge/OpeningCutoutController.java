@@ -406,6 +406,11 @@ public final class OpeningCutoutController {
         return activeOpeningsSnapshot;
     }
 
+    /** Immutable footprint, including air and positions in chunks that have not arrived yet. */
+    public Set<BlockPos> snapshotCutPositions() {
+        return blockWindows.keySet();
+    }
+
     /**
      * Partitions all active world window openings and their affected cells into connected components
      * (connected via shared {@link WindowOpening} OR 6-neighbor adjacency) so multi-block / cross-chunk
@@ -1289,25 +1294,35 @@ public final class OpeningCutoutController {
         }
     }
 
-    /** Computes exact coplanar affected world block positions verbatim to {@code StickerEntry.affectedPositions()}. */
+    /** Coplanar block faces with positive-area overlap, as in StickerFootprint. */
     public static Set<BlockPos> affectedPositionsFor(WindowOpening opening) {
         IndexedWindow iw = indexWindow(opening);
         return iw == null ? Set.of() : iw.affectedPositions;
     }
 
-    private static Set<BlockPos> computeAffectedPositions(Vec anchorCenter, Vec u, Vec v, ParametricWindowSpec spec) {
-        double offU = spec.offsetU();
-        double offV = spec.offsetV();
-        double hw = spec.width() * 0.5;
-        double hh = spec.height() * 0.5;
-        int uMin = (int) Math.floor(offU - hw + 0.5 - 1e-4);
-        int uMax = (int) Math.floor(offU + hw + 0.5 - 1e-4);
-        int vMin = (int) Math.floor(offV - hh + 0.5 - 1e-4);
-        int vMax = (int) Math.floor(offV + hh + 0.5 - 1e-4);
+    private record CellRange(int first, int last) {
+        static CellRange covering(double offset, double size) {
+            double first = Math.floor(offset - size * 0.5 + 0.5 + 1e-10);
+            double last = Math.ceil(offset + size * 0.5 - 0.5 - 1e-10);
+            // Keep both loop counters in range, even for an arbitrary external opening.
+            if (first < -30_000_000 || last > 30_000_000 || first > last) {
+                throw new IllegalArgumentException("Window offset outside the world");
+            }
+            return new CellRange((int) first, (int) last);
+        }
 
+        long count() { return (long) last - first + 1; }
+    }
+
+    private static Set<BlockPos> computeAffectedPositions(Vec anchorCenter, Vec u, Vec v, ParametricWindowSpec spec) {
+        CellRange columns = CellRange.covering(spec.offsetU(), spec.width());
+        CellRange rows = CellRange.covering(spec.offsetV(), spec.height());
+        if (columns.count() * rows.count() > 65_536) {
+            throw new IllegalArgumentException("Window covers too many blocks");
+        }
         Set<BlockPos> out = new LinkedHashSet<>();
-        for (int du = uMin; du <= uMax; du++) {
-            for (int dv = vMin; dv <= vMax; dv++) {
+        for (int du = columns.first; du <= columns.last; du++) {
+            for (int dv = rows.first; dv <= rows.last; dv++) {
                 double px = anchorCenter.x() + u.x() * du + v.x() * dv;
                 double py = anchorCenter.y() + u.y() * du + v.y() * dv;
                 double pz = anchorCenter.z() + u.z() * du + v.z() * dv;

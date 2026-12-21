@@ -1,5 +1,6 @@
 package willow.train.hexie.custom.paint;
 
+import willow.train.hexie.base.spatial.FreePaintBounds;
 import willow.train.hexie.base.spatial.model.Face;
 import willow.train.hexie.custom.paint.PaintTypes.PaintFace;
 
@@ -11,20 +12,11 @@ public final class PaintFaceMath {
     private PaintFaceMath() {}
 
     public static Face upFace(Face facing) {
-        return switch (facing) {
-            case UP -> Face.NORTH;
-            case DOWN -> Face.SOUTH;
-            default -> Face.UP;
-        };
+        return FreePaintBounds.up(facing);
     }
 
     public static Face rightFace(Face facing) {
-        return switch (facing) {
-            case SOUTH, UP, DOWN -> Face.EAST;
-            case NORTH -> Face.WEST;
-            case EAST -> Face.NORTH;
-            case WEST -> Face.SOUTH;
-        };
+        return FreePaintBounds.right(facing);
     }
 
     public static Face worldFace(Face facing, PaintFace localFace) {

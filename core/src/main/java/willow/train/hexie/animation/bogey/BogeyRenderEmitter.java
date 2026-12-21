@@ -4,7 +4,6 @@ import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
-import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -20,15 +19,8 @@ import willow.train.hexie.render.scene.PoseBatch;
 import willow.train.hexie.running.bogey.BogeyTuning;
 
 /**
- * Pure-Java Z4 bogey animation and part-assembly emitter reproducing EVERY built-in HeXie bogey
- * (CW2, PK209P / No-Motor / Backward, SW160, SW220K / Backward, DT206, SKTB200, CRH1A Motor/Trailer,
- * DF11G / Backward, SS7D Front, QJ / Backward) verbatim from original {@code SimpleBogeyRenderer},
- * {@code HXStandardBogeyRenderer}, {@code PK209PBogeyRenderers}, {@code SW160BogeyRenderers},
- * {@code SW220KBogeyRenderers}, {@code CRHTwoAxleBogeyRenderers}, {@code DF11GBogeyRenderer},
- * {@code SS7DBogeyRenderer}, {@code SS7DTractionLink}, {@code BogeySuspensionModels}, and {@code QJRunningGear}.
- *
- * <p>Uses authentic authored {@code hexie:block/bogey/...} partial models exclusively — ZERO placeholder geometry.
- * Reversed bogeys use native API-6 Channel A mirror transforms ({@link RenderPose#mirrorZ()}) with GPU cofactor normals.
+ * Assembles bogey frames, suspension and wheels for world blocks, previews and running trains.
+ * A reversed bogey mirrors the raised assembly along its local Z axis.
  */
 public final class BogeyRenderEmitter {
     /** Exact rail height increase from original {@code TrackMaterialInit.RAIL_HEIGHT_INCREASE} via {@link BogeyTuning}. */
@@ -76,40 +68,6 @@ public final class BogeyRenderEmitter {
     private static final double SS7D_FRAME_OFFSET = SS7D_AXLE_HEIGHT - 15.0 / 16.0;
     private static final double SS7D_AXLE_HALF_SPACING = 23.05 / 16.0;
 
-    private static final Map<String, String> QJ_PART_MODELS = Map.ofEntries(
-            Map.entry("frame", "hexie:block/bogey/qj/qj_bogey_frame"),
-            Map.entry("main_drive_wheel", "hexie:block/bogey/qj/main_drive_wheel"),
-            Map.entry("drive_wheel_2", "hexie:block/bogey/qj/drive_wheel_2_4"),
-            Map.entry("drive_wheel_4", "hexie:block/bogey/qj/drive_wheel_2_4"),
-            Map.entry("drive_wheel_1", "hexie:block/bogey/qj/drive_wheel_1_5"),
-            Map.entry("drive_wheel_5", "hexie:block/bogey/qj/drive_wheel_1_5"),
-            Map.entry("crank", "hexie:block/bogey/qj/crank"),
-            Map.entry("crank_otherside", "hexie:block/bogey/qj/crank_otherside"),
-            Map.entry("expansion_link", "hexie:block/bogey/qj/expansion_link"),
-            Map.entry("expansion_link_otherside", "hexie:block/bogey/qj/expansion_link_otherside"),
-            Map.entry("connecting_rod", "hexie:block/bogey/qj/connecting_rod"),
-            Map.entry("connecting_rod_otherside", "hexie:block/bogey/qj/connecting_rod_otherside"),
-            Map.entry("eccentric_rod", "hexie:block/bogey/qj/eccentric_rod"),
-            Map.entry("eccentric_rod_otherside", "hexie:block/bogey/qj/eccentric_rod_otherside"),
-            Map.entry("crosshead", "hexie:block/bogey/qj/crosshead"),
-            Map.entry("crosshead_otherside", "hexie:block/bogey/qj/crosshead_otherside"),
-            Map.entry("anchor_link", "hexie:block/bogey/qj/anchor_link"),
-            Map.entry("anchor_link_otherside", "hexie:block/bogey/qj/anchor_link_otherside"),
-            Map.entry("combination_lever", "hexie:block/bogey/qj/combination_lever"),
-            Map.entry("combination_lever_otherside", "hexie:block/bogey/qj/combination_lever_otherside"),
-            Map.entry("steam_valve", "hexie:block/bogey/qj/steam_valve"),
-            Map.entry("steam_valve_otherside", "hexie:block/bogey/qj/steam_valve_otherside"),
-            Map.entry("radius_rod", "hexie:block/bogey/qj/radius_rod"),
-            Map.entry("radius_rod_otherside", "hexie:block/bogey/qj/radius_rod_otherside"),
-            Map.entry("oil_press", "hexie:block/bogey/qj/oil_press"),
-            Map.entry("oil_press_otherside", "hexie:block/bogey/qj/oil_press_otherside"),
-            Map.entry("oil_press_rod", "hexie:block/bogey/qj/oil_press_rod"),
-            Map.entry("oil_press_rod_otherside", "hexie:block/bogey/qj/oil_press_rod_otherside"),
-            Map.entry("reversing", "hexie:block/bogey/qj/reversing"),
-            Map.entry("reversing_boom", "hexie:block/bogey/qj/reversing_boom"),
-            Map.entry("reversing_boom_otherside", "hexie:block/bogey/qj/reversing_boom_otherside")
-    );
-
     private static final List<String> ALL_REQUIRED_MODELS;
     static {
         Set<String> all = new LinkedHashSet<>();
@@ -138,7 +96,7 @@ public final class BogeyRenderEmitter {
         all.add(SS7D_FRONT_WHEEL_REAR);
         all.add(SS7D_FRONT_TRACTION_LEFT);
         all.add(SS7D_FRONT_TRACTION_RIGHT);
-        all.addAll(QJ_PART_MODELS.values());
+        for (var part : QjRunningGearKinematics.Part.values()) all.add(part.model);
         for (BogeySuspensionCatalog.SuspensionModel sm : BogeySuspensionCatalog.all().values()) {
             for (BogeySuspensionCatalog.PartSpec ps : sm.parts()) {
                 all.add(ps.geometryId());
@@ -229,6 +187,29 @@ public final class BogeyRenderEmitter {
     }
 
     private BogeyRenderEmitter() {}
+
+    /**
+     * North-forward models use -Z as the tangent. The solver provides the pivot directly,
+     * while network and placement samples need a lift from the rail along the canted up axis.
+     */
+    public static RenderPose mechanicalPose(Vec position, Vec tangent, Vec up, double railLift) {
+        double length = tangent.length();
+        Vec back = length > 1e-9 ? tangent.scale(-1.0 / length) : new Vec(0, 0, 1);
+        double upLength = up.length();
+        Vec normal = upLength > 1e-9 ? up.scale(1.0 / upLength) : new Vec(0, 1, 0);
+        Vec right = normal.cross(back);
+        double width = right.length();
+        if (width <= 1e-9) {
+            // A parallel up vector carries no roll information. Keep the actual direction.
+            normal = Math.abs(back.y()) < 0.9 ? new Vec(0, 1, 0) : new Vec(0, 0, 1);
+            right = normal.cross(back);
+            width = right.length();
+        }
+        right = right.scale(1.0 / width);
+        Vec upright = back.cross(right);
+        Vec center = railLift == 0 ? position : position.add(upright.scale(railLift));
+        return RenderPose.rigid(center, Quat.fromBasis(right, upright, back));
+    }
 
     /** Model origin relative to the floor cell, shared by static rendering and tool picking. */
     public static Vec modelOrigin(BogeyCellData data, boolean xAxis) {
@@ -353,14 +334,9 @@ public final class BogeyRenderEmitter {
                               QjRunningGearKinematics.SpeedTracker tracker, boolean isSouthOrEast) {
         Objects.requireNonNull(out, "out");
         double effectiveWheelAngle = reversed ? -wheelAngleDeg : wheelAngleDeg;
-        QjRunningGearKinematics.GearPose gear = QjRunningGearKinematics.evaluate(
-                effectiveWheelAngle, backward, inConsist, signedSpeedBpt, maxSpeedBpt, tracker, isSouthOrEast);
-        for (Map.Entry<String, Mat4> entry : gear.partTransforms().entrySet()) {
-            String model = QJ_PART_MODELS.get(entry.getKey());
-            if (model != null) {
-                addPart(out, model, entry.getValue(), reversed);
-            }
-        }
+        QjRunningGearKinematics.parts(effectiveWheelAngle, backward, inConsist, signedSpeedBpt,
+                maxSpeedBpt, tracker, isSouthOrEast)
+                .forEach((part, transform) -> addPart(out, part.model, transform, reversed));
     }
 
     private static final Quat ROT_Y_PI = Quat.rotationY(Math.PI);

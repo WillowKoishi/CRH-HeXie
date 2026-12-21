@@ -12,11 +12,10 @@ import willow.train.hexie.running.bogey.BogeyTuning;
 
 /**
  * Lightweight MC 1.21.1 {@link DataComponents#CUSTOM_DATA} codec for {@link StorageMediaRef}
- * on Harmony Floppy &amp; Harmony Magneto-Optical Disc.
+ * on Harmony floppy disks and magneto-optical discs.
  *
- * <p><strong>Hard V3 invariant (Turn 12 Ban #6):</strong> Stores ONLY summary metadata and SHA-256
- * {@link AssetHash} under {@value #TAG_KEY} — raw {@code .crh} archive bytes are NEVER stored in
- * item components/NBT.
+ * <p>Items store summary metadata and a SHA-256
+ * {@link AssetHash} under {@value #TAG_KEY}. The archive itself stays outside item NBT.
  */
 public final class NeoForgeMediaItemCodec {
     public static final String TAG_KEY = "HexieMediaRef";

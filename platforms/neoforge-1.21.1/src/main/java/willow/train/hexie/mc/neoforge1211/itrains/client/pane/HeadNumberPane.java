@@ -37,7 +37,7 @@ public final class HeadNumberPane implements ITrainsCategoryPane {
                                 cur.ss7dDepot(), cur.ss7dDepotVisible(), cur.ss7dSecondEnd());
                         ctx.requestRebuild();
                     }));
-            hdCrh2 = ctx.addBox(x + 114, curY, w - 114, 16, hn.crh2Number(), ITrainsPresets.MAX_HEAD_NUMBER);
+            hdCrh2 = ctx.addTextBox(x + 114, curY, w - 114, 16, hn.crh2Number(), ITrainsPresets.MAX_HEAD_NUMBER);
             hdCrh2.setEditable(hn.applyCrh2());
             hdCrh2.active = hn.applyCrh2();
             curY += 30;
@@ -60,10 +60,10 @@ public final class HeadNumberPane implements ITrainsCategoryPane {
             hdSs7dDigits.setEditable(hn.applySs7d());
             hdSs7dDigits.active = hn.applySs7d();
 
-            hdSs7dBureau = ctx.addBox(x, curY + 32, half, 16, hn.ss7dBureau(), ITrainsPresets.MAX_SS7D_UNIT);
+            hdSs7dBureau = ctx.addTextBox(x, curY + 32, half, 16, hn.ss7dBureau(), ITrainsPresets.MAX_SS7D_UNIT);
             hdSs7dBureau.setEditable(hn.applySs7d());
             hdSs7dBureau.active = hn.applySs7d();
-            hdSs7dDepot = ctx.addBox(x + half + 6, curY + 32, half, 16, hn.ss7dDepot(), ITrainsPresets.MAX_SS7D_UNIT);
+            hdSs7dDepot = ctx.addTextBox(x + half + 6, curY + 32, half, 16, hn.ss7dDepot(), ITrainsPresets.MAX_SS7D_UNIT);
             hdSs7dDepot.setEditable(hn.applySs7d());
             hdSs7dDepot.active = hn.applySs7d();
 

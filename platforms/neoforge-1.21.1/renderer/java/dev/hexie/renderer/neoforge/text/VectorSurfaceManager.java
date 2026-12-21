@@ -5,6 +5,7 @@ import dev.hexie.renderer.GroupPose;
 import dev.hexie.renderer.InstanceStyle;
 import dev.hexie.renderer.PixelImageSource;
 import dev.hexie.renderer.Pose;
+import dev.hexie.renderer.RenderKeys;
 import dev.hexie.renderer.StructureRevision;
 import dev.hexie.renderer.Vec;
 import dev.hexie.renderer.VectorSurfaceSpec;
@@ -37,6 +38,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import javax.imageio.ImageIO;
 import javax.imageio.stream.MemoryCacheImageInputStream;
@@ -47,28 +49,8 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * Channel C — Standalone renderer vector &amp; typography surface manager.
- *
- * <p>Architectural guarantees (REN-C06 / Override #3 / P0 #1 &amp; #2):
- * <ul>
- *   <li><b>Static sign lettering -> shared 4-mip {@link SignTextTextures} atlas</b>: static signs
- *       using loaded {@link SignFontProfiles} (including curved CRH1A/CRH2A panels, head plates,
- *       carriage type/speed signs, and ground station signs) compile directly into curved-profile-subdivided
- *       3D quads referencing the shared 2048x2048 4-mip bleed-guard atlas with ZERO per-sign {@code DynamicTexture};</li>
- *   <li><b>Dynamic 20 Hz surfaces -> in-place {@code glTexSubImage2D}</b>: CTCS-2 DMI LCDs and scrolling
- *       PIS displays update their existing {@link PixelImageSource} via {@link PixelImageSource#publishOwned}
- *       + {@link HexieRenderEngine#markImageDirty(String)} with <b>ZERO {@code engine.structure(...)}</b>
- *       and <b>ZERO {@code sectionsVersion++}</b> cache invalidation;</li>
- *   <li><b>Pooled raster buffers &amp; bounded LRU caches</b>: reuses per-thread {@code BufferedImage}
- *       canvases, Java2D geometry scratch shapes, {@link BasicStroke}s, resource PNGs, and derived
- *       {@link Font}s (via {@link SignTextRasterizer}) to eliminate per-frame GC spikes;</li>
- *   <li><b>Curved 3D mesh subdivision &amp; {@code Graphics2D.setClip}</b>: honors
- *       {@link VectorSurfaceSpec#verticalDepthProfile()} and {@link VectorSurfaceSpec.TextRun#clipRect()};</li>
- *   <li><b>Explicit VRAM lifecycle ONLY</b>: {@link #remove} and {@link #clear} release GPU textures via
- *       {@link HexieRenderEngine#registerImageSource(String, dev.hexie.renderer.ImageSource) registerImageSource(id, null)}
- *       and {@link SignTextTextures#release(ResourceLocation)} ONLY on explicit removal, UI close,
- *       dimension switch, or disconnect/logout — NEVER on chunk unload.</li>
- * </ul>
+ * Signs use shared text atlases or shared static rasters. Displays such as DMI and PIS update
+ * their pixels independently of their curved or flat mesh and the current group pose.
  */
 public final class VectorSurfaceManager {
     private static final Logger LOGGER = LoggerFactory.getLogger(VectorSurfaceManager.class);
@@ -362,40 +344,10 @@ public final class VectorSurfaceManager {
         String imageId;
         PixelImageSource imageSource;
         RasterContentKey sharedRasterKey;
-        byte[][] rgbaRing = new byte[2][];
-        int rgbaRingIdx;
-        boolean usingAtlas;
         final Set<ResourceLocation> retainedAtlasTextures = new HashSet<>(4);
-
-        boolean hasRegisteredGroup;
-        long registeredGroupId;
-        long registeredParentId = GroupPose.ROOT;
-
-        long uploadedContentRevision = Long.MIN_VALUE;
-        VectorSurfaceSpec lastRaster;
-        long structureRevision = 0L;
-        long registeredClearGen = Long.MIN_VALUE;
-        long atlasFallbackRevision = Long.MIN_VALUE;
-        long atlasFallbackFontGen = Long.MIN_VALUE;
-
-        long cachedWantAtlasRev = Long.MIN_VALUE;
-        long cachedWantAtlasFontGen = Long.MIN_VALUE;
-        boolean cachedWantAtlasBlocked;
-        boolean cachedWantAtlas;
-
-        GroupPose cachedGroupPose;
-        long cachedPoseGroupId;
-        long cachedPoseParentId;
-        Pose cachedPoseWorld;
-
-        double meshWidthMeters;
-        double meshHeightMeters;
-        boolean meshDoubleSided;
-        boolean meshOpaque;
-        boolean meshEmissive;
-        List<VectorSurfaceSpec.DepthSample> meshDepthProfile = List.of();
-        int texWidth;
-        int texHeight;
+        VectorSurfaceSpec uploaded;
+        long structureRevision;
+        GroupPose pose;
 
         SurfaceEntry(VectorSurfaceSpec spec) {
             this.spec = spec;
@@ -409,8 +361,9 @@ public final class VectorSurfaceManager {
     private final Map<String, GroupPose> steadyPoseById = new LinkedHashMap<>();
     private final ArrayList<GroupPose> steadyPoseCache = new ArrayList<>(32);
     private boolean steadyPoseCacheDirty = true;
-    private volatile boolean fullSyncNeeded = true;
-    private volatile long lastFontReloadGen = SignFontProfiles.reloadGeneration();
+    private final AtomicBoolean fullSyncNeeded = new AtomicBoolean(true);
+    private long lastResourceGeneration = RESOURCE_GENERATION.get();
+    private long lastFontReloadGen = SignFontProfiles.reloadGeneration();
     private long lastSyncClearGen = Long.MIN_VALUE;
 
     public VectorSurfaceManager() {}
@@ -465,14 +418,10 @@ public final class VectorSurfaceManager {
         }
         for (SurfaceEntry entry : surfaces.values()) {
             synchronized (entry) {
-                entry.uploadedContentRevision = Long.MIN_VALUE;
-                entry.registeredClearGen = Long.MIN_VALUE;
-                if (entry.imageSource != null && entry.imageSource.isRemoved()) {
-                    entry.imageSource = null;
-                }
+                entry.uploaded = null;
             }
         }
-        fullSyncNeeded = true;
+        fullSyncNeeded.set(true);
     }
 
     /** Clears cached PNG resources, tinted crops, strokes, derived fonts, and pooled raster buffers. */
@@ -497,8 +446,8 @@ public final class VectorSurfaceManager {
     }
 
     /**
-     * Full explicit teardown invoked ONLY on disconnect/logout or dimension switch
-     * (Override #3 / Lock #2 — NEVER on chunk unload).
+     * Release surface resources on disconnect or dimension change.
+     * Individual chunks may unload while other users of the atlas remain visible.
      * Releases all atlas retentions, frees all {@code DynamicTexture} VRAM via
      * {@code engine.registerImageSource(imageId, null)}, removes all groups/models,
      * and drops pooled raster scratch buffers.
@@ -515,7 +464,7 @@ public final class VectorSurfaceManager {
         steadyPoseById.clear();
         steadyPoseCache.clear();
         steadyPoseCacheDirty = true;
-        fullSyncNeeded = true;
+        fullSyncNeeded.set(true);
         synchronized (sharedStaticRasters) {
             sharedStaticRasters.clear();
         }
@@ -533,7 +482,7 @@ public final class VectorSurfaceManager {
     public int activeAtlasSurfaceCount() {
         int n = 0;
         for (SurfaceEntry e : surfaces.values()) {
-            if (e.usingAtlas && e.hasRegisteredGroup && e.uploadedContentRevision != Long.MIN_VALUE) n++;
+            if (e.uploaded != null && e.pose != null && e.imageSource == null) n++;
         }
         return n;
     }
@@ -541,7 +490,7 @@ public final class VectorSurfaceManager {
     public int activeRasterSurfaceCount() {
         int n = 0;
         for (SurfaceEntry e : surfaces.values()) {
-            if (!e.usingAtlas && e.hasRegisteredGroup && e.imageSource != null && e.uploadedContentRevision != Long.MIN_VALUE) n++;
+            if (e.uploaded != null && e.pose != null && e.imageSource != null) n++;
         }
         return n;
     }
@@ -553,7 +502,7 @@ public final class VectorSurfaceManager {
 
     /**
      * Synchronizes all active vector surfaces into {@code engine} and appends their {@link GroupPose}s
-     * to {@code outPoses}. Dynamic surface updates perform in-place {@link PixelImageSource#publishOwned}
+     * to {@code outPoses}. Dynamic surface updates perform in-place {@link PixelImageSource#publishFrame}
      * + {@link HexieRenderEngine#markImageDirty(String)} with ZERO {@code sectionsVersion++}.
      */
     public void sync(HexieRenderEngine engine, List<GroupPose> outPoses) {
@@ -567,74 +516,32 @@ public final class VectorSurfaceManager {
      */
     public void sync(HexieRenderEngine engine, List<GroupPose> outPoses, Set<Long> liveParentGroupIds) {
         if (engine == null) return;
-        if (surfaces.isEmpty()) {
-            if (!steadyPoseById.isEmpty()) {
-                steadyPoseById.clear();
-                steadyPoseCache.clear();
-                steadyPoseCacheDirty = false;
-            }
-            dirtySurfaceIds.clear();
-            fullSyncNeeded = false;
-            return;
-        }
-
-        long fontGen = SignFontProfiles.reloadGeneration();
         long clearGen = engine.clearGeneration();
-        boolean fontChanged = fontGen != lastFontReloadGen;
-        boolean engineCleared = clearGen != lastSyncClearGen;
+        long fontGen = SignFontProfiles.reloadGeneration();
+        long resources = RESOURCE_GENERATION.get();
+        boolean fontsChanged = fontGen != lastFontReloadGen;
+        boolean refresh = fullSyncNeeded.getAndSet(false) || fontsChanged
+                || clearGen != lastSyncClearGen || resources != lastResourceGeneration;
 
-        // A pose-only parent can enter or leave without touching the geometry cache.
-        if (!fullSyncNeeded && !fontChanged && !engineCleared && dirtySurfaceIds.isEmpty()) {
-            appendLivePoses(engine, outPoses, liveParentGroupIds);
-            return;
-        }
-
-        if (fontChanged) {
-            // SignFontProfiles.apply cleared raster caches before installing this generation.
+        if (refresh) {
+            lastSyncClearGen = clearGen;
             lastFontReloadGen = fontGen;
-            synchronized (sharedStaticRasters) {
-                for (SharedRasterEntry sh : sharedStaticRasters.values()) {
-                    sh.registeredClearGen = Long.MIN_VALUE;
-                }
-            }
-            for (SurfaceEntry entry : surfaces.values()) {
-                synchronized (entry) {
-                    // SignFontProfiles.apply() already cleared SignTextTextures (and its RETAINED map).
-                    entry.retainedAtlasTextures.clear();
-                    entry.uploadedContentRevision = Long.MIN_VALUE;
-                    entry.registeredClearGen = Long.MIN_VALUE;
-                }
-            }
-            fullSyncNeeded = true;
-        }
-
-        boolean doFullScan = fullSyncNeeded || engineCleared;
-        fullSyncNeeded = false;
-        lastSyncClearGen = clearGen;
-
-        if (doFullScan) {
+            lastResourceGeneration = resources;
             dirtySurfaceIds.clear();
             steadyPoseById.clear();
-            for (var mapEntry : surfaces.entrySet()) {
-                syncSingleSurface(mapEntry.getKey(), mapEntry.getValue(), engine, fontGen, clearGen);
+            for (var surface : surfaces.entrySet()) {
+                syncSurface(surface.getKey(), surface.getValue(), engine, clearGen, true, fontsChanged);
             }
             steadyPoseCacheDirty = true;
-        } else {
-            // O(delta): lock and sync ONLY the 1..K surfaces that actually changed (e.g. 20 Hz DMI / scrolling PIS)!
-            var dit = dirtySurfaceIds.iterator();
-            while (dit.hasNext()) {
-                String sid = dit.next();
-                dit.remove();
-                SurfaceEntry entry = surfaces.get(sid);
-                if (entry == null) {
-                    if (steadyPoseById.remove(sid) != null) {
-                        steadyPoseCacheDirty = true;
-                    }
-                    continue;
-                }
-                syncSingleSurface(sid, entry, engine, fontGen, clearGen);
+        } else if (!dirtySurfaceIds.isEmpty()) {
+            var dirty = dirtySurfaceIds.iterator();
+            while (dirty.hasNext()) {
+                String id = dirty.next();
+                dirty.remove();
+                syncSurface(id, surfaces.get(id), engine, clearGen, false, false);
             }
         }
+
         if (steadyPoseCacheDirty) {
             steadyPoseCache.clear();
             steadyPoseCache.addAll(steadyPoseById.values());
@@ -658,149 +565,78 @@ public final class VectorSurfaceManager {
         }
     }
 
-    private void syncSingleSurface(String sid, SurfaceEntry entry, HexieRenderEngine engine,
-                                   long fontGen, long clearGen) {
-        synchronized (entry) {
-            if (entry.removed) {
-                if (steadyPoseById.remove(sid) != null) steadyPoseCacheDirty = true;
-                return;
-            }
-            VectorSurfaceSpec spec = entry.spec;
-            if (spec == null) {
-                if (steadyPoseById.remove(sid) != null) steadyPoseCacheDirty = true;
-                return;
-            }
-
-            if (spec.isVisuallyEmpty()) {
-                if (entry.uploadedContentRevision != Long.MIN_VALUE
-                        || entry.hasRegisteredGroup
-                        || entry.imageId != null
-                        || !entry.retainedAtlasTextures.isEmpty()) {
-                    teardownEntry(entry, engine);
+    private void syncSurface(String id, SurfaceEntry entry, HexieRenderEngine engine,
+                             long clearGen, boolean refresh, boolean fontsChanged) {
+        GroupPose pose = null;
+        if (entry != null) {
+            synchronized (entry) {
+                if (!entry.removed) {
+                    // Font reload has already cleared all old texture retentions.
+                    if (fontsChanged) entry.retainedAtlasTextures.clear();
+                    pose = updateSurface(entry, entry.spec, engine, clearGen, refresh);
                 }
-                if (steadyPoseById.remove(sid) != null) steadyPoseCacheDirty = true;
-                return;
-            }
-
-            boolean contentChanged = entry.uploadedContentRevision != spec.revision();
-            boolean groupChanged = entry.hasRegisteredGroup && entry.registeredGroupId != spec.groupId();
-            boolean engineReset = entry.registeredClearGen != clearGen || groupChanged;
-            if (contentChanged || engineReset || entry.uploadedContentRevision == Long.MIN_VALUE
-                    || !entry.hasRegisteredGroup) {
-                boolean atlasBlocked = entry.atlasFallbackRevision == spec.revision()
-                        && entry.atlasFallbackFontGen == fontGen;
-                boolean wantAtlas;
-                if (entry.cachedWantAtlasRev == spec.revision()
-                        && entry.cachedWantAtlasFontGen == fontGen
-                        && entry.cachedWantAtlasBlocked == atlasBlocked) {
-                    wantAtlas = entry.cachedWantAtlas;
-                } else {
-                    wantAtlas = !atlasBlocked && canUseSignAtlas(spec);
-                    entry.cachedWantAtlasRev = spec.revision();
-                    entry.cachedWantAtlasFontGen = fontGen;
-                    entry.cachedWantAtlasBlocked = atlasBlocked;
-                    entry.cachedWantAtlas = wantAtlas;
-                }
-                boolean geometryChanged = entry.uploadedContentRevision == Long.MIN_VALUE
-                        || entry.usingAtlas != wantAtlas
-                        || entry.registeredParentId != spec.attachParentId()
-                        || entry.meshWidthMeters != spec.widthMeters()
-                        || entry.meshHeightMeters != spec.heightMeters()
-                        || entry.meshDoubleSided != spec.doubleSided()
-                        || entry.meshOpaque != spec.opaque()
-                        || entry.meshEmissive != spec.emissive()
-                        || !Objects.equals(entry.meshDepthProfile, spec.verticalDepthProfile());
-
-                // FAST PATH (20 Hz DMI / scrolling PIS):
-                // Update existing PixelImageSource in-place via publishOwned + markImageDirty
-                // -> StandardGeometry uploads via glTexSubImage2D with ZERO engine.structure() / ZERO sectionsVersion++!
-                if (!wantAtlas && !engineReset && !geometryChanged
-                        && entry.sharedRasterKey == null
-                        && entry.imageSource != null && !entry.imageSource.isRemoved()
-                        && entry.imageSource.isDynamicSurface() == spec.dynamicSurface() && entry.imageId != null) {
-                    if (contentChanged && sameRaster(entry.lastRaster, spec)) {
-                        entry.uploadedContentRevision = spec.revision();
-                    } else if (contentChanged) {
-                        int slot = entry.rgbaRingIdx & 1;
-                        entry.rgbaRingIdx = slot ^ 1;
-                        int needed = spec.pixelWidth() * spec.pixelHeight() * 4;
-                        byte[] rgba = entry.rgbaRing[slot];
-                        if (rgba == null || rgba.length != needed) {
-                            rgba = new byte[needed];
-                            entry.rgbaRing[slot] = rgba;
-                        }
-                        rasterizeRgbaInto(spec, rgba);
-                        entry.imageSource.publishOwned(spec.pixelWidth(), spec.pixelHeight(), rgba);
-                        engine.markImageDirty(entry.imageId);
-                        entry.lastRaster = spec;
-                        entry.texWidth = spec.pixelWidth();
-                        entry.texHeight = spec.pixelHeight();
-                        entry.uploadedContentRevision = spec.revision();
-                    }
-                } else if (wantAtlas && (engineReset || geometryChanged || contentChanged)) {
-                    Set<ResourceLocation> newRetained = new HashSet<>(4);
-                    CompiledMesh atlasMesh = buildAtlasMeshInternal(spec, newRetained);
-                    if (atlasMesh != null && !atlasMesh.isEmpty()) {
-                        entry.atlasFallbackRevision = Long.MIN_VALUE;
-                        entry.atlasFallbackFontGen = Long.MIN_VALUE;
-                        for (ResourceLocation loc : newRetained) {
-                            SignTextTextures.retain(loc);
-                        }
-                        for (ResourceLocation old : entry.retainedAtlasTextures) {
-                            SignTextTextures.release(old);
-                        }
-                        entry.retainedAtlasTextures.clear();
-                        entry.retainedAtlasTextures.addAll(newRetained);
-                        releaseRasterImage(entry, engine);
-                        String primaryMat = atlasMesh.submeshes().isEmpty()
-                                ? WHITE_TEX_MATERIAL
-                                : atlasMesh.submeshes().get(0).materialId();
-                        publishStructure(engine, entry, spec, atlasMesh, primaryMat, clearGen, true);
-                    } else if (atlasMesh != null) {
-                        teardownEntry(entry, engine);
-                        entry.uploadedContentRevision = spec.revision();
-                        entry.registeredClearGen = clearGen;
-                        entry.usingAtlas = true;
-                        entry.registeredParentId = spec.attachParentId();
-                        entry.meshWidthMeters = spec.widthMeters();
-                        entry.meshHeightMeters = spec.heightMeters();
-                        entry.meshDoubleSided = spec.doubleSided();
-                        entry.meshOpaque = spec.opaque();
-                        entry.meshEmissive = spec.emissive();
-                        entry.meshDepthProfile = spec.verticalDepthProfile();
-                    } else {
-                        entry.atlasFallbackRevision = spec.revision();
-                        entry.atlasFallbackFontGen = fontGen;
-                        uploadRasterFull(engine, entry, spec, clearGen);
-                    }
-                } else if (!wantAtlas && (engineReset || geometryChanged || contentChanged
-                        || entry.imageSource == null || entry.imageSource.isRemoved())) {
-                    uploadRasterFull(engine, entry, spec, clearGen);
-                }
-            }
-
-            if (entry.hasRegisteredGroup
-                    && entry.uploadedContentRevision != Long.MIN_VALUE
-                    && entry.registeredClearGen == clearGen) {
-                long parentId = spec.attachParentId();
-                Pose worldPose = spec.worldPose();
-                GroupPose gp = entry.cachedGroupPose;
-                if (gp == null || entry.cachedPoseGroupId != entry.registeredGroupId
-                        || entry.cachedPoseParentId != parentId
-                        || !Objects.equals(entry.cachedPoseWorld, worldPose)) {
-                    gp = new GroupPose(entry.registeredGroupId, parentId, worldPose, Optional.empty());
-                    entry.cachedGroupPose = gp;
-                    entry.cachedPoseGroupId = entry.registeredGroupId;
-                    entry.cachedPoseParentId = parentId;
-                    entry.cachedPoseWorld = worldPose;
-                }
-                if (steadyPoseById.put(sid, gp) != gp) {
-                    steadyPoseCacheDirty = true;
-                }
-            } else if (steadyPoseById.remove(sid) != null) {
-                steadyPoseCacheDirty = true;
             }
         }
+        GroupPose previous = pose == null ? steadyPoseById.remove(id) : steadyPoseById.put(id, pose);
+        if (previous != pose) steadyPoseCacheDirty = true;
+    }
+
+    private GroupPose updateSurface(SurfaceEntry entry, VectorSurfaceSpec spec,
+                                    HexieRenderEngine engine, long clearGen, boolean refresh) {
+        if (spec.isVisuallyEmpty()) {
+            if (entry.uploaded != null || entry.pose != null) teardownEntry(entry, engine);
+            return null;
+        }
+
+        // Revisions may be content hashes, reused by a different train, or advanced for pose-only changes.
+        // Compare the immutable inputs themselves before reusing a mesh or overwriting a display.
+        VectorSurfaceSpec old = entry.uploaded;
+        boolean ready = !refresh && old != null && sameGeometry(old, spec)
+                && (entry.imageSource == null || !entry.imageSource.isRemoved());
+        if (!ready || !sameRaster(old, spec)) {
+            if (ready && spec.dynamicSurface()) {
+                publishDisplay(entry, spec);
+                engine.markImageDirty(entry.imageId);
+            } else if (!uploadAtlas(engine, entry, spec)) {
+                uploadRasterFull(engine, entry, spec, clearGen);
+            }
+        }
+        entry.uploaded = spec;
+        if (entry.pose != null && !entry.pose.evaluatedOrCurr().equals(spec.worldPose())) {
+            entry.pose = poseFor(spec);
+        }
+        return entry.pose;
+    }
+
+    private static GroupPose poseFor(VectorSurfaceSpec spec) {
+        return new GroupPose(spec.groupId(), spec.attachParentId(), spec.worldPose(), Optional.empty());
+    }
+
+    private static boolean sameGeometry(VectorSurfaceSpec a, VectorSurfaceSpec b) {
+        return a == b || a.groupId() == b.groupId() && a.attachParentId() == b.attachParentId()
+                && a.widthMeters() == b.widthMeters() && a.heightMeters() == b.heightMeters()
+                && a.doubleSided() == b.doubleSided() && a.emissive() == b.emissive()
+                && a.opaque() == b.opaque() && a.dynamicSurface() == b.dynamicSurface()
+                && a.verticalDepthProfile().equals(b.verticalDepthProfile());
+    }
+
+    private boolean uploadAtlas(HexieRenderEngine engine, SurfaceEntry entry, VectorSurfaceSpec spec) {
+        if (!canUseSignAtlas(spec)) return false;
+        var textures = new HashSet<ResourceLocation>(4);
+        CompiledMesh mesh = buildAtlasMeshInternal(spec, textures);
+        if (mesh == null) return false;
+        if (mesh.isEmpty()) {
+            teardownEntry(entry, engine);
+            return true;
+        }
+        // Retain before releasing: two consecutive labels may share the last live atlas page.
+        for (var texture : textures) SignTextTextures.retain(texture);
+        releaseRetainedAtlas(entry);
+        entry.retainedAtlasTextures.addAll(textures);
+        releaseRasterImage(entry, engine);
+        String material = mesh.submeshes().isEmpty() ? WHITE_TEX_MATERIAL : mesh.submeshes().get(0).materialId();
+        publishStructure(engine, entry, spec, mesh, material);
+        return true;
     }
 
     /** 20 Hz maintenance hook (called from {@code HexieClient.tick}) for bounded sign atlas trimming. */
@@ -811,71 +647,60 @@ public final class VectorSurfaceManager {
     private void uploadRasterFull(HexieRenderEngine engine, SurfaceEntry entry,
                                   VectorSurfaceSpec spec, long clearGen) {
         releaseRetainedAtlas(entry);
-        int w = spec.pixelWidth();
-        int h = spec.pixelHeight();
-        if (!spec.dynamicSurface()) {
-            var key = new RasterContentKey(spec);
-            synchronized (sharedStaticRasters) {
-                boolean retained = key.equals(entry.sharedRasterKey);
-                if (!retained) releaseRasterImage(entry, engine);
-                SharedRasterEntry shared = sharedStaticRasters.get(key);
-                if (shared == null) {
-                    String id = "vsurf_sh_" + NEXT_SHARED_IMAGE.incrementAndGet();
-                    PixelImageSource source = createStaticSource(spec, key);
-                    engine.registerImageSource(id, source);
-                    shared = new SharedRasterEntry(id, source, clearGen);
-                    sharedStaticRasters.put(key, shared);
-                } else {
-                    if (!retained) shared.refCount++;
-                    // Engine clear retires the pixel lease even if the sign never changed.
-                    if (shared.source.isRemoved()) {
-                        shared.source.publishOwned(w, h, rasterizeRgba(spec));
-                        shared.registeredClearGen = Long.MIN_VALUE;
-                    }
-                    if (shared.registeredClearGen != clearGen) {
-                        engine.registerImageSource(shared.imageId, shared.source);
-                        shared.registeredClearGen = clearGen;
-                    }
-                }
-                entry.sharedRasterKey = key;
-                entry.imageId = shared.imageId;
-                entry.imageSource = shared.source;
+        if (spec.dynamicSurface()) {
+            if (entry.sharedRasterKey != null) releaseRasterImage(entry, engine);
+            if (entry.imageSource == null || entry.imageSource.isRemoved()) {
+                entry.imageId = "vsurf_" + entry.safeKey;
+                entry.imageSource = new PixelImageSource(true);
             }
-            entry.texWidth = w;
-            entry.texHeight = h;
-            String matId = "decal:" + entry.imageId;
-            CompiledMesh mesh = buildSurfaceQuad(spec, matId).canonicalize();
-            publishStructure(engine, entry, spec, mesh, matId, clearGen, false);
-            return;
+            publishDisplay(entry, spec);
+            engine.registerImageSource(entry.imageId, entry.imageSource);
+        } else {
+            shareRaster(engine, entry, spec, clearGen);
         }
+        String material = "decal:" + entry.imageId;
+        publishStructure(engine, entry, spec, buildSurfaceQuad(spec, material).canonicalize(), material);
+    }
 
-        if (entry.sharedRasterKey != null) {
-            releaseRasterImage(entry, engine);
-        }
-        if (entry.imageId == null) {
-            entry.imageId = "vsurf_" + entry.safeKey;
-        }
-        boolean reuseSource = entry.imageSource != null && !entry.imageSource.isRemoved()
-                && entry.imageSource.isDynamicSurface();
-        if (!reuseSource) {
-            entry.imageSource = new PixelImageSource(true);
-        }
-        entry.imageSource.publishOwned(w, h, rasterizeRgba(spec));
-        entry.lastRaster = spec;
-        engine.registerImageSource(entry.imageId, entry.imageSource);
-        entry.texWidth = w;
-        entry.texHeight = h;
+    private static void publishDisplay(SurfaceEntry entry, VectorSurfaceSpec spec) {
+        entry.imageSource.publishFrame(spec.pixelWidth(), spec.pixelHeight(), pixels -> rasterizeRgbaInto(spec, pixels));
+    }
 
-        String matId = "decal:" + entry.imageId;
-        CompiledMesh mesh = buildSurfaceQuad(spec, matId).canonicalize();
-        publishStructure(engine, entry, spec, mesh, matId, clearGen, false);
+    private void shareRaster(HexieRenderEngine engine, SurfaceEntry entry, VectorSurfaceSpec spec, long clearGen) {
+        var key = new RasterContentKey(spec);
+        synchronized (sharedStaticRasters) {
+            boolean retained = key.equals(entry.sharedRasterKey);
+            if (!retained) releaseRasterImage(entry, engine);
+            SharedRasterEntry shared = sharedStaticRasters.get(key);
+            if (shared == null) {
+                String id = "vsurf_sh_" + NEXT_SHARED_IMAGE.incrementAndGet();
+                PixelImageSource source = createStaticSource(spec, key);
+                engine.registerImageSource(id, source);
+                shared = new SharedRasterEntry(id, source, clearGen);
+                sharedStaticRasters.put(key, shared);
+            } else {
+                if (!retained) shared.refCount++;
+                // Engine clear retires the pixel lease even if the sign never changed.
+                if (shared.source.isRemoved()) {
+                    shared.source.publishOwned(spec.pixelWidth(), spec.pixelHeight(), rasterizeRgba(spec));
+                    shared.registeredClearGen = Long.MIN_VALUE;
+                }
+                if (shared.registeredClearGen != clearGen) {
+                    engine.registerImageSource(shared.imageId, shared.source);
+                    shared.registeredClearGen = clearGen;
+                }
+            }
+            entry.sharedRasterKey = key;
+            entry.imageId = shared.imageId;
+            entry.imageSource = shared.source;
+        }
     }
 
     private static void publishStructure(HexieRenderEngine engine, SurfaceEntry entry,
                                          VectorSurfaceSpec spec, CompiledMesh mesh,
-                                         String primaryMaterial, long clearGen, boolean usingAtlas) {
-        if (entry.hasRegisteredGroup && entry.registeredGroupId != spec.groupId()) {
-            engine.removeGroup(entry.registeredGroupId);
+                                         String primaryMaterial) {
+        if (entry.pose != null && (entry.pose.groupId() != spec.groupId() || entry.structureRevision == Long.MAX_VALUE)) {
+            engine.removeGroup(entry.pose.groupId());
         }
         // Surface materials contain session-specific image and atlas IDs.
         engine.registerCompiledModel(entry.geometryId, mesh.withoutDiskCache());
@@ -887,48 +712,24 @@ public final class VectorSurfaceManager {
                 ? new StructureRevision.SurfaceHostId.World("minecraft:overworld", new StructureRevision.Cell(0, 0, 0))
                 : new StructureRevision.SurfaceHostId.Carriage(
                         new UUID(0L, spec.attachParentId()), new StructureRevision.Cell(0, 0, 0));
-        long nextStructRev = Math.max(entry.structureRevision + 1L, Math.max(1L, spec.revision()));
+        long nextStructRev = entry.structureRevision == Long.MAX_VALUE ? 1L : entry.structureRevision + 1L;
         engine.structure(new StructureRevision(
                 spec.groupId(), nextStructRev, host, List.of(modelRef), List.of(),
                 spec.attachParentId() == GroupPose.ROOT));
 
-        entry.hasRegisteredGroup = true;
-        entry.registeredGroupId = spec.groupId();
-        entry.registeredParentId = spec.attachParentId();
+        entry.pose = poseFor(spec);
         entry.structureRevision = nextStructRev;
-        entry.registeredClearGen = clearGen;
-        entry.uploadedContentRevision = spec.revision();
-        entry.usingAtlas = usingAtlas;
-        entry.meshWidthMeters = spec.widthMeters();
-        entry.meshHeightMeters = spec.heightMeters();
-        entry.meshDoubleSided = spec.doubleSided();
-        entry.meshOpaque = spec.opaque();
-        entry.meshEmissive = spec.emissive();
-        entry.meshDepthProfile = spec.verticalDepthProfile();
     }
 
     private void teardownEntry(SurfaceEntry entry, HexieRenderEngine engine) {
-        synchronized (entry) {
-            releaseRetainedAtlas(entry);
-            releaseRasterImage(entry, engine);
-            entry.rgbaRing[0] = null;
-            entry.rgbaRing[1] = null;
-            entry.rgbaRingIdx = 0;
-            if (engine != null) {
-                if (entry.hasRegisteredGroup) {
-                    engine.removeGroup(entry.registeredGroupId);
-                }
-                engine.unregisterModel(entry.geometryId);
-            }
-            entry.hasRegisteredGroup = false;
-            entry.registeredGroupId = 0L;
-            entry.registeredParentId = GroupPose.ROOT;
-            entry.usingAtlas = false;
-            entry.uploadedContentRevision = Long.MIN_VALUE;
-            entry.registeredClearGen = Long.MIN_VALUE;
-            entry.atlasFallbackRevision = Long.MIN_VALUE;
-            entry.atlasFallbackFontGen = Long.MIN_VALUE;
+        releaseRetainedAtlas(entry);
+        releaseRasterImage(entry, engine);
+        if (engine != null && entry.pose != null) {
+            engine.removeGroup(entry.pose.groupId());
+            engine.unregisterModel(entry.geometryId);
         }
+        entry.pose = null;
+        entry.uploaded = null;
     }
 
     private static void releaseRetainedAtlas(SurfaceEntry entry) {
@@ -941,43 +742,25 @@ public final class VectorSurfaceManager {
     }
 
     private void releaseRasterImage(SurfaceEntry entry, HexieRenderEngine engine) {
-        entry.lastRaster = null;
-        if (entry.sharedRasterKey != null) {
-            RasterContentKey key = entry.sharedRasterKey;
-            entry.sharedRasterKey = null;
+        if (entry.sharedRasterKey == null) {
+            releaseImage(entry.imageId, entry.imageSource, engine);
+        } else {
             synchronized (sharedStaticRasters) {
-                SharedRasterEntry sh = sharedStaticRasters.get(key);
-                if (sh != null) {
-                    sh.refCount--;
-                    if (sh.refCount <= 0) {
-                        sharedStaticRasters.remove(key);
-                        if (engine != null) {
-                            engine.registerImageSource(sh.imageId, null);
-                        } else {
-                            sh.source.removeNext();
-                        }
-                    }
+                var shared = sharedStaticRasters.get(entry.sharedRasterKey);
+                if (shared != null && --shared.refCount == 0) {
+                    sharedStaticRasters.remove(entry.sharedRasterKey);
+                    releaseImage(shared.imageId, shared.source, engine);
                 }
+                entry.sharedRasterKey = null;
             }
-            entry.imageId = null;
-            entry.imageSource = null;
-            entry.texWidth = 0;
-            entry.texHeight = 0;
-            return;
         }
-        if (entry.imageId != null) {
-            if (engine != null) {
-                engine.registerImageSource(entry.imageId, null);
-            } else if (entry.imageSource != null) {
-                entry.imageSource.removeNext();
-            }
-            entry.imageId = null;
-        } else if (entry.imageSource != null) {
-            entry.imageSource.removeNext();
-        }
+        entry.imageId = null;
         entry.imageSource = null;
-        entry.texWidth = 0;
-        entry.texHeight = 0;
+    }
+
+    private static void releaseImage(String id, PixelImageSource source, HexieRenderEngine engine) {
+        if (id != null && engine != null) engine.registerImageSource(id, null);
+        else if (source != null) source.removeNext();
     }
 
     // =========================================================================
@@ -991,17 +774,9 @@ public final class VectorSurfaceManager {
         if (spec.isCurved() && !spec.quads().isEmpty()) return false;
         if (!RenderSystem.isOnRenderThread()) return false;
 
-        List<VectorSurfaceSpec.ImagePrim> images = spec.images();
-        for (int i = 0, sz = images.size(); i < sz; i++) {
-            VectorSurfaceSpec.ImagePrim im = images.get(i);
-            if (im.width() <= 0f || im.height() <= 0f) continue;
-            if (ResourceLocation.tryParse(im.resourceId()) == null) return false;
-        }
-
-        List<VectorSurfaceSpec.TextRun> runs = spec.textRuns();
-        List<float[]> runBoxes = (!images.isEmpty() || !spec.quads().isEmpty()) ? new ArrayList<>(runs.size()) : null;
-        for (int i = 0, sz = runs.size(); i < sz; i++) {
-            VectorSurfaceSpec.TextRun run = runs.get(i);
+        boolean mixed = !spec.images().isEmpty() || !spec.quads().isEmpty();
+        var occupied = mixed ? new ArrayList<PixelBox>(spec.images().size() + spec.textRuns().size()) : null;
+        for (var run : spec.textRuns()) {
             if (((run.argbColor() >>> 24) & 0xFF) == 0) continue;
             String clean = SignTextMetrics.normalize(run.text());
             if (clean.isBlank()) continue;
@@ -1011,63 +786,72 @@ public final class VectorSurfaceManager {
             if (loaded == null) return false;
             if (run.bold() && !loaded.profile().bold()) return false;
             if (loaded.font().canDisplayUpTo(clean) != -1) return false;
-
-            if (runBoxes != null) {
-                float[] box = estimateSignRunPixelBox(profId, clean, loaded, run);
+            if (mixed) {
+                var box = estimateSignRunPixelBox(profId, clean, loaded, run);
                 if (box == null) return false;
-                runBoxes.add(box);
+                occupied.add(box);
             }
         }
+        if (!mixed) return true;
 
-        // Reject atlas path if images overlap each other or overlap text/quads (avoid coplanar Z-fighting).
-        if (!images.isEmpty()) {
-            for (int i = 0, sz = images.size(); i < sz; i++) {
-                VectorSurfaceSpec.ImagePrim a = images.get(i);
-                if (a.width() <= 0f || a.height() <= 0f) continue;
-                float ax0 = a.x(), ay0 = a.y(), ax1 = ax0 + a.width(), ay1 = ay0 + a.height();
-                for (int j = i + 1; j < sz; j++) {
-                    VectorSurfaceSpec.ImagePrim b = images.get(j);
-                    if (b.width() <= 0f || b.height() <= 0f) continue;
-                    if (boxesOverlap(ax0, ay0, ax1, ay1, b.x(), b.y(), b.x() + b.width(), b.y() + b.height())) {
-                        return false;
-                    }
-                }
-                if (runBoxes != null) {
-                    for (int k = 0, rsz = runBoxes.size(); k < rsz; k++) {
-                        float[] rb = runBoxes.get(k);
-                        if (boxesOverlap(ax0, ay0, ax1, ay1, rb[0], rb[1], rb[2], rb[3])) {
-                            return false;
-                        }
-                    }
-                }
-            }
+        // Text runs can share a page. Composite overlapping icons or mixed layers into one image.
+        for (var image : spec.images()) {
+            if (image.width() <= 0f || image.height() <= 0f) continue;
+            if (ResourceLocation.tryParse(image.resourceId()) == null) return false;
+            var box = PixelBox.image(image);
+            if (box.overlaps(occupied)) return false;
+            occupied.add(box);
         }
-        if (!spec.quads().isEmpty() && ((runBoxes != null && !runBoxes.isEmpty()) || !images.isEmpty())) {
-            List<VectorSurfaceSpec.QuadPrim> quads = spec.quads();
-            for (int i = 0, sz = quads.size(); i < sz; i++) {
-                VectorSurfaceSpec.QuadPrim q = quads.get(i);
-                float qx0 = Math.min(Math.min(q.x1(), q.x2()), Math.min(q.x3(), q.x4()));
-                float qx1 = Math.max(Math.max(q.x1(), q.x2()), Math.max(q.x3(), q.x4()));
-                float qy0 = Math.min(Math.min(q.y1(), q.y2()), Math.min(q.y3(), q.y4()));
-                float qy1 = Math.max(Math.max(q.y1(), q.y2()), Math.max(q.y3(), q.y4()));
-                if (runBoxes != null) {
-                    for (int k = 0, rsz = runBoxes.size(); k < rsz; k++) {
-                        float[] rb = runBoxes.get(k);
-                        if (boxesOverlap(qx0, qy0, qx1, qy1, rb[0], rb[1], rb[2], rb[3])) {
-                            return false;
-                        }
-                    }
-                }
-                for (int k = 0, isz = images.size(); k < isz; k++) {
-                    VectorSurfaceSpec.ImagePrim im = images.get(k);
-                    if (im.width() <= 0f || im.height() <= 0f) continue;
-                    if (boxesOverlap(qx0, qy0, qx1, qy1, im.x(), im.y(), im.x() + im.width(), im.y() + im.height())) {
-                        return false;
-                    }
-                }
-            }
+        if (!occupied.isEmpty()) {
+            for (var quad : spec.quads()) if (PixelBox.quad(quad).overlaps(occupied)) return false;
         }
         return true;
+    }
+
+    private record PixelBox(float left, float top, float right, float bottom) {
+        boolean overlaps(List<PixelBox> others) {
+            for (var other : others) {
+                if (left < other.right && right > other.left && top < other.bottom && bottom > other.top) return true;
+            }
+            return false;
+        }
+
+        static PixelBox image(VectorSurfaceSpec.ImagePrim image) {
+            return new PixelBox(image.x(), image.y(), image.x() + image.width(), image.y() + image.height());
+        }
+
+        static PixelBox quad(VectorSurfaceSpec.QuadPrim q) {
+            return new PixelBox(
+                    Math.min(Math.min(q.x1(), q.x2()), Math.min(q.x3(), q.x4())),
+                    Math.min(Math.min(q.y1(), q.y2()), Math.min(q.y3(), q.y4())),
+                    Math.max(Math.max(q.x1(), q.x2()), Math.max(q.x3(), q.x4())),
+                    Math.max(Math.max(q.y1(), q.y2()), Math.max(q.y3(), q.y4())));
+        }
+
+        static PixelBox text(VectorSurfaceSpec.TextRun run, SignTextTextures.Entry entry) {
+            return text(run, entry.inkWidth, entry.inkHeight, entry.width, entry.height);
+        }
+
+        // Padding, fitting and alignment must be identical when testing overlap and emitting quads.
+        static PixelBox text(VectorSurfaceSpec.TextRun run, int inkW, int inkH, int totalW, int totalH) {
+            float scaleY = run.pixelHeight() / inkH;
+            float scaleX = scaleY * run.widthScale();
+            float renderedInkW = inkW * scaleX;
+            if (run.maxWidthPx() > 0f && renderedInkW > run.maxWidthPx()) {
+                float fit = run.maxWidthPx() / renderedInkW;
+                scaleX *= fit;
+                if (run.shrinkUniform()) scaleY *= fit;
+                renderedInkW = inkW * scaleX;
+            }
+            float leftPx = switch (run.align()) {
+                case LEFT -> run.x();
+                case CENTER -> run.x() - renderedInkW * 0.5f;
+                case RIGHT -> run.x() - renderedInkW;
+            };
+            float x0 = leftPx - SignTextRasterizer.PAD * scaleX;
+            float y0 = run.y() - SignTextRasterizer.PAD * scaleY;
+            return new PixelBox(x0, y0, x0 + totalW * scaleX, y0 + totalH * scaleY);
+        }
     }
 
     private static float safeExtraTrackingEm(VectorSurfaceSpec.TextRun run) {
@@ -1077,53 +861,18 @@ public final class VectorSurfaceManager {
         return Float.isFinite(ratio) ? ratio : 0f;
     }
 
-    private static float[] estimateSignRunPixelBox(ResourceLocation profId, String clean,
-                                                   SignFontProfiles.Loaded loaded,
-                                                   VectorSurfaceSpec.TextRun run) {
+    private static PixelBox estimateSignRunPixelBox(ResourceLocation profId, String clean,
+                                                   SignFontProfiles.Loaded loaded, VectorSurfaceSpec.TextRun run) {
         float extraTrackingEm = safeExtraTrackingEm(run);
         SignTextTextures.Entry cached = SignTextTextures.peekEntry(profId, clean, extraTrackingEm);
-        int inkW;
-        int inkH;
-        int totalW;
-        int totalH;
-        if (cached != null) {
-            inkW = cached.inkWidth;
-            inkH = cached.inkHeight;
-            totalW = cached.width;
-            totalH = cached.height;
-        } else {
-            float totalTracking = loaded.profile().trackingEm() + extraTrackingEm;
-            if (!Float.isFinite(totalTracking)) totalTracking = loaded.profile().trackingEm();
-            SignTextRasterizer.Metrics m = SignTextRasterizer.measure(
-                    loaded.font(), clean, totalTracking, loaded.profile().widthScale());
-            if (m == null || m.inkWidth() <= 0 || m.inkHeight() <= 0) return null;
-            inkW = m.inkWidth();
-            inkH = m.inkHeight();
-            totalW = inkW + SignTextRasterizer.PAD * 2;
-            totalH = inkH + SignTextRasterizer.PAD * 2;
-        }
-        float scaleY = run.pixelHeight() / inkH;
-        float scaleX = scaleY * run.widthScale();
-        float renderedInkW = inkW * scaleX;
-        if (run.maxWidthPx() > 0f && renderedInkW > run.maxWidthPx()) {
-            float fit = run.maxWidthPx() / renderedInkW;
-            scaleX *= fit;
-            if (run.shrinkUniform()) scaleY *= fit;
-            renderedInkW = inkW * scaleX;
-        }
-        float leftPx = switch (run.align()) {
-            case LEFT -> run.x();
-            case CENTER -> run.x() - renderedInkW * 0.5f;
-            case RIGHT -> run.x() - renderedInkW;
-        };
-        float x0 = leftPx - SignTextRasterizer.PAD * scaleX;
-        float y0 = run.y() - SignTextRasterizer.PAD * scaleY;
-        return new float[]{x0, y0, x0 + totalW * scaleX, y0 + totalH * scaleY};
-    }
-
-    private static boolean boxesOverlap(float ax0, float ay0, float ax1, float ay1,
-                                        float bx0, float by0, float bx1, float by1) {
-        return ax0 < bx1 && ax1 > bx0 && ay0 < by1 && ay1 > by0;
+        if (cached != null) return PixelBox.text(run, cached);
+        float totalTracking = loaded.profile().trackingEm() + extraTrackingEm;
+        if (!Float.isFinite(totalTracking)) totalTracking = loaded.profile().trackingEm();
+        SignTextRasterizer.Metrics m = SignTextRasterizer.measure(
+                loaded.font(), clean, totalTracking, loaded.profile().widthScale());
+        if (m == null || m.inkWidth() <= 0 || m.inkHeight() <= 0) return null;
+        int border = SignTextRasterizer.PAD * 2;
+        return PixelBox.text(run, m.inkWidth(), m.inkHeight(), m.inkWidth() + border, m.inkHeight() + border);
     }
 
     /**
@@ -1185,29 +934,8 @@ public final class VectorSurfaceManager {
                 usedAtlasTexturesOut.add(entry.texture);
             }
 
-            float scaleY = run.pixelHeight() / entry.inkHeight;
-            float scaleX = scaleY * run.widthScale();
-            float inkW = entry.inkWidth * scaleX;
-            if (run.maxWidthPx() > 0f && inkW > run.maxWidthPx()) {
-                float fit = run.maxWidthPx() / inkW;
-                scaleX *= fit;
-                if (run.shrinkUniform()) {
-                    scaleY *= fit;
-                }
-                inkW = entry.inkWidth * scaleX;
-            }
-            float leftPx = switch (run.align()) {
-                case LEFT -> run.x();
-                case CENTER -> run.x() - inkW * 0.5f;
-                case RIGHT -> run.x() - inkW;
-            };
-            float px0 = leftPx - SignTextRasterizer.PAD * scaleX;
-            float px1 = px0 + entry.width * scaleX;
-            float pyTop = run.y() - SignTextRasterizer.PAD * scaleY;
-            float pyBot = pyTop + entry.height * scaleY;
-
-            emitRectOnSurface(tris, faceIdBox, spec,
-                    px0, px1, pyTop, pyBot,
+            PixelBox box = PixelBox.text(run, entry);
+            emitRectOnSurface(tris, faceIdBox, spec, box.left, box.right, box.top, box.bottom,
                     0.0,
                     "tex:" + entry.texture,
                     run.argbColor(),
@@ -1448,7 +1176,8 @@ public final class VectorSurfaceManager {
     // Only used after geometry, engine and font reset checks. Pose/revision changes alone
     // do not affect the pixels of a dynamic surface.
     static boolean sameRaster(VectorSurfaceSpec a, VectorSurfaceSpec b) {
-        return a != null && a.pixelWidth() == b.pixelWidth() && a.pixelHeight() == b.pixelHeight()
+        if (a == null || b == null) return false;
+        return a == b || a.pixelWidth() == b.pixelWidth() && a.pixelHeight() == b.pixelHeight()
                 && a.opaque() == b.opaque() && a.backgroundArgb() == b.backgroundArgb()
                 && a.textRuns().equals(b.textRuns()) && a.images().equals(b.images())
                 && a.quads().equals(b.quads()) && a.rects().equals(b.rects()) && a.lines().equals(b.lines());
@@ -1631,59 +1360,30 @@ public final class VectorSurfaceManager {
             TextLayout layout = new TextLayout(text, shapedFont, frc);
             g.setColor(new Color(run.argbColor(), true));
 
-            if (run.tightInkBounds()) {
-                Rectangle2D bounds = layout.getBounds();
-                if (bounds.isEmpty()) return;
-                double inkW = bounds.getWidth() * profileWidthScale;
-                double inkH = bounds.getHeight();
-                if (inkW <= 1e-6 || inkH <= 1e-6) return;
-
-                double scaleY = run.pixelHeight() / inkH;
-                double scaleX = scaleY * run.widthScale();
-                double renderedW = inkW * scaleX;
-                if (run.maxWidthPx() > 0f && renderedW > run.maxWidthPx()) {
-                    double fit = run.maxWidthPx() / renderedW;
-                    scaleX *= fit;
-                    if (run.shrinkUniform()) {
-                        scaleY *= fit;
-                    }
-                    renderedW = inkW * scaleX;
-                }
-                double drawX = switch (run.align()) {
-                    case LEFT -> run.x();
-                    case CENTER -> run.x() - renderedW * 0.5;
-                    case RIGHT -> run.x() - renderedW;
-                };
-                g.translate(drawX, run.y());
-                g.scale(profileWidthScale * scaleX, scaleY);
-                g.translate(-bounds.getX(), -bounds.getY());
-                layout.draw(g, 0f, 0f);
-            } else {
-                // UI / baseline-aligned text (e.g., CTCS-2 DMI 800x600 LCD):
-                // Match Minecraft 8px cap / 9px line-height ratio (1.125 * pixelHeight).
-                double refScale = (run.pixelHeight() * 1.125) / 72.0;
-                double scaleY = refScale;
-                double scaleX = refScale * run.widthScale();
-                double rawW = Math.max(layout.getAdvance(), layout.getBounds().getWidth()) * profileWidthScale;
-                double renderedW = rawW * scaleX;
-                if (run.maxWidthPx() > 0f && renderedW > run.maxWidthPx()) {
-                    double fit = run.maxWidthPx() / renderedW;
-                    scaleX *= fit;
-                    if (run.shrinkUniform()) {
-                        scaleY *= fit;
-                    }
-                    renderedW = rawW * scaleX;
-                }
-                double drawX = switch (run.align()) {
-                    case LEFT -> run.x();
-                    case CENTER -> run.x() - renderedW * 0.5;
-                    case RIGHT -> run.x() - renderedW;
-                };
-                double baselineY = run.y() + layout.getAscent() * scaleY;
-                g.translate(drawX, baselineY);
-                g.scale(profileWidthScale * scaleX, scaleY);
-                layout.draw(g, 0f, 0f);
+            // Baseline-aligned UI text uses an 8 px cap height within a 9 px line.
+            var bounds = layout.getBounds();
+            boolean tight = run.tightInkBounds();
+            double inkWidth = (tight ? bounds.getWidth() : Math.max(layout.getAdvance(), bounds.getWidth()))
+                    * profileWidthScale;
+            if (tight && (bounds.isEmpty() || inkWidth <= 1e-6 || bounds.getHeight() <= 1e-6)) return;
+            double scaleY = tight ? run.pixelHeight() / bounds.getHeight() : run.pixelHeight() * 1.125 / 72.0;
+            double scaleX = scaleY * run.widthScale();
+            double renderedW = inkWidth * scaleX;
+            if (run.maxWidthPx() > 0f && renderedW > run.maxWidthPx()) {
+                double fit = run.maxWidthPx() / renderedW;
+                scaleX *= fit;
+                if (run.shrinkUniform()) scaleY *= fit;
+                renderedW = inkWidth * scaleX;
             }
+            double drawX = switch (run.align()) {
+                case LEFT -> run.x();
+                case CENTER -> run.x() - renderedW * 0.5;
+                case RIGHT -> run.x() - renderedW;
+            };
+            g.translate(drawX, tight ? run.y() : run.y() + layout.getAscent() * scaleY);
+            g.scale(profileWidthScale * scaleX, scaleY);
+            if (tight) g.translate(-bounds.getX(), -bounds.getY());
+            layout.draw(g, 0f, 0f);
         } finally {
             g.setTransform(prevTransform);
             if (clipped) {
@@ -1829,18 +1529,7 @@ public final class VectorSurfaceManager {
                 sb.append('_');
             }
         }
-        sb.append('_').append(Long.toHexString(fnv1a64(surfaceId)));
+        sb.append('_').append(Long.toHexString(RenderKeys.nameHash(surfaceId)));
         return sb.toString();
-    }
-
-    private static long fnv1a64(String s) {
-        long h = 0xcbf29ce484222325L;
-        if (s != null) {
-            for (int i = 0; i < s.length(); i++) {
-                h ^= s.charAt(i);
-                h *= 0x100000001b3L;
-            }
-        }
-        return h;
     }
 }

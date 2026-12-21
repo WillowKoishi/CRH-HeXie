@@ -284,7 +284,8 @@ public interface PanelFacet {
             values = sanitizeValues(values);
         }
 
-        static Map<String, String> sanitizeValues(Map<String, String> raw) {
+        /** Insertion-ordered, detached copy for panel data, editor drafts and template snapshots. */
+        public static Map<String, String> sanitizeValues(Map<String, String> raw) {
             if (raw == null || raw.isEmpty()) {
                 return Map.of();
             }

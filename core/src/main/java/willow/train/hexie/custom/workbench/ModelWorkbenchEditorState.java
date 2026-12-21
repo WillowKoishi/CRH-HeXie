@@ -4,14 +4,17 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Deque;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.LongSupplier;
+import java.util.function.UnaryOperator;
 import willow.train.hexie.base.math.Mat4;
 import willow.train.hexie.base.spatial.model.Cell;
 import willow.train.hexie.base.spatial.model.Face;
@@ -30,10 +33,7 @@ import willow.train.hexie.custom.workbench.WorkbenchModels.RenderLayer;
 import willow.train.hexie.custom.workbench.WorkbenchModels.SceneConfig;
 
 /**
- * Pure-Java 17 editor state machine for the Model Workbench ("忘了") Blockbench Light-Theme 3D editor.
- *
- * <p>Preserves verbatim every behavior, constant, formula, and interaction invariant from original
- * {@code ModelWorkbenchScreen.java} with ZERO Minecraft, NeoForge, JOML, LWJGL, AWT, or Gson dependencies:</p>
+ * Platform-independent scene, selection, camera and editing commands for the Model Workbench.
  * <ul>
  *   <li>Recursive outliner model with collapse arrows, visibility &amp; lock toggles, and all 7 outliner actions
  *       (add group with Shift nesting, add cube, add collision box, auto-fit collision box, reparent, duplicate, delete).</li>
@@ -314,9 +314,10 @@ public final class ModelWorkbenchEditorState {
     private final SceneConfig initialDraft;
     private SceneConfig draft;
     private long draftRevision = 1L;
+    private WorkbenchTree.Index nodeIndex;
     private boolean closeConfirmOpen = false;
-    private final Deque<SceneConfig> undoStack = new ArrayDeque<>();
-    private final Deque<SceneConfig> redoStack = new ArrayDeque<>();
+    private final Deque<HistoryStep> undoStack = new ArrayDeque<>();
+    private final Deque<HistoryStep> redoStack = new ArrayDeque<>();
 
     // Selection state
     private String selectedNodeId = null;
@@ -360,16 +361,13 @@ public final class ModelWorkbenchEditorState {
     // Drag & gizmo interaction state
     private DragKind dragKind = DragKind.NONE;
     private int hoveredGizmoAxis = ModelWorkbenchGizmoEngine.AXIS_NONE;
-    private int activeGizmoAxis = ModelWorkbenchGizmoEngine.AXIS_NONE;
+    private WorkbenchGizmoDrag gizmoDrag;
     private double dragStartX;
     private double dragStartY;
     private double lastMouseX;
     private double lastMouseY;
     private boolean draggedEnough = false;
-    private SceneConfig dragStartDraft = null;
-    private float gizmoDragAccum = 0.0f;
-    private Vec gizmoDragStartLocalOrigin = null;
-    private Mat4 gizmoDragStartBasis = null;
+    private HistoryStep dragStart;
 
     // Outliner scrollbar drag state (#7)
     private int outlinerScrollbarTrackTopY = 0;
@@ -379,6 +377,7 @@ public final class ModelWorkbenchEditorState {
     // Numeric field editing / scrubbing
     private int activeFieldId = -1;
     private String fieldText = "";
+    private String initialFieldText = "";
     private int scrubFieldId = -1;
     private float scrubStartVal = 0.0f;
 
@@ -413,6 +412,7 @@ public final class ModelWorkbenchEditorState {
     // Outliner drag & drop state
     private OutlinerRow draggedOutlinerRow = null;
     private boolean outlinerDragActive = false;
+    private boolean pendingRowClick;
     private OutlinerDropTarget outlinerDropTarget = null;
     private double outlinerDragMouseX = 0.0;
     private double outlinerDragMouseY = 0.0;
@@ -457,21 +457,10 @@ public final class ModelWorkbenchEditorState {
     public boolean isCloseConfirmOpen() { return closeConfirmOpen; }
 
     public void openCloseConfirm() {
-        if (dragKind == DragKind.GIZMO || dragKind == DragKind.SCRUB_FIELD
-                || dragKind == DragKind.GLASS_OPACITY_SLIDER || dragKind == DragKind.LAMP_INTENSITY_SLIDER) {
-            if (dragStartDraft != null && dragStartDraft != draft) {
-                pushUndoSnapshot(dragStartDraft);
-            }
-            activeGizmoAxis = ModelWorkbenchGizmoEngine.AXIS_NONE;
-            scrubFieldId = -1;
-            dragStartDraft = null;
-            gizmoDragAccum = 0.0f;
-            gizmoDragStartLocalOrigin = null;
-            gizmoDragStartBasis = null;
+        if (isEditingDrag()) {
+            finishEditingDrag();
         } else if (dragKind == DragKind.OUTLINER_DRAG) {
-            draggedOutlinerRow = null;
-            outlinerDragActive = false;
-            outlinerDropTarget = null;
+            clearOutlinerDrag();
         }
         dragKind = DragKind.NONE;
         draggedEnough = false;
@@ -510,9 +499,7 @@ public final class ModelWorkbenchEditorState {
         cancelActiveField();
         dragKind = DragKind.NONE;
         draggedEnough = false;
-        draggedOutlinerRow = null;
-        outlinerDragActive = false;
-        outlinerDropTarget = null;
+        clearOutlinerDrag();
         if (!isNodeSelected(nodeId)) {
             selectNode(nodeId, isTopRoot(nodeId));
         }
@@ -571,9 +558,17 @@ public final class ModelWorkbenchEditorState {
     public ToolMode toolMode() { return toolMode; }
     /** Effective 3D gizmo style: forces {@link ToolMode#MOVE} while positioning a folding door hinge or coupler handle. */
     public ToolMode activeGizmoToolMode() {
-        return (isEditingDoorHinge() || isEditingCouplerHandle()) ? ToolMode.MOVE : toolMode;
+        if (isEditingDoorHinge() || isEditingCouplerHandle()) return ToolMode.MOVE;
+        if (selectedCollisionBoxId != null && toolMode == ToolMode.ROTATE) return ToolMode.MOVE;
+        if (selectedKeyframeIndex >= 0 && toolMode == ToolMode.SCALE) return ToolMode.MOVE;
+        return toolMode;
     }
-    public void setToolMode(ToolMode mode) { this.toolMode = mode != null ? mode : ToolMode.MOVE; }
+
+    public void setToolMode(ToolMode mode) {
+        ToolMode next = mode != null ? mode : ToolMode.MOVE;
+        if (toolMode != next) finishGizmo();
+        this.toolMode = next;
+    }
     public TransformSpace transformSpace() { return transformSpace; }
     public void setTransformSpace(TransformSpace space) { this.transformSpace = space != null ? space : TransformSpace.LOCAL; }
     public void toggleTransformSpace() { this.transformSpace = this.transformSpace.toggle(); }
@@ -626,25 +621,11 @@ public final class ModelWorkbenchEditorState {
 
     private List<Node> effectiveSelectedTopNodesIn(SceneConfig scene) {
         if (scene == null || selectedNodeIds.isEmpty()) return List.of();
-        List<Node> out = new ArrayList<>(selectedNodeIds.size());
-        for (String id : selectedNodeIds) {
-            Node n = findNodeInList(scene.roots(), id);
-            if (n == null) continue;
-            boolean ancestorSelected = false;
-            String cur = findParentIdInList(scene.roots(), null, id);
-            int guard = 0;
-            while (cur != null && guard++ <= Node.MAX_DEPTH + 1) {
-                if (selectedNodeIds.contains(cur)) {
-                    ancestorSelected = true;
-                    break;
-                }
-                cur = findParentIdInList(scene.roots(), null, cur);
-            }
-            if (!ancestorSelected) {
-                out.add(n);
-            }
+        if (scene == draft && selectedNodeIds.size() == 1) {
+            Node single = findNode(selectedNodeIds.iterator().next());
+            return single == null ? List.of() : List.of(single);
         }
-        return out;
+        return WorkbenchTree.selectedRoots(scene.roots(), selectedNodeIds);
     }
 
     private void setSingleNodeSelection(String nodeId) {
@@ -738,7 +719,7 @@ public final class ModelWorkbenchEditorState {
     public void beginGlassOpacitySliderDrag(double mx, double my) {
         if (selectedNodeId == null) return;
         beginPointerAt(mx, my);
-        this.dragStartDraft = this.draft;
+        this.dragStart = checkpoint(draft);
         this.dragKind = DragKind.GLASS_OPACITY_SLIDER;
         updateGlassOpacitySliderFromMouse(mx);
     }
@@ -756,7 +737,7 @@ public final class ModelWorkbenchEditorState {
     public void beginLampIntensitySliderDrag(double mx, double my) {
         if (selectedNodeId == null) return;
         beginPointerAt(mx, my);
-        this.dragStartDraft = this.draft;
+        this.dragStart = checkpoint(draft);
         this.dragKind = DragKind.LAMP_INTENSITY_SLIDER;
         updateLampIntensitySliderFromMouse(mx);
     }
@@ -812,7 +793,7 @@ public final class ModelWorkbenchEditorState {
     public DragKind dragKind() { return dragKind; }
     public int hoveredGizmoAxis() { return hoveredGizmoAxis; }
     public void setHoveredGizmoAxis(int axis) { this.hoveredGizmoAxis = axis; }
-    public int activeGizmoAxis() { return activeGizmoAxis; }
+    public int activeGizmoAxis() { return gizmoDrag != null ? gizmoDrag.axis : ModelWorkbenchGizmoEngine.AXIS_NONE; }
     public boolean isDraggedEnough() { return draggedEnough; }
 
     public int activeFieldId() { return activeFieldId; }
@@ -825,10 +806,12 @@ public final class ModelWorkbenchEditorState {
     public String renameText() { return renameText; }
 
     public int outlinerScroll() { return outlinerScroll; }
-    public void setOutlinerScroll(int scroll) { this.outlinerScroll = Math.max(0, scroll); }
+    public void setOutlinerScroll(int scroll) {
+        outlinerScroll = outlinerPage().clamp(scroll);
+    }
+
     public void scrollOutliner(double scrollY) {
-        if (!Double.isFinite(scrollY)) return;
-        this.outlinerScroll = Math.max(0, this.outlinerScroll - (int) Math.signum(scrollY) * 2);
+        if (Double.isFinite(scrollY)) setOutlinerScroll(outlinerScroll - (int) Math.signum(scrollY) * 2);
     }
 
     public boolean isDoorPreviewPlaying() { return doorPreviewPlaying; }
@@ -933,8 +916,11 @@ public final class ModelWorkbenchEditorState {
     }
 
     public void setOutlinerBounds(int topY, int bottomY) {
-        this.outlinerTopY = topY;
-        this.outlinerBottomY = bottomY;
+        if (outlinerTopY == topY && outlinerBottomY == bottomY) return;
+        outlinerTopY = topY;
+        outlinerBottomY = bottomY;
+        clampOutlinerScroll();
+        refreshOutlinerDropTarget();
     }
 
     public void setDoorSliderBounds(int sliderX, int sliderY, int sliderW) {
@@ -951,12 +937,28 @@ public final class ModelWorkbenchEditorState {
                 doorSliderX, doorSliderY, doorSliderW);
     }
 
+    private record OutlinerPage(int rows, int visible) {
+        int limit() {
+            return Math.max(0, rows - visible);
+        }
+
+        int clamp(int scroll) {
+            return Math.max(0, Math.min(limit(), scroll));
+        }
+
+        int thumbHeight(int height) {
+            return Math.min(height, Math.max(16, (int) ((long) height * visible / rows)));
+        }
+    }
+
+    private OutlinerPage outlinerPage() {
+        return new OutlinerPage(outlinerRows().size(), Math.max(1, (outlinerBottomY - outlinerTopY) / ROW_H));
+    }
+
     public int clampOutlinerScroll() {
-        List<OutlinerRow> rows = outlinerRows();
-        int visibleRows = Math.max(1, (outlinerBottomY - outlinerTopY) / ROW_H);
-        int maxScroll = Math.max(0, rows.size() - visibleRows);
-        this.outlinerScroll = Math.max(0, Math.min(maxScroll, this.outlinerScroll));
-        return maxScroll;
+        var page = outlinerPage();
+        outlinerScroll = page.clamp(outlinerScroll);
+        return page.limit();
     }
 
     /**
@@ -964,15 +966,11 @@ public final class ModelWorkbenchEditorState {
      * {@code AquaTheme.drawVerticalScrollbar}, or {@code null} when no scrolling is needed.
      */
     public int[] computeOutlinerScrollbarThumb(int trackTopY, int trackH) {
-        List<OutlinerRow> rows = outlinerRows();
-        int visibleRows = Math.max(1, (outlinerBottomY - outlinerTopY) / ROW_H);
-        int maxScroll = Math.max(0, rows.size() - visibleRows);
-        if (maxScroll <= 0 || trackH <= 0 || rows.isEmpty()) return null;
-        int clampedScroll = Math.max(0, Math.min(maxScroll, outlinerScroll));
-        int thumbH = Math.max(16, Math.min(trackH, (trackH * visibleRows) / rows.size()));
-        int usableH = Math.max(0, trackH - thumbH);
-        int thumbOff = (int) Math.round((double) usableH * clampedScroll / maxScroll);
-        return new int[]{trackTopY + thumbOff, thumbH, maxScroll};
+        var page = outlinerPage();
+        if (page.limit() == 0 || trackH <= 0) return null;
+        int thumb = page.thumbHeight(trackH);
+        int offset = (int) Math.round((double) (trackH - thumb) * page.clamp(outlinerScroll) / page.limit());
+        return new int[]{trackTopY + offset, thumb, page.limit()};
     }
 
     /** Starts dragging the Outliner vertical scrollbar; preserves grab offset on thumb and jumps on track click. */
@@ -996,18 +994,16 @@ public final class ModelWorkbenchEditorState {
 
     public void updateOutlinerScrollbarFromMouse(double my) {
         if (!Double.isFinite(my) || outlinerScrollbarTrackH <= 0) return;
-        List<OutlinerRow> rows = outlinerRows();
-        int visibleRows = Math.max(1, (outlinerBottomY - outlinerTopY) / ROW_H);
-        int maxScroll = Math.max(0, rows.size() - visibleRows);
-        if (maxScroll <= 0 || rows.isEmpty()) {
-            this.outlinerScroll = 0;
+        var page = outlinerPage();
+        if (page.limit() == 0) {
+            outlinerScroll = 0;
             return;
         }
-        int thumbH = Math.max(16, Math.min(outlinerScrollbarTrackH, (outlinerScrollbarTrackH * visibleRows) / rows.size()));
-        int usableH = Math.max(1, outlinerScrollbarTrackH - thumbH);
-        double thumbTop = my - outlinerScrollbarGrabOffset;
-        double frac = clamp01((float) ((thumbTop - outlinerScrollbarTrackTopY) / usableH));
-        this.outlinerScroll = Math.max(0, Math.min(maxScroll, (int) Math.round(frac * maxScroll)));
+        int travel = outlinerScrollbarTrackH - page.thumbHeight(outlinerScrollbarTrackH);
+        if (travel <= 0) return;
+        double top = my - outlinerScrollbarGrabOffset - outlinerScrollbarTrackTopY;
+        double fraction = Math.max(0, Math.min(1, top / travel));
+        outlinerScroll = (int) Math.round(fraction * page.limit());
     }
 
     /**
@@ -1052,37 +1048,44 @@ public final class ModelWorkbenchEditorState {
             }
         }
         if (idx < 0) return false;
-        int visibleRows = Math.max(1, (outlinerBottomY - outlinerTopY) / ROW_H);
-        int maxScroll = Math.max(0, rows.size() - visibleRows);
-        if (idx < outlinerScroll || idx >= outlinerScroll + visibleRows) {
-            outlinerScroll = Math.max(0, Math.min(maxScroll, idx - visibleRows / 2));
-        } else {
-            outlinerScroll = Math.max(0, Math.min(maxScroll, outlinerScroll));
-        }
+        var page = outlinerPage();
+        boolean outside = idx < outlinerScroll || idx >= outlinerScroll + page.visible();
+        outlinerScroll = page.clamp(outside ? idx - page.visible() / 2 : outlinerScroll);
         return true;
     }
 
     // ==================== Camera & Orientation Ball ====================
 
-    public CameraState computeCameraState() {
-        double effDist = effectiveCamDistance();
-        double yawRad = Math.toRadians(camYawDeg);
-        double pitchRad = Math.toRadians(camPitchDeg);
-        double fx = -Math.sin(yawRad) * Math.cos(pitchRad);
-        double fy = -Math.sin(pitchRad);
-        double fz = Math.cos(yawRad) * Math.cos(pitchRad);
-        // Shift camera slightly right so focus sits centered inside the visible viewport [0..sidebarX]
+    private record CameraBasis(double fx, double fy, double fz, double rx, double rz, double ux, double uy, double uz) {}
+    private record OrientationBall(float yaw, float pitch, int x, int y, int radius, List<OrientationBallAxis> axes) {}
+    private OrientationBall cachedBall;
+
+    private CameraBasis cameraBasis() {
+        double yaw = Math.toRadians(camYawDeg);
+        double pitch = Math.toRadians(camPitchDeg);
+        double fx = -Math.sin(yaw) * Math.cos(pitch);
+        double fy = -Math.sin(pitch);
+        double fz = Math.cos(yaw) * Math.cos(pitch);
         double rx = -fz, rz = fx;
         double rLen = Math.hypot(rx, rz);
         if (rLen > 1e-6) { rx /= rLen; rz /= rLen; } else { rx = -1.0; rz = 0.0; }
+        double ux = -rz * fy;
+        double uy = rz * fx - rx * fz;
+        double uz = rx * fy;
+        return new CameraBasis(fx, fy, fz, rx, rz, ux, uy, uz);
+    }
+
+    public CameraState computeCameraState() {
+        double effDist = effectiveCamDistance();
+        CameraBasis basis = cameraBasis();
         double shiftFrac = screenWidth > 0 ? ((double) sidebarW / screenWidth) * 0.95 : 0.30;
         double aspect = screenHeight > 0 ? (double) screenWidth / screenHeight : 1.777;
         double fov = cameraFov();
         double halfViewW = effDist * Math.tan(Math.toRadians(fov * 0.5)) * aspect;
         double rightShift = halfViewW * shiftFrac;
-        double cx = focusX - fx * effDist + rx * rightShift;
-        double cy = focusY - fy * effDist;
-        double cz = focusZ - fz * effDist + rz * rightShift;
+        double cx = focusX - basis.fx() * effDist + basis.rx() * rightShift;
+        double cy = focusY - basis.fy() * effDist;
+        double cz = focusZ - basis.fz() * effDist + basis.rz() * rightShift;
         return new CameraState(cx, cy, cz, camYawDeg, camPitchDeg, fov);
     }
 
@@ -1098,21 +1101,11 @@ public final class ModelWorkbenchEditorState {
 
     public void panBy(double moveX, double moveY) {
         if (!Double.isFinite(moveX) || !Double.isFinite(moveY)) return;
-        double yaw = Math.toRadians(camYawDeg);
-        double pitch = Math.toRadians(camPitchDeg);
-        double fx = -Math.sin(yaw) * Math.cos(pitch);
-        double fy = -Math.sin(pitch);
-        double fz = Math.cos(yaw) * Math.cos(pitch);
-        double rx = -fz, rz = fx;
-        double rLen = Math.hypot(rx, rz);
-        if (rLen > 1e-6) { rx /= rLen; rz /= rLen; } else { rx = -1.0; rz = 0.0; }
-        double ux = -rz * fy;
-        double uy = rz * fx - rx * fz;
-        double uz = rx * fy;
+        CameraBasis basis = cameraBasis();
         double scale = camDistance * PAN_SCALE_PER_DIST;
-        double nextX = focusX - (rx * moveX - ux * moveY) * scale;
-        double nextY = focusY - (-uy * moveY) * scale;
-        double nextZ = focusZ - (rz * moveX - uz * moveY) * scale;
+        double nextX = focusX - (basis.rx() * moveX - basis.ux() * moveY) * scale;
+        double nextY = focusY - (-basis.uy() * moveY) * scale;
+        double nextZ = focusZ - (basis.rz() * moveX - basis.uz() * moveY) * scale;
         if (Double.isFinite(nextX) && Double.isFinite(nextY) && Double.isFinite(nextZ)) {
             focusX = nextX;
             focusY = nextY;
@@ -1132,18 +1125,11 @@ public final class ModelWorkbenchEditorState {
 
     /** Computes all 6 depth-sorted orientation ball axis handles (back-to-front) matching {@code ModelWorkbenchScreen}. */
     public List<OrientationBallAxis> computeOrientationBallAxes() {
-        double yaw = Math.toRadians(camYawDeg);
-        double pitch = Math.toRadians(camPitchDeg);
-        double fx = -Math.sin(yaw) * Math.cos(pitch);
-        double fy = -Math.sin(pitch);
-        double fz = Math.cos(yaw) * Math.cos(pitch);
-        double rx = -fz, rz = fx;
-        double rLen = Math.hypot(rx, rz);
-        if (rLen > 1e-6) { rx /= rLen; rz /= rLen; } else { rx = -1.0; rz = 0.0; }
-        double ux = -rz * fy;
-        double uy = rz * fx - rx * fz;
-        double uz = rx * fy;
-
+        if (cachedBall != null && cachedBall.yaw() == camYawDeg && cachedBall.pitch() == camPitchDeg
+                && cachedBall.x() == ballCx && cachedBall.y() == ballCy && cachedBall.radius() == ballRadius) {
+            return cachedBall.axes();
+        }
+        CameraBasis basis = cameraBasis();
         float[][] snapAngles = {
                 {90f, 0f}, {270f, 0f},
                 {camYawDeg, 89f}, {camYawDeg, -89f},
@@ -1153,62 +1139,52 @@ public final class ModelWorkbenchEditorState {
         List<OrientationBallAxis> items = new ArrayList<>(6);
         for (int i = 0; i < 6; i++) {
             double vx = BALL_DIRS[i][0], vy = BALL_DIRS[i][1], vz = BALL_DIRS[i][2];
-            float sx = (float) (ballCx + (vx * rx + vz * rz) * arm);
-            float sy = (float) (ballCy - (vx * ux + vy * uy + vz * uz) * arm);
-            float depth = (float) (vx * fx + vy * fy + vz * fz);
+            float sx = (float) (ballCx + (vx * basis.rx() + vz * basis.rz()) * arm);
+            float sy = (float) (ballCy - (vx * basis.ux() + vy * basis.uy() + vz * basis.uz()) * arm);
+            float depth = (float) (vx * basis.fx() + vy * basis.fy() + vz * basis.fz());
             items.add(new OrientationBallAxis(
                     BALL_LABELS[i], BALL_COLORS[i], (i % 2 == 0),
                     sx, sy, depth, snapAngles[i][0], snapAngles[i][1]));
         }
         items.sort((a, b) -> Float.compare(b.depth(), a.depth()));
-        return List.copyOf(items);
+        cachedBall = new OrientationBall(camYawDeg, camPitchDeg, ballCx, ballCy, ballRadius, List.copyOf(items));
+        return cachedBall.axes();
+    }
+
+    /** Prefer the closest disc centre. At equal distance the last-painted disc is on top. */
+    public OrientationBallAxis orientationBallAxisAt(double mx, double my) {
+        double best = ORIENTATION_BALL_AXIS_HIT_RADIUS;
+        OrientationBallAxis hit = null;
+        for (var axis : computeOrientationBallAxes()) {
+            double distance = Math.hypot(mx - axis.sx(), my - axis.sy());
+            if (distance <= best) {
+                hit = axis;
+                best = distance;
+            }
+        }
+        return hit;
     }
 
     /** Snaps camera to an orthogonal axis if mouse {@code (mx, my)} hits one of the 6 orientation ball discs. */
     public boolean tryClickOrientationBallAxis(double mx, double my) {
-        double yaw = Math.toRadians(camYawDeg);
-        double pitch = Math.toRadians(camPitchDeg);
-        double fx = -Math.sin(yaw) * Math.cos(pitch);
-        double fy = -Math.sin(pitch);
-        double fz = Math.cos(yaw) * Math.cos(pitch);
-        double rx = -fz, rz = fx;
-        double rLen = Math.hypot(rx, rz);
-        if (rLen > 1e-6) { rx /= rLen; rz /= rLen; } else { rx = -1.0; rz = 0.0; }
-        double ux = -rz * fy;
-        double uy = rz * fx - rx * fz;
-        double uz = rx * fy;
-
-        float[][] snapAngles = {
-                {90f, 0f}, {270f, 0f},
-                {camYawDeg, 89f}, {camYawDeg, -89f},
-                {180f, 0f}, {0f, 0f}
-        };
-        int arm = ballRadius - ORIENTATION_BALL_ARM_INSET;
-        for (int i = 0; i < 6; i++) {
-            float sx = (float) (ballCx + (BALL_DIRS[i][0] * rx + BALL_DIRS[i][2] * rz) * arm);
-            float sy = (float) (ballCy - (BALL_DIRS[i][0] * ux + BALL_DIRS[i][1] * uy + BALL_DIRS[i][2] * uz) * arm);
-            if (Math.hypot(mx - sx, my - sy) <= ORIENTATION_BALL_AXIS_HIT_RADIUS) {
-                camYawDeg = snapAngles[i][0];
-                camPitchDeg = snapAngles[i][1];
-                return true;
-            }
-        }
-        return false;
+        OrientationBallAxis hit = orientationBallAxisAt(mx, my);
+        if (hit == null) return false;
+        camYawDeg = hit.snapYawDeg();
+        camPitchDeg = hit.snapPitchDeg();
+        return true;
     }
 
     public void focusOnSelected(Function<String, WorkbenchMeshData> meshLookup) {
-        float[] b = selectedWorldBounds(meshLookup);
+        float[] b = selectedLocalBounds(meshLookup);
+        Vec center = b == null ? anchorCenter() : anchorCenter().add(WorkbenchBounds.center(b));
+        focusX = center.x();
+        focusY = center.y();
+        focusZ = center.z();
         if (b != null) {
-            focusX = (b[0] + b[3]) * 0.5;
-            focusY = (b[1] + b[4]) * 0.5;
-            focusZ = (b[2] + b[5]) * 0.5;
             double dx = b[3] - b[0], dy = b[4] - b[1], dz = b[5] - b[2];
             double diag = Math.sqrt(dx * dx + dy * dy + dz * dz);
             camDistance = Math.max(MIN_FOCUS_DISTANCE, Math.min(MAX_FOCUS_DISTANCE, diag * 1.25));
         } else {
-            focusX = anchorPos.x() + 0.5;
-            focusY = anchorPos.y() + 0.5;
-            focusZ = anchorPos.z() + 0.5;
             camDistance = DEFAULT_CAM_DISTANCE;
         }
     }
@@ -1227,12 +1203,14 @@ public final class ModelWorkbenchEditorState {
     }
 
     public void toggleDoorPreviewPlaying() {
+        finishGizmo();
         this.doorPreviewPlaying = !this.doorPreviewPlaying;
         this.selectedKeyframeIndex = -1;
         this.lastFrameNanos = nanoClock.getAsLong();
     }
 
     public void setDoorPreviewPlaying(boolean playing) {
+        finishGizmo();
         this.doorPreviewPlaying = playing;
         if (playing) {
             this.selectedKeyframeIndex = -1;
@@ -1241,6 +1219,7 @@ public final class ModelWorkbenchEditorState {
     }
 
     public void setDoorPreviewProgress(float progress) {
+        finishGizmo();
         this.doorPreviewProgress = clamp01(progress);
         this.doorPreviewPlaying = false;
         this.selectedKeyframeIndex = -1;
@@ -1285,6 +1264,7 @@ public final class ModelWorkbenchEditorState {
 
     public void beginPointerAt(double mx, double my) {
         if (!Double.isFinite(mx) || !Double.isFinite(my)) return;
+        if (isEditingDrag()) finishEditingDrag();
         this.lastMouseX = mx;
         this.lastMouseY = my;
         this.dragStartX = mx;
@@ -1312,13 +1292,28 @@ public final class ModelWorkbenchEditorState {
     }
 
     public void beginGizmoDrag(double mx, double my, int axis, Function<String, WorkbenchMeshData> meshLookup) {
+        if (!Double.isFinite(mx) || !Double.isFinite(my)
+                || axis < ModelWorkbenchGizmoEngine.AXIS_X || axis > ModelWorkbenchGizmoEngine.AXIS_Z) return;
         beginPointerAt(mx, my);
-        this.activeGizmoAxis = axis;
-        this.dragStartDraft = this.draft;
-        this.gizmoDragAccum = 0.0f;
-        this.gizmoDragStartLocalOrigin = activeGizmoLocalOrigin(meshLookup);
-        this.gizmoDragStartBasis = activeGizmoBasis();
-        this.dragKind = DragKind.GIZMO;
+        ToolMode mode = activeGizmoToolMode();
+        WorkbenchField handle = gizmoHandle(mode, axis);
+        gizmoDrag = new WorkbenchGizmoDrag(mode, axis, activeGizmoBasis(), activeGizmoLocalOrigin(meshLookup), handle);
+        dragStart = checkpoint(draft);
+        dragKind = DragKind.GIZMO;
+    }
+
+    /** Resolve the same coordinate as the sidebar, once against the gesture's starting scene. */
+    private WorkbenchField gizmoHandle(ToolMode mode, int axis) {
+        if (selectedCollisionBoxId == null && !isEditingDoorHinge()
+                && !isEditingCouplerHandle() && selectedKeyframeIndex < 0) return null;
+        int first = switch (mode) {
+            case MOVE -> FIELD_POS_X;
+            case ROTATE -> FIELD_ROT_X;
+            case SCALE -> FIELD_SCALE_X;
+        };
+        int field = first + axis - ModelWorkbenchGizmoEngine.AXIS_X;
+        if (selectedCollisionBoxId != null && mode == ToolMode.MOVE) return boxField(field, true);
+        return numericField(field);
     }
 
     public void beginDoorSliderDrag(double mx, double my) {
@@ -1329,10 +1324,30 @@ public final class ModelWorkbenchEditorState {
         updateDoorSliderFromMouse(mx);
     }
 
+    private boolean isEditingDrag() {
+        return switch (dragKind) {
+            case GIZMO, SCRUB_FIELD, GLASS_OPACITY_SLIDER, LAMP_INTENSITY_SLIDER -> true;
+            default -> false;
+        };
+    }
+
+    private void finishEditingDrag() {
+        if (dragStart != null && !dragStart.scene().equals(draft)) remember(dragStart);
+        dragStart = null;
+        scrubFieldId = -1;
+        gizmoDrag = null;
+        dragKind = DragKind.NONE;
+    }
+
+    private void finishGizmo() {
+        if (gizmoDrag != null) finishEditingDrag();
+    }
+
     public void beginScrubField(int fieldId, float currentVal) {
+        if (isEditingDrag()) finishEditingDrag();
         this.scrubFieldId = fieldId;
         this.scrubStartVal = Float.isFinite(currentVal) ? currentVal : 0.0f;
-        this.dragStartDraft = this.draft;
+        this.dragStart = checkpoint(draft);
         this.dragKind = DragKind.SCRUB_FIELD;
     }
 
@@ -1341,9 +1356,30 @@ public final class ModelWorkbenchEditorState {
         this.dragKind = DragKind.SIDEBAR_RESIZE;
     }
 
+    /** Pressing an already selected row can start a batch drag. Defer narrowing the selection until release. */
+    public void pressOutlinerRow(OutlinerRow row, double mx, double my, boolean ctrl, boolean shift) {
+        if (row == null || !Double.isFinite(mx) || !Double.isFinite(my)) return;
+        if (ctrl || shift || row.isVirtualHandle()) {
+            clickOutlinerRow(row, ctrl, shift);
+            return;
+        }
+        boolean defer = !row.isCollisionBox() && selectedNodeIds.size() > 1 && isNodeSelected(row.id());
+        if (!defer && clickOutlinerRow(row)) return;
+        beginOutlinerDrag(row, mx, my);
+        pendingRowClick = defer;
+    }
+
+    private void clearOutlinerDrag() {
+        draggedOutlinerRow = null;
+        outlinerDragActive = false;
+        outlinerDropTarget = null;
+        pendingRowClick = false;
+    }
+
     public void beginOutlinerDrag(OutlinerRow row, double mx, double my) {
-        if (row == null || row.isVirtualHandle()) return;
+        if (row == null || row.isVirtualHandle() || !Double.isFinite(mx) || !Double.isFinite(my)) return;
         beginPointerAt(mx, my);
+        pendingRowClick = false;
         this.draggedOutlinerRow = row;
         this.outlinerDragActive = false;
         this.outlinerDropTarget = null;
@@ -1447,6 +1483,7 @@ public final class ModelWorkbenchEditorState {
                 outlinerDragMouseY = my;
                 if (!outlinerDragActive && Math.hypot(mx - dragStartX, my - dragStartY) > OUTLINER_DRAG_THRESHOLD_PX) {
                     outlinerDragActive = true;
+                    lastClickedRowId = null;
                 }
                 if (outlinerDragActive) {
                     outlinerDropTarget = computeOutlinerDropTarget(mx, my);
@@ -1469,29 +1506,12 @@ public final class ModelWorkbenchEditorState {
                                     ModelWorkbenchGizmoEngine gizmoEngine,
                                     Function<String, WorkbenchMeshData> meshLookup,
                                     int vpX, int vpY, int vpW, int vpH, boolean worldCoords) {
-        if (dragKind == DragKind.GIZMO) {
-            if (dragStartDraft != null && dragStartDraft != draft) {
-                pushUndoSnapshot(dragStartDraft);
-            }
-            activeGizmoAxis = ModelWorkbenchGizmoEngine.AXIS_NONE;
-            dragStartDraft = null;
-            gizmoDragAccum = 0.0f;
-            gizmoDragStartLocalOrigin = null;
-            gizmoDragStartBasis = null;
-        } else if (dragKind == DragKind.SCRUB_FIELD) {
-            if (!draggedEnough && scrubFieldId >= 0) {
+        if (isEditingDrag()) {
+            if (dragKind == DragKind.SCRUB_FIELD && !draggedEnough && scrubFieldId >= 0) {
                 activeFieldId = scrubFieldId;
-                fieldText = formatNum(scrubStartVal);
-            } else if (dragStartDraft != null && dragStartDraft != draft) {
-                pushUndoSnapshot(dragStartDraft);
+                initialFieldText = fieldText = formatNum(scrubStartVal);
             }
-            scrubFieldId = -1;
-            dragStartDraft = null;
-        } else if (dragKind == DragKind.GLASS_OPACITY_SLIDER || dragKind == DragKind.LAMP_INTENSITY_SLIDER) {
-            if (dragStartDraft != null && dragStartDraft != draft) {
-                pushUndoSnapshot(dragStartDraft);
-            }
-            dragStartDraft = null;
+            finishEditingDrag();
         } else if (dragKind == DragKind.SIDEBAR_RESIZE) {
             if (!draggedEnough) {
                 long now = clockMs.getAsLong();
@@ -1503,12 +1523,14 @@ public final class ModelWorkbenchEditorState {
                 }
             }
         } else if (dragKind == DragKind.OUTLINER_DRAG) {
-            if (outlinerDragActive && outlinerDropTarget != null && draggedOutlinerRow != null) {
-                commitOutlinerDrop(draggedOutlinerRow, outlinerDropTarget);
+            if (button != 0) return;
+            if (outlinerDragActive) {
+                // The last motion event can precede a wheel tick, layout change or the final pointer position.
+                commitOutlinerDrop(draggedOutlinerRow, computeOutlinerDropTarget(mx, my));
+            } else if (pendingRowClick) {
+                clickOutlinerRow(draggedOutlinerRow);
             }
-            draggedOutlinerRow = null;
-            outlinerDragActive = false;
-            outlinerDropTarget = null;
+            clearOutlinerDrag();
         } else if (dragKind == DragKind.ORBIT && !draggedEnough && button == 0 && mx < sidebarX && gizmoEngine != null) {
             double[][] ray = worldCoords
                     ? gizmoEngine.screenRay(mx, my, vpW, vpH)
@@ -1531,23 +1553,14 @@ public final class ModelWorkbenchEditorState {
                                ModelWorkbenchGizmoEngine gizmoEngine,
                                Function<String, WorkbenchMeshData> meshLookup,
                                int vpX, int vpY, int vpW, int vpH, boolean worldCoords) {
-        if (gizmoEngine == null || activeGizmoAxis == ModelWorkbenchGizmoEngine.AXIS_NONE) return;
-        if (gizmoDragStartLocalOrigin == null) {
-            gizmoDragStartLocalOrigin = activeGizmoLocalOrigin(meshLookup);
-        }
-        if (gizmoDragStartBasis == null) {
-            gizmoDragStartBasis = activeGizmoBasis();
-        }
-        if (gizmoDragStartLocalOrigin == null) return;
+        if (gizmoEngine == null || gizmoDrag == null) return;
+        Vec local = gizmoDrag.origin != null ? gizmoDrag.origin : activeGizmoLocalOrigin(meshLookup);
+        if (local == null) return;
         Vec origin = worldCoords
-                ? new Vec(anchorPos.x() + 0.5 + gizmoDragStartLocalOrigin.x(),
-                        anchorPos.y() + gizmoDragStartLocalOrigin.y(),
-                        anchorPos.z() + 0.5 + gizmoDragStartLocalOrigin.z())
-                : gizmoDragStartLocalOrigin;
-        Vec axisDir = gizmoAxisDir(gizmoDragStartBasis, activeGizmoAxis);
-        ToolMode effectiveMode = activeGizmoToolMode();
-        if (effectiveMode == ToolMode.ROTATE && selectedCollisionBoxId == null
-                && !isEditingDoorHinge() && !isEditingCouplerHandle()) {
+                ? new Vec(anchorPos.x() + 0.5 + local.x(), anchorPos.y() + local.y(), anchorPos.z() + 0.5 + local.z())
+                : local;
+        Vec axisDir = gizmoDrag.direction;
+        if (gizmoDrag.mode == ToolMode.ROTATE) {
             float rawDeg = worldCoords
                     ? gizmoEngine.dragAngleAroundAxis(mx, my, dx, dy, vpW, vpH, origin, axisDir)
                     : gizmoEngine.dragAngleAroundAxisInViewport(mx, my, dx, dy, vpX, vpY, vpW, vpH, origin, axisDir);
@@ -1565,160 +1578,32 @@ public final class ModelWorkbenchEditorState {
         applyGizmoDragDelta(rawAxisDelta, (float) (dx * 0.75), false, shiftDown);
     }
 
-    /** Direct pure-Java cumulative snapped gizmo drag step from {@link #dragStartDraft}. */
+    /** Direct pure-Java cumulative snapped gizmo drag step from {@link #dragStart}. */
     public void applyGizmoDragDelta(float rawAxisDelta, float rawAngleDegDelta, boolean ctrlDown, boolean shiftDown) {
-        if (activeGizmoAxis == ModelWorkbenchGizmoEngine.AXIS_NONE) return;
-        if (!Float.isFinite(rawAxisDelta) || !Float.isFinite(rawAngleDegDelta)) return;
-
-        SceneConfig baseDraft = dragStartDraft != null ? dragStartDraft : draft;
-        if (gizmoDragStartBasis == null) {
-            gizmoDragStartBasis = activeGizmoBasis();
+        if (gizmoDrag == null || !gizmoDrag.advance(rawAxisDelta, rawAngleDegDelta, ctrlDown, shiftDown)) return;
+        SceneConfig start = dragStart.scene();
+        if (gizmoDrag.atStart()) {
+            if (start != draft) setDraft(start);
+        } else if (gizmoDrag.handle != null) {
+            gizmoDrag.editHandle();
+        } else if (!selectedNodeIds.isEmpty()) {
+            var roots = dragSelection(start.roots(), null);
+            if (roots != start.roots()) setDraft(start.withRoots(roots));
         }
-        if (gizmoDragStartLocalOrigin == null) {
-            gizmoDragStartLocalOrigin = activeGizmoLocalOrigin(null);
-        }
+    }
 
-        ToolMode effectiveMode = activeGizmoToolMode();
-        boolean isRotateDrag = effectiveMode == ToolMode.ROTATE
-                && selectedCollisionBoxId == null
-                && !isEditingDoorHinge()
-                && !isEditingCouplerHandle();
-
-        if (isRotateDrag) {
-            gizmoDragAccum += rawAngleDegDelta;
-        } else {
-            gizmoDragAccum += rawAxisDelta;
-        }
-
-        if (isEditingDoorHinge()) {
-            Node top = findTopRootIn(baseDraft, selectedDoorHingeRootId);
-            if (top != null && !top.locked()) {
-                float snapped = snapValue(gizmoDragAccum, linearSnapStep(ctrlDown, shiftDown));
-                float[] h = top.doorHingeLocalPos();
-                float nx = h[0] + (activeGizmoAxis == ModelWorkbenchGizmoEngine.AXIS_X ? snapped : 0f);
-                float ny = h[1] + (activeGizmoAxis == ModelWorkbenchGizmoEngine.AXIS_Y ? snapped : 0f);
-                float nz = h[2] + (activeGizmoAxis == ModelWorkbenchGizmoEngine.AXIS_Z ? snapped : 0f);
-                setDraft(replaceNodeInScene(baseDraft, top.id(), top.withMovedDoorHinge(nx, ny, nz)));
+    /** Visit each branch once. Moving a selected group also moves its selected children. */
+    private List<Node> dragSelection(List<Node> nodes, Mat4 parent) {
+        return WorkbenchTree.mapSiblings(nodes, node -> {
+            if (selectedNodeIds.contains(node.id())) {
+                if (node.locked()) return node;
+                return gizmoDrag.transform(node, parent != null ? parent : rootBaseLocalMatrix(node));
             }
-            return;
-        }
-
-        if (isEditingCouplerHandle()) {
-            Node top = findTopRootIn(baseDraft, selectedCouplerHandleRootId);
-            if (top != null && !top.locked() && top.nodeType() == NodeType.COUPLER && top.couplerSpec() != null) {
-                float snapped = snapValue(gizmoDragAccum, linearSnapStep(ctrlDown, shiftDown));
-                CouplerSpec cs = top.couplerSpec();
-                float dx = activeGizmoAxis == ModelWorkbenchGizmoEngine.AXIS_X ? snapped : 0f;
-                float dy = activeGizmoAxis == ModelWorkbenchGizmoEngine.AXIS_Y ? snapped : 0f;
-                float dz = activeGizmoAxis == ModelWorkbenchGizmoEngine.AXIS_Z ? snapped : 0f;
-                CouplerSpec nextCs = (selectedCouplerHandleKind == CouplerHandleKind.PIVOT)
-                        ? cs.withPivot(cs.pivotX() + dx, cs.pivotY() + dy, cs.pivotZ() + dz)
-                        : cs.withContact(cs.contactX() + dx, cs.contactY() + dy, cs.contactZ() + dz);
-                setDraft(replaceNodeInScene(baseDraft, top.id(), top.withCouplerSpec(nextCs)));
-            }
-            return;
-        }
-
-        if (selectedCollisionBoxId != null) {
-            Node owner = findNodeInList(baseDraft.roots(), selectedCollisionOwnerRootId);
-            CollisionBox cb = findCollisionBoxIn(owner, selectedCollisionBoxId);
-            if (owner == null || cb == null) return;
-            float snapped = snapValue(gizmoDragAccum, linearSnapStep(ctrlDown, shiftDown));
-            CollisionBox nextCb;
-            if (toolMode == ToolMode.SCALE) {
-                float sx = cb.sizeX() + (activeGizmoAxis == ModelWorkbenchGizmoEngine.AXIS_X ? snapped * 2f : 0f);
-                float sy = cb.sizeY() + (activeGizmoAxis == ModelWorkbenchGizmoEngine.AXIS_Y ? snapped * 2f : 0f);
-                float sz = cb.sizeZ() + (activeGizmoAxis == ModelWorkbenchGizmoEngine.AXIS_Z ? snapped * 2f : 0f);
-                nextCb = cb.withSize(
-                        Math.max(MIN_COLLISION_BOX_EDIT_SIZE, sx),
-                        Math.max(MIN_COLLISION_BOX_EDIT_SIZE, sy),
-                        Math.max(MIN_COLLISION_BOX_EDIT_SIZE, sz));
-            } else {
-                nextCb = cb.translated(
-                        activeGizmoAxis == ModelWorkbenchGizmoEngine.AXIS_X ? snapped : 0f,
-                        activeGizmoAxis == ModelWorkbenchGizmoEngine.AXIS_Y ? snapped : 0f,
-                        activeGizmoAxis == ModelWorkbenchGizmoEngine.AXIS_Z ? snapped : 0f);
-            }
-            List<CollisionBox> nextBoxes = new ArrayList<>(owner.collisionBoxes().size());
-            for (CollisionBox b : owner.collisionBoxes()) {
-                nextBoxes.add(b.id().equals(nextCb.id()) ? nextCb : b);
-            }
-            setDraft(replaceNodeInScene(baseDraft, owner.id(), owner.withCollisionBoxes(nextBoxes)));
-            return;
-        }
-
-        if (selectedKeyframeIndex >= 0) {
-            Node top = findTopRootIn(baseDraft, selectedNodeId);
-            if (top != null && top.nodeType() == NodeType.DOOR
-                    && selectedKeyframeIndex < top.doorKeyframes().size()) {
-                Keyframe kf = top.doorKeyframes().get(selectedKeyframeIndex);
-                Keyframe next;
-                if (toolMode == ToolMode.ROTATE) {
-                    float snappedDeg = snapValue(gizmoDragAccum, rotationSnapStep(ctrlDown, shiftDown));
-                    next = kf.withRot(
-                            kf.rotX() + (activeGizmoAxis == ModelWorkbenchGizmoEngine.AXIS_X ? snappedDeg : 0f),
-                            kf.rotY() + (activeGizmoAxis == ModelWorkbenchGizmoEngine.AXIS_Y ? snappedDeg : 0f),
-                            kf.rotZ() + (activeGizmoAxis == ModelWorkbenchGizmoEngine.AXIS_Z ? snappedDeg : 0f));
-                } else {
-                    float snapped = snapValue(gizmoDragAccum, linearSnapStep(ctrlDown, shiftDown));
-                    next = kf.withPos(
-                            kf.posX() + (activeGizmoAxis == ModelWorkbenchGizmoEngine.AXIS_X ? snapped : 0f),
-                            kf.posY() + (activeGizmoAxis == ModelWorkbenchGizmoEngine.AXIS_Y ? snapped : 0f),
-                            kf.posZ() + (activeGizmoAxis == ModelWorkbenchGizmoEngine.AXIS_Z ? snapped : 0f));
-                }
-                Node updated = top.withUpdatedDoorKeyframe(selectedKeyframeIndex, next);
-                setDraft(replaceNodeInScene(baseDraft, top.id(), updated));
-                int newIdx = updated.doorKeyframes().indexOf(next);
-                if (newIdx >= 0) selectedKeyframeIndex = newIdx;
-            }
-            return;
-        }
-
-        List<Node> targets = effectiveSelectedTopNodesIn(baseDraft);
-        if (targets.isEmpty() && selectedNodeId != null) {
-            Node single = findNodeInList(baseDraft.roots(), selectedNodeId);
-            if (single != null) targets = List.of(single);
-        }
-        if (targets.isEmpty()) return;
-
-        Vec axisDir = gizmoAxisDir(gizmoDragStartBasis, activeGizmoAxis);
-        float snappedLinear = snapValue(gizmoDragAccum, linearSnapStep(ctrlDown, shiftDown));
-        float snappedDeg = snapValue(gizmoDragAccum, rotationSnapStep(ctrlDown, shiftDown));
-        float[] axis3 = {(float) axisDir.x(), (float) axisDir.y(), (float) axisDir.z()};
-
-        SceneConfig working = baseDraft;
-        boolean changed = false;
-        for (Node n : targets) {
-            if (n.locked()) continue;
-            Mat4 startParentLocal = parentLocalMatrixOfNodeIn(baseDraft, n.id());
-            if (startParentLocal == null) startParentLocal = Mat4.IDENTITY;
-            Node next = switch (toolMode) {
-                case MOVE -> {
-                    Vec worldMove = new Vec(axisDir.x() * snappedLinear, axisDir.y() * snappedLinear, axisDir.z() * snappedLinear);
-                    Vec localMove = safeInvertAffine(startParentLocal).transformDirection(worldMove);
-                    yield n.withPos(
-                            n.posX() + (float) localMove.x(),
-                            n.posY() + (float) localMove.y(),
-                            n.posZ() + (float) localMove.z());
-                }
-                case SCALE -> n.withScale(
-                        n.scaleX() + (activeGizmoAxis == ModelWorkbenchGizmoEngine.AXIS_X ? snappedLinear : 0f),
-                        n.scaleY() + (activeGizmoAxis == ModelWorkbenchGizmoEngine.AXIS_Y ? snappedLinear : 0f),
-                        n.scaleZ() + (activeGizmoAxis == ModelWorkbenchGizmoEngine.AXIS_Z ? snappedLinear : 0f));
-                case ROTATE -> {
-                    Vec centerLocal = gizmoDragStartLocalOrigin != null
-                            ? gizmoDragStartLocalOrigin
-                            : startParentLocal.mul(n.localMatrix()).transformPosition(new Vec(n.pivotX(), n.pivotY(), n.pivotZ()));
-                    float[] center3 = {(float) centerLocal.x(), (float) centerLocal.y(), (float) centerLocal.z()};
-                    yield n.rotateAroundWorldCenter(startParentLocal, center3, axis3, snappedDeg);
-                }
-            };
-            working = replaceNodeInScene(working, n.id(), next);
-            changed = true;
-        }
-        if (changed) {
-            setDraft(working);
-        }
+            if (node.children().isEmpty()) return node;
+            Mat4 base = parent != null ? parent : rootBaseLocalMatrix(node);
+            var children = dragSelection(node.children(), base.mul(node.localMatrix()));
+            return children == node.children() ? node : node.withChildren(children);
+        });
     }
 
     // ==================== Floating Toolbar & Outliner 7 Actions ====================
@@ -1726,9 +1611,9 @@ public final class ModelWorkbenchEditorState {
     public void executeFloatingTool(FloatingToolAction action) {
         if (action == null) return;
         switch (action) {
-            case MOVE -> toolMode = ToolMode.MOVE;
-            case ROTATE -> toolMode = ToolMode.ROTATE;
-            case SCALE -> toolMode = ToolMode.SCALE;
+            case MOVE -> setToolMode(ToolMode.MOVE);
+            case ROTATE -> setToolMode(ToolMode.ROTATE);
+            case SCALE -> setToolMode(ToolMode.SCALE);
             case UNDO -> undo();
             case REDO -> redo();
             case TOGGLE_GRID -> showGrid = !showGrid;
@@ -1750,53 +1635,51 @@ public final class ModelWorkbenchEditorState {
     }
 
     public Node addGroup(boolean nestWhenGroupSelected) {
-        pushUndoSnapshot(draft);
-        Node grp = Node.createGroup("新建组_" + (draft.roots().size() + 1));
-        Node sel = findNode(selectedNodeId);
-        if (sel != null && sel.group() && selectedCollisionBoxId == null && nestWhenGroupSelected) {
-            List<Node> kids = new ArrayList<>(sel.children());
-            kids.add(grp);
-            replaceNode(sel.id(), sel.withChildren(kids));
-            uncollapseGroup(sel.id());
-        } else {
-            List<Node> next = new ArrayList<>(draft.roots());
-            next.add(grp);
-            setDraft(draft.withRoots(next));
-        }
-        setSingleNodeSelection(grp.id());
-        selectedCollisionBoxId = null;
-        selectedCollisionOwnerRootId = null;
-        selectedDoorHingeRootId = null;
-        selectedCouplerHandleRootId = null;
-        selectedCouplerHandleKind = CouplerHandleKind.NONE;
-        selectedKeyframeIndex = -1;
-        revealInOutliner(grp.id(), findParentId(grp.id()));
-        return grp;
+        return insertNode(Node.createGroup("新建组_" + (draft.roots().size() + 1)), nestWhenGroupSelected);
     }
 
     public Node addCube() {
+        return insertNode(Node.createCube("立方体"), true);
+    }
+
+    private Node selectedGroup() {
+        Node selected = selectedCollisionBoxId == null ? findNode(selectedNodeId) : null;
+        return selected != null && selected.group() ? selected : null;
+    }
+
+    private boolean hasRoom(Node parent, int extra, boolean warn) {
+        boolean full = parent == null ? draft.roots().size() + extra > SceneConfig.MAX_ROOTS
+                : parent.children().size() + extra > Node.MAX_CHILDREN;
+        if (full && warn) showToast(parent == null ? "顶层部件已满，请移入组后重试" : "该组没有足够的空位");
+        return !full;
+    }
+
+    private boolean fitsAtDepth(Node node, int depth, boolean warn) {
+        if (depth + node.subtreeDepth() <= Node.MAX_DEPTH) return true;
+        if (warn) showToast("层级过深，请选择更上层的目录");
+        return false;
+    }
+
+    private boolean canInsert(Node node, Node parent) {
+        return node != null && hasRoom(parent, 1, true)
+                && fitsAtDepth(node, parent == null ? 0 : nodeDepth(parent.id()) + 1, true);
+    }
+
+    private Node insertNode(Node node, boolean nest) {
+        Node parent = nest ? selectedGroup() : null;
+        if (!canInsert(node, parent)) return null;
         pushUndoSnapshot(draft);
-        Node cube = Node.createCube("立方体");
-        Node sel = findNode(selectedNodeId);
-        if (sel != null && sel.group() && selectedCollisionBoxId == null) {
-            List<Node> kids = new ArrayList<>(sel.children());
-            kids.add(cube);
-            replaceNode(sel.id(), sel.withChildren(kids));
-            uncollapseGroup(sel.id());
+        var siblings = new ArrayList<>(parent == null ? draft.roots() : parent.children());
+        siblings.add(node);
+        if (parent == null) {
+            setDraft(draft.withRoots(siblings));
         } else {
-            List<Node> next = new ArrayList<>(draft.roots());
-            next.add(cube);
-            setDraft(draft.withRoots(next));
+            replaceNode(parent.id(), parent.withChildren(siblings));
+            uncollapseGroup(parent.id());
         }
-        setSingleNodeSelection(cube.id());
-        selectedCollisionBoxId = null;
-        selectedCollisionOwnerRootId = null;
-        selectedDoorHingeRootId = null;
-        selectedCouplerHandleRootId = null;
-        selectedCouplerHandleKind = CouplerHandleKind.NONE;
-        selectedKeyframeIndex = -1;
-        revealInOutliner(cube.id(), findParentId(cube.id()));
-        return cube;
+        selectNode(node.id(), false);
+        revealInOutliner(node.id(), parent == null ? null : parent.id());
+        return node;
     }
 
     public CollisionBox addCollisionBox(boolean autoFit, Function<String, WorkbenchMeshData> meshLookup) {
@@ -1811,35 +1694,7 @@ public final class ModelWorkbenchEditorState {
             showToast("请先选中一个组或模型");
             return null;
         }
-        Node owner;
-        if (multiTargets.size() > 1) {
-            String commonParentId = findParentId(multiTargets.get(0).id());
-            boolean allSameParent = commonParentId != null;
-            if (allSameParent) {
-                for (int i = 1; i < multiTargets.size(); i++) {
-                    if (!Objects.equals(commonParentId, findParentId(multiTargets.get(i).id()))) {
-                        allSameParent = false;
-                        break;
-                    }
-                }
-            }
-            Node commonParent = allSameParent ? findNode(commonParentId) : null;
-            if (commonParent != null && commonParent.group()) {
-                owner = commonParent;
-            } else if (target.group()) {
-                owner = target;
-            } else {
-                String parentId = findParentId(target.id());
-                Node parent = parentId != null ? findNode(parentId) : null;
-                owner = (parent != null && parent.group()) ? parent : target;
-            }
-        } else if (target.group()) {
-            owner = target;
-        } else {
-            String parentId = findParentId(target.id());
-            Node parent = parentId != null ? findNode(parentId) : null;
-            owner = (parent != null && parent.group()) ? parent : target;
-        }
+        Node owner = collisionOwner(target, multiTargets);
         if (owner.collisionBoxes().size() >= Node.MAX_COLLISION_BOXES) {
             showToast("当前组碰撞箱数量已达上限");
             return null;
@@ -1847,57 +1702,46 @@ public final class ModelWorkbenchEditorState {
         pushUndoSnapshot(draft);
         CollisionBox box;
         List<Node> fitList = multiTargets.size() > 1 ? multiTargets : List.of(target);
-        if (autoFit) {
-            float[] acc = new float[]{
-                    Float.POSITIVE_INFINITY, Float.POSITIVE_INFINITY, Float.POSITIVE_INFINITY,
-                    Float.NEGATIVE_INFINITY, Float.NEGATIVE_INFINITY, Float.NEGATIVE_INFINITY
-            };
-            for (Node fitNode : fitList) {
-                Mat4 parentBind = bindParentLocalMatrixOfNode(fitNode.id());
-                if (parentBind == null) parentBind = Mat4.IDENTITY;
-                accumulateBounds(fitNode, Mat4.translation(0.5, 0.0, 0.5).mul(parentBind), acc, meshLookup);
-            }
+        float[] acc = WorkbenchBounds.empty();
+        Mat4 offset = autoFit ? Mat4.translation(0.5, 0.0, 0.5) : Mat4.IDENTITY;
+        for (Node fitNode : fitList) {
+            Mat4 parent = bindParentLocalMatrixOfNode(fitNode.id());
+            if (parent == null) parent = Mat4.IDENTITY;
+            WorkbenchBounds.accumulate(fitNode, offset.mul(parent), acc, meshLookup, false);
+        }
+        String defaultName = "碰撞箱_" + (owner.collisionBoxes().size() + 1);
+        if (!Float.isFinite(acc[0])) {
+            box = CollisionBox.createDefault(defaultName);
+        } else if (autoFit) {
             String boxName = (multiTargets.size() > 1 ? owner.name() : target.name()) + "_碰撞箱";
-            box = Float.isFinite(acc[0])
-                    ? new CollisionBox("", boxName, acc[0], acc[1], acc[2], acc[3], acc[4], acc[5], true)
-                    : CollisionBox.createDefault("碰撞箱_" + (owner.collisionBoxes().size() + 1));
+            box = new CollisionBox("", boxName, acc[0], acc[1], acc[2], acc[3], acc[4], acc[5], true);
         } else {
-            float[] acc = new float[]{
-                    Float.POSITIVE_INFINITY, Float.POSITIVE_INFINITY, Float.POSITIVE_INFINITY,
-                    Float.NEGATIVE_INFINITY, Float.NEGATIVE_INFINITY, Float.NEGATIVE_INFINITY
-            };
-            for (Node fitNode : fitList) {
-                float[] nb = localBoundsOfNode(fitNode, meshLookup);
-                if (nb != null) {
-                    for (int i = 0; i < 3; i++) {
-                        if (nb[i] < acc[i]) acc[i] = nb[i];
-                        if (nb[i + 3] > acc[i + 3]) acc[i + 3] = nb[i + 3];
-                    }
-                }
-            }
-            String boxName = "碰撞箱_" + (owner.collisionBoxes().size() + 1);
-            if (Float.isFinite(acc[0])) {
-                float cx = (acc[0] + acc[3]) * 0.5f;
-                float cy = (acc[1] + acc[4]) * 0.5f;
-                float cz = (acc[2] + acc[5]) * 0.5f;
-                box = CollisionBox.fromCenterSize("", boxName, cx + 0.5f, cy, cz + 0.5f, 1.0f, 1.0f, 1.0f, true);
-            } else {
-                box = CollisionBox.createDefault(boxName);
-            }
+            Vec center = WorkbenchBounds.center(acc);
+            box = CollisionBox.fromCenterSize("", defaultName, (float) center.x() + 0.5f,
+                    (float) center.y(), (float) center.z() + 0.5f, 1.0f, 1.0f, 1.0f, true);
         }
         List<CollisionBox> boxes = new ArrayList<>(owner.collisionBoxes());
         boxes.add(box);
         replaceNode(owner.id(), owner.withCollisionBoxes(boxes));
-        setSingleNodeSelection(owner.id());
+        selectNode(owner.id(), false);
         selectedCollisionBoxId = box.id();
         selectedCollisionOwnerRootId = owner.id();
-        selectedDoorHingeRootId = null;
-        selectedCouplerHandleRootId = null;
-        selectedCouplerHandleKind = CouplerHandleKind.NONE;
-        selectedKeyframeIndex = -1;
         revealInOutliner(box.id(), owner.id());
         showToast(autoFit ? "已按选中对象包围盒自动生成碰撞箱" : "已添加碰撞箱（可用移动/缩放轴调整）");
         return box;
+    }
+
+    private Node collisionOwner(Node target, List<Node> selected) {
+        if (selected.size() > 1) {
+            String parent = findParentId(selected.get(0).id());
+            if (parent != null && selected.stream().allMatch(node -> parent.equals(findParentId(node.id())))) {
+                Node common = findNode(parent);
+                if (common != null && common.group()) return common;
+            }
+        }
+        if (target.group()) return target;
+        Node parent = findNode(findParentId(target.id()));
+        return parent != null && parent.group() ? parent : target;
     }
 
     public boolean reparentSelectedIntoGroup() {
@@ -1905,73 +1749,16 @@ public final class ModelWorkbenchEditorState {
             return false;
         }
         List<Node> targets = effectiveSelectedTopNodes();
-        if (targets.size() > 1) {
-            boolean anyNested = false;
-            for (Node t : targets) {
-                if (!isTopRoot(t.id())) {
-                    anyNested = true;
-                    break;
-                }
-            }
-            if (anyNested) {
-                return moveNodesToParentBatch(targets, null, draft.roots().size());
-            }
-            Node targetGroup = null;
-            for (Node r : draft.roots()) {
-                if (!r.group()) continue;
-                boolean blocked = false;
-                for (Node t : targets) {
-                    if (r.id().equals(t.id()) || isDescendantOf(r.id(), t.id())) {
-                        blocked = true;
-                        break;
-                    }
-                }
-                if (!blocked) {
-                    targetGroup = r;
-                    break;
-                }
-            }
-            if (targetGroup == null) {
-                showToast("请先新建一个组，再将选中对象移入组");
-                return false;
-            }
-            return moveNodesToParentBatch(targets, targetGroup.id(), targetGroup.children().size());
+        if (targets.isEmpty()) return false;
+        for (Node target : targets) {
+            if (!isTopRoot(target.id())) return moveNodesToParentBatch(targets, null, draft.roots().size());
         }
-        Node sel = findNode(selectedNodeId);
-        if (sel == null) return false;
-        if (!isTopRoot(sel.id())) {
-            Node preserved = reparentNodePreservingWorldTransform(sel, null);
-            pushUndoSnapshot(draft);
-            SceneConfig withoutSel = draft.withRoots(removeNodeFromList(draft.roots(), sel.id()));
-            List<Node> nextRoots = new ArrayList<>(withoutSel.roots());
-            nextRoots.add(preserved);
-            setDraft(withoutSel.withRoots(nextRoots));
-            showToast("已移出到顶层目录: " + preserved.name());
-            return true;
-        }
-        Node targetGroup = null;
-        for (Node r : draft.roots()) {
-            if (r.group() && !r.id().equals(sel.id())) {
-                targetGroup = r;
-                break;
+        for (Node group : draft.roots()) {
+            if (group.group() && !selectedNodeIds.contains(group.id())) {
+                return moveNodesToParentBatch(targets, group.id(), group.children().size());
             }
         }
-        if (targetGroup == null) {
-            showToast("请先新建一个组，再将模型移入组");
-            return false;
-        }
-        Node preserved = reparentNodePreservingWorldTransform(sel, targetGroup.id());
-        pushUndoSnapshot(draft);
-        setDraft(draft.withRoots(removeNodeFromList(draft.roots(), sel.id())));
-        Node freshGrp = findNode(targetGroup.id());
-        if (freshGrp != null) {
-            List<Node> kids = new ArrayList<>(freshGrp.children());
-            kids.add(preserved);
-            replaceNode(freshGrp.id(), freshGrp.withChildren(kids));
-            uncollapseGroup(freshGrp.id());
-            showToast("已移入组: " + freshGrp.name());
-            return true;
-        }
+        showToast("请先新建一个组，再将选中对象移入组");
         return false;
     }
 
@@ -1988,173 +1775,100 @@ public final class ModelWorkbenchEditorState {
         if (dragged == null || !Double.isFinite(mx) || !Double.isFinite(my)) return null;
         if (mx < this.sidebarX - 24.0 || mx > this.screenWidth + 24.0) return null;
         if (my < this.outlinerTopY - 22.0 || my > this.outlinerBottomY + 12.0) return null;
-
+        if (outlinerBottomY <= outlinerTopY) return null;
         List<OutlinerRow> rows = outlinerRows();
-        int rowH = ROW_H;
-
-        // Collision box drag: allow reassigning to any group or node
+        clampOutlinerScroll();
+        int row = outlinerScroll + (int) Math.floor((my - outlinerTopY) / ROW_H);
         if (dragged.isCollisionBox()) {
-            if (my < this.outlinerTopY || rows.isEmpty()) return null;
-            int rowIdx = this.outlinerScroll + (int) Math.floor((my - this.outlinerTopY) / rowH);
-            if (rowIdx < 0 || rowIdx >= rows.size()) return null;
-            OutlinerRow hover = rows.get(rowIdx);
-            String targetOwnerId = (hover.isCollisionBox() || hover.isVirtualHandle())
-                    ? hover.ownerRootId()
-                    : hover.id();
-            if (targetOwnerId == null || targetOwnerId.equals(dragged.ownerRootId())) return null;
-            int visualIdx = rowIdx;
-            for (int i = 0; i < rows.size(); i++) {
-                if (!rows.get(i).isCollisionBox() && !rows.get(i).isVirtualHandle()
-                        && rows.get(i).id().equals(targetOwnerId)) {
-                    visualIdx = i;
-                    break;
-                }
-            }
-            return new OutlinerDropTarget(
-                    OutlinerDropPlacement.INTO_GROUP, targetOwnerId, targetOwnerId, visualIdx, -1, hover.depth(), true);
+            if (my < outlinerTopY || row < 0 || row >= rows.size()) return null;
+            return collisionDrop(dragged, rows, row);
         }
 
-        // Node drag (model, cube, or folder/group)
-        Node draggedNode = findNode(dragged.id());
-        if (draggedNode == null) return null;
-
-        // Dragged onto the "大纲" header bar -> move out to top-level index 0
-        if (my < this.outlinerTopY) {
-            String firstId = rows.isEmpty() ? null : rows.get(0).id();
-            OutlinerDropTarget cand = new OutlinerDropTarget(
-                    OutlinerDropPlacement.BEFORE_ROW, null, firstId, 0, 0, 0, false);
-            return validateNodeDropTarget(draggedNode, cand);
+        Node node = findNode(dragged.id());
+        if (node == null) return null;
+        List<Node> moving = selectionFor(node);
+        if (my < outlinerTopY) {
+            String first = rows.isEmpty() ? null : rows.get(0).id();
+            return validateNodeDropTarget(moving, new OutlinerDropTarget(
+                    OutlinerDropPlacement.BEFORE_ROW, null, first, 0, 0, 0, false));
+        }
+        if (row >= rows.size()) {
+            return validateNodeDropTarget(moving, new OutlinerDropTarget(OutlinerDropPlacement.TO_ROOT_END,
+                    null, null, rows.size(), draft.roots().size(), 0, false));
         }
 
-        int rowIdx = this.outlinerScroll + (int) Math.floor((my - this.outlinerTopY) / rowH);
-        // Dragged into empty area below last row -> move out to top-level end
-        if (rows.isEmpty() || rowIdx >= rows.size()) {
-            OutlinerDropTarget cand = new OutlinerDropTarget(
-                    OutlinerDropPlacement.TO_ROOT_END, null, null, rows.size(), draft.roots().size(), 0, false);
-            return validateNodeDropTarget(draggedNode, cand);
-        }
-        if (rowIdx < 0) rowIdx = 0;
-
-        OutlinerRow hover = rows.get(rowIdx);
-        double rowTop = this.outlinerTopY + (rowIdx - this.outlinerScroll) * (double) rowH;
-        double frac = Math.max(0.0, Math.min(1.0, (my - rowTop) / rowH));
-
+        OutlinerRow hover = rows.get(row);
+        double fraction = (my - outlinerTopY - (row - outlinerScroll) * (double) ROW_H) / ROW_H;
         if (hover.isGroup()) {
-            String hoverParentId = findParentId(hover.id());
-            int hoverSibIdx = siblingIndex(hoverParentId, hover.id());
-            boolean expandedWithKids = hover.hasChildren() && !isGroupCollapsed(hover.id());
-            if (frac < 0.22) {
-                OutlinerDropTarget cand = new OutlinerDropTarget(
-                        OutlinerDropPlacement.BEFORE_ROW, hoverParentId, hover.id(),
-                        rowIdx, Math.max(0, hoverSibIdx), hover.depth(), false);
-                return validateNodeDropTarget(draggedNode, cand);
+            boolean expanded = hover.hasChildren() && !isGroupCollapsed(hover.id());
+            if (fraction >= 0.22 && (expanded || fraction <= 0.78)) {
+                return validateNodeDropTarget(moving, intoGroup(hover.id(), row));
             }
-            if (frac > 0.78 && !expandedWithKids) {
-                OutlinerDropTarget cand = new OutlinerDropTarget(
-                        OutlinerDropPlacement.AFTER_ROW, hoverParentId, hover.id(),
-                        rowIdx, Math.max(0, hoverSibIdx + 1), hover.depth(), false);
-                return validateNodeDropTarget(draggedNode, cand);
-            }
-            Node grp = findNode(hover.id());
-            int childCount = grp != null ? grp.children().size() : 0;
-            OutlinerDropTarget cand = new OutlinerDropTarget(
-                    OutlinerDropPlacement.INTO_GROUP, hover.id(), hover.id(),
-                    rowIdx, childCount, hover.depth() + 1, false);
-            return validateNodeDropTarget(draggedNode, cand);
+            return validateNodeDropTarget(moving, beside(hover.id(), hover, row, fraction > 0.78));
         }
-
         if (hover.isCollisionBox() || hover.isVirtualHandle()) {
             Node owner = findNode(hover.ownerRootId());
-            if (owner != null && owner.group() && frac < 0.65) {
-                int ownerVisualIdx = rowIdx;
-                for (int i = 0; i < rows.size(); i++) {
-                    if (!rows.get(i).isCollisionBox() && !rows.get(i).isVirtualHandle()
-                            && rows.get(i).id().equals(owner.id())) {
-                        ownerVisualIdx = i;
-                        break;
-                    }
-                }
-                int ownerDepth = Math.max(0, nodeDepth(owner.id()));
-                OutlinerDropTarget cand = new OutlinerDropTarget(
-                        OutlinerDropPlacement.INTO_GROUP, owner.id(), owner.id(),
-                        ownerVisualIdx, owner.children().size(), ownerDepth + 1, false);
-                return validateNodeDropTarget(draggedNode, cand);
+            if (owner == null) return null;
+            if (owner.group() && fraction < 0.65) {
+                return validateNodeDropTarget(moving, intoGroup(owner.id(), ownerRow(rows, row, owner.id())));
             }
-            String ownerParent = findParentId(hover.ownerRootId());
-            int ownerSibIdx = siblingIndex(ownerParent, hover.ownerRootId());
-            int outDepth = ownerParent == null ? 0 : Math.max(0, nodeDepth(hover.ownerRootId()));
-            OutlinerDropTarget cand = new OutlinerDropTarget(
-                    OutlinerDropPlacement.AFTER_ROW, ownerParent, hover.id(),
-                    rowIdx, ownerSibIdx >= 0 ? ownerSibIdx + 1 : draft.roots().size(), outDepth, false);
-            return validateNodeDropTarget(draggedNode, cand);
+            return validateNodeDropTarget(moving, beside(owner.id(), hover, row, true));
         }
 
-        // Regular non-group node (model or cube)
-        String hoverParentId = findParentId(hover.id());
-        int hoverSibIdx = siblingIndex(hoverParentId, hover.id());
-        if (frac < 0.5) {
-            OutlinerDropTarget cand = new OutlinerDropTarget(
-                    OutlinerDropPlacement.BEFORE_ROW, hoverParentId, hover.id(),
-                    rowIdx, Math.max(0, hoverSibIdx), hover.depth(), false);
-            return validateNodeDropTarget(draggedNode, cand);
+        // A leftward drop below the last child promotes the selection by one level.
+        boolean after = fraction >= 0.5;
+        String parent = findParentId(hover.id());
+        if (after && parent != null && mx < sidebarX + 24.0 && isLastVisibleChildOfParent(rows, row, hover.depth())) {
+            var promote = validateNodeDropTarget(moving, beside(parent, hover, row, true));
+            if (promote != null) return promote;
         }
-        // Smart outdent: dragging left at the bottom of a folder's last visible child pops out to parent's level
-        if (hoverParentId != null && mx < this.sidebarX + 24.0 && isLastVisibleChildOfParent(rows, rowIdx, hover.depth())) {
-            String grandParentId = findParentId(hoverParentId);
-            int parentSibIdx = siblingIndex(grandParentId, hoverParentId);
-            int outDepth = Math.max(0, hover.depth() - 1);
-            OutlinerDropTarget outdent = new OutlinerDropTarget(
-                    OutlinerDropPlacement.AFTER_ROW, grandParentId, hover.id(),
-                    rowIdx, parentSibIdx >= 0 ? parentSibIdx + 1 : draft.roots().size(), outDepth, false);
-            OutlinerDropTarget valid = validateNodeDropTarget(draggedNode, outdent);
-            if (valid != null) return valid;
-        }
-        OutlinerDropTarget cand = new OutlinerDropTarget(
-                OutlinerDropPlacement.AFTER_ROW, hoverParentId, hover.id(),
-                rowIdx, Math.max(0, hoverSibIdx + 1), hover.depth(), false);
-        return validateNodeDropTarget(draggedNode, cand);
+        return validateNodeDropTarget(moving, beside(hover.id(), hover, row, after));
     }
 
-    private OutlinerDropTarget validateNodeDropTarget(Node draggedNode, OutlinerDropTarget cand) {
-        if (draggedNode == null || cand == null || cand.placement() == OutlinerDropPlacement.NONE) return null;
-        String draggedId = draggedNode.id();
-        String targetParentId = cand.targetParentId();
+    private OutlinerDropTarget collisionDrop(OutlinerRow dragged, List<OutlinerRow> rows, int row) {
+        OutlinerRow hover = rows.get(row);
+        String owner = hover.isCollisionBox() || hover.isVirtualHandle() ? hover.ownerRootId() : hover.id();
+        if (owner.equals(dragged.ownerRootId())) return null;
+        Node node = findNode(owner);
+        if (node == null || node.collisionBoxes().size() >= Node.MAX_COLLISION_BOXES) return null;
+        return new OutlinerDropTarget(OutlinerDropPlacement.INTO_GROUP, owner, owner,
+                ownerRow(rows, row, owner), -1, hover.depth(), true);
+    }
 
-        if (targetParentId != null) {
-            if (targetParentId.equals(draggedId) || isDescendantOf(targetParentId, draggedId)) {
-                return null;
-            }
-            Node targetParent = findNode(targetParentId);
-            if (targetParent == null || !targetParent.group()) {
-                return null;
-            }
-            int parentDepth = nodeDepth(targetParentId);
-            if (parentDepth < 0 || parentDepth + 1 + draggedNode.subtreeDepth() > Node.MAX_DEPTH) {
-                return null;
-            }
-            String curParent = findParentId(draggedId);
-            if (!Objects.equals(curParent, targetParentId) && targetParent.children().size() >= Node.MAX_CHILDREN) {
-                return null;
-            }
-        } else {
-            if (!isTopRoot(draggedId) && draft.roots().size() >= SceneConfig.MAX_ROOTS) {
-                return null;
-            }
+    private static int ownerRow(List<OutlinerRow> rows, int row, String owner) {
+        for (int i = row; i >= 0; i--) {
+            var r = rows.get(i);
+            if (!r.isCollisionBox() && !r.isVirtualHandle() && r.id().equals(owner)) return i;
         }
+        return row;
+    }
 
-        String currentParentId = findParentId(draggedId);
-        if (Objects.equals(currentParentId, targetParentId)) {
-            if (cand.placement() == OutlinerDropPlacement.INTO_GROUP) {
-                return null;
-            }
-            int oldIdx = siblingIndex(currentParentId, draggedId);
-            int rawIdx = cand.insertIndex();
-            int adjustedIdx = (oldIdx >= 0 && rawIdx > oldIdx) ? rawIdx - 1 : rawIdx;
-            if (oldIdx >= 0 && adjustedIdx == oldIdx) {
-                return null;
-            }
+    private OutlinerDropTarget intoGroup(String id, int row) {
+        Node group = findNode(id);
+        return new OutlinerDropTarget(OutlinerDropPlacement.INTO_GROUP, id, id, row,
+                group.children().size(), nodeDepth(id) + 1, false);
+    }
+
+    private OutlinerDropTarget beside(String sibling, OutlinerRow hover, int row, boolean after) {
+        var location = path(sibling);
+        return new OutlinerDropTarget(after ? OutlinerDropPlacement.AFTER_ROW : OutlinerDropPlacement.BEFORE_ROW,
+                location.parentId(), hover.id(), row, location.slot() + (after ? 1 : 0), location.depth(), false);
+    }
+
+    private OutlinerDropTarget validateNodeDropTarget(List<Node> moving, OutlinerDropTarget candidate) {
+        String parent = candidate.targetParentId();
+        if (!canMove(moving, parent, false)) return null;
+        // Only suppress a no-op if the whole batch already occupies the proposed span in the same order.
+        int start = path(moving.get(0).id()).slot();
+        boolean contiguous = true;
+        for (int i = 0; i < moving.size(); i++) {
+            var location = path(moving.get(i).id());
+            if (!Objects.equals(parent, location.parentId())) return candidate;
+            if (location.slot() != start + i) contiguous = false;
         }
-        return cand;
+        if (candidate.placement() == OutlinerDropPlacement.INTO_GROUP) return null;
+        int insert = candidate.insertIndex();
+        return contiguous && insert >= start && insert <= start + moving.size() ? null : candidate;
     }
 
     private boolean commitOutlinerDrop(OutlinerRow dragged, OutlinerDropTarget target) {
@@ -2162,71 +1876,58 @@ public final class ModelWorkbenchEditorState {
         if (target.collisionBoxMove()) {
             return moveCollisionBoxToNode(dragged.ownerRootId(), dragged.id(), target.targetParentId());
         }
-        if (selectedCollisionBoxId == null && selectedNodeIds.size() > 1 && selectedNodeIds.contains(dragged.id())) {
-            List<Node> batch = effectiveSelectedTopNodes();
-            if (batch.size() > 1) {
-                return moveNodesToParentBatch(batch, target.targetParentId(), target.insertIndex());
-            }
+        Node node = findNode(dragged.id());
+        return node != null && moveNodesToParentBatch(selectionFor(node), target.targetParentId(), target.insertIndex());
+    }
+
+    private List<Node> selectionFor(Node dragged) {
+        return selectedCollisionBoxId == null && selectedNodeIds.size() > 1 && selectedNodeIds.contains(dragged.id())
+                ? effectiveSelectedTopNodes() : List.of(dragged);
+    }
+
+    private boolean canMove(List<Node> targets, String parentId, boolean warn) {
+        if (targets.isEmpty()) return false;
+        Node parent = findNode(parentId);
+        if (parentId != null && (parent == null || !parent.group())) return false;
+        int depth = parent == null ? 0 : nodeDepth(parentId) + 1;
+        int extra = 0;
+        for (Node node : targets) {
+            if (parent != null && (parentId.equals(node.id()) || isDescendantOf(parentId, node.id()))) return false;
+            if (!fitsAtDepth(node, depth, warn)) return false;
+            if (!Objects.equals(parentId, findParentId(node.id()))) extra++;
         }
-        return moveNodeToParent(dragged.id(), target.targetParentId(), target.insertIndex());
+        return hasRoom(parent, extra, warn);
     }
 
     /** Moves multiple selected nodes together into {@code targetParentId} in a single undo step, preserving each node's world transform. */
     private boolean moveNodesToParentBatch(List<Node> targets, String targetParentId, int rawInsertIndex) {
-        if (targets == null || targets.isEmpty()) return false;
-        if (targetParentId != null) {
-            Node targetParent = findNode(targetParentId);
-            if (targetParent == null || !targetParent.group()) return false;
-        }
-        int parentDepth = targetParentId != null ? nodeDepth(targetParentId) : -1;
-
-        List<Node> validMoved = new ArrayList<>(targets.size());
-        int removedBeforeInsert = 0;
-        for (Node n : targets) {
-            if (targetParentId != null) {
-                if (targetParentId.equals(n.id()) || isDescendantOf(targetParentId, n.id())) continue;
-                if (parentDepth + 1 + n.subtreeDepth() > Node.MAX_DEPTH) continue;
+        if (!canMove(targets, targetParentId, true)) return false;
+        var moved = new ArrayList<Node>(targets.size());
+        int insertAt = rawInsertIndex;
+        boolean parentChanged = false;
+        for (Node node : targets) {
+            String oldParent = findParentId(node.id());
+            if (Objects.equals(oldParent, targetParentId)) {
+                int oldIndex = siblingIndex(oldParent, node.id());
+                if (oldIndex >= 0 && oldIndex < rawInsertIndex) insertAt--;
+                moved.add(node);
+            } else {
+                moved.add(reparentNodePreservingWorldTransform(node, targetParentId));
+                parentChanged = true;
             }
-            String oldParent = findParentId(n.id());
-            boolean parentChanged = !Objects.equals(oldParent, targetParentId);
-            if (!parentChanged) {
-                int oldIdx = siblingIndex(oldParent, n.id());
-                if (oldIdx >= 0 && oldIdx < rawInsertIndex) removedBeforeInsert++;
-            }
-            validMoved.add(parentChanged ? reparentNodePreservingWorldTransform(n, targetParentId) : n);
         }
-        if (validMoved.isEmpty()) return false;
-
+        var roots = WorkbenchTree.move(draft.roots(), moved, targetParentId, insertAt);
+        if (!parentChanged && roots.equals(draft.roots())) return false;
         pushUndoSnapshot(draft);
-        List<Node> working = draft.roots();
-        for (Node m : validMoved) {
-            working = removeNodeFromList(working, m.id());
-        }
-        int insertAt = Math.max(0, rawInsertIndex - removedBeforeInsert);
-        if (targetParentId == null) {
-            List<Node> nextRoots = new ArrayList<>(working);
-            int clamped = Math.max(0, Math.min(nextRoots.size(), insertAt));
-            for (int i = 0; i < validMoved.size(); i++) {
-                nextRoots.add(clamped + i, validMoved.get(i));
-            }
-            setDraft(draft.withRoots(nextRoots));
-        } else {
-            for (int i = 0; i < validMoved.size(); i++) {
-                working = insertChildAt(working, targetParentId, insertAt + i, validMoved.get(i));
-            }
-            setDraft(draft.withRoots(working));
-            uncollapseGroup(targetParentId);
-        }
-        selectedCollisionBoxId = null;
-        selectedCollisionOwnerRootId = null;
-        selectedCouplerHandleRootId = null;
-        selectedCouplerHandleKind = CouplerHandleKind.NONE;
+        setDraft(draft.withRoots(roots));
+        if (targetParentId != null) uncollapseGroup(targetParentId);
+        if (moved.size() == 1) setSingleNodeSelection(moved.get(0).id());
+        clearHandleSelection();
         if (targetParentId != null) selectedKeyframeIndex = -1;
-        if (targetParentId == null) {
-            showToast("已将 " + validMoved.size() + " 个选中项移出到顶层");
-        } else {
-            Node grp = findNode(targetParentId);
-            showToast("已将 " + validMoved.size() + " 个选中项移入: " + (grp != null ? grp.name() : ""));
+        if (parentChanged) {
+            String what = moved.size() == 1 ? moved.get(0).name() : moved.size() + " 个选中项";
+            showToast(targetParentId == null ? "已将 " + what + " 移到顶层" :
+                    "已将 " + what + " 移入 " + findNode(targetParentId).name());
         }
         return true;
     }
@@ -2234,64 +1935,7 @@ public final class ModelWorkbenchEditorState {
     /** Moves a node into {@code targetParentId} (or top-level when {@code null}) at {@code rawInsertIndex}, preserving world transform when parent changes. */
     public boolean moveNodeToParent(String nodeId, String targetParentId, int rawInsertIndex) {
         Node dragged = findNode(nodeId);
-        if (dragged == null) return false;
-        if (targetParentId != null) {
-            if (targetParentId.equals(nodeId) || isDescendantOf(targetParentId, nodeId)) {
-                return false;
-            }
-            Node targetParent = findNode(targetParentId);
-            if (targetParent == null || !targetParent.group()) return false;
-            int parentDepth = nodeDepth(targetParentId);
-            if (parentDepth < 0 || parentDepth + 1 + dragged.subtreeDepth() > Node.MAX_DEPTH) {
-                showToast("层级过深，无法移入该文件夹");
-                return false;
-            }
-        }
-
-        String oldParentId = findParentId(nodeId);
-        int oldIdx = siblingIndex(oldParentId, nodeId);
-        boolean parentChanged = !Objects.equals(oldParentId, targetParentId);
-        int adjustedIdx = (!parentChanged && oldIdx >= 0 && rawInsertIndex > oldIdx)
-                ? rawInsertIndex - 1 : rawInsertIndex;
-        if (!parentChanged && oldIdx >= 0 && adjustedIdx == oldIdx) {
-            return false;
-        }
-
-        Node movedNode = parentChanged
-                ? reparentNodePreservingWorldTransform(dragged, targetParentId)
-                : dragged;
-
-        pushUndoSnapshot(draft);
-        List<Node> without = removeNodeFromList(draft.roots(), nodeId);
-        if (targetParentId == null) {
-            List<Node> nextRoots = new ArrayList<>(without);
-            int clamped = Math.max(0, Math.min(nextRoots.size(), adjustedIdx));
-            nextRoots.add(clamped, movedNode);
-            setDraft(draft.withRoots(nextRoots));
-        } else {
-            List<Node> updated = insertChildAt(without, targetParentId, adjustedIdx, movedNode);
-            setDraft(draft.withRoots(updated));
-            uncollapseGroup(targetParentId);
-        }
-
-        setSingleNodeSelection(movedNode.id());
-        this.selectedCollisionBoxId = null;
-        this.selectedCollisionOwnerRootId = null;
-        this.selectedCouplerHandleRootId = null;
-        this.selectedCouplerHandleKind = CouplerHandleKind.NONE;
-        if (targetParentId != null) {
-            this.selectedKeyframeIndex = -1;
-        }
-
-        if (parentChanged) {
-            if (targetParentId == null) {
-                showToast("已移出到顶层: " + movedNode.name());
-            } else {
-                Node grp = findNode(targetParentId);
-                showToast("已移入文件夹: " + (grp != null ? grp.name() : ""));
-            }
-        }
-        return true;
+        return dragged != null && moveNodesToParentBatch(List.of(dragged), targetParentId, rawInsertIndex);
     }
 
     /** Moves a collision box from any owner node/group to another node/group. */
@@ -2337,6 +1981,10 @@ public final class ModelWorkbenchEditorState {
             Node owner = findNode(selectedCollisionOwnerRootId);
             CollisionBox cb = findCollisionBox(selectedCollisionOwnerRootId, selectedCollisionBoxId);
             if (owner != null && cb != null) {
+                if (owner.collisionBoxes().size() >= Node.MAX_COLLISION_BOXES) {
+                    showToast("当前组碰撞箱数量已达上限");
+                    return false;
+                }
                 pushUndoSnapshot(draft);
                 CollisionBox dup = cb.duplicate();
                 List<CollisionBox> list = new ArrayList<>(owner.collisionBoxes());
@@ -2347,33 +1995,26 @@ public final class ModelWorkbenchEditorState {
             }
             return false;
         }
-        if (selectedNodeIds.size() > 1) {
-            List<Node> targets = effectiveSelectedTopNodes();
-            if (!targets.isEmpty()) {
-                pushUndoSnapshot(draft);
-                List<Node> working = draft.roots();
-                LinkedHashSet<String> newIds = new LinkedHashSet<>(targets.size());
-                String lastId = null;
-                for (Node t : targets) {
-                    Node dup = t.duplicateWithNewIds();
-                    working = insertSibling(working, t.id(), dup);
-                    newIds.add(dup.id());
-                    lastId = dup.id();
-                }
-                setDraft(draft.withRoots(working));
-                selectedNodeIds.clear();
-                selectedNodeIds.addAll(newIds);
-                selectedNodeId = lastId;
-                selectionAnchorNodeId = lastId;
-                return true;
-            }
+        var targets = effectiveSelectedTopNodes();
+        if (targets.isEmpty()) return false;
+        var additions = new HashMap<String, Integer>();
+        for (Node node : targets) {
+            String parent = findParentId(node.id());
+            int extra = additions.merge(parent, 1, Integer::sum);
+            if (!hasRoom(findNode(parent), extra, true)) return false;
         }
-        Node sel = findNode(selectedNodeId);
-        if (sel == null) return false;
+        var copies = new HashMap<String, Node>();
+        var ids = new LinkedHashSet<String>();
+        for (Node node : targets) {
+            Node copy = node.duplicateWithNewIds();
+            copies.put(node.id(), copy);
+            ids.add(copy.id());
+        }
         pushUndoSnapshot(draft);
-        Node dup = sel.duplicateWithNewIds();
-        setDraft(draft.withRoots(insertSibling(draft.roots(), sel.id(), dup)));
-        setSingleNodeSelection(dup.id());
+        setDraft(draft.withRoots(WorkbenchTree.duplicate(draft.roots(), copies)));
+        selectedNodeIds.clear();
+        selectedNodeIds.addAll(ids);
+        selectedNodeId = selectionAnchorNodeId = lastOf(ids);
         return true;
     }
 
@@ -2400,61 +2041,27 @@ public final class ModelWorkbenchEditorState {
             }
             return false;
         }
-        if (selectedNodeIds.size() > 1) {
-            List<Node> targets = effectiveSelectedTopNodes();
-            if (!targets.isEmpty()) {
-                pushUndoSnapshot(draft);
-                List<Node> working = draft.roots();
-                for (Node t : targets) {
-                    working = removeNodeFromList(working, t.id());
-                }
-                setDraft(draft.withRoots(working));
-                setSingleNodeSelection(draft.roots().isEmpty() ? null : draft.roots().get(0).id());
-                selectedDoorHingeRootId = null;
-                selectedCouplerHandleRootId = null;
-                selectedCouplerHandleKind = CouplerHandleKind.NONE;
-                selectedKeyframeIndex = -1;
-                return true;
-            }
-        }
-        if (selectedNodeId == null) return false;
+        var roots = WorkbenchTree.edit(draft.roots(), n -> selectedNodeIds.contains(n.id()) ? null : n);
+        if (roots == draft.roots()) return false;
         pushUndoSnapshot(draft);
-        setDraft(draft.withRoots(removeNodeFromList(draft.roots(), selectedNodeId)));
-        setSingleNodeSelection(draft.roots().isEmpty() ? null : draft.roots().get(0).id());
-        selectedDoorHingeRootId = null;
-        selectedCouplerHandleRootId = null;
-        selectedCouplerHandleKind = CouplerHandleKind.NONE;
-        selectedKeyframeIndex = -1;
+        setDraft(draft.withRoots(roots));
+        selectNode(roots.isEmpty() ? null : roots.get(0).id(), false);
         return true;
     }
 
     // ==================== External Import & Texture Override ====================
 
+    /** Validate the destination before the client stores any external assets. */
+    public boolean checkImportTarget(ExternalModelImporter.ImportResult res) {
+        return canInsert(res.rootNode(), selectedGroup());
+    }
+
     /** Inserts an imported external model tree into the selected group or top-level roots and focuses the camera. */
     public Node applyImportedModel(ExternalModelImporter.ImportResult res,
                                    Function<String, WorkbenchMeshData> meshLookup) {
         Objects.requireNonNull(res, "res");
-        pushUndoSnapshot(draft);
-        Node imported = res.rootNode();
-        Node sel = findNode(selectedNodeId);
-        if (sel != null && sel.group() && selectedCollisionBoxId == null) {
-            List<Node> nextKids = new ArrayList<>(sel.children());
-            nextKids.add(imported);
-            replaceNode(sel.id(), sel.withChildren(nextKids));
-            uncollapseGroup(sel.id());
-        } else {
-            List<Node> nextRoots = new ArrayList<>(draft.roots());
-            nextRoots.add(imported);
-            setDraft(draft.withRoots(nextRoots));
-        }
-        setSingleNodeSelection(imported.id());
-        selectedCollisionBoxId = null;
-        selectedCollisionOwnerRootId = null;
-        selectedDoorHingeRootId = null;
-        selectedCouplerHandleRootId = null;
-        selectedCouplerHandleKind = CouplerHandleKind.NONE;
-        selectedKeyframeIndex = -1;
-        revealInOutliner(imported.id(), findParentId(imported.id()));
+        Node imported = insertNode(res.rootNode(), true);
+        if (imported == null) return null;
         focusOnSelected(meshLookup);
         showToast("已导入 " + imported.name() + " (" + res.meshCount() + "部件, " + res.textureCount() + "贴图)");
         return imported;
@@ -2462,24 +2069,16 @@ public final class ModelWorkbenchEditorState {
 
     /** Recursively applies a texture hash override to a target node (or all multi-selected nodes). */
     public boolean applyTextureToNode(String targetNodeId, String texHash) {
-        if (selectedCollisionBoxId == null && selectedNodeIds.size() > 1 && selectedNodeIds.contains(targetNodeId)) {
-            List<Node> targets = effectiveSelectedTopNodes();
-            if (!targets.isEmpty()) {
-                pushUndoSnapshot(draft);
-                SceneConfig working = draft;
-                for (Node t : targets) {
-                    working = replaceNodeInScene(working, t.id(), applyTextureRecursive(t, texHash));
-                }
-                setDraft(working);
-                showToast("已为 " + targets.size() + " 个选中项替换贴图");
-                return true;
-            }
-        }
         Node target = findNode(targetNodeId);
         if (target == null) return false;
+        var targets = selectionFor(target);
+        if (targets.isEmpty()) return false;
+        var ids = new HashSet<String>();
+        for (Node node : targets) ids.add(node.id());
+        var roots = WorkbenchTree.edit(draft.roots(), n -> ids.contains(n.id()) ? applyTextureRecursive(n, texHash) : n);
         pushUndoSnapshot(draft);
-        replaceNode(target.id(), applyTextureRecursive(target, texHash));
-        showToast("已替换贴图: " + target.name());
+        setDraft(draft.withRoots(roots));
+        showToast(targets.size() > 1 ? "已为 " + targets.size() + " 个选中项替换贴图" : "已替换贴图 " + target.name());
         return true;
     }
 
@@ -2492,28 +2091,20 @@ public final class ModelWorkbenchEditorState {
 
     // ==================== Top-Level Type & Door Keyframe Editing ====================
 
+    private boolean editProperty(String id, boolean undo, UnaryOperator<Node> edit) {
+        if (id == null) return false;
+        Set<String> ids = selectedCollisionBoxId == null && selectedNodeIds.contains(id) ? selectedNodeIds : Set.of(id);
+        var roots = WorkbenchTree.edit(draft.roots(), n -> ids.contains(n.id()) ? edit.apply(n) : n);
+        if (roots == draft.roots()) return false;
+        if (undo) pushUndoSnapshot(draft);
+        setDraft(draft.withRoots(roots));
+        return true;
+    }
+
     /** Sets the face rendering pass tag ({@link RenderLayer}) on the target node (or all multi-selected nodes). */
     public void setNodeRenderLayer(String nodeId, RenderLayer nextLayer) {
         if (nextLayer == null) return;
-        if (selectedCollisionBoxId == null && selectedNodeIds.size() > 1 && selectedNodeIds.contains(nodeId)) {
-            SceneConfig working = draft;
-            boolean changed = false;
-            for (String id : selectedNodeIds) {
-                Node n = findNodeInList(working.roots(), id);
-                if (n != null && n.renderLayer() != nextLayer) {
-                    working = replaceNodeInScene(working, id, n.withRenderLayer(nextLayer));
-                    changed = true;
-                }
-            }
-            if (!changed) return;
-            pushUndoSnapshot(draft);
-            setDraft(working);
-        } else {
-            Node n = findNode(nodeId);
-            if (n == null || n.renderLayer() == nextLayer) return;
-            pushUndoSnapshot(draft);
-            replaceNode(n.id(), n.withRenderLayer(nextLayer));
-        }
+        if (!editProperty(nodeId, true, n -> n.renderLayer() == nextLayer ? n : n.withRenderLayer(nextLayer))) return;
         String msg = switch (nextLayer) {
             case AUTO -> "已恢复默认材质层";
             case OPAQUE -> "已设为不透明渲染";
@@ -2531,50 +2122,14 @@ public final class ModelWorkbenchEditorState {
     public void setNodeGlassOpacity(String nodeId, float opacity, boolean pushUndo) {
         if (!Float.isFinite(opacity)) return;
         float clamped = Math.max(Node.MIN_GLASS_OPACITY, Math.min(Node.MAX_GLASS_OPACITY, opacity));
-        if (selectedCollisionBoxId == null && selectedNodeIds.size() > 1 && selectedNodeIds.contains(nodeId)) {
-            SceneConfig working = draft;
-            boolean changed = false;
-            for (String id : selectedNodeIds) {
-                Node n = findNodeInList(working.roots(), id);
-                if (n != null && Math.abs(n.glassOpacity() - clamped) >= 1e-4f) {
-                    working = replaceNodeInScene(working, id, n.withGlassOpacity(clamped));
-                    changed = true;
-                }
-            }
-            if (!changed) return;
-            if (pushUndo) pushUndoSnapshot(draft);
-            setDraft(working);
-            return;
-        }
-        Node n = findNode(nodeId);
-        if (n == null) return;
-        if (Math.abs(n.glassOpacity() - clamped) < 1e-4f) return;
-        if (pushUndo) pushUndoSnapshot(draft);
-        replaceNode(n.id(), n.withGlassOpacity(clamped));
+        editProperty(nodeId, pushUndo, n -> Math.abs(n.glassOpacity() - clamped) < 1e-4f ? n : n.withGlassOpacity(clamped));
     }
 
     /** Sets the emissive lamp mode ({@link LampMode}) on the target node (or all multi-selected nodes). */
     public void setNodeLampMode(String nodeId, LampMode nextMode) {
         if (nextMode == null) return;
-        if (selectedCollisionBoxId == null && selectedNodeIds.size() > 1 && selectedNodeIds.contains(nodeId)) {
-            SceneConfig working = draft;
-            boolean changed = false;
-            for (String id : selectedNodeIds) {
-                Node n = findNodeInList(working.roots(), id);
-                if (n != null && n.lampSpec().mode() != nextMode) {
-                    working = replaceNodeInScene(working, id, n.withLampSpec(n.lampSpec().withMode(nextMode)));
-                    changed = true;
-                }
-            }
-            if (!changed) return;
-            pushUndoSnapshot(draft);
-            setDraft(working);
-        } else {
-            Node n = findNode(nodeId);
-            if (n == null || n.lampSpec().mode() == nextMode) return;
-            pushUndoSnapshot(draft);
-            replaceNode(n.id(), n.withLampSpec(n.lampSpec().withMode(nextMode)));
-        }
+        if (!editProperty(nodeId, true, n -> n.lampSpec().mode() == nextMode ? n
+                : n.withLampSpec(n.lampSpec().withMode(nextMode)))) return;
         String msg = switch (nextMode) {
             case OFF -> "已关闭车灯自发光";
             case ALWAYS -> "已设为常亮车灯（Hexie HDR 自发光）";
@@ -2592,26 +2147,8 @@ public final class ModelWorkbenchEditorState {
     public void setNodeLampIntensity(String nodeId, float intensity, boolean pushUndo) {
         if (!Float.isFinite(intensity)) return;
         float clamped = Math.max(LampSpec.MIN_INTENSITY, Math.min(LampSpec.MAX_INTENSITY, intensity));
-        if (selectedCollisionBoxId == null && selectedNodeIds.size() > 1 && selectedNodeIds.contains(nodeId)) {
-            SceneConfig working = draft;
-            boolean changed = false;
-            for (String id : selectedNodeIds) {
-                Node n = findNodeInList(working.roots(), id);
-                if (n != null && Math.abs(n.lampSpec().intensity() - clamped) >= 1e-4f) {
-                    working = replaceNodeInScene(working, id, n.withLampSpec(n.lampSpec().withIntensity(clamped)));
-                    changed = true;
-                }
-            }
-            if (!changed) return;
-            if (pushUndo) pushUndoSnapshot(draft);
-            setDraft(working);
-            return;
-        }
-        Node n = findNode(nodeId);
-        if (n == null) return;
-        if (Math.abs(n.lampSpec().intensity() - clamped) < 1e-4f) return;
-        if (pushUndo) pushUndoSnapshot(draft);
-        replaceNode(n.id(), n.withLampSpec(n.lampSpec().withIntensity(clamped)));
+        editProperty(nodeId, pushUndo, n -> Math.abs(n.lampSpec().intensity() - clamped) < 1e-4f ? n
+                : n.withLampSpec(n.lampSpec().withIntensity(clamped)));
     }
 
     public void setTopRootType(String rootId, NodeType nextType) {
@@ -2741,34 +2278,25 @@ public final class ModelWorkbenchEditorState {
     }
 
     public void selectCouplerPivot(String rootId) {
-        Node top = findTopRoot(rootId);
-        if (top == null || top.nodeType() != NodeType.COUPLER) return;
-        this.selectedCollisionBoxId = null;
-        this.selectedCollisionOwnerRootId = null;
-        this.selectedDoorHingeRootId = null;
-        this.selectedKeyframeIndex = -1;
-        setSingleNodeSelection(top.id());
-        this.selectedCouplerHandleRootId = top.id();
-        this.selectedCouplerHandleKind = CouplerHandleKind.PIVOT;
-        this.doorPreviewPlaying = false;
-        uncollapseGroup(top.id());
+        selectCouplerHandle(rootId, CouplerHandleKind.PIVOT);
     }
 
     public void selectCouplerContact(String rootId) {
+        selectCouplerHandle(rootId, CouplerHandleKind.CONTACT);
+    }
+
+    private void selectCouplerHandle(String rootId, CouplerHandleKind kind) {
         Node top = findTopRoot(rootId);
         if (top == null || top.nodeType() != NodeType.COUPLER) return;
-        this.selectedCollisionBoxId = null;
-        this.selectedCollisionOwnerRootId = null;
-        this.selectedDoorHingeRootId = null;
-        this.selectedKeyframeIndex = -1;
-        setSingleNodeSelection(top.id());
-        this.selectedCouplerHandleRootId = top.id();
-        this.selectedCouplerHandleKind = CouplerHandleKind.CONTACT;
-        this.doorPreviewPlaying = false;
+        selectNode(top.id(), false);
+        selectedCouplerHandleRootId = top.id();
+        selectedCouplerHandleKind = kind;
+        doorPreviewPlaying = false;
         uncollapseGroup(top.id());
     }
 
     public void exitCouplerHandleEdit() {
+        finishGizmo();
         this.selectedCouplerHandleRootId = null;
         this.selectedCouplerHandleKind = CouplerHandleKind.NONE;
     }
@@ -2812,8 +2340,10 @@ public final class ModelWorkbenchEditorState {
     public void setRootAnchorOffset(String rootId, int ox, int oy, int oz, boolean pushUndo) {
         Node r = findTopRoot(rootId);
         if (r == null || !r.group() || !r.anchorTag().enabled()) return;
+        var tag = r.anchorTag().withOffset(ox, oy, oz);
+        if (r.anchorTag().equals(tag)) return;
         if (pushUndo) pushUndoSnapshot(draft);
-        replaceNode(r.id(), r.withAnchorTag(r.anchorTag().withOffset(ox, oy, oz)));
+        replaceNode(r.id(), r.withAnchorTag(tag));
     }
 
     public void nudgeRootAnchorOffset(String rootId, int dx, int dy, int dz) {
@@ -2979,61 +2509,49 @@ public final class ModelWorkbenchEditorState {
                 || top.doorPreset().motionType() != DoorMotionType.FOLDING) {
             return;
         }
-        this.selectedCollisionBoxId = null;
-        this.selectedCollisionOwnerRootId = null;
-        this.selectedCouplerHandleRootId = null;
-        this.selectedCouplerHandleKind = CouplerHandleKind.NONE;
-        this.selectedKeyframeIndex = -1;
-        setSingleNodeSelection(top.id());
+        selectNode(top.id(), false);
         this.selectedDoorHingeRootId = top.id();
         this.doorPreviewPlaying = false;
         uncollapseGroup(top.id());
     }
 
     public void exitDoorHingeEdit() {
+        finishGizmo();
         this.selectedDoorHingeRootId = null;
     }
 
     /** Selects a specific keyframe for editing without toggling off if already selected. */
     public void editKeyframe(String rootId, int index) {
-        Node top = findTopRoot(rootId);
-        if (top == null || top.nodeType() != NodeType.DOOR) return;
-        List<Keyframe> kfs = top.doorKeyframes();
-        if (index < 0 || index >= kfs.size()) return;
-        selectedCollisionBoxId = null;
-        selectedCollisionOwnerRootId = null;
-        selectedDoorHingeRootId = null;
-        selectedCouplerHandleRootId = null;
-        selectedCouplerHandleKind = CouplerHandleKind.NONE;
-        setSingleNodeSelection(top.id());
-        selectedKeyframeIndex = index;
-        doorPreviewPlaying = false;
-        doorPreviewProgress = kfs.get(index).time();
+        focusKeyframe(findTopRoot(rootId), index, false);
     }
 
     public void selectKeyframe(String rootId, int index) {
-        Node top = findNode(rootId);
+        focusKeyframe(findNode(rootId), index, true);
+    }
+
+    private void focusKeyframe(Node top, int index, boolean toggle) {
         if (top == null || top.nodeType() != NodeType.DOOR) return;
-        List<Keyframe> kfs = top.doorKeyframes();
-        if (index < 0 || index >= kfs.size()) return;
-        selectedCollisionBoxId = null;
-        selectedCollisionOwnerRootId = null;
-        selectedDoorHingeRootId = null;
-        selectedCouplerHandleRootId = null;
-        selectedCouplerHandleKind = CouplerHandleKind.NONE;
-        setSingleNodeSelection(top.id());
-        selectedKeyframeIndex = (selectedKeyframeIndex == index) ? -1 : index;
+        var frames = top.doorKeyframes();
+        if (index < 0 || index >= frames.size()) return;
+        boolean deselect = toggle && top.id().equals(selectedNodeId) && selectedKeyframeIndex == index;
+        selectNode(top.id(), false);
+        selectedKeyframeIndex = deselect ? -1 : index;
         doorPreviewPlaying = false;
-        doorPreviewProgress = kfs.get(index).time();
+        doorPreviewProgress = frames.get(index).time();
     }
 
     public void exitKeyframeEdit() {
+        finishGizmo();
         selectedKeyframeIndex = -1;
     }
 
     public void addDoorKeyframe(String rootId) {
         Node r = findNode(rootId);
         if (r == null || r.nodeType() != NodeType.DOOR) return;
+        if (r.doorKeyframes().size() >= Node.MAX_KEYFRAMES) {
+            showToast("每扇车门最多可设 " + Node.MAX_KEYFRAMES + " 个关键帧");
+            return;
+        }
         pushUndoSnapshot(draft);
         List<Keyframe> list = new ArrayList<>(r.doorKeyframes());
         float t = doorPreviewProgress();
@@ -3044,16 +2562,12 @@ public final class ModelWorkbenchEditorState {
                 break;
             }
         }
-        list.add(Keyframe.sample(list, t).withTime(t));
+        Keyframe inserted = Keyframe.sample(list, t).withTime(t);
+        list.add(inserted);
         Node updated = r.withDoorKeyframes(list);
         replaceNode(rootId, updated);
-        for (int i = 0; i < updated.doorKeyframes().size(); i++) {
-            if (Math.abs(updated.doorKeyframes().get(i).time() - t) < 1e-4f) {
-                selectedKeyframeIndex = i;
-                break;
-            }
-        }
-        selectedDoorHingeRootId = null;
+        selectNode(rootId, false);
+        selectedKeyframeIndex = frameIndex(updated, inserted);
         doorPreviewPlaying = false;
         doorPreviewProgress = t;
     }
@@ -3078,10 +2592,18 @@ public final class ModelWorkbenchEditorState {
         if (r == null || idx < 0 || idx >= r.doorKeyframes().size() || nextKf == null) return;
         Node updated = r.withUpdatedDoorKeyframe(idx, nextKf);
         replaceNode(rootId, updated);
-        if (selectedKeyframeIndex == idx) {
-            int newIdx = updated.doorKeyframes().indexOf(nextKf);
-            if (newIdx >= 0) selectedKeyframeIndex = newIdx;
+        if (selectedKeyframeIndex == idx && rootId.equals(selectedNodeId)) {
+            selectedKeyframeIndex = frameIndex(updated, nextKf);
         }
+    }
+
+    private static int frameIndex(Node door, Keyframe target) {
+        // A stable sort keeps equal keyframes distinct. Select the one that was actually edited.
+        var frames = door.doorKeyframes();
+        for (int i = 0; i < frames.size(); i++) {
+            if (frames.get(i) == target) return i;
+        }
+        return -1;
     }
 
     // ==================== Visibility, Lock, Collapse & Outliner Selection ====================
@@ -3156,54 +2678,31 @@ public final class ModelWorkbenchEditorState {
 
     public boolean clickOutlinerRow(OutlinerRow row, boolean ctrlDown, boolean shiftDown, long nowMs) {
         if (row == null) return false;
+        String previous = lastClickedRowId;
+        lastClickedRowId = null;
         if (row.isDoorHinge()) {
             editDoorHinge(row.ownerRootId());
-            lastClickMs = nowMs;
-            lastClickedRowId = row.id();
-            return false;
-        }
-        if (row.isCouplerPivot()) {
+        } else if (row.isCouplerPivot()) {
             selectCouplerPivot(row.ownerRootId());
-            lastClickMs = nowMs;
-            lastClickedRowId = row.id();
-            return false;
-        }
-        if (row.isCouplerContact()) {
+        } else if (row.isCouplerContact()) {
             selectCouplerContact(row.ownerRootId());
-            lastClickMs = nowMs;
-            lastClickedRowId = row.id();
-            return false;
-        }
-        if (!row.isCollisionBox() && (ctrlDown || shiftDown)) {
-            this.selectedCollisionBoxId = null;
-            this.selectedCollisionOwnerRootId = null;
-            this.selectedDoorHingeRootId = null;
-            this.selectedCouplerHandleRootId = null;
-            this.selectedCouplerHandleKind = CouplerHandleKind.NONE;
-            this.selectedKeyframeIndex = -1;
-            if (shiftDown) {
-                selectOutlinerRangeTo(row.id(), ctrlDown);
-            } else {
-                toggleNodeInSelection(row.id());
-            }
-            lastClickMs = nowMs;
-            lastClickedRowId = row.id();
-            return false;
-        }
-        boolean startedRename = false;
-        if (row.id().equals(lastClickedRowId) && (nowMs - lastClickMs) < DOUBLE_CLICK_RENAME_MS) {
-            beginRename(row.id(), row.isCollisionBox(), row.ownerRootId(), row.label());
-            startedRename = true;
+        } else if (!row.isCollisionBox() && (ctrlDown || shiftDown)) {
+            clearHandleSelection();
+            selectedKeyframeIndex = -1;
+            if (shiftDown) selectOutlinerRangeTo(row.id(), ctrlDown);
+            else toggleNodeInSelection(row.id());
         } else {
-            if (row.isCollisionBox()) {
-                selectCollisionBox(row.ownerRootId(), row.id());
-            } else {
-                selectNode(row.id(), row.isTopLevel());
+            long elapsed = nowMs - lastClickMs;
+            if (row.id().equals(previous) && elapsed >= 0 && elapsed < DOUBLE_CLICK_RENAME_MS) {
+                beginRename(row.id(), row.isCollisionBox(), row.ownerRootId(), row.label());
+                return true;
             }
+            if (row.isCollisionBox()) selectCollisionBox(row.ownerRootId(), row.id());
+            else selectNode(row.id(), row.isTopLevel());
+            lastClickMs = nowMs;
+            lastClickedRowId = row.id();
         }
-        lastClickMs = nowMs;
-        lastClickedRowId = row.id();
-        return startedRename;
+        return false;
     }
 
     private void toggleNodeInSelection(String nodeId) {
@@ -3264,12 +2763,18 @@ public final class ModelWorkbenchEditorState {
         selectNode(nodeId, isTopRoot(nodeId));
     }
 
-    public void selectNode(String nodeId, boolean isTopLevel) {
+    private void clearHandleSelection() {
+        finishGizmo();
         this.selectedCollisionBoxId = null;
         this.selectedCollisionOwnerRootId = null;
         this.selectedDoorHingeRootId = null;
         this.selectedCouplerHandleRootId = null;
         this.selectedCouplerHandleKind = CouplerHandleKind.NONE;
+    }
+
+    public void selectNode(String nodeId, boolean isTopLevel) {
+        if (!Objects.equals(nodeId, selectedNodeId)) selectedKeyframeIndex = -1;
+        clearHandleSelection();
         setSingleNodeSelection(nodeId);
         if (!isTopLevel) {
             this.selectedKeyframeIndex = -1;
@@ -3277,13 +2782,9 @@ public final class ModelWorkbenchEditorState {
     }
 
     public void selectCollisionBox(String ownerRootId, String boxId) {
-        this.selectedCollisionBoxId = boxId;
-        this.selectedCollisionOwnerRootId = ownerRootId;
-        this.selectedDoorHingeRootId = null;
-        this.selectedCouplerHandleRootId = null;
-        this.selectedCouplerHandleKind = CouplerHandleKind.NONE;
-        setSingleNodeSelection(ownerRootId);
-        this.selectedKeyframeIndex = -1;
+        selectNode(ownerRootId, false);
+        selectedCollisionBoxId = boxId;
+        selectedCollisionOwnerRootId = ownerRootId;
         this.doorPreviewPlaying = false;
     }
 
@@ -3366,7 +2867,7 @@ public final class ModelWorkbenchEditorState {
     public void commitActiveField() {
         int fid = activeFieldId;
         activeFieldId = -1;
-        if (fid < 0) return;
+        if (fid < 0 || fieldText.equals(initialFieldText)) return;
         try {
             applyFieldValue(fid, Float.parseFloat(fieldText.trim()), true);
         } catch (NumberFormatException ignored) {
@@ -3375,264 +2876,163 @@ public final class ModelWorkbenchEditorState {
     }
 
     public float readFieldValue(int fid) {
-        if (fid == FIELD_DOOR_DURATION) {
-            Node top = findTopRoot(selectedCollisionBoxId != null ? selectedCollisionOwnerRootId : selectedNodeId);
-            return top != null ? top.doorDurationTicks() : 20f;
-        }
-        if (fid == FIELD_GLASS_OPACITY) {
-            Node n = findNode(selectedNodeId);
-            return n != null ? n.glassOpacity() : Node.DEFAULT_GLASS_OPACITY;
-        }
-        if (fid == FIELD_LAMP_INTENSITY) {
-            Node n = findNode(selectedNodeId);
-            return n != null ? n.lampSpec().intensity() : LampSpec.DEFAULT_INTENSITY;
-        }
-        if (fid == FIELD_COUPLER_MAX_EXT) {
-            Node top = findTopRoot(selectedCollisionBoxId != null ? selectedCollisionOwnerRootId : selectedNodeId);
-            return (top != null && top.nodeType() == NodeType.COUPLER && top.couplerSpec() != null)
-                    ? top.couplerSpec().maxExtension()
-                    : CouplerSpec.DEFAULT_MAX_EXTENSION;
-        }
-        if (fid >= FIELD_ANCHOR_X && fid <= FIELD_ANCHOR_Z) {
-            Node top = findTopRoot(selectedCollisionBoxId != null ? selectedCollisionOwnerRootId : selectedNodeId);
-            if (top == null) return 0f;
-            WorkbenchModels.AnchorTag tag = top.anchorTag();
-            return switch (fid) {
-                case FIELD_ANCHOR_X -> tag.offsetX();
-                case FIELD_ANCHOR_Y -> tag.offsetY();
-                case FIELD_ANCHOR_Z -> tag.offsetZ();
-                default -> 0f;
-            };
-        }
-        if (selectedCollisionBoxId != null) {
-            CollisionBox cb = findCollisionBox(selectedCollisionOwnerRootId, selectedCollisionBoxId);
-            if (cb == null) return 0f;
-            return switch (fid) {
-                case FIELD_POS_X -> cb.centerX() - 0.5f;
-                case FIELD_POS_Y -> cb.centerY();
-                case FIELD_POS_Z -> cb.centerZ() - 0.5f;
-                case FIELD_SCALE_X -> cb.sizeX();
-                case FIELD_SCALE_Y -> cb.sizeY();
-                case FIELD_SCALE_Z -> cb.sizeZ();
-                default -> 0f;
-            };
-        }
-        if (isEditingDoorHinge()) {
-            Node top = findTopRoot(selectedDoorHingeRootId);
-            if (top == null) return 0f;
-            float[] h = top.doorHingeLocalPos();
-            return switch (fid) {
-                case FIELD_POS_X -> h[0];
-                case FIELD_POS_Y -> h[1];
-                case FIELD_POS_Z -> h[2];
-                default -> 0f;
-            };
-        }
-        if (isEditingCouplerHandle()) {
-            Node top = findTopRoot(selectedCouplerHandleRootId);
-            if (top == null || top.couplerSpec() == null) return 0f;
-            CouplerSpec cs = top.couplerSpec();
-            if (selectedCouplerHandleKind == CouplerHandleKind.PIVOT) {
-                return switch (fid) {
-                    case FIELD_POS_X -> cs.pivotX();
-                    case FIELD_POS_Y -> cs.pivotY();
-                    case FIELD_POS_Z -> cs.pivotZ();
-                    default -> 0f;
-                };
-            }
-            return switch (fid) {
-                case FIELD_POS_X -> cs.contactX();
-                case FIELD_POS_Y -> cs.contactY();
-                case FIELD_POS_Z -> cs.contactZ();
-                default -> 0f;
-            };
-        }
-        if (selectedKeyframeIndex >= 0) {
-            Node top = findTopRoot(selectedNodeId);
-            if (top == null || selectedKeyframeIndex >= top.doorKeyframes().size()) return 0f;
-            Keyframe kf = top.doorKeyframes().get(selectedKeyframeIndex);
-            return switch (fid) {
-                case FIELD_POS_X -> kf.posX();
-                case FIELD_POS_Y -> kf.posY();
-                case FIELD_POS_Z -> kf.posZ();
-                case FIELD_ROT_X -> kf.rotX();
-                case FIELD_ROT_Y -> kf.rotY();
-                case FIELD_ROT_Z -> kf.rotZ();
-                case FIELD_KEYFRAME_TIME -> kf.time();
-                default -> 0f;
-            };
-        }
-        Node n = findNode(selectedNodeId);
-        if (n == null) return 0f;
-        return switch (fid) {
-            case FIELD_POS_X -> n.posX();
-            case FIELD_POS_Y -> n.posY();
-            case FIELD_POS_Z -> n.posZ();
-            case FIELD_SCALE_X -> n.scaleX();
-            case FIELD_SCALE_Y -> n.scaleY();
-            case FIELD_SCALE_Z -> n.scaleZ();
-            case FIELD_PIVOT_X -> n.pivotX();
-            case FIELD_PIVOT_Y -> n.pivotY();
-            case FIELD_PIVOT_Z -> n.pivotZ();
-            case FIELD_ROT_X -> n.rotX();
-            case FIELD_ROT_Y -> n.rotY();
-            case FIELD_ROT_Z -> n.rotZ();
-            default -> 0f;
-        };
+        return numericField(fid).value();
     }
 
     public void applyFieldValue(int fid, float val, boolean pushUndo) {
         if (!Float.isFinite(val)) return;
-        if (fid == FIELD_DOOR_DURATION) {
-            Node top = findTopRoot(selectedCollisionBoxId != null ? selectedCollisionOwnerRootId : selectedNodeId);
-            if (top == null) return;
-            if (pushUndo) pushUndoSnapshot(draft);
-            replaceNode(top.id(), top.withDoorDurationTicks(Math.round(val)));
-            return;
-        }
-        if (fid == FIELD_GLASS_OPACITY) {
-            setNodeGlassOpacity(selectedNodeId, val, pushUndo);
-            return;
-        }
-        if (fid == FIELD_LAMP_INTENSITY) {
-            setNodeLampIntensity(selectedNodeId, val, pushUndo);
-            return;
-        }
-        if (fid == FIELD_COUPLER_MAX_EXT) {
-            setCouplerMaxExtension(selectedCollisionBoxId != null ? selectedCollisionOwnerRootId : selectedNodeId, val, pushUndo);
-            return;
-        }
-        if (fid >= FIELD_ANCHOR_X && fid <= FIELD_ANCHOR_Z) {
-            Node top = findTopRoot(selectedCollisionBoxId != null ? selectedCollisionOwnerRootId : selectedNodeId);
-            if (top == null || !top.group() || !top.anchorTag().enabled()) return;
-            WorkbenchModels.AnchorTag tag = top.anchorTag();
-            int iv = Math.round(val);
-            int ox = fid == FIELD_ANCHOR_X ? iv : tag.offsetX();
-            int oy = fid == FIELD_ANCHOR_Y ? iv : tag.offsetY();
-            int oz = fid == FIELD_ANCHOR_Z ? iv : tag.offsetZ();
-            setRootAnchorOffset(top.id(), ox, oy, oz, pushUndo);
-            return;
-        }
-        if (selectedCollisionBoxId != null) {
-            CollisionBox cb = findCollisionBox(selectedCollisionOwnerRootId, selectedCollisionBoxId);
-            if (cb == null) return;
-            if (pushUndo) pushUndoSnapshot(draft);
-            float cx = cb.centerX() - 0.5f, cy = cb.centerY(), cz = cb.centerZ() - 0.5f;
-            float sx = cb.sizeX(), sy = cb.sizeY(), sz = cb.sizeZ();
-            switch (fid) {
-                case FIELD_POS_X -> cx = val;
-                case FIELD_POS_Y -> cy = val;
-                case FIELD_POS_Z -> cz = val;
-                case FIELD_SCALE_X -> sx = Math.max(MIN_COLLISION_BOX_EDIT_SIZE, val);
-                case FIELD_SCALE_Y -> sy = Math.max(MIN_COLLISION_BOX_EDIT_SIZE, val);
-                case FIELD_SCALE_Z -> sz = Math.max(MIN_COLLISION_BOX_EDIT_SIZE, val);
-                default -> { return; }
+        if (pushUndo) finishGizmo();
+        WorkbenchField field = numericField(fid);
+        // For a multi-selection the other nodes can still differ from the active one.
+        if (field.value() == val && fid != FIELD_GLASS_OPACITY && fid != FIELD_LAMP_INTENSITY) return;
+        HistoryStep before = pushUndo ? checkpoint(draft) : null;
+        field.setter().set(val);
+        if (before != null && draft != before.scene()) remember(before);
+    }
+
+    private WorkbenchField numericField(int id) {
+        if (id == FIELD_GLASS_OPACITY || id == FIELD_LAMP_INTENSITY) {
+            Node n = findNode(selectedNodeId);
+            if (id == FIELD_GLASS_OPACITY) {
+                return new WorkbenchField(n == null ? Node.DEFAULT_GLASS_OPACITY : n.glassOpacity(),
+                        v -> setNodeGlassOpacity(selectedNodeId, v, false));
             }
-            updateCollisionBox(selectedCollisionOwnerRootId,
-                    CollisionBox.fromCenterSize(cb.id(), cb.name(), cx + 0.5f, cy, cz + 0.5f, sx, sy, sz, cb.enabled()));
-            return;
+            return new WorkbenchField(n == null ? LampSpec.DEFAULT_INTENSITY : n.lampSpec().intensity(),
+                    v -> setNodeLampIntensity(selectedNodeId, v, false));
         }
-        if (isEditingDoorHinge()) {
-            Node top = findTopRoot(selectedDoorHingeRootId);
-            if (top == null || top.locked()) return;
-            if (fid != FIELD_POS_X && fid != FIELD_POS_Y && fid != FIELD_POS_Z) return;
-            if (pushUndo) pushUndoSnapshot(draft);
-            float[] h = top.doorHingeLocalPos();
-            float nx = fid == FIELD_POS_X ? val : h[0];
-            float ny = fid == FIELD_POS_Y ? val : h[1];
-            float nz = fid == FIELD_POS_Z ? val : h[2];
-            replaceNode(top.id(), top.withMovedDoorHinge(nx, ny, nz));
-            return;
+        if (id == FIELD_DOOR_DURATION || id == FIELD_COUPLER_MAX_EXT || (id >= FIELD_ANCHOR_X && id <= FIELD_ANCHOR_Z)) {
+            return rootField(id, findTopRoot(selectedCollisionBoxId != null ? selectedCollisionOwnerRootId : selectedNodeId));
         }
-        if (isEditingCouplerHandle()) {
-            Node top = findTopRoot(selectedCouplerHandleRootId);
-            if (top == null || top.locked() || top.nodeType() != NodeType.COUPLER || top.couplerSpec() == null) return;
-            if (fid != FIELD_POS_X && fid != FIELD_POS_Y && fid != FIELD_POS_Z) return;
-            if (pushUndo) pushUndoSnapshot(draft);
-            CouplerSpec cs = top.couplerSpec();
-            CouplerSpec nextCs;
-            if (selectedCouplerHandleKind == CouplerHandleKind.PIVOT) {
-                nextCs = cs.withPivot(
-                        fid == FIELD_POS_X ? val : cs.pivotX(),
-                        fid == FIELD_POS_Y ? val : cs.pivotY(),
-                        fid == FIELD_POS_Z ? val : cs.pivotZ());
-            } else {
-                nextCs = cs.withContact(
-                        fid == FIELD_POS_X ? val : cs.contactX(),
-                        fid == FIELD_POS_Y ? val : cs.contactY(),
-                        fid == FIELD_POS_Z ? val : cs.contactZ());
-            }
-            replaceNode(top.id(), top.withCouplerSpec(nextCs));
-            return;
-        }
-        if (selectedKeyframeIndex >= 0) {
-            Node top = findTopRoot(selectedNodeId);
-            if (top == null || selectedKeyframeIndex >= top.doorKeyframes().size()) return;
-            if (pushUndo) pushUndoSnapshot(draft);
-            Keyframe kf = top.doorKeyframes().get(selectedKeyframeIndex);
-            Keyframe next = switch (fid) {
-                case FIELD_POS_X -> kf.withPos(val, kf.posY(), kf.posZ());
-                case FIELD_POS_Y -> kf.withPos(kf.posX(), val, kf.posZ());
-                case FIELD_POS_Z -> kf.withPos(kf.posX(), kf.posY(), val);
-                case FIELD_ROT_X -> kf.withRot(val, kf.rotY(), kf.rotZ());
-                case FIELD_ROT_Y -> kf.withRot(kf.rotX(), val, kf.rotZ());
-                case FIELD_ROT_Z -> kf.withRot(kf.rotX(), kf.rotY(), val);
-                case FIELD_KEYFRAME_TIME -> kf.withTime(val);
-                default -> kf;
-            };
-            replaceDoorKeyframe(top.id(), selectedKeyframeIndex, next);
-            if (fid == FIELD_KEYFRAME_TIME) {
-                doorPreviewProgress = next.time();
-            }
-            return;
-        }
+        if (selectedCollisionBoxId != null) return boxField(id, false);
+        if (isEditingDoorHinge()) return hingeField(id);
+        if (isEditingCouplerHandle()) return couplerField(id);
+        if (selectedKeyframeIndex >= 0) return frameField(id);
         Node n = findNode(selectedNodeId);
-        if (n == null || n.locked()) return;
-        if (pushUndo) pushUndoSnapshot(draft);
-        Node next = switch (fid) {
-            case FIELD_POS_X -> n.withPos(val, n.posY(), n.posZ());
-            case FIELD_POS_Y -> n.withPos(n.posX(), val, n.posZ());
-            case FIELD_POS_Z -> n.withPos(n.posX(), n.posY(), val);
-            case FIELD_SCALE_X -> n.withScale(val, n.scaleY(), n.scaleZ());
-            case FIELD_SCALE_Y -> n.withScale(n.scaleX(), val, n.scaleZ());
-            case FIELD_SCALE_Z -> n.withScale(n.scaleX(), n.scaleY(), val);
-            case FIELD_PIVOT_X -> n.withPivot(val, n.pivotY(), n.pivotZ());
-            case FIELD_PIVOT_Y -> n.withPivot(n.pivotX(), val, n.pivotZ());
-            case FIELD_PIVOT_Z -> n.withPivot(n.pivotX(), n.pivotY(), val);
-            case FIELD_ROT_X -> n.withRot(val, n.rotY(), n.rotZ());
-            case FIELD_ROT_Y -> n.withRot(n.rotX(), val, n.rotZ());
-            case FIELD_ROT_Z -> n.withRot(n.rotX(), n.rotY(), val);
-            default -> n;
+        return n == null ? WorkbenchField.NONE : WorkbenchField.transform(id, n, next -> applyTransform(n, next));
+    }
+
+    private WorkbenchField boxField(int id, boolean translate) {
+        Node owner = findNode(selectedCollisionOwnerRootId);
+        CollisionBox box = findCollisionBoxIn(owner, selectedCollisionBoxId);
+        if (box == null) return WorkbenchField.NONE;
+        Consumer<CollisionBox> edit = next -> {
+            if (!owner.locked() && !next.equals(findCollisionBox(owner.id(), box.id()))) {
+                updateCollisionBox(owner.id(), next);
+            }
         };
-        replaceNode(n.id(), next);
+        // For relative motion, translate the original endpoints without rounding through centre and size.
+        if (translate) return WorkbenchField.axis(id - FIELD_POS_X, 0, 0, 0,
+                (x, y, z) -> edit.accept(box.translated(x, y, z)));
+        return WorkbenchField.box(id, box, edit);
+    }
+
+    private WorkbenchField rootField(int id, Node root) {
+        if (id == FIELD_DOOR_DURATION) {
+            if (root == null) return WorkbenchField.readOnly(20f);
+            return new WorkbenchField(root.doorDurationTicks(), v -> {
+                Node next = root.withDoorDurationTicks(Math.round(v));
+                if (next.doorDurationTicks() != root.doorDurationTicks()) replaceNode(root.id(), next);
+            });
+        }
+        if (id == FIELD_COUPLER_MAX_EXT) {
+            if (root == null || root.couplerSpec() == null) return WorkbenchField.readOnly(CouplerSpec.DEFAULT_MAX_EXTENSION);
+            return new WorkbenchField(root.couplerSpec().maxExtension(), v -> setCouplerMaxExtension(root.id(), v, false));
+        }
+        if (root == null) return WorkbenchField.NONE;
+        var tag = root.anchorTag();
+        return WorkbenchField.axis(id - FIELD_ANCHOR_X, tag.offsetX(), tag.offsetY(), tag.offsetZ(),
+                (x, y, z) -> setRootAnchorOffset(root.id(), Math.round(x), Math.round(y), Math.round(z), false));
+    }
+
+    private WorkbenchField hingeField(int id) {
+        Node root = findTopRoot(selectedDoorHingeRootId);
+        float[] h = root.doorHingeLocalPos();
+        return WorkbenchField.axis(id - FIELD_POS_X, h[0], h[1], h[2],
+                (x, y, z) -> applyTransform(root, root.withMovedDoorHinge(x, y, z)));
+    }
+
+    private WorkbenchField couplerField(int id) {
+        int axis = id - FIELD_POS_X;
+        Node root = findTopRoot(selectedCouplerHandleRootId);
+        CouplerSpec spec = root.couplerSpec();
+        if (selectedCouplerHandleKind == CouplerHandleKind.PIVOT) {
+            return WorkbenchField.axis(axis, spec.pivotX(), spec.pivotY(), spec.pivotZ(),
+                    (x, y, z) -> applyTransform(root, root.withCouplerSpec(spec.withPivot(x, y, z))));
+        }
+        return WorkbenchField.axis(axis, spec.contactX(), spec.contactY(), spec.contactZ(),
+                (x, y, z) -> applyTransform(root, root.withCouplerSpec(spec.withContact(x, y, z))));
+    }
+
+    private void applyTransform(Node original, Node changed) {
+        if (!original.locked() && !changed.equals(findNode(original.id()))) replaceNode(original.id(), changed);
+    }
+
+    private WorkbenchField frameField(int id) {
+        Node root = findTopRoot(selectedNodeId);
+        int index = selectedKeyframeIndex;
+        if (root == null || index >= root.doorKeyframes().size()) return WorkbenchField.NONE;
+        Keyframe frame = root.doorKeyframes().get(index);
+        return WorkbenchField.keyframe(id, frame, next -> {
+            if (root.locked() || frame.equals(next)) return;
+            replaceDoorKeyframe(root.id(), index, next);
+            if (id == FIELD_KEYFRAME_TIME) doorPreviewProgress = next.time();
+        });
     }
 
     // ==================== 64-Step Undo / Redo ====================
 
+    // A timing edit can move a key across its neighbours. Restore the cursor only while
+    // the same door is being edited, so undo never reopens an unrelated selection.
+    private record HistoryStep(SceneConfig scene, String nodeId, int keyframe) {}
+
+    private HistoryStep checkpoint(SceneConfig scene) {
+        return new HistoryStep(scene, selectedNodeId, selectedKeyframeIndex);
+    }
+
     public void pushUndoSnapshot(SceneConfig snapshot) {
-        if (snapshot == null) return;
-        undoStack.push(snapshot);
-        if (undoStack.size() > MAX_UNDO_STEPS) {
-            undoStack.removeLast();
-        }
+        if (isEditingDrag()) finishEditingDrag();
+        if (snapshot != null) remember(checkpoint(snapshot));
+    }
+
+    private void remember(HistoryStep step) {
+        undoStack.push(step);
+        if (undoStack.size() > MAX_UNDO_STEPS) undoStack.removeLast();
         redoStack.clear();
     }
 
     public boolean undo() {
-        dismissOutlinerContextMenu();
-        if (undoStack.isEmpty()) return false;
-        redoStack.push(draft);
-        setDraft(undoStack.pop());
-        pruneMissingSelections();
-        return true;
+        return restore(undoStack, redoStack);
     }
 
     public boolean redo() {
+        return restore(redoStack, undoStack);
+    }
+
+    private boolean restore(Deque<HistoryStep> source, Deque<HistoryStep> destination) {
         dismissOutlinerContextMenu();
-        if (redoStack.isEmpty()) return false;
-        undoStack.push(draft);
-        setDraft(redoStack.pop());
+        if (isEditingDrag()) finishEditingDrag();
+        if (source.isEmpty()) return false;
+        cancelActiveField();
+        destination.push(checkpoint(draft));
+        HistoryStep step = source.pop();
+        setDraft(step.scene());
         pruneMissingSelections();
+        if (selectedCollisionBoxId != null && findCollisionBox(selectedCollisionOwnerRootId, selectedCollisionBoxId) == null) {
+            clearHandleSelection();
+        }
+        if (!isEditingDoorHinge()) selectedDoorHingeRootId = null;
+        if (!isEditingCouplerHandle()) {
+            selectedCouplerHandleRootId = null;
+            selectedCouplerHandleKind = CouplerHandleKind.NONE;
+        }
+        if (selectedKeyframeIndex >= 0) {
+            Node door = findTopRoot(selectedNodeId);
+            if (Objects.equals(step.nodeId(), selectedNodeId)) selectedKeyframeIndex = step.keyframe();
+            if (door == null || !door.isDoor() || selectedKeyframeIndex >= door.doorKeyframes().size()) {
+                selectedKeyframeIndex = -1;
+            }
+            if (selectedKeyframeIndex >= 0) doorPreviewProgress = door.doorKeyframes().get(selectedKeyframeIndex).time();
+        }
         return true;
     }
 
@@ -3662,169 +3062,42 @@ public final class ModelWorkbenchEditorState {
     public boolean pickObjectByRay(double[] rayOrig, double[] rayDir, boolean worldCoords,
                                    boolean ctrlDown, boolean shiftDown,
                                    Function<String, WorkbenchMeshData> meshLookup) {
-        if (rayOrig == null || rayDir == null || rayOrig.length < 3 || rayDir.length < 3) return false;
-        String[] hitNode = {null};
-        double[] hitT = {Double.POSITIVE_INFINITY};
-        for (Node root : draft.roots()) {
-            Mat4 base = worldCoords ? rootBaseWorldMatrix(root) : rootBaseLocalMatrix(root);
-            pickNodeRecursive(root, base, rayOrig, rayDir, hitT, hitNode, meshLookup);
-        }
-        double[] bestT = {hitT[0]};
-        String[] bestNode = {hitNode[0]};
-        String[] bestBox = {null};
-        String[] bestBoxOwner = {null};
-        String bestHingeRootId = null;
-        String bestCouplerRootId = null;
-        CouplerHandleKind bestCouplerKind = CouplerHandleKind.NONE;
-
-        double boxOx = worldCoords ? anchorPos.x() : -0.5;
-        double boxOy = worldCoords ? anchorPos.y() : 0.0;
-        double boxOz = worldCoords ? anchorPos.z() : -0.5;
-        double handleOx = worldCoords ? (anchorPos.x() + 0.5) : 0.0;
-        double handleOy = worldCoords ? anchorPos.y() : 0.0;
-        double handleOz = worldCoords ? (anchorPos.z() + 0.5) : 0.0;
-        float previewProgress = doorPreviewProgress();
-
-        for (Node root : draft.roots()) {
-            boolean isDoorRoot = root.nodeType() == NodeType.DOOR;
-            Mat4 doorAnim = isDoorRoot ? root.doorAnimationMatrix(previewProgress) : Mat4.IDENTITY;
-            pickCollisionBoxesRecursive(root, isDoorRoot, doorAnim, boxOx, boxOy, boxOz,
-                    rayOrig, rayDir, bestT, bestBox, bestBoxOwner, bestNode, 0);
-
-            if (root.visible() && isDoorRoot
-                    && root.doorPreset().motionType() == DoorMotionType.FOLDING) {
-                float[] hingeBox = ModelWorkbenchGizmoEngine.computeFoldingDoorHingePickBox(
-                        root, handleOx, handleOy, handleOz, meshLookup);
-                double t = ModelWorkbenchGizmoEngine.intersectRayAabb(rayOrig, rayDir, hingeBox);
-                if (t >= 0.0 && t <= bestT[0] + 0.02) {
-                    bestT[0] = t;
-                    bestHingeRootId = root.id();
-                    bestCouplerRootId = null;
-                    bestCouplerKind = CouplerHandleKind.NONE;
-                    bestBox[0] = null;
-                    bestBoxOwner[0] = null;
-                    bestNode[0] = null;
-                }
+        WorkbenchPick.Hit hit = WorkbenchPick.nearest(draft, doorPreviewProgress(),
+                worldCoords ? anchorCenter() : Vec.ZERO, rayOrig, rayDir, meshLookup);
+        if (hit == null) return false;
+        String id = hit.nodeId();
+        switch (hit.kind()) {
+            case PIVOT -> {
+                selectCouplerPivot(id);
+                revealInOutliner("coupler_pivot:" + id, id);
             }
-            if (root.visible() && root.nodeType() == NodeType.COUPLER && root.couplerSpec() != null) {
-                float[] pivotBox = ModelWorkbenchGizmoEngine.computeCouplerPivotPickBox(
-                        root, handleOx, handleOy, handleOz);
-                double tPivot = ModelWorkbenchGizmoEngine.intersectRayAabb(rayOrig, rayDir, pivotBox);
-                if (tPivot >= 0.0 && tPivot <= bestT[0] + 0.02) {
-                    bestT[0] = tPivot;
-                    bestCouplerRootId = root.id();
-                    bestCouplerKind = CouplerHandleKind.PIVOT;
-                    bestHingeRootId = null;
-                    bestBox[0] = null;
-                    bestBoxOwner[0] = null;
-                    bestNode[0] = null;
-                }
-                float[] contactBox = ModelWorkbenchGizmoEngine.computeCouplerContactPickBox(
-                        root, handleOx, handleOy, handleOz);
-                double tContact = ModelWorkbenchGizmoEngine.intersectRayAabb(rayOrig, rayDir, contactBox);
-                if (tContact >= 0.0 && tContact <= bestT[0] + 0.02) {
-                    bestT[0] = tContact;
-                    bestCouplerRootId = root.id();
-                    bestCouplerKind = CouplerHandleKind.CONTACT;
-                    bestHingeRootId = null;
-                    bestBox[0] = null;
-                    bestBoxOwner[0] = null;
-                    bestNode[0] = null;
-                }
+            case CONTACT -> {
+                selectCouplerContact(id);
+                revealInOutliner("coupler_contact:" + id, id);
             }
-        }
-
-        if (bestCouplerRootId != null && bestCouplerKind != CouplerHandleKind.NONE) {
-            if (bestCouplerKind == CouplerHandleKind.PIVOT) {
-                selectCouplerPivot(bestCouplerRootId);
-                revealInOutliner("coupler_pivot:" + bestCouplerRootId, bestCouplerRootId);
-            } else {
-                selectCouplerContact(bestCouplerRootId);
-                revealInOutliner("coupler_contact:" + bestCouplerRootId, bestCouplerRootId);
+            case HINGE -> {
+                editDoorHinge(id);
+                revealInOutliner("hinge:" + id, id);
             }
-            return true;
-        }
-        if (bestHingeRootId != null) {
-            editDoorHinge(bestHingeRootId);
-            revealInOutliner("hinge:" + bestHingeRootId, bestHingeRootId);
-            return true;
-        }
-        if (bestBox[0] != null) {
-            selectCollisionBox(bestBoxOwner[0], bestBox[0]);
-            revealInOutliner(bestBox[0], bestBoxOwner[0]);
-            return true;
-        }
-        if (bestNode[0] != null) {
-            if (ctrlDown || shiftDown) {
-                this.selectedCollisionBoxId = null;
-                this.selectedCollisionOwnerRootId = null;
-                this.selectedDoorHingeRootId = null;
-                this.selectedCouplerHandleRootId = null;
-                this.selectedCouplerHandleKind = CouplerHandleKind.NONE;
-                this.selectedKeyframeIndex = -1;
-                if (ctrlDown && !shiftDown) {
-                    toggleNodeInSelection(bestNode[0]);
-                    if (selectedNodeIds.contains(bestNode[0])) {
-                        revealInOutliner(bestNode[0], findParentId(bestNode[0]));
-                    }
-                } else {
-                    addNodeToSelection(bestNode[0]);
-                    revealInOutliner(bestNode[0], findParentId(bestNode[0]));
-                }
-            } else {
-                selectNode(bestNode[0], isTopRoot(bestNode[0]));
-                revealInOutliner(bestNode[0], findParentId(bestNode[0]));
+            case BOX -> {
+                selectCollisionBox(id, hit.boxId());
+                revealInOutliner(hit.boxId(), id);
             }
-            return true;
+            case MESH -> selectPickedNode(id, ctrlDown, shiftDown);
         }
-        return false;
+        return true;
     }
 
-    private static void pickCollisionBoxesRecursive(Node node, boolean isDoorSubtree, Mat4 doorAnim,
-                                                    double boxOx, double boxOy, double boxOz,
-                                                    double[] rayOrig, double[] rayDir,
-                                                    double[] bestT, String[] bestBox, String[] bestBoxOwner,
-                                                    String[] bestNode, int depth) {
-        if (node == null || depth > Node.MAX_DEPTH) return;
-        for (CollisionBox cb : node.collisionBoxes()) {
-            if (!cb.enabled()) continue;
-            CollisionBox placed = isDoorSubtree ? cb.transformedByRootAnim(doorAnim) : cb;
-            float[] box = {
-                    (float) (boxOx + placed.minX()), (float) (boxOy + placed.minY()), (float) (boxOz + placed.minZ()),
-                    (float) (boxOx + placed.maxX()), (float) (boxOy + placed.maxY()), (float) (boxOz + placed.maxZ())
-            };
-            double t = ModelWorkbenchGizmoEngine.intersectRayAabb(rayOrig, rayDir, box);
-            if (t >= 0.0 && t < bestT[0]) {
-                bestT[0] = t;
-                bestBox[0] = cb.id();
-                bestBoxOwner[0] = node.id();
-                bestNode[0] = null;
-            }
+    private void selectPickedNode(String id, boolean ctrlDown, boolean shiftDown) {
+        if (ctrlDown || shiftDown) {
+            clearHandleSelection();
+            selectedKeyframeIndex = -1;
+            if (shiftDown) addNodeToSelection(id);
+            else toggleNodeInSelection(id);
+        } else {
+            selectNode(id);
         }
-        for (Node ch : node.children()) {
-            pickCollisionBoxesRecursive(ch, isDoorSubtree, doorAnim, boxOx, boxOy, boxOz,
-                    rayOrig, rayDir, bestT, bestBox, bestBoxOwner, bestNode, depth + 1);
-        }
-    }
-
-    private static void pickNodeRecursive(Node node, Mat4 parentMat, double[] orig, double[] dir,
-                                          double[] bestT, String[] bestId,
-                                          Function<String, WorkbenchMeshData> meshLookup) {
-        if (!node.visible()) return;
-        Mat4 m = parentMat.mul(node.localMatrix());
-        if (!node.group()) {
-            float[] b = transformedMeshBounds(node, m, meshLookup);
-            if (b != null) {
-                double t = ModelWorkbenchGizmoEngine.intersectRayAabb(orig, dir, b);
-                if (t >= 0.0 && t < bestT[0]) {
-                    bestT[0] = t;
-                    bestId[0] = node.id();
-                }
-            }
-        }
-        for (Node ch : node.children()) {
-            pickNodeRecursive(ch, m, orig, dir, bestT, bestId, meshLookup);
-        }
+        if (selectedNodeIds.contains(id)) revealInOutliner(id, findParentId(id));
     }
 
     // ==================== Outliner Rows & Tree Queries ====================
@@ -3895,8 +3168,15 @@ public final class ModelWorkbenchEditorState {
         }
     }
 
+    private WorkbenchTree.Path path(String id) {
+        if (id == null) return null;
+        if (nodeIndex == null) nodeIndex = new WorkbenchTree.Index(draft.roots());
+        return nodeIndex.path(id);
+    }
+
     public Node findNode(String id) {
-        return id == null ? null : findNodeInList(draft.roots(), id);
+        var location = path(id);
+        return location == null ? null : location.resolve(draft.roots());
     }
 
     private static Node findNodeInList(List<Node> list, String id) {
@@ -3909,87 +3189,41 @@ public final class ModelWorkbenchEditorState {
     }
 
     public Node findTopRoot(String nodeId) {
-        if (nodeId == null) return null;
-        for (Node r : draft.roots()) {
-            if (r.id().equals(nodeId) || findNodeInList(r.children(), nodeId) != null) return r;
-        }
-        return null;
+        var location = path(nodeId);
+        return location == null ? null : draft.roots().get(location.rootSlot());
     }
 
     public boolean isTopRoot(String nodeId) {
-        if (nodeId == null) return false;
-        for (Node r : draft.roots()) {
-            if (r.id().equals(nodeId)) return true;
-        }
-        return false;
+        var location = path(nodeId);
+        return location != null && location.parent() == null;
     }
 
     /** Returns the immediate parent node ID of {@code nodeId}, or {@code null} if top-level or not found. */
     public String findParentId(String nodeId) {
-        if (nodeId == null) return null;
-        return findParentIdInList(draft.roots(), null, nodeId);
-    }
-
-    private static String findParentIdInList(List<Node> list, String parentId, String targetId) {
-        for (Node n : list) {
-            if (n.id().equals(targetId)) return parentId;
-            if (!n.children().isEmpty()) {
-                String hit = findParentIdInList(n.children(), n.id(), targetId);
-                if (hit != null) return hit;
-            }
-        }
-        return null;
+        var location = path(nodeId);
+        return location == null ? null : location.parentId();
     }
 
     /** Returns {@code true} if {@code candidateId} is strictly inside the subtree of {@code ancestorId}. */
     public boolean isDescendantOf(String candidateId, String ancestorId) {
-        if (candidateId == null || ancestorId == null || candidateId.equals(ancestorId)) return false;
-        Node ancestor = findNode(ancestorId);
-        return ancestor != null && findNodeInList(ancestor.children(), candidateId) != null;
+        var location = path(candidateId);
+        return location != null && !candidateId.equals(ancestorId) && location.below(ancestorId);
     }
 
     /** Returns depth of {@code nodeId} (0 for top-level roots, -1 if not found). */
     public int nodeDepth(String nodeId) {
-        if (nodeId == null) return -1;
-        return nodeDepthInList(draft.roots(), nodeId, 0);
-    }
-
-    private static int nodeDepthInList(List<Node> list, String targetId, int depth) {
-        for (Node n : list) {
-            if (n.id().equals(targetId)) return depth;
-            if (!n.children().isEmpty()) {
-                int hit = nodeDepthInList(n.children(), targetId, depth + 1);
-                if (hit >= 0) return hit;
-            }
-        }
-        return -1;
+        var location = path(nodeId);
+        return location == null ? -1 : location.depth();
     }
 
     /** Returns the index of {@code nodeId} inside {@code parentId}'s children (or {@code draft.roots()} if null). */
     public int siblingIndex(String parentId, String nodeId) {
-        if (nodeId == null) return -1;
-        List<Node> list;
-        if (parentId == null) {
-            list = draft.roots();
-        } else {
-            Node p = findNode(parentId);
-            if (p == null) return -1;
-            list = p.children();
-        }
-        for (int i = 0; i < list.size(); i++) {
-            if (list.get(i).id().equals(nodeId)) return i;
-        }
-        return -1;
+        var location = path(nodeId);
+        return location != null && Objects.equals(location.parentId(), parentId) ? location.slot() : -1;
     }
 
     public CollisionBox findCollisionBox(String rootId, String boxId) {
-        if (rootId == null || boxId == null) return null;
-        Node r = findNode(rootId);
-        if (r == null) return null;
-        for (CollisionBox cb : r.collisionBoxes()) {
-            if (cb.id().equals(boxId)) return cb;
-        }
-        return null;
+        return findCollisionBoxIn(findNode(rootId), boxId);
     }
 
     // ==================== World / Local Matrices, Gizmo Origin & Bounds ====================
@@ -4004,6 +3238,23 @@ public final class ModelWorkbenchEditorState {
      * (falling back to transformed pivot when a group has no mesh bounds).
      */
     public Vec activeGizmoWorldOrigin(Function<String, WorkbenchMeshData> meshLookup) {
+        Vec local = activeGizmoLocalOrigin(meshLookup);
+        return local == null ? null : anchorCenter().add(local);
+    }
+
+    Vec anchorCenter() {
+        return new Vec(anchorPos.x() + 0.5, anchorPos.y(), anchorPos.z() + 0.5);
+    }
+
+    public Vec activeGizmoLocalOrigin() {
+        return activeGizmoLocalOrigin(null);
+    }
+
+    public Vec activeGizmoLocalOrigin(Function<String, WorkbenchMeshData> meshLookup) {
+        return gizmoOriginForSelection(selectedLocalBounds(meshLookup));
+    }
+
+    Vec gizmoOriginForSelection(float[] localBounds) {
         if (selectedCollisionBoxId != null) {
             CollisionBox cb = findCollisionBox(selectedCollisionOwnerRootId, selectedCollisionBoxId);
             if (cb != null) {
@@ -4011,52 +3262,37 @@ public final class ModelWorkbenchEditorState {
                 CollisionBox placed = (top != null && top.nodeType() == NodeType.DOOR)
                         ? cb.transformedByRootAnim(top.doorAnimationMatrix(doorPreviewProgress()))
                         : cb;
-                return new Vec(
-                        anchorPos.x() + placed.centerX(),
-                        anchorPos.y() + placed.centerY(),
-                        anchorPos.z() + placed.centerZ());
+                return new Vec(placed.centerX() - 0.5, placed.centerY(), placed.centerZ() - 0.5);
             }
         }
         if (isEditingDoorHinge()) {
             Node top = findTopRoot(selectedDoorHingeRootId);
             if (top != null) {
                 float[] h = top.doorHingeLocalPos();
-                return new Vec(
-                        anchorPos.x() + 0.5 + h[0],
-                        anchorPos.y() + h[1],
-                        anchorPos.z() + 0.5 + h[2]);
+                return new Vec(h[0], h[1], h[2]);
             }
         }
         if (isEditingCouplerHandle()) {
             Node top = findTopRoot(selectedCouplerHandleRootId);
             if (top != null && top.nodeType() == NodeType.COUPLER && top.couplerSpec() != null) {
                 CouplerSpec cs = top.couplerSpec();
-                if (selectedCouplerHandleKind == CouplerHandleKind.PIVOT) {
-                    return new Vec(
-                            anchorPos.x() + 0.5 + cs.pivotX(),
-                            anchorPos.y() + cs.pivotY(),
-                            anchorPos.z() + 0.5 + cs.pivotZ());
-                }
-                return new Vec(
-                        anchorPos.x() + 0.5 + cs.contactX(),
-                        anchorPos.y() + cs.contactY(),
-                        anchorPos.z() + 0.5 + cs.contactZ());
+                return selectedCouplerHandleKind == CouplerHandleKind.PIVOT
+                        ? new Vec(cs.pivotX(), cs.pivotY(), cs.pivotZ())
+                        : new Vec(cs.contactX(), cs.contactY(), cs.contactZ());
             }
         }
+        if (localBounds != null) return WorkbenchBounds.center(localBounds);
         if (selectedNodeIds.isEmpty() && selectedNodeId == null) return null;
-        float[] wb = selectedWorldBounds(meshLookup);
-        if (wb != null) {
-            return new Vec(
-                    (wb[0] + wb[3]) * 0.5,
-                    (wb[1] + wb[4]) * 0.5,
-                    (wb[2] + wb[5]) * 0.5);
-        }
+        return selectedPivot();
+    }
+
+    private Vec selectedPivot() {
         List<Node> tops = effectiveSelectedTopNodes();
         if (tops.size() > 1) {
             double sx = 0.0, sy = 0.0, sz = 0.0;
             int cnt = 0;
             for (Node n : tops) {
-                Mat4 m = worldMatrixOfNode(n.id());
+                Mat4 m = localMatrixOfNode(n.id());
                 if (m != null) {
                     Vec p = m.transformPosition(new Vec(n.pivotX(), n.pivotY(), n.pivotZ()));
                     sx += p.x(); sy += p.y(); sz += p.z();
@@ -4066,21 +3302,11 @@ public final class ModelWorkbenchEditorState {
             if (cnt > 0) return new Vec(sx / cnt, sy / cnt, sz / cnt);
         }
         if (selectedNodeId == null) return null;
-        Mat4 m = worldMatrixOfNode(selectedNodeId);
+        Mat4 m = localMatrixOfNode(selectedNodeId);
         if (m == null) return null;
         Node n = findNode(selectedNodeId);
         if (n == null) return null;
         return m.transformPosition(new Vec(n.pivotX(), n.pivotY(), n.pivotZ()));
-    }
-
-    public Vec activeGizmoLocalOrigin() {
-        return activeGizmoLocalOrigin(null);
-    }
-
-    public Vec activeGizmoLocalOrigin(Function<String, WorkbenchMeshData> meshLookup) {
-        Vec w = activeGizmoWorldOrigin(meshLookup);
-        if (w == null) return null;
-        return new Vec(w.x() - (anchorPos.x() + 0.5), w.y() - anchorPos.y(), w.z() - (anchorPos.z() + 0.5));
     }
 
     /**
@@ -4101,39 +3327,14 @@ public final class ModelWorkbenchEditorState {
         return m != null ? Node.orthonormalLinear(m) : Mat4.IDENTITY;
     }
 
-    private static Vec gizmoAxisDir(Mat4 basis, int axis) {
-        Mat4 b = basis != null ? basis : Mat4.IDENTITY;
-        int col = switch (axis) {
-            case ModelWorkbenchGizmoEngine.AXIS_X -> 0;
-            case ModelWorkbenchGizmoEngine.AXIS_Y -> 1;
-            default -> 2;
-        };
-        double x = b.get(0, col), y = b.get(1, col), z = b.get(2, col);
-        double len = Math.hypot(Math.hypot(x, y), z);
-        if (len < 1e-9) {
-            return col == 0 ? new Vec(1.0, 0.0, 0.0) : (col == 1 ? new Vec(0.0, 1.0, 0.0) : new Vec(0.0, 0.0, 1.0));
-        }
-        return new Vec(x / len, y / len, z / len);
-    }
-
     /** Bind-pose local matrix of {@code targetId} (ignores door preview animation). */
     public Mat4 bindLocalMatrixOfNode(String targetId) {
-        if (targetId == null) return null;
-        for (Node r : draft.roots()) {
-            Mat4 res = findNodeMatrix(r, Mat4.IDENTITY, targetId, false);
-            if (res != null) return res;
-        }
-        return null;
+        return nodeMatrix(targetId, Frame.BIND, false);
     }
 
     /** Bind-pose parent local matrix of {@code targetId} (ignores door preview animation). */
     public Mat4 bindParentLocalMatrixOfNode(String targetId) {
-        if (targetId == null) return null;
-        for (Node r : draft.roots()) {
-            Mat4 res = findNodeMatrix(r, Mat4.IDENTITY, targetId, true);
-            if (res != null) return res;
-        }
-        return null;
+        return nodeMatrix(targetId, Frame.BIND, true);
     }
 
     /**
@@ -4144,11 +3345,8 @@ public final class ModelWorkbenchEditorState {
         if (target == null) return null;
         Mat4 parentBind = bindParentLocalMatrixOfNode(target.id());
         if (parentBind == null) parentBind = Mat4.IDENTITY;
-        float[] acc = new float[]{
-                Float.POSITIVE_INFINITY, Float.POSITIVE_INFINITY, Float.POSITIVE_INFINITY,
-                Float.NEGATIVE_INFINITY, Float.NEGATIVE_INFINITY, Float.NEGATIVE_INFINITY
-        };
-        accumulateBounds(target, parentBind, acc, meshLookup);
+        float[] acc = WorkbenchBounds.empty();
+        WorkbenchBounds.accumulate(target, parentBind, acc, meshLookup, false);
         return Float.isFinite(acc[0]) ? acc : null;
     }
 
@@ -4158,26 +3356,9 @@ public final class ModelWorkbenchEditorState {
         if (mWorld == null) return dragged;
         Mat4 mNewParent = targetParentId == null ? Mat4.IDENTITY : bindLocalMatrixOfNode(targetParentId);
         if (mNewParent == null) mNewParent = Mat4.IDENTITY;
-        Mat4 mLocalNext = safeInvertAffine(mNewParent).mul(mWorld);
+        Mat4 mLocalNext = Node.safeInvertAffine(mNewParent).mul(mWorld);
         float[] trs = Node.decomposeLocalTransform(mLocalNext, dragged.pivotX(), dragged.pivotY(), dragged.pivotZ());
         return dragged.withTrs(trs[0], trs[1], trs[2], trs[3], trs[4], trs[5], trs[6], trs[7], trs[8]);
-    }
-
-    private static Mat4 safeInvertAffine(Mat4 m) {
-        if (m == null || m == Mat4.IDENTITY) return Mat4.IDENTITY;
-        try {
-            return m.invertAffine();
-        } catch (IllegalStateException singular) {
-            return Mat4.IDENTITY;
-        }
-    }
-
-    private static Node findTopRootIn(SceneConfig scene, String nodeId) {
-        if (scene == null || nodeId == null) return null;
-        for (Node r : scene.roots()) {
-            if (r.id().equals(nodeId) || findNodeInList(r.children(), nodeId) != null) return r;
-        }
-        return null;
     }
 
     private static CollisionBox findCollisionBoxIn(Node owner, String boxId) {
@@ -4188,20 +3369,19 @@ public final class ModelWorkbenchEditorState {
         return null;
     }
 
-    private Mat4 parentLocalMatrixOfNodeIn(SceneConfig scene, String targetId) {
-        if (scene == null || targetId == null) return null;
-        for (Node r : scene.roots()) {
-            Mat4 res = findNodeMatrix(r, rootBaseLocalMatrix(r), targetId, true);
-            if (res != null) return res;
-        }
-        return null;
-    }
-
     private static SceneConfig replaceNodeInScene(SceneConfig scene, String id, Node replacement) {
         return scene.withRoots(replaceInList(scene.roots(), id, replacement));
     }
 
     public float[] selectedWorldBounds(Function<String, WorkbenchMeshData> meshLookup) {
+        return selectionBounds(meshLookup, Frame.WORLD);
+    }
+
+    public float[] selectedLocalBounds(Function<String, WorkbenchMeshData> meshLookup) {
+        return selectionBounds(meshLookup, Frame.LOCAL);
+    }
+
+    private float[] selectionBounds(Function<String, WorkbenchMeshData> meshLookup, Frame frame) {
         if (selectedCollisionBoxId != null || isEditingDoorHinge() || isEditingCouplerHandle()) return null;
         List<Node> targets = effectiveSelectedTopNodes();
         if (targets.isEmpty() && selectedNodeId != null) {
@@ -4209,26 +3389,12 @@ public final class ModelWorkbenchEditorState {
             if (single != null) targets = List.of(single);
         }
         if (targets.isEmpty()) return null;
-        float[] acc = new float[]{
-                Float.POSITIVE_INFINITY, Float.POSITIVE_INFINITY, Float.POSITIVE_INFINITY,
-                Float.NEGATIVE_INFINITY, Float.NEGATIVE_INFINITY, Float.NEGATIVE_INFINITY
-        };
+        float[] acc = WorkbenchBounds.empty();
         for (Node node : targets) {
-            Mat4 parentMat = parentWorldMatrixOfNode(node.id());
-            if (parentMat != null) {
-                accumulateBounds(node, parentMat, acc, meshLookup);
-            }
+            Mat4 parent = nodeMatrix(node.id(), frame, true);
+            if (parent != null) WorkbenchBounds.accumulate(node, parent, acc, meshLookup, false);
         }
         return Float.isFinite(acc[0]) ? acc : null;
-    }
-
-    public float[] selectedLocalBounds(Function<String, WorkbenchMeshData> meshLookup) {
-        float[] wb = selectedWorldBounds(meshLookup);
-        if (wb == null) return null;
-        float ox = anchorPos.x() + 0.5f;
-        float oy = anchorPos.y();
-        float oz = anchorPos.z() + 0.5f;
-        return new float[]{wb[0] - ox, wb[1] - oy, wb[2] - oz, wb[3] - ox, wb[4] - oy, wb[5] - oz};
     }
 
     public Mat4 rootBaseWorldMatrix(Node root) {
@@ -4247,102 +3413,47 @@ public final class ModelWorkbenchEditorState {
     }
 
     public Mat4 worldMatrixOfNode(String targetId) {
-        if (targetId == null) return null;
-        for (Node r : draft.roots()) {
-            Mat4 res = findNodeMatrix(r, rootBaseWorldMatrix(r), targetId, false);
-            if (res != null) return res;
-        }
-        return null;
+        return nodeMatrix(targetId, Frame.WORLD, false);
     }
 
     public Mat4 parentWorldMatrixOfNode(String targetId) {
-        if (targetId == null) return null;
-        for (Node r : draft.roots()) {
-            Mat4 res = findNodeMatrix(r, rootBaseWorldMatrix(r), targetId, true);
-            if (res != null) return res;
-        }
-        return null;
+        return nodeMatrix(targetId, Frame.WORLD, true);
     }
 
     public Mat4 localMatrixOfNode(String targetId) {
-        if (targetId == null) return null;
-        for (Node r : draft.roots()) {
-            Mat4 res = findNodeMatrix(r, rootBaseLocalMatrix(r), targetId, false);
-            if (res != null) return res;
-        }
-        return null;
+        return nodeMatrix(targetId, Frame.LOCAL, false);
     }
 
     public Mat4 parentLocalMatrixOfNode(String targetId) {
-        if (targetId == null) return null;
-        for (Node r : draft.roots()) {
-            Mat4 res = findNodeMatrix(r, rootBaseLocalMatrix(r), targetId, true);
-            if (res != null) return res;
-        }
-        return null;
+        return nodeMatrix(targetId, Frame.LOCAL, true);
     }
 
-    private static Mat4 findNodeMatrix(Node cur, Mat4 parent, String targetId, boolean wantParent) {
-        Mat4 self = parent.mul(cur.localMatrix());
-        if (cur.id().equals(targetId)) return wantParent ? parent : self;
-        for (Node ch : cur.children()) {
-            Mat4 hit = findNodeMatrix(ch, self, targetId, wantParent);
-            if (hit != null) return hit;
-        }
-        return null;
-    }
+    private enum Frame { BIND, LOCAL, WORLD }
 
-    private static void accumulateBounds(Node node, Mat4 parentMat, float[] acc,
-                                         Function<String, WorkbenchMeshData> meshLookup) {
-        Mat4 m = parentMat.mul(node.localMatrix());
-        if (!node.group()) {
-            float[] b = transformedMeshBounds(node, m, meshLookup);
-            if (b != null) {
-                for (int i = 0; i < 3; i++) {
-                    if (b[i] < acc[i]) acc[i] = b[i];
-                    if (b[i + 3] > acc[i + 3]) acc[i + 3] = b[i + 3];
-                }
-            }
-        }
-        for (Node ch : node.children()) {
-            accumulateBounds(ch, m, acc, meshLookup);
-        }
+    private Mat4 nodeMatrix(String id, Frame frame, boolean parent) {
+        WorkbenchTree.Path target = path(id);
+        if (target == null) return null;
+        List<Node> roots = draft.roots();
+        Node root = roots.get(target.rootSlot());
+        Mat4 base = switch (frame) {
+            case BIND -> Mat4.IDENTITY;
+            case LOCAL -> rootBaseLocalMatrix(root);
+            case WORLD -> rootBaseWorldMatrix(root);
+        };
+        WorkbenchTree.Path route = parent ? target.parent() : target;
+        return route == null ? base : route.matrix(roots, base);
     }
 
     public static float[] transformedMeshBounds(Node node, Mat4 mat, Function<String, WorkbenchMeshData> meshLookup) {
-        if (node == null || mat == null) return null;
-        WorkbenchMeshData md;
-        if (Node.BUILTIN_CUBE_HASH.equals(node.meshHash())) {
-            md = WorkbenchMeshData.BUILTIN_CUBE;
-        } else {
-            md = meshLookup != null ? meshLookup.apply(node.meshHash()) : null;
-        }
-        if (md == null || md.isEmpty()) return null;
-        float[] lb = md.bounds();
-        if (lb == null) return null;
-        float minX = Float.POSITIVE_INFINITY, minY = Float.POSITIVE_INFINITY, minZ = Float.POSITIVE_INFINITY;
-        float maxX = Float.NEGATIVE_INFINITY, maxY = Float.NEGATIVE_INFINITY, maxZ = Float.NEGATIVE_INFINITY;
-        for (int ix = 0; ix < 2; ix++) {
-            for (int iy = 0; iy < 2; iy++) {
-                for (int iz = 0; iz < 2; iz++) {
-                    Vec v = mat.transformPosition(new Vec(
-                            ix == 0 ? lb[0] : lb[3],
-                            iy == 0 ? lb[1] : lb[4],
-                            iz == 0 ? lb[2] : lb[5]));
-                    float vx = (float) v.x(), vy = (float) v.y(), vz = (float) v.z();
-                    if (vx < minX) minX = vx; if (vx > maxX) maxX = vx;
-                    if (vy < minY) minY = vy; if (vy > maxY) maxY = vy;
-                    if (vz < minZ) minZ = vz; if (vz > maxZ) maxZ = vz;
-                }
-            }
-        }
-        return new float[]{minX, minY, minZ, maxX, maxY, maxZ};
+        return WorkbenchBounds.mesh(node, mat, meshLookup);
     }
 
     // ==================== Internal Mutation Helpers ====================
 
     private void setDraft(SceneConfig next) {
-        this.draft = next == null ? SceneConfig.EMPTY : next;
+        if (next == null) next = SceneConfig.EMPTY;
+        if (nodeIndex != null && !WorkbenchTree.samePaths(draft.roots(), next.roots())) nodeIndex = null;
+        this.draft = next;
         this.draftRevision++;
     }
 
@@ -4357,53 +3468,11 @@ public final class ModelWorkbenchEditorState {
     }
 
     private void replaceNode(String id, Node replacement) {
-        setDraft(draft.withRoots(replaceInList(draft.roots(), id, replacement)));
+        setDraft(replaceNodeInScene(draft, id, replacement));
     }
 
     private static List<Node> replaceInList(List<Node> list, String id, Node rep) {
-        List<Node> out = new ArrayList<>(list.size());
-        for (Node n : list) {
-            if (n.id().equals(id)) out.add(rep);
-            else if (!n.children().isEmpty()) out.add(n.withChildren(replaceInList(n.children(), id, rep)));
-            else out.add(n);
-        }
-        return out;
-    }
-
-    private static List<Node> removeNodeFromList(List<Node> list, String id) {
-        List<Node> out = new ArrayList<>(list.size());
-        for (Node n : list) {
-            if (n.id().equals(id)) continue;
-            if (!n.children().isEmpty()) out.add(n.withChildren(removeNodeFromList(n.children(), id)));
-            else out.add(n);
-        }
-        return out;
-    }
-
-    private static List<Node> insertSibling(List<Node> list, String afterId, Node dup) {
-        List<Node> out = new ArrayList<>(list.size() + 1);
-        for (Node n : list) {
-            out.add(n.children().isEmpty() ? n : n.withChildren(insertSibling(n.children(), afterId, dup)));
-            if (n.id().equals(afterId)) out.add(dup);
-        }
-        return out;
-    }
-
-    private static List<Node> insertChildAt(List<Node> list, String parentId, int index, Node child) {
-        List<Node> out = new ArrayList<>(list.size());
-        for (Node n : list) {
-            if (n.id().equals(parentId)) {
-                List<Node> kids = new ArrayList<>(n.children());
-                int clamped = Math.max(0, Math.min(kids.size(), index));
-                kids.add(clamped, child);
-                out.add(n.withChildren(kids));
-            } else if (!n.children().isEmpty()) {
-                out.add(n.withChildren(insertChildAt(n.children(), parentId, index, child)));
-            } else {
-                out.add(n);
-            }
-        }
-        return out;
+        return WorkbenchTree.edit(list, node -> node.id().equals(id) ? rep : node);
     }
 
     // ==================== Formatting & Math Utilities ====================

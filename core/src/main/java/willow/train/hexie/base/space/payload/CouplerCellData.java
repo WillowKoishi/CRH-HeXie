@@ -6,6 +6,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import willow.train.hexie.base.math.Point3;
+import willow.train.hexie.base.text.DisplayText;
 
 /**
  * Pure-Java SSOT payload for all coupler and end-face block entities ({@code CouplerBlockEntityBase}):
@@ -280,9 +281,7 @@ public record CouplerCellData(
         }
 
         public static String sanitize(String raw) {
-            if (raw == null) return "";
-            String cleaned = raw.trim();
-            return cleaned.length() > MAX_FIELD_LENGTH ? cleaned.substring(0, MAX_FIELD_LENGTH) : cleaned;
+            return raw == null ? "" : DisplayText.truncateUtf16(raw.trim(), MAX_FIELD_LENGTH);
         }
 
         private static List<String> normalizeRows(List<String> rows) {

@@ -600,8 +600,7 @@ public final class DrivingConsoleHudModel {
     }
 
     /**
-     * Exact console-facing 16-direction compass angle (verbatim {@code SimpleCabTrainHud.directionAngle},
-     * fixes {@code P2-4.8} rear-facing console inversion):
+     * Resolve the 16-way compass using the orientation of the occupied console.
      * <ol>
      *   <li>{@code heading = toDegrees(atan2(-fwd.x, fwd.z))}</li>
      *   <li>{@code angle = wrapDegrees(heading + (reverse ? 180 : 0) - cameraYawDegrees)} into {@code [-180, 180)}</li>
@@ -1022,8 +1021,8 @@ public final class DrivingConsoleHudModel {
      * Computes bottom vertical clearance for the {@code TAB} hint pill ({@code 66 / 44 / 22} px):
      * <ul>
      *   <li>{@code 66 px} when shunting instruments are shown ({@code simpleMode}), an approach prompt is active
-     *       ({@code hasApproachPrompt}), or survival bars + XP bar are visible ({@code hotbarRendered && survivalBars},
-     *       since XP bar is NEVER suppressed per {@code P1-12});</li>
+     *       ({@code hasApproachPrompt}), or survival bars and the experience bar are visible
+     *       ({@code hotbarRendered && survivalBars}).</li>
      *   <li>{@code 44 px} when the creative hotbar is rendered without survival bars/instruments;</li>
      *   <li>{@code 22 px} when the hotbar is hidden in detailed mode with no approach prompt.</li>
      * </ul>

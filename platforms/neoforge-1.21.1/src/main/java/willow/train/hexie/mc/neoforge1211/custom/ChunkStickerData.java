@@ -16,7 +16,7 @@ import willow.train.hexie.mc.neoforge1211.world.NeoForgeLevelBlockSpace;
 /**
  * Thin MC 1.21.1 chunk-attachment shell for Free Stickers (parametric windows and image decals),
  * delegating all primary/reverse indexing to {@code :core} {@link StickerChunkIndex} and
- * {@code H:\hexie}-compatible NBT serialization to {@link StickerNbtCodec}.
+ * HeXie-compatible NBT serialization to {@link StickerNbtCodec}.
  */
 public final class ChunkStickerData implements INBTSerializable<CompoundTag> {
     public record AnchorKey(BlockPos pos, Direction facing) {

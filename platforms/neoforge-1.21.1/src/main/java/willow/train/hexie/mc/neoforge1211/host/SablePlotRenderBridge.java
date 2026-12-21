@@ -7,13 +7,11 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Predicate;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.ChunkPos;
-import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.chunk.LevelChunkSection;
@@ -22,6 +20,7 @@ import willow.train.hexie.animation.emitter.WorldVisualEmitter;
 import willow.train.hexie.animation.emitter.WorldVisualEmitter.WorldCell;
 import willow.train.hexie.base.spatial.model.Vec;
 import willow.train.hexie.custom.CustomSceneEmitter;
+import willow.train.hexie.custom.asset.CustomClientAssetManager.AssetChanges;
 import willow.train.hexie.mc.neoforge1211.compat.SableCompatHooks;
 import willow.train.hexie.mc.neoforge1211.compat.SableCompatHooks.ClientPlotSnapshot;
 import willow.train.hexie.mc.neoforge1211.custom.client.CustomClientAssetCache;
@@ -62,16 +61,15 @@ final class SablePlotRenderBridge {
     private final Map<Long, ActivePlot> activePlots = new LinkedHashMap<>();
     private final List<ClientPlotSnapshot> tickPlotsScratch = new ArrayList<>(8);
     private final List<ClientPlotSnapshot> framePlotsScratch = new ArrayList<>(8);
-    private final Set<BlockPos> managedShellPositions = ConcurrentHashMap.newKeySet();
+    private volatile Set<BlockPos> managedShellPositions = Set.of();
+    private final Set<String> missingPaints = new HashSet<>();
     private final PoseBatch plotPoseBatch = new PoseBatch(0L, SOURCE_SABLE_PLOTS, 0L, 16);
 
     private boolean staticSubmitted = false;
     private boolean animSubmitted = false;
-    private long lastStaticSubmissionSig = Long.MIN_VALUE;
     private long animFrameSeq = 0L;
 
     private static final class ActivePlot {
-        final long stableId;
         final long seq;
         final long parentGroupId;
         final long shellGroupId;
@@ -79,19 +77,19 @@ final class SablePlotRenderBridge {
         final long childSalt;
         final WorldVisualEmitter emitter;
         final Set<String> missingAssets = new HashSet<>();
-        int originX, originY, originZ;
-        RenderPose lastPose = RenderPose.IDENTITY;
+        ClientPlotSnapshot snapshot;
+        RenderPose submittedPose = RenderPose.IDENTITY;
         long lastScanTick = Long.MIN_VALUE;
-        long lastContentSig = Long.MIN_VALUE;
+        long revision;
+        ActionGroupFrame shells;
+        ActionGroupFrame paint;
         List<WorldCell> cells = List.of();
         List<NeoForgeWorldRenderBridge.WorldFpCell> fpCells = List.of();
         Map<BlockPos, BlockState> shellOwners = Map.of();
         RenderSubmission cachedStaticSub;
         RenderSubmission cachedAnimSub;
-        boolean hasAnimatedBlocks;
 
-        ActivePlot(long stableId, long seq, NeoForgeWorldRenderBridge owner) {
-            this.stableId = stableId;
+        ActivePlot(long seq, NeoForgeWorldRenderBridge owner) {
             this.seq = seq;
             this.parentGroupId = GROUP_SABLE_PLOT_ROOT_PREFIX | (seq & 0x3FFF_FFFFL);
             this.shellGroupId = GROUP_SABLE_PLOT_SHELL_PREFIX | (seq & 0x3FFF_FFFFL);
@@ -100,14 +98,57 @@ final class SablePlotRenderBridge {
             this.emitter = owner.createSubEmitter(
                     "sable_plot_static_" + seq, "sable_plot_anim_" + seq, missingAssets);
         }
+
+        boolean update(ClientLevel level, ClientPlotSnapshot next, NeoForgeModelMeshCompiler compiler,
+                       long tick, long gameTime, AssetChanges changes, Set<Long> dirtyChunks) {
+            boolean shifted = snapshot == null || snapshot.originX() != next.originX()
+                    || snapshot.originY() != next.originY() || snapshot.originZ() != next.originZ();
+            boolean scan = shifted || !sameBounds(snapshot, next) || lastScanTick == Long.MIN_VALUE
+                    || tick - lastScanTick >= 20 || touches(next, dirtyChunks);
+            snapshot = next;
+            if (scan) {
+                lastScanTick = tick;
+                scanPlotChunks(level, next, this, compiler);
+            }
+            if (changes != null && changes.affects(missingAssets)) {
+                if (changes.full()) missingAssets.clear();
+                else missingAssets.removeAll(changes.hashes());
+                cachedStaticSub = null;
+            }
+            if (cachedStaticSub == null) {
+                cachedStaticSub = emitter.emitStaticWorldTick(gameTime, cells, List.of(), List.of(), List.of(), null);
+                return true;
+            }
+            emitter.tickAnimatedWorldBlocks(gameTime);
+            return shifted;
+        }
+
+        private static boolean sameBounds(ClientPlotSnapshot a, ClientPlotSnapshot b) {
+            return a.minX() == b.minX() && a.maxX() == b.maxX() && a.minY() == b.minY()
+                    && a.maxY() == b.maxY() && a.minZ() == b.minZ() && a.maxZ() == b.maxZ();
+        }
+
+        private static boolean touches(ClientPlotSnapshot bounds, Set<Long> dirty) {
+            if (dirty.isEmpty()) return false;
+            for (long key : dirty) {
+                int x = ChunkPos.getX(key), z = ChunkPos.getZ(key);
+                if (x >= bounds.minChunkX() && x <= bounds.maxChunkX()
+                        && z >= bounds.minChunkZ() && z <= bounds.maxChunkZ()) return true;
+            }
+            return false;
+        }
+
+        ActionGroupFrame parts(long id, List<ModelPartRef> parts, ActionGroupFrame previous) {
+            if (parts.isEmpty()) return null;
+            if (previous != null && previous.parts().equals(parts)) return previous;
+            return new ActionGroupFrame(id, parentGroupId, ActionGroupFrame.GroupKind.CARRIAGE_BODY,
+                    ++revision, RenderPose.IDENTITY, Optional.empty(), List.copyOf(parts), InstanceParams.DEFAULT);
+        }
     }
 
     SablePlotRenderBridge(NeoForgeWorldRenderBridge owner) {
         this.owner = owner;
     }
-
-    // Paint models are batched across plots. Other assets belong to a single plot's emitter.
-    private final Set<String> missingPaints = new HashSet<>();
 
     boolean isManagedShellPos(BlockPos pos) {
         return pos != null && managedShellPositions.contains(pos);
@@ -116,13 +157,13 @@ final class SablePlotRenderBridge {
     void onResourceReload() {
         for (ActivePlot p : activePlots.values()) {
             p.lastScanTick = Long.MIN_VALUE;
-            p.lastContentSig = Long.MIN_VALUE;
+            p.shells = null;
+            p.paint = null;
             p.cachedStaticSub = null;
             p.cachedAnimSub = null;
             p.missingAssets.clear();
             p.emitter.onResourceReload();
         }
-        lastStaticSubmissionSig = Long.MIN_VALUE;
     }
 
     void clearState() {
@@ -131,7 +172,7 @@ final class SablePlotRenderBridge {
         }
         activePlots.clear();
         missingPaints.clear();
-        managedShellPositions.clear();
+        managedShellPositions = Set.of();
         SceneTxnQueue.clearSource(SOURCE_SABLE_PLOTS);
         if (staticSubmitted) {
             staticSubmitted = false;
@@ -141,154 +182,64 @@ final class SablePlotRenderBridge {
             animSubmitted = false;
             HexieCore.renderer().submit(RenderSubmission.builder(SOURCE_SABLE_PLOTS_ANIM, 0L, 1.0f).build());
         }
-        lastStaticSubmissionSig = Long.MIN_VALUE;
     }
 
     void onClientTick(ClientLevel level, HexieV3NeoForgeRenderConsumer renderConsumer,
                       long tickCounter, long worldGameTime,
-                      willow.train.hexie.custom.asset.CustomClientAssetManager.AssetChanges changes,
-                      Set<Long> dirtyChunkKeys) {
-        if (!SableCompatHooks.hasClientPlotProvider()) {
-            if (!activePlots.isEmpty()) clearState();
-            return;
-        }
+                      AssetChanges changes, Set<Long> dirtyChunkKeys) {
         tickPlotsScratch.clear();
         SableCompatHooks.collectActiveClientPlots(level, 1.0f, tickPlotsScratch);
         if (tickPlotsScratch.isEmpty()) {
             if (!activePlots.isEmpty()) clearState();
             return;
         }
+        NeoForgeModelMeshCompiler compiler = renderConsumer == null ? null : renderConsumer.compiler();
+        if (compiler == null) return;
 
-        boolean assetChanged = changes != null && changes.affects(missingPaints);
-        Set<Long> seenIds = new HashSet<>(tickPlotsScratch.size() * 2);
-        boolean anyPlotStructureChanged = lastStaticSubmissionSig == Long.MIN_VALUE;
-        NeoForgeModelMeshCompiler compiler = renderConsumer != null ? renderConsumer.compiler() : null;
-
-        for (int i = 0, n = tickPlotsScratch.size(); i < n; i++) {
-            ClientPlotSnapshot snap = tickPlotsScratch.get(i);
-            seenIds.add(snap.stableId());
-            ActivePlot plot = activePlots.get(snap.stableId());
-            boolean isNew = false;
-            if (plot == null) {
-                plot = new ActivePlot(snap.stableId(), nextPlotSeq.getAndIncrement(), owner);
-                plot.originX = snap.originX();
-                plot.originY = snap.originY();
-                plot.originZ = snap.originZ();
-                activePlots.put(snap.stableId(), plot);
-                isNew = true;
-                anyPlotStructureChanged = true;
-            }
-            plot.lastPose = snap.worldPoseAtOrigin();
-
-            boolean originShifted = plot.originX != snap.originX()
-                    || plot.originY != snap.originY()
-                    || plot.originZ != snap.originZ();
-            if (originShifted) {
-                plot.originX = snap.originX();
-                plot.originY = snap.originY();
-                plot.originZ = snap.originZ();
-            }
-
-            boolean dirtyChunkTouchesPlot = false;
-            if (!dirtyChunkKeys.isEmpty()) {
-                for (int cx = snap.minChunkX(); cx <= snap.maxChunkX() && !dirtyChunkTouchesPlot; cx++) {
-                    for (int cz = snap.minChunkZ(); cz <= snap.maxChunkZ(); cz++) {
-                        if (dirtyChunkKeys.contains(ChunkPos.asLong(cx, cz))) {
-                            dirtyChunkTouchesPlot = true;
-                            break;
-                        }
-                    }
-                }
-            }
-
-            // An image arriving changes the render output, not the contents of the chunks.
-            if (changes != null && changes.affects(plot.missingAssets)) {
-                if (changes.full()) plot.missingAssets.clear();
-                else plot.missingAssets.removeAll(changes.hashes());
-                plot.cachedStaticSub = null;
-                assetChanged = true;
-            }
-            boolean periodicScan = plot.lastScanTick == Long.MIN_VALUE || tickCounter - plot.lastScanTick >= 20L;
-            boolean needScan = isNew || originShifted || dirtyChunkTouchesPlot || periodicScan;
-
-            if (needScan) {
-                plot.lastScanTick = tickCounter;
-                if (scanPlotChunks(level, snap, plot, compiler)) {
-                    anyPlotStructureChanged = true;
-                }
-            }
-            if (originShifted) {
-                plot.lastContentSig = Long.MIN_VALUE;
-                anyPlotStructureChanged = true;
-            }
-            if (plot.cachedStaticSub == null) {
-                plot.cachedStaticSub = plot.emitter.emitStaticWorldTick(
-                        worldGameTime, plot.cells, List.of(), List.of(), List.of(), null);
-                plot.hasAnimatedBlocks = hasAnyAnimatedCells(plot.cells);
-            } else {
-                plot.emitter.tickAnimatedWorldBlocks(worldGameTime);
-            }
+        boolean changed = !staticSubmitted || (changes != null && changes.affects(missingPaints));
+        Set<Long> seen = new HashSet<>(tickPlotsScratch.size() * 2);
+        for (var snap : tickPlotsScratch) {
+            if (!seen.add(snap.stableId())) continue;
+            ActivePlot plot = activePlots.computeIfAbsent(snap.stableId(),
+                    ignored -> new ActivePlot(nextPlotSeq.getAndIncrement(), owner));
+            changed |= plot.update(level, snap, compiler, tickCounter, worldGameTime, changes, dirtyChunkKeys);
         }
-
-        // Remove disappeared plots
         var it = activePlots.entrySet().iterator();
         while (it.hasNext()) {
-            var e = it.next();
-            if (!seenIds.contains(e.getKey())) {
-                e.getValue().emitter.clear();
-                it.remove();
-                anyPlotStructureChanged = true;
-            }
+            var entry = it.next();
+            if (seen.contains(entry.getKey())) continue;
+            entry.getValue().emitter.clear();
+            it.remove();
+            changed = true;
         }
-
-        if (anyPlotStructureChanged || !staticSubmitted || assetChanged) {
-            if (anyPlotStructureChanged || !staticSubmitted) rebuildManagedShellSet();
-            if (assetChanged) lastStaticSubmissionSig = Long.MIN_VALUE;
-            emitAllStaticPlots(worldGameTime, renderConsumer, compiler);
-        }
-
-        // Emit 20Hz animated world blocks (doors, couplers, consoles, end-faces) inside plots (renderer interpolates at 240 FPS!)
-        // The combined animation submission owns children of every plot. Rebuild it
-        // when a parent leaves or moves its origin, even if all survivors are idle.
-        boolean anyAnimChanged = anyPlotStructureChanged && animSubmitted;
-        boolean anyAnimPresent = false;
-        animFrameSeq++;
-        for (ActivePlot plot : activePlots.values()) {
-            if (!plot.hasAnimatedBlocks) {
-                if (plot.cachedAnimSub != null) {
-                    // Let the emitter retire its last signature before a later re-add.
-                    plot.emitter.emitAnimatedWorldTick(animFrameSeq, null);
-                    plot.cachedAnimSub = null;
-                    anyAnimChanged = true;
-                }
-                continue;
-            }
-            Optional<RenderSubmission> opt = plot.emitter.emitAnimatedWorldTick(animFrameSeq, null);
-            if (opt.isPresent()) {
-                plot.cachedAnimSub = opt.get();
-                anyAnimChanged = true;
-            }
-            if (plot.cachedAnimSub != null && !plot.cachedAnimSub.groups().isEmpty()) {
-                anyAnimPresent = true;
-            }
-        }
-        if (anyAnimChanged) {
-            RenderSubmission.Builder ab = RenderSubmission.builder(SOURCE_SABLE_PLOTS_ANIM, animFrameSeq, 1.0f);
-            for (ActivePlot plot : activePlots.values()) {
-                if (plot.cachedAnimSub != null) {
-                    appendReparented(plot, plot.cachedAnimSub, ab, 0L);
-                }
-            }
-            animSubmitted = anyAnimPresent;
-            HexieCore.renderer().submit(ab.build());
-        } else if (!anyAnimPresent && animSubmitted) {
-            animSubmitted = false;
-            HexieCore.renderer().submit(RenderSubmission.builder(SOURCE_SABLE_PLOTS_ANIM, animFrameSeq, 1.0f).build());
-        }
+        if (changed) emitAllStaticPlots(worldGameTime, renderConsumer, compiler);
+        emitAnimations(changed);
     }
 
-    private static boolean scanPlotChunks(ClientLevel level, ClientPlotSnapshot snap, ActivePlot plot,
-                                          NeoForgeModelMeshCompiler compiler) {
+    private void emitAnimations(boolean parentsChanged) {
+        // All plots share a source. Remove departed parents even when the remaining animations are idle.
+        boolean dirty = parentsChanged && animSubmitted;
+        animFrameSeq++;
+        for (var plot : activePlots.values()) {
+            var next = plot.emitter.emitAnimatedWorldTick(animFrameSeq, null);
+            if (next.isEmpty()) continue;
+            plot.cachedAnimSub = next.get();
+            dirty = true;
+        }
+        if (!dirty) return;
+        var builder = RenderSubmission.builder(SOURCE_SABLE_PLOTS_ANIM, animFrameSeq, 1.0f);
+        for (var plot : activePlots.values()) {
+            if (plot.cachedAnimSub != null) appendReparented(plot, plot.cachedAnimSub, builder);
+        }
+        var animation = builder.build();
+        animSubmitted = !animation.groups().isEmpty() || !animation.lights().isEmpty()
+                || !animation.openings().isEmpty() || !animation.vectorTextSurfaces().isEmpty()
+                || !animation.deformedMeshes().isEmpty();
+        HexieCore.renderer().submit(animation);
+    }
+
+    private static void scanPlotChunks(ClientLevel level, ClientPlotSnapshot snap, ActivePlot plot,
+                                       NeoForgeModelMeshCompiler compiler) {
         List<WorldCell> nextCells = new ArrayList<>();
         List<NeoForgeWorldRenderBridge.WorldFpCell> nextFp = new ArrayList<>();
         Map<BlockPos, BlockState> nextShells = new LinkedHashMap<>();
@@ -310,10 +261,8 @@ final class SablePlotRenderBridge {
                         if (cell != null) nextCells.add(cell);
                     }
                 }
-                if (compiler != null) {
-                    collectShells(snap, chunk.getPos(), chunk.getMinSection(), chunk.getSections(),
-                            compiler::isShellOwnerState, nextShells);
-                }
+                collectShells(snap, chunk.getPos(), chunk.getMinSection(), chunk.getSections(),
+                        compiler::isShellOwnerState, nextShells);
             }
         }
 
@@ -327,9 +276,7 @@ final class SablePlotRenderBridge {
             plot.cachedStaticSub = null;
             // An unchanged animation yields Optional.empty() even after a static edit.
             // Keep its local transforms until the animation pass replaces or retires them.
-            plot.lastContentSig = Long.MIN_VALUE;
         }
-        return changed;
     }
 
     /** Clip the scan before checking palettes. Multiple plots can share a storage chunk. */
@@ -360,31 +307,8 @@ final class SablePlotRenderBridge {
         }
     }
 
-    private void rebuildManagedShellSet() {
-        managedShellPositions.clear();
-        for (ActivePlot p : activePlots.values()) {
-            managedShellPositions.addAll(p.shellOwners.keySet());
-        }
-    }
-
-    private static boolean hasAnyAnimatedCells(List<WorldCell> cells) {
-        if (cells == null || cells.isEmpty()) return false;
-        for (int i = 0, n = cells.size(); i < n; i++) {
-            if (WorldVisualEmitter.isAnimatedState(cells.get(i).state())) {
-                return true;
-            }
-        }
-        return false;
-    }
-
     private void emitAllStaticPlots(long worldGameTime, HexieV3NeoForgeRenderConsumer renderConsumer,
                                     NeoForgeModelMeshCompiler compiler) {
-        if (renderConsumer == null || compiler == null) return;
-        if (activePlots.isEmpty()) {
-            clearState();
-            return;
-        }
-
         RenderSubmission.Builder sb = RenderSubmission.builder(SOURCE_SABLE_PLOTS, worldGameTime, 1.0f);
         boolean hasPaint = false, needRoof = false, needOmni = false;
         missingPaints.clear();
@@ -396,70 +320,29 @@ final class SablePlotRenderBridge {
                     return ready;
                 }),
                 id -> compiler.tryRestoreProceduralFromCache(id, 1L), sb::addProceduralMesh);
-        long totalSig = 17L;
-
-        for (ActivePlot plot : activePlots.values()) {
-            // 1. Root parent group for this Sable plot (CARRIAGE_BODY so world pose is never baked!)
+        Set<BlockPos> managed = new HashSet<>();
+        for (var plot : activePlots.values()) {
+            var snap = plot.snapshot;
+            plot.submittedPose = snap.worldPoseAtOrigin();
             sb.addGroup(new ActionGroupFrame(
                     plot.parentGroupId, ActionGroupFrame.ROOT_PARENT, ActionGroupFrame.GroupKind.CARRIAGE_BODY,
-                    1L, plot.lastPose, Optional.empty(), List.of(), InstanceParams.DEFAULT));
-            totalSig = totalSig * 31L + plot.parentGroupId;
-            totalSig = totalSig * 31L + plot.originX * 73856093L ^ plot.originY * 19349663L ^ plot.originZ * 83492791L;
-
-            // 2. Static shell owners inside this plot (parented to plot.parentGroupId)
-            if (!plot.shellOwners.isEmpty()) {
-                List<ModelPartRef> shellParts = new ArrayList<>(plot.shellOwners.size());
-                long shellSig = 31L;
-                for (var oe : plot.shellOwners.entrySet()) {
-                    BlockPos root = oe.getKey();
-                    BlockState st = oe.getValue();
-                    String geomId = renderConsumer.registerBlockStateGeometry(st);
-                    if (geomId.isEmpty()) continue;
-                    shellParts.add(new ModelPartRef(
-                            geomId, "atlas:blocks",
-                            RenderPose.translated(root.getX() - plot.originX, root.getY() - plot.originY, root.getZ() - plot.originZ),
-                            InstanceParams.DEFAULT));
-                    shellSig = shellSig * 31L + root.asLong();
-                    shellSig = shellSig * 31L + Block.getId(st);
-                }
-                if (!shellParts.isEmpty()) {
-                    long rev = Math.max(1L, Math.abs(shellSig ^ (shellParts.size() * 0x9E3779B97F4A7C15L)));
-                    sb.addGroup(new ActionGroupFrame(
-                            plot.shellGroupId, plot.parentGroupId, ActionGroupFrame.GroupKind.CARRIAGE_BODY,
-                            rev, RenderPose.IDENTITY, Optional.empty(), List.copyOf(shellParts), InstanceParams.DEFAULT));
-                    totalSig = totalSig * 31L + (plot.shellGroupId ^ rev);
-                }
-            }
-
-            // 3. FreePaint blocks inside this plot (reusing shared GPU procedural meshes!)
+                    1L, plot.submittedPose, Optional.empty(), List.of(), InstanceParams.DEFAULT));
+            emitShells(plot, renderConsumer, managed, sb);
             if (!plot.fpCells.isEmpty()) {
                 hasPaint = true;
-                List<ModelPartRef> fpParts = new ArrayList<>(plot.fpCells.size());
-                long fpSig = 17L;
-                for (NeoForgeWorldRenderBridge.WorldFpCell fc : plot.fpCells) {
-                    needRoof |= fc.modelKey().roof() != null;
-                    needOmni |= fc.modelKey().omni() != null;
-                    var model = paintBatch.resolve(fc.modelKey());
-                    fpParts.add(fc.place(model, plot.originX, plot.originY, plot.originZ));
-                    fpSig = fpSig * 31L + fc.signature(model);
+                var parts = new ArrayList<ModelPartRef>(plot.fpCells.size());
+                for (var cell : plot.fpCells) {
+                    needRoof |= cell.modelKey().roof() != null;
+                    needOmni |= cell.modelKey().omni() != null;
+                    var model = paintBatch.resolve(cell.modelKey());
+                    parts.add(cell.place(model, snap.originX(), snap.originY(), snap.originZ()));
                 }
-                if (!fpParts.isEmpty()) {
-                    long rev = Math.max(1L, Math.abs(fpSig ^ (fpParts.size() * 0x9E3779B97F4A7C15L)));
-                    sb.addGroup(new ActionGroupFrame(
-                            plot.fpGroupId, plot.parentGroupId, ActionGroupFrame.GroupKind.CARRIAGE_BODY,
-                            rev, RenderPose.IDENTITY, Optional.empty(), List.copyOf(fpParts), InstanceParams.DEFAULT));
-                    totalSig = totalSig * 31L + (plot.fpGroupId ^ rev);
-                }
+                plot.paint = plot.parts(plot.fpGroupId, parts, plot.paint);
+                sb.addGroup(plot.paint);
+            } else {
+                plot.paint = null;
             }
-
-            // 4. Re-parent WorldVisualEmitter static blocks (FreePlace, workbench, signs, heads, bogeys, etc.)
-            if (plot.cachedStaticSub == null) {
-                plot.cachedStaticSub = plot.emitter.emitStaticWorldTick(
-                        worldGameTime, plot.cells, List.of(), List.of(), List.of(), null);
-            }
-            if (plot.cachedStaticSub != null) {
-                totalSig = appendReparented(plot, plot.cachedStaticSub, sb, totalSig);
-            }
+            appendReparented(plot, plot.cachedStaticSub, sb);
         }
 
         if (hasPaint) {
@@ -471,54 +354,58 @@ final class SablePlotRenderBridge {
             if (spec != null) sb.addDynamicTexture(spec);
         }
 
-        if (staticSubmitted && totalSig == lastStaticSubmissionSig && sb.proceduralMeshes().isEmpty()) {
-            return;
-        }
-        lastStaticSubmissionSig = totalSig;
+        // Publish the complete set at once so chunk workers never see a half-rebuilt plot.
+        managedShellPositions = Set.copyOf(managed);
+        SceneTxnQueue.clearSource(SOURCE_SABLE_PLOTS);
         staticSubmitted = true;
         HexieCore.renderer().submit(sb.build());
     }
 
-    /** Per-render-frame smooth Sable plot pose update (only submits PoseBatch when a plot actually moved). */
+    private static void emitShells(ActivePlot plot, HexieV3NeoForgeRenderConsumer consumer,
+                                   Set<BlockPos> managed, RenderSubmission.Builder output) {
+        var snap = plot.snapshot;
+        var parts = new ArrayList<ModelPartRef>(plot.shellOwners.size());
+        for (var owner : plot.shellOwners.entrySet()) {
+            String id = consumer.registerBlockStateGeometry(owner.getValue());
+            if (id.isEmpty()) continue;
+            BlockPos root = owner.getKey();
+            managed.add(root);
+            var local = RenderPose.translated(root.getX() - snap.originX(),
+                    root.getY() - snap.originY(), root.getZ() - snap.originZ());
+            parts.add(ModelPartRef.of(id, "atlas:blocks", local));
+        }
+        plot.shells = plot.parts(plot.shellGroupId, parts, plot.shells);
+        if (plot.shells != null) output.addGroup(plot.shells);
+    }
+
+    /** Compare the interpolated pose with the actual submitted root, never with a later tick sample. */
     void onRenderFrame(ClientLevel level, long frameId, float partialTick) {
-        if (activePlots.isEmpty() || !SableCompatHooks.hasClientPlotProvider()) return;
+        if (activePlots.isEmpty()) return;
         framePlotsScratch.clear();
         SableCompatHooks.collectActiveClientPlots(level, partialTick, framePlotsScratch);
-        if (framePlotsScratch.isEmpty()) return;
-
-        // Publish zero-allocation PoseBatch ONLY when at least one plot moved (avoids 240 FPS batch overlay on parked plots)
-        boolean anyPoseChanged = false;
         plotPoseBatch.reset(frameId, level.getGameTime());
-        for (int i = 0, n = framePlotsScratch.size(); i < n; i++) {
+        for (int i = 0; i < framePlotsScratch.size(); i++) {
             ClientPlotSnapshot snap = framePlotsScratch.get(i);
             ActivePlot plot = activePlots.get(snap.stableId());
             if (plot == null) continue;
+            var base = plot.snapshot;
             RenderPose pose = snap.worldPoseAtOrigin();
-            if (snap.originX() != plot.originX || snap.originY() != plot.originY || snap.originZ() != plot.originZ) {
-                Vec sc = pose.scale();
-                Vec localDelta = new Vec(
-                        (plot.originX - snap.originX()) * sc.x(),
-                        (plot.originY - snap.originY()) * sc.y(),
-                        (plot.originZ - snap.originZ()) * sc.z());
-                Vec worldDelta = pose.rotation().rotate(localDelta);
-                pose = RenderPose.scaled(pose.translation().add(worldDelta), pose.rotation(), sc);
+            if (base.originX() != snap.originX() || base.originY() != snap.originY() || base.originZ() != snap.originZ()) {
+                pose = pose.compose(RenderPose.translated(base.originX() - snap.originX(),
+                        base.originY() - snap.originY(), base.originZ() - snap.originZ()));
             }
-            if (!pose.equals(plot.lastPose)) {
-                anyPoseChanged = true;
+            if (!pose.equals(plot.submittedPose)) {
+                plotPoseBatch.addPose(plot.parentGroupId, ActionGroupFrame.ROOT_PARENT, pose);
             }
-            plot.lastPose = pose;
-            plotPoseBatch.addPose(plot.parentGroupId, ActionGroupFrame.ROOT_PARENT, pose);
         }
-        if (anyPoseChanged && plotPoseBatch.count() > 0) {
-            SceneTxnQueue.submitPoseBatch(plotPoseBatch);
-        }
+        if (plotPoseBatch.count() > 0) SceneTxnQueue.submitPoseBatch(plotPoseBatch);
+        else SceneTxnQueue.clearSource(SOURCE_SABLE_PLOTS);
     }
 
-    private static long appendReparented(ActivePlot plot, RenderSubmission src,
-                                         RenderSubmission.Builder dst, long sig) {
-        final double ox = plot.originX;
-        final double oy = plot.originY;
-        final double oz = plot.originZ;
+    private static void appendReparented(ActivePlot plot, RenderSubmission src, RenderSubmission.Builder dst) {
+        final double ox = plot.snapshot.originX();
+        final double oy = plot.snapshot.originY();
+        final double oz = plot.snapshot.originZ();
         final long salt = plot.childSalt;
 
         for (ProceduralMeshSpec pm : src.proceduralMeshes()) {
@@ -540,7 +427,6 @@ final class SablePlotRenderBridge {
             dst.addGroup(new ActionGroupFrame(
                     newGid, newParent, kind, g.structureRevision(),
                     shiftedCurr, shiftedPrev, g.parts(), g.groupParams()));
-            sig = sig * 31L + (newGid ^ g.structureRevision());
         }
         for (DeformedMeshSubmission dm : src.deformedMeshes()) {
             dst.addDeformedMesh(new DeformedMeshSubmission(
@@ -576,7 +462,6 @@ final class SablePlotRenderBridge {
                     vs.rects(), vs.lines(), vs.textRuns(), vs.images(), vs.quads(),
                     vs.doubleSided(), vs.opaque(), vs.verticalDepthProfile(), vs.dynamicSurface()));
         }
-        return sig;
     }
 
     private static long remapGroupId(long original, long salt) {
@@ -585,12 +470,6 @@ final class SablePlotRenderBridge {
     }
 
     private static RenderPose shiftPose(RenderPose pose, double dx, double dy, double dz) {
-        Vec t = pose.translation();
-        return new RenderPose(
-                new Vec(t.x() + dx, t.y() + dy, t.z() + dz),
-                pose.rotation(),
-                pose.scale(),
-                pose.mirrorX(), pose.mirrorY(), pose.mirrorZ(),
-                pose.affineMatrix());
+        return RenderPose.translated(dx, dy, dz).compose(pose);
     }
 }

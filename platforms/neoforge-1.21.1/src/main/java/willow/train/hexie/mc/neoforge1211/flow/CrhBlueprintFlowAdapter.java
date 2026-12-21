@@ -44,38 +44,23 @@ import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.Half;
-import net.minecraft.world.level.block.state.properties.Property;
 import org.jetbrains.annotations.Nullable;
 import willow.train.hexie.HexieCore;
-import willow.train.hexie.base.archive.ArchiveParticipant;
 import willow.train.hexie.base.asset.AssetHash;
-import willow.train.hexie.base.math.Point3;
-import willow.train.hexie.base.space.AttachmentData;
-import willow.train.hexie.base.space.BlockId;
 import willow.train.hexie.base.space.BlockStateData;
 import willow.train.hexie.base.space.payload.BogeyAttachmentPayload;
 import willow.train.hexie.base.space.payload.BogeyCellData;
-import willow.train.hexie.base.space.payload.CellPayload;
-import willow.train.hexie.base.space.payload.FreePaintOmniCellData;
-import willow.train.hexie.base.space.payload.FreePaintPanelCellData;
-import willow.train.hexie.base.space.payload.FreePaintRoofCellData;
-import willow.train.hexie.base.space.payload.HeadCellData;
-import willow.train.hexie.base.space.payload.ModelWorkbenchCellData;
 import willow.train.hexie.base.space.payload.OpaqueNbtFallback;
 import willow.train.hexie.base.spatial.model.Cell;
-import willow.train.hexie.base.spatial.model.Face;
 import willow.train.hexie.builder.archive.CrhArchive;
 import willow.train.hexie.builder.archive.CrhArchiveCodec;
-import willow.train.hexie.carbody.geometry.HeadLayoutMath;
-import willow.train.hexie.custom.CustomSceneEmitter;
-import willow.train.hexie.custom.asset.CustomClientAssetManager;
 import willow.train.hexie.custom.paint.FreePaintConfigs.OmniConfig;
 import willow.train.hexie.custom.paint.FreePaintConfigs.PanelConfig;
 import willow.train.hexie.custom.paint.FreePaintConfigs.RoofConfig;
-import willow.train.hexie.custom.workbench.WorkbenchModels;
 import willow.train.hexie.custom.workbench.WorkbenchModels.SceneConfig;
 import willow.train.hexie.mc.neoforge1211.HexieNeoForgeMod;
 import willow.train.hexie.mc.neoforge1211.codec.BlockEntityPayloadCodec;
+import willow.train.hexie.mc.neoforge1211.codec.BlockStateCodec;
 import willow.train.hexie.mc.neoforge1211.custom.FreePaintNbtCodec;
 import willow.train.hexie.mc.neoforge1211.custom.FreePaintOmniBlock;
 import willow.train.hexie.mc.neoforge1211.custom.FreePaintOmniBlockItem;
@@ -89,10 +74,7 @@ import willow.train.hexie.mc.neoforge1211.custom.ModelWorkbenchItem;
 import willow.train.hexie.mc.neoforge1211.custom.NeoForgeCustomRegistries;
 import willow.train.hexie.mc.neoforge1211.custom.WorkbenchNbtCodec;
 import willow.train.hexie.mc.neoforge1211.custom.client.CustomClientAssetCache;
-import willow.train.hexie.render.ProceduralMeshSpec;
-import willow.train.hexie.running.bogey.BogeyArchiveParticipant;
 import willow.train.hexie.running.bogey.BogeyTuning;
-import willow.train.hexie.running.bogey.BuiltinBogeyModel;
 
 /**
  * Converts {@code .crh} blueprint archives and files into {@link CarriageFlowAssets.Model}s and
@@ -698,9 +680,9 @@ public final class CrhBlueprintFlowAdapter {
             minZ = Math.min(minZ, c.z());
             maxZ = Math.max(maxZ, c.z());
         }
-        int width = maxX - minX + 1;
-        int height = maxY - minY + 1;
-        int length = maxZ - minZ + 1;
+        int width = extent(minX, maxX);
+        int height = extent(minY, maxY);
+        int length = extent(minZ, maxZ);
 
         boolean[] shellFlags = new boolean[cells.size()];
         boolean anyInterior = false;
@@ -718,15 +700,24 @@ public final class CrhBlueprintFlowAdapter {
         return new NormalizedBounds(minX, minY, minZ, width, height, length, shellFlags);
     }
 
+    private static int extent(int min, int max) {
+        long size = (long) max - min + 1;
+        if (size > Integer.MAX_VALUE) throw new IllegalArgumentException("Carriage extent exceeds integer coordinates");
+        return (int) size;
+    }
+
     record NormalizedBounds(int minX, int minY, int minZ, int width, int height, int length, boolean[] shellFlags) {
         static final NormalizedBounds EMPTY = new NormalizedBounds(0, 0, 0, 0, 0, 0, new boolean[0]);
 
         boolean isEmpty() {
             return shellFlags.length == 0;
         }
-    }
 
-    private record BogeySample(double normX, double normY, double normZ, double floorOffset, boolean xAxis) {}
+        Cell relative(Cell cell) {
+            return new Cell(Math.subtractExact(cell.x(), minX), Math.subtractExact(cell.y(), minY),
+                    Math.subtractExact(cell.z(), minZ));
+        }
+    }
 
     /**
      * Computes true 3D visual bounds and bogey/track alignment metrics for {@code car} in
@@ -743,343 +734,8 @@ public final class CrhBlueprintFlowAdapter {
             CrhArchive.CarriageEntry car,
             NormalizedBounds bounds,
             @Nullable Set<Cell> includedCells) {
-        int minX = bounds.minX();
-        int minY = bounds.minY();
-        int minZ = bounds.minZ();
-
-        // 1. Collect bogey cell sources (for per-bogey floorHeight/xAxis matching and fallback)
-        List<BogeySample> detectedFromBlocksAndAttachments = collectBogeysFromBlocksAndAttachments(car, minX, minY, minZ);
-        List<BogeySample> bogeys = new ArrayList<>();
-        if (!car.bogeys().isEmpty()) {
-            for (CrhArchive.BogeySnapshot snap : car.bogeys()) {
-                double nx = snap.localPosition().x() - minX;
-                double ny = snap.localPosition().y() - minY;
-                double nz = snap.localPosition().z() - minZ;
-                double floorOffset = car.floorOffset();
-                boolean xAxis = false;
-                BogeySample matched = findMatchingBogeySample(detectedFromBlocksAndAttachments, nx, ny, nz);
-                if (matched != null) {
-                    floorOffset = matched.floorOffset();
-                    xAxis = matched.xAxis();
-                }
-                bogeys.add(new BogeySample(nx, ny, nz, floorOffset, xAxis));
-            }
-        } else {
-            bogeys.addAll(detectedFromBlocksAndAttachments);
-        }
-
-        // 2. Compute true rendered 3D visual AABB over visible blocks, ModelWorkbench meshes, FreePaint meshes, and bogeys
-        double[] aabb = {
-                Double.POSITIVE_INFINITY, Double.POSITIVE_INFINITY, Double.POSITIVE_INFINITY,
-                Double.NEGATIVE_INFINITY, Double.NEGATIVE_INFINITY, Double.NEGATIVE_INFINITY
-        };
-        CustomClientAssetManager assets = CustomClientAssetCache.manager();
-        for (Map.Entry<Cell, BlockStateData> entry : car.blocks().entrySet()) {
-            Cell origCell = entry.getKey();
-            BlockStateData stateData = entry.getValue();
-            if (origCell == null || stateData == null || stateData.isAir()) {
-                continue;
-            }
-            if (includedCells != null && !includedCells.contains(origCell)) {
-                continue;
-            }
-            if (isInvisibleColliderBlock(stateData.blockId()) || isHeadlessTrackBlock(stateData.blockId())) {
-                continue;
-            }
-            int nx = origCell.x() - minX;
-            int ny = origCell.y() - minY;
-            int nz = origCell.z() - minZ;
-            CellPayload payload = stateData.payload().orElse(null);
-
-            if (payload instanceof ModelWorkbenchCellData wbData) {
-                // Placement uses the closed pose. Only the actual preview needs normals, UVs and textures.
-                SceneConfig scene = WorkbenchModels.fromCellData(wbData);
-                if (scene.roots().isEmpty()) {
-                    expandByMesh(aabb, nx, ny, nz, CustomSceneEmitter.buildEmptyWorkbenchAnchorMesh("flow_bounds_wb", 1L));
-                    continue;
-                }
-                var local = CustomSceneEmitter.computeWorkbenchSceneBounds(scene, assets::meshForHash).orElse(null);
-                if (local != null) {
-                    expandByBox(aabb, nx + local.minX(), ny + local.minY(), nz + local.minZ(),
-                            nx + local.maxX(), ny + local.maxY(), nz + local.maxZ());
-                } else {
-                    expandByBox(aabb, nx, ny, nz, nx + 1.0, ny + 1.0, nz + 1.0);
-                }
-            } else if (payload instanceof FreePaintPanelCellData fpData) {
-                Face facing = safeHorizontalFace(stateData);
-                ProceduralMeshSpec mesh = CustomSceneEmitter.buildFreePaintPanelMesh(
-                        "flow_bounds_fp_" + nx + "_" + ny + "_" + nz,
-                        1L,
-                        0.0, 0.0, 0.0,
-                        facing,
-                        fpData,
-                        h -> assets.rgbaForHash(h) != null);
-                if (!expandByMesh(aabb, nx, ny, nz, mesh)) {
-                    expandByBox(aabb, nx, ny, nz, nx + 1.0, ny + 1.0, nz + 1.0);
-                }
-            } else if (payload instanceof FreePaintRoofCellData frData) {
-                Face facing = safeHorizontalFace(stateData);
-                boolean open = "true".equalsIgnoreCase(stateData.propertyOrDefault("open", "false"));
-                ProceduralMeshSpec mesh = CustomSceneEmitter.buildFreePaintRoofMesh(
-                        "flow_bounds_fr_" + nx + "_" + ny + "_" + nz,
-                        1L,
-                        facing,
-                        frData,
-                        open,
-                        h -> assets.rgbaForHash(h) != null);
-                if (!expandByMesh(aabb, nx, ny, nz, mesh)) {
-                    expandByBox(aabb, nx, ny, nz, nx + 1.0, ny + 1.0, nz + 1.0);
-                }
-            } else if (payload instanceof FreePaintOmniCellData foData) {
-                Face facing = safeHorizontalFace(stateData);
-                ProceduralMeshSpec mesh = CustomSceneEmitter.buildFreePaintOmniMesh(
-                        "flow_bounds_fo_" + nx + "_" + ny + "_" + nz,
-                        1L,
-                        facing,
-                        foData,
-                        h -> assets.rgbaForHash(h) != null);
-                if (!expandByMesh(aabb, nx, ny, nz, mesh)) {
-                    expandByBox(aabb, nx, ny, nz, nx + 1.0, ny + 1.0, nz + 1.0);
-                }
-            } else if (isBogeyBlockId(stateData.blockId()) || payload instanceof BogeyCellData) {
-                // Standalone bogeys render via BogeyRenderEmitter at wheelTreadY..wheelTreadY+1.05 (expanded below).
-            } else {
-                expandByBox(aabb, nx, ny, nz, nx + 1.0, ny + 1.0, nz + 1.0);
-            }
-        }
-
-        for (BogeySample b : bogeys) {
-            double wheelTreadY = b.normY() - 0.75 - b.floorOffset();
-            double halfX = b.xAxis() ? 1.65 : 1.05;
-            double halfZ = b.xAxis() ? 1.05 : 1.65;
-            expandByBox(aabb,
-                    b.normX() - halfX, wheelTreadY, b.normZ() - halfZ,
-                    b.normX() + halfX, wheelTreadY + 1.05, b.normZ() + halfZ);
-        }
-
-        if (!Double.isFinite(aabb[0])) {
-            aabb[0] = 0.0;
-            aabb[1] = 0.0;
-            aabb[2] = 0.0;
-            aabb[3] = Math.max(1.0, bounds.width());
-            aabb[4] = Math.max(1.0, bounds.height());
-            aabb[5] = Math.max(1.0, bounds.length());
-        }
-
-        double vMinX = aabb[0], vMinY = aabb[1], vMinZ = aabb[2];
-        double vMaxX = Math.max(aabb[3], vMinX + 1e-3);
-        double vMaxY = Math.max(aabb[4], vMinY + 1e-3);
-        double vMaxZ = Math.max(aabb[5], vMinZ + 1e-3);
-
-        // 3. Compute lateral (X), vertical (Y), and longitudinal (Z) alignment offsets
-        boolean hasBogeys = !bogeys.isEmpty();
-        double alignX;
-        double alignY;
-        double alignZ = (vMinZ + vMaxZ) * 0.5;
-
-        if (hasBogeys) {
-            Comparator<BogeySample> byZ = Comparator
-                    .comparingDouble(BogeySample::normZ)
-                    .thenComparingDouble(BogeySample::normX)
-                    .thenComparingDouble(BogeySample::normY);
-            BogeySample front = bogeys.stream().min(byZ).orElseThrow();
-            BogeySample rear = bogeys.stream().max(byZ).orElseThrow();
-            alignX = (front.normX() + rear.normX()) * 0.5;
-
-            double minWheelTreadY = Double.POSITIVE_INFINITY;
-            for (BogeySample b : bogeys) {
-                double treadY = b.normY() - 0.75 - b.floorOffset();
-                if (treadY < minWheelTreadY) {
-                    minWheelTreadY = treadY;
-                }
-            }
-            alignY = BogeyTuning.RAIL_SURFACE_HEIGHT - minWheelTreadY;
-        } else {
-            alignX = (vMinX + vMaxX) * 0.5;
-            alignY = BogeyTuning.RAIL_SURFACE_HEIGHT - vMinY;
-        }
-
-        return new CarriagePlacementMetrics(
-                vMinX, vMaxX, vMinY, vMaxY, vMinZ, vMaxZ,
-                alignX, alignY, alignZ, hasBogeys);
+        return FlowPlacement.measure(car, bounds, includedCells).metrics();
     }
-
-    private static List<BogeySample> collectBogeysFromBlocksAndAttachments(
-            CrhArchive.CarriageEntry car, int minX, int minY, int minZ) {
-        List<BogeySample> result = new ArrayList<>();
-        Set<Cell> seenMountCells = new LinkedHashSet<>();
-
-        ArchiveParticipant.SectionData bogeySec = car.participantSections().get(BogeyArchiveParticipant.SECTION_ID);
-        if (bogeySec != null && !bogeySec.attachments().isEmpty()) {
-            for (Map.Entry<Cell, List<AttachmentData>> entry : bogeySec.attachments().entrySet()) {
-                Cell cell = entry.getKey();
-                if (cell == null || entry.getValue() == null) {
-                    continue;
-                }
-                for (AttachmentData att : entry.getValue()) {
-                    if (att != null && att.payload() instanceof BogeyAttachmentPayload bp && seenMountCells.add(cell)) {
-                        BogeyCellData bd = bp.bogey();
-                        Point3 disp = BogeyTuning.longitudinalDisplacement(bp.xAxis(), bd.longitudinal());
-                        result.add(new BogeySample(
-                                cell.x() + 0.5 + disp.x() - minX,
-                                cell.y() + 0.5 - minY,
-                                cell.z() + 0.5 + disp.z() - minZ,
-                                bd.floorHeightOffset(),
-                                bp.xAxis()));
-                    }
-                }
-            }
-        }
-
-        for (Map.Entry<Cell, BlockStateData> entry : car.blocks().entrySet()) {
-            Cell cell = entry.getKey();
-            BlockStateData stateData = entry.getValue();
-            if (cell == null || stateData == null || stateData.isAir()) {
-                continue;
-            }
-            Optional<BogeyCellData> bogeyOpt = stateData.payloadAs(BogeyCellData.class);
-            if (isBogeyBlockId(stateData.blockId()) || bogeyOpt.isPresent()) {
-                if (seenMountCells.add(cell)) {
-                    BogeyCellData bd = bogeyOpt.orElse(null);
-                    boolean xAxis = "x".equalsIgnoreCase(stateData.propertyOrDefault("axis", "z"));
-                    int longTicks = bd != null ? BogeyTuning.clampLongitudinal(bd.longitudinal()) : 0;
-                    double floorOffset = bd != null ? bd.floorHeightOffset() : car.floorOffset();
-                    Point3 disp = BogeyTuning.longitudinalDisplacement(xAxis, longTicks);
-                    result.add(new BogeySample(
-                            cell.x() + 0.5 + disp.x() - minX,
-                            cell.y() + 0.5 - minY,
-                            cell.z() + 0.5 + disp.z() - minZ,
-                            floorOffset,
-                            xAxis));
-                }
-                continue;
-            }
-            if (stateData.blockId().isHexie() && "crh2a_head".equals(stateData.blockId().path())) {
-                Optional<HeadCellData.Crh2Head> headOpt = stateData.payloadAs(HeadCellData.Crh2Head.class);
-                if (headOpt.isPresent() && headOpt.get().bogeyEnabled()) {
-                    HeadCellData.Crh2Head hp = headOpt.get();
-                    Face headFacing = HeadLayoutMath.normalizeHorizontal(
-                            BlockStateData.parseHorizontalFace(stateData.properties().get("facing")));
-                    Cell off = HeadLayoutMath.offset45(HeadLayoutMath.CRH2A_BOGEY_PART, headFacing);
-                    Cell mountCell = new Cell(cell.x() + off.x(), cell.y() + off.y(), cell.z() + off.z());
-                    if (seenMountCells.add(mountCell)) {
-                        boolean xAxis = BogeyTuning.isXAxis(headFacing);
-                        Point3 disp = BogeyTuning.longitudinalDisplacement(
-                                xAxis, BogeyTuning.clampLongitudinal(hp.bogey().longitudinal()));
-                        result.add(new BogeySample(
-                                mountCell.x() + 0.5 + disp.x() - minX,
-                                mountCell.y() + 0.5 - minY,
-                                mountCell.z() + 0.5 + disp.z() - minZ,
-                                hp.bogey().floorHeightOffset(),
-                                xAxis));
-                    }
-                }
-            }
-        }
-        return result;
-    }
-
-    private static @Nullable BogeySample findMatchingBogeySample(
-            List<BogeySample> samples, double nx, double ny, double nz) {
-        BogeySample best = null;
-        double bestDistSq = 0.25; // within 0.5 blocks
-        for (BogeySample s : samples) {
-            if (Math.abs(s.normY() - ny) > 0.25) {
-                continue;
-            }
-            double dx = s.normX() - nx;
-            double dz = s.normZ() - nz;
-            double dSq = dx * dx + dz * dz;
-            if (dSq < bestDistSq) {
-                bestDistSq = dSq;
-                best = s;
-            }
-        }
-        return best;
-    }
-
-    private static List<BogeyAttachmentPayload> extractNormalizedAttachedBogeys(
-            CrhArchive.CarriageEntry car, int minX, int minY, int minZ) {
-        ArchiveParticipant.SectionData bogeySec = car.participantSections().get(BogeyArchiveParticipant.SECTION_ID);
-        if (bogeySec == null || bogeySec.attachments().isEmpty()) {
-            return List.of();
-        }
-        List<BogeyAttachmentPayload> out = new ArrayList<>();
-        for (Map.Entry<Cell, List<AttachmentData>> entry : bogeySec.attachments().entrySet()) {
-            Cell origCell = entry.getKey();
-            if (origCell == null || entry.getValue() == null) {
-                continue;
-            }
-            Cell normCell = new Cell(origCell.x() - minX, origCell.y() - minY, origCell.z() - minZ);
-            for (AttachmentData att : entry.getValue()) {
-                if (att != null && att.payload() instanceof BogeyAttachmentPayload bp) {
-                    out.add(bp.withAnchorCell(normCell));
-                }
-            }
-        }
-        return out.isEmpty() ? List.of() : List.copyOf(out);
-    }
-
-    private static boolean expandByMesh(double[] aabb, int ox, int oy, int oz, @Nullable ProceduralMeshSpec mesh) {
-        if (mesh == null || mesh.isEmpty()) {
-            return false;
-        }
-        boolean any = false;
-        for (ProceduralMeshSpec.Tri tri : mesh.triangles()) {
-            expandByPoint(aabb, ox + tri.ax(), oy + tri.ay(), oz + tri.az());
-            expandByPoint(aabb, ox + tri.bx(), oy + tri.by(), oz + tri.bz());
-            expandByPoint(aabb, ox + tri.cx(), oy + tri.cy(), oz + tri.cz());
-            any = true;
-        }
-        return any;
-    }
-
-    private static void expandByBox(
-            double[] aabb, double minX, double minY, double minZ, double maxX, double maxY, double maxZ) {
-        expandByPoint(aabb, minX, minY, minZ);
-        expandByPoint(aabb, maxX, maxY, maxZ);
-    }
-
-    private static void expandByPoint(double[] aabb, double x, double y, double z) {
-        if (!Double.isFinite(x) || !Double.isFinite(y) || !Double.isFinite(z)) {
-            return;
-        }
-        if (x < aabb[0]) aabb[0] = x;
-        if (y < aabb[1]) aabb[1] = y;
-        if (z < aabb[2]) aabb[2] = z;
-        if (x > aabb[3]) aabb[3] = x;
-        if (y > aabb[4]) aabb[4] = y;
-        if (z > aabb[5]) aabb[5] = z;
-    }
-
-    private static boolean isInvisibleColliderBlock(BlockId blockId) {
-        return blockId.isHexie() && "model_workbench_collider".equals(blockId.path());
-    }
-
-    private static boolean isBogeyBlockId(BlockId blockId) {
-        return BuiltinBogeyModel.forBlock(blockId) != null || (blockId.isHexie()
-                && ("cw2_bogey".equals(blockId.path()) || "bogey".equals(blockId.path())));
-    }
-
-    private static boolean isHeadlessTrackBlock(BlockId blockId) {
-        String ns = blockId.namespace();
-        String path = blockId.path();
-        if ("minecraft".equals(ns)) {
-            return "rail".equals(path) || "powered_rail".equals(path)
-                    || "detector_rail".equals(path) || "activator_rail".equals(path);
-        }
-        return ("hexie".equals(ns) || "create".equals(ns))
-                && ("track".equals(path) || path.endsWith("_track"));
-    }
-
-    private static Face safeHorizontalFace(BlockStateData stateData) {
-        Face f = BlockStateData.parseHorizontalFace(stateData.properties().get("facing"));
-        return HeadLayoutMath.normalizeHorizontal(f);
-    }
-
-    // -------------------------------------------------------------------------
-    // Internal Conversion
-    // -------------------------------------------------------------------------
 
     private record ResolvedBlock(Cell origCell, BlockState state, BlockStateData data) {}
 
@@ -1192,9 +848,7 @@ public final class CrhBlueprintFlowAdapter {
                     item.origCell().y() - bounds.minY(),
                     item.origCell().z() - bounds.minZ());
             CompoundTag dataTag = toPayloadTag(item.data(), item.state(), normPos, decoded);
-            boolean isBogeyBlock = isBogeyBlockId(item.data().blockId())
-                    || item.data().payload().orElse(null) instanceof BogeyCellData;
-            boolean shell = !isBogeyBlock && bounds.shellFlags()[i];
+            boolean shell = bounds.shellFlags()[i] && !FlowPlacement.isBogey(item.data());
             flowCells.add(new CarriageFlowAssets.Cell(normPos, item.state(), dataTag, shell));
         }
 
@@ -1205,9 +859,8 @@ public final class CrhBlueprintFlowAdapter {
                 HexieCore.MOD_ID,
                 "crh_flow/" + seedHash + "_" + Long.toUnsignedString(lastModifiedMillis, 36) + "_" + carIndex);
 
-        CarriagePlacementMetrics metrics = computePlacementMetrics(car, bounds, includedCells);
-        List<BogeyAttachmentPayload> attachedBogeys =
-                extractNormalizedAttachedBogeys(car, bounds.minX(), bounds.minY(), bounds.minZ());
+        var placement = FlowPlacement.measure(car, bounds, includedCells);
+        var attachedBogeys = placement.attachments();
         var model = new CarriageFlowAssets.Model(
                 modelId,
                 Component.literal(displayTitle),
@@ -1225,45 +878,14 @@ public final class CrhBlueprintFlowAdapter {
         );
         PreviewCacheKey key = fromFile ? PreviewCacheKey.of(model, attachedBogeys) : null;
         synchronized (CACHE_LOCK) {
-            MODEL_INFO.put(modelId, new ModelInfo(metrics, attachedBogeys, key));
+            MODEL_INFO.put(modelId, new ModelInfo(placement.metrics(), attachedBogeys, key));
         }
         return model;
     }
 
     private static @Nullable BlockState resolveBlockState(BlockStateData stateData) {
-        ResourceLocation rl = ResourceLocation.tryBuild(
-                stateData.blockId().namespace(),
-                stateData.blockId().path());
-        if (rl == null) {
-            return null;
-        }
-        Optional<Block> blockOpt = BuiltInRegistries.BLOCK.getOptional(rl);
-        if (blockOpt.isEmpty()) {
-            return null;
-        }
-        Block block = blockOpt.get();
-        BlockState state = block.defaultBlockState();
-        if (state.isAir() || CarriageFlowAssets.isTrack(state)) {
-            return null;
-        }
-        for (Map.Entry<String, String> propEntry : stateData.properties().entrySet()) {
-            Property<?> property = block.getStateDefinition().getProperty(propEntry.getKey());
-            if (property != null) {
-                state = applyPropertySafely(state, property, propEntry.getValue());
-            }
-        }
-        if (state.isAir() || CarriageFlowAssets.isTrack(state)) {
-            return null;
-        }
-        return state;
-    }
-
-    private static <T extends Comparable<T>> BlockState applyPropertySafely(
-            BlockState state, Property<T> property, String rawValue) {
-        if (rawValue == null) {
-            return state;
-        }
-        return property.getValue(rawValue).map(v -> state.setValue(property, v)).orElse(state);
+        BlockState state = BlockStateCodec.resolve(stateData);
+        return state == null || state.isAir() || CarriageFlowAssets.isTrack(state) ? null : state;
     }
 
     private static @Nullable CompoundTag toPayloadTag(

@@ -1,6 +1,6 @@
 package willow.train.hexie.signage;
 
-/** Pure-Java panel exterior marking layout mode (3-field EMU vs 5-field 25-series), verbatim to {@code H:\hexie}. */
+/** Pure-Java panel exterior marking layout mode (3-field EMU vs 5-field 25-series), from legacy HeXie. */
 public enum PanelMarkingStyle {
     EMU_3("emu3", 3),
     SERIES_25("series25", 5);

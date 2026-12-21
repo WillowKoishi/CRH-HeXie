@@ -9,6 +9,7 @@ import java.util.Optional;
 import java.util.Set;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.level.BlockGetter;
 import net.minecraft.world.level.EmptyBlockGetter;
 import net.minecraft.world.level.block.state.BlockState;
@@ -20,6 +21,7 @@ import willow.train.hexie.base.spatial.model.Cell;
 import willow.train.hexie.base.spatial.model.Face;
 import willow.train.hexie.mc.neoforge1211.carbody.PartStructure;
 import willow.train.hexie.mc.neoforge1211.carbody.PartStructures;
+import willow.train.hexie.mc.neoforge1211.host.NeoForgeRayPickBridge;
 import willow.train.hexie.mc.neoforge1211.world.NeoForgeLevelBlockSpace;
 import willow.train.hexie.signage.PanelAttachmentPicker;
 
@@ -85,7 +87,7 @@ public final class PanelAttachmentSurface {
         Optional<PanelAttachmentPicker.SurfacePick> picked = PanelAttachmentPicker.pickDisplaySurfaceBoxes(
                 NeoForgeLevelBlockSpace.toCell(owner),
                 facing,
-                PanelAttachmentHit.toCoreColumn(PanelDisplayColumn.get(state)),
+                PanelDisplayColumn.get(state).core(),
                 cached.core(),
                 coreBoxes,
                 occupiedCells,
@@ -100,6 +102,14 @@ public final class PanelAttachmentSurface {
                 NeoForgeLevelBlockSpace.toBlockPos(res.targetCell()),
                 false);
         return new PickResult(Control.fromCore(res.control()), hit, owner);
+    }
+
+    /** Only use the fallback when the custom ray picker hasn't already selected a nearer surface. */
+    static PickResult overhang(Player player, BlockPos clicked) {
+        if (player == null || NeoForgeRayPickBridge.currentPick(clicked) != null) return null;
+        Vec3 eye = player.getEyePosition();
+        Vec3 end = eye.add(player.getLookAngle().scale(player.blockInteractionRange()));
+        return pickNearbyOverhang(player.level(), clicked, eye, end);
     }
 
     /**
@@ -166,7 +176,7 @@ public final class PanelAttachmentSurface {
                 coreOriginal,
                 NeoForgeLevelBlockSpace.toFace(state.getValue(BlockStateProperties.HORIZONTAL_FACING)),
                 mount.core(),
-                PanelAttachmentHit.toCoreColumn(PanelDisplayColumn.get(state)),
+                PanelDisplayColumn.get(state).core(),
                 PanelAttachmentHit.toCoreAabb(panel));
         List<Screen> screens = new ArrayList<>(coreGeo.screens().size());
         for (PanelAttachmentPicker.ScreenBox sb : coreGeo.screens()) {

@@ -29,14 +29,15 @@ final class PickGeometry {
         return new Vec(Math.abs(v.x()), Math.abs(v.y()), Math.abs(v.z()));
     }
 
-    record Ray(Vec origin, Vec direction) {
+    record Ray(Vec origin, Vec direction) implements AabbTree.RayTest {
         Ray local(Pose pose) {
             Quat q = pose.rotation();
             Quat inverse = new Quat(-q.x(), -q.y(), -q.z(), q.w());
             return new Ray(inverse.rotate(origin.subtract(pose.position())), inverse.rotate(direction));
         }
 
-        double entry(AABB box, double limit) {
+        @Override
+        public double entry(AABB box, double limit) {
             double near = 0, far = limit;
             for (int axis = 0; axis < 3; axis++) {
                 double o = component(origin, axis), d = component(direction, axis);

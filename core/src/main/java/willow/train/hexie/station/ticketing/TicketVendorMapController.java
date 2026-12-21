@@ -4,18 +4,10 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import willow.train.hexie.station.ticketing.TicketSystem.StationLineMap;
+import willow.train.hexie.station.ticketing.TicketSystem.StationLineMap.Station;
 
-/**
- * Pure-Java read-only Ticket Vending Machine map controller strictly reproducing original
- * {@code H:\hexie} {@code TicketVendorScreen}, {@code TicketVendorRoutes}, {@code LineMapScreenWidget},
- * {@code ConnectionLine}, {@code StationButton}, {@code LineChosenButton}, and {@code ResetButton}
- * verbatim (Secretary Override #1: zero invented ticket purchase, recharge, BFS, or behavioral bugfixes).
- *
- * <p>Preserves exact Guangzhou Metro Line 1 (16 stops, {@code 0xFED83D}) + Line 2 (23 stops, {@code 0x62AEFF}),
- * all 39 station coordinates/names/logo item IDs, 3-segment 45-degree chamfered {@code ConnectionLine}
- * ({@code tactics 0 <-> 1} click toggle), {@code LineChosenButton} {@code themeColor - 8388607} text color,
- * zoom {@code [0.2, 5.0]} ({@code 0.05 * delta}), pan drag, and exact {@code inMap}/{@code shouldRender} quirks.
- */
+/** Ticket machine map. Drawing and picking share the projected stops and painted line segments. */
 public final class TicketVendorMapController {
     public static final float MIN_ZOOM = 0.2f;
     public static final float MAX_ZOOM = 5.0f;
@@ -122,11 +114,11 @@ public final class TicketVendorMapController {
     }
 
     private static final class MutableLineButton {
-        final TicketSystem.StationLineMap.Line line;
+        final StationLineMap.Line line;
         final int x, y, width, height;
         boolean pressed;
 
-        MutableLineButton(TicketSystem.StationLineMap.Line line, int x, int y, int width, int height) {
+        MutableLineButton(StationLineMap.Line line, int x, int y, int width, int height) {
             this.line = line;
             this.x = x;
             this.y = y;
@@ -139,69 +131,21 @@ public final class TicketVendorMapController {
         }
     }
 
-    private static final class MutableStation {
-        final TicketSystem.StationLineMap.Station source;
-        final int themeColor;
-        int staticX, staticY;
-        float scale;
-        int x, y, width, height;
+    private record Link(Station from, Station to, StationLineMap.Connection connection) {}
 
-        MutableStation(TicketSystem.StationLineMap.Station source, int themeColor) {
-            this.source = source;
-            this.themeColor = themeColor;
-            setPos(source.mapX(), source.mapY(), source.scale());
-        }
-
-        void setPos(int nextStaticX, int nextStaticY, float nextScale) {
-            this.staticX = nextStaticX;
-            this.staticY = nextStaticY;
-            this.scale = nextScale;
-            this.width = Math.round(40.0f * nextScale);
-            this.height = Math.round(40.0f * nextScale);
-            this.x = nextStaticX - Math.round(20.0f * nextScale);
-            this.y = nextStaticY - Math.round(20.0f * nextScale);
-        }
-    }
-
-    private static final class MutableEdge {
-        final int index;
-        final TicketSystem.StationLineMap.Connection source;
-        final int rawX1, rawY1, rawX2, rawY2;
-        final int themeColor;
-        int pX1, pY1, pX2, pY2;
-        int tactics;
-
-        MutableEdge(int index, TicketSystem.StationLineMap.Connection source,
-                    int rawX1, int rawY1, int rawX2, int rawY2, int themeColor) {
-            this.index = index;
-            this.source = source;
-            this.rawX1 = rawX1;
-            this.rawY1 = rawY1;
-            this.rawX2 = rawX2;
-            this.rawY2 = rawY2;
-            this.themeColor = themeColor;
-            this.pX1 = rawX1;
-            this.pY1 = rawY1;
-            this.pX2 = rawX2;
-            this.pY2 = rawY2;
-            this.tactics = source.tactics();
-        }
-
-        boolean hasGeometry() {
-            return pX1 != pX2 || pY1 != pY2;
-        }
-    }
-
-    private final TicketSystem.StationLineMap lineMap;
+    private final StationLineMap lineMap;
     private final List<MutableLineButton> lineButtons = new ArrayList<>();
-    private final List<MutableStation> stations = new ArrayList<>();
-    private final List<MutableEdge> edges = new ArrayList<>();
-
+    private List<Station> stations = List.of();
+    private final List<Link> links = new ArrayList<>();
+    private int[] tactics;
+    private int[] quadEnds;
+    private final List<VisibleStation> stops = new ArrayList<>();
+    private final List<EdgeState> edges = new ArrayList<>();
+    private final List<TintedRect> quads = new ArrayList<>();
+    private boolean dirty = true;
     private ScreenLayout layout;
-    private int visionCentralX;
-    private int visionCentralY;
-    private int dx;
-    private int dy;
+    private double panX;
+    private double panY;
     private float zoom = 1.0f;
     private Long chosenLineId;
     private boolean dragging;
@@ -210,21 +154,24 @@ public final class TicketVendorMapController {
     private boolean resetPressed;
 
     public TicketVendorMapController() {
-        this(TicketSystem.StationLineMap.defaultGuangzhouMap());
+        this(StationLineMap.defaultGuangzhouMap());
     }
 
-    public TicketVendorMapController(TicketSystem.StationLineMap lineMap) {
+    public TicketVendorMapController(StationLineMap lineMap) {
         this.lineMap = Objects.requireNonNull(lineMap, "lineMap");
         initLayout(854, 480);
     }
 
-    /**
-     * Exact {@code H:\hexie TicketVendorScreen.init()} layout computation and widget reset.
-     */
     public void initLayout(int screenWidth, int screenHeight) {
         int guiLeft = (int) (0.1 * screenWidth);
         int guiTop = (int) (0.1 * screenHeight);
         int guiWidth = (int) (0.8 * screenWidth);
+        // Keep the whole background and the reset control reachable on ultrawide windows.
+        int maxWidth = (int) ((screenHeight - guiTop) * 15.0 / (16.0 * GUI_PROPORTION));
+        if (guiWidth > maxWidth) {
+            guiWidth = maxWidth;
+            guiLeft = (screenWidth - guiWidth) / 2;
+        }
         int guiHeight = (int) (GUI_PROPORTION * guiWidth);
         int mainBgHeight = (int) (GUI_PROPORTION * guiWidth * 16 / 15);
 
@@ -245,7 +192,7 @@ public final class TicketVendorMapController {
 
         lineButtons.clear();
         int counter = 0;
-        for (TicketSystem.StationLineMap.Line line : lineMap.lines()) {
+        for (StationLineMap.Line line : lineMap.lines()) {
             lineButtons.add(new MutableLineButton(
                     line,
                     (int) (0.1067 * guiWidth) + guiLeft,
@@ -255,7 +202,7 @@ public final class TicketVendorMapController {
             counter++;
         }
 
-        rebuildMapState(mapX, mapY, mapW, mapH);
+        rebuildMapState();
     }
 
     /** Initializes map viewport explicitly (useful for deterministic headless verification). */
@@ -265,119 +212,73 @@ public final class TicketVendorMapController {
                 mapX, mapY, mapW, mapH,
                 0, 0, 0, 0);
         lineButtons.clear();
-        rebuildMapState(mapX, mapY, mapW, mapH);
+        rebuildMapState();
     }
 
-    private void rebuildMapState(int mapX, int mapY, int mapW, int mapH) {
-        stations.clear();
-        for (TicketSystem.StationLineMap.Station st : lineMap.stations()) {
-            int color = 0xFFFFFF;
-            if (!st.lineIds().isEmpty()) {
-                color = lineMap.lineOrNull(st.lineIds().get(0)).colorRgb();
-            }
-            stations.add(new MutableStation(st, color));
+    private void rebuildMapState() {
+        stations = List.copyOf(lineMap.stations());
+        links.clear();
+        for (var connection : lineMap.connections()) {
+            var a = lineMap.station(connection.fromStationId());
+            var b = lineMap.station(connection.toStationId());
+            if (a.isPresent() && b.isPresent()) links.add(new Link(a.get(), b.get(), connection));
         }
-
-        edges.clear();
-        int idx = 0;
-        for (TicketSystem.StationLineMap.Connection con : lineMap.connections()) {
-            Optional<TicketSystem.StationLineMap.Station> a = lineMap.station(con.fromStationId());
-            Optional<TicketSystem.StationLineMap.Station> b = lineMap.station(con.toStationId());
-            if (a.isEmpty() || b.isEmpty()) continue;
-            int color = lineMap.lineOrNull(con.lineId()).colorRgb();
-            edges.add(new MutableEdge(
-                    idx++, con,
-                    a.get().mapX(), a.get().mapY(),
-                    b.get().mapX(), b.get().mapY(),
-                    color));
-        }
-
-        this.visionCentralX = mapX + mapW / 2;
-        this.visionCentralY = mapY + mapH / 2;
-        this.dx = 0;
-        this.dy = 0;
-        this.zoom = 1.0f;
-        this.chosenLineId = null;
-        this.dragging = false;
-        this.resetPressed = false;
-        translates(mapX, mapY);
+        tactics = new int[links.size()];
+        quadEnds = new int[links.size()];
+        for (int i = 0; i < links.size(); i++) tactics[i] = links.get(i).connection.tactics();
+        mouseReleased();
+        resetAll();
     }
 
-    public TicketSystem.StationLineMap lineMap() { return lineMap; }
+    public StationLineMap lineMap() { return lineMap; }
     public ScreenLayout layout() { return layout; }
     public float zoom() { return zoom; }
-    public int panDx() { return dx; }
-    public int panDy() { return dy; }
+    public int panDx() { return (int) Math.round(panX * zoom); }
+    public int panDy() { return (int) Math.round(panY * zoom); }
     public Optional<Long> chosenLineId() { return Optional.ofNullable(chosenLineId); }
     public boolean isDragging() { return dragging; }
     public boolean isResetPressed() { return resetPressed; }
     public int stationCount() { return stations.size(); }
-    public int connectionCount() { return edges.size(); }
+    public int connectionCount() { return links.size(); }
 
-    /**
-     * Exact {@code H:\hexie LineChosenButton.java:48-56} label text color calculation:
-     * {@code int color = themeColor - 8388607; return color < 0 ? color : -color;}
-     */
     public static int lineButtonTextColor(int themeColor) {
         int color = themeColor - LINE_BUTTON_COLOR_OFFSET;
         return color < 0 ? color : -color;
     }
 
-    /**
-     * Exact verbatim {@code H:\hexie TicketVendorScreen.java:186-191} map hit predicate
-     * (intentionally preserves original {@code mouseY > mapX} quirk per Secretary Override #1 / Dir #4).
-     */
     public boolean inMap(double mouseX, double mouseY) {
-        return mouseX > layout.mapX()
-                && mouseX < layout.mapX() + layout.mapW()
-                && mouseY > layout.mapX()
-                && mouseY < layout.mapY() + layout.mapH();
+        return mouseX > layout.mapX() && mouseX < layout.mapX() + layout.mapW()
+                && mouseY > layout.mapY() && mouseY < layout.mapY() + layout.mapH();
     }
 
-    /**
-     * Exact verbatim {@code H:\hexie LineMapScreenWidget.java:99-105} station visibility predicate
-     * (intentionally preserves original {@code y + height > mapX + mapH} quirk per Secretary Override #1 / Dir #4).
-     */
+    private boolean inside(long x, long y) {
+        return x >= layout.mapX() && x <= (long) layout.mapX() + layout.mapW()
+                && y >= layout.mapY() && y <= (long) layout.mapY() + layout.mapH();
+    }
+
     public boolean shouldRenderStation(int x, int y, int width, int height) {
-        if (x < layout.mapX()) return false;
-        if (x + width > layout.mapX() + layout.mapW()) return false;
-        if (y < layout.mapY()) return false;
-        if (y + height > layout.mapX() + layout.mapH()) return false;
-        return true;
+        return width > 0 && height > 0 && inside(x, y) && inside((long) x + width, (long) y + height);
     }
 
-    /**
-     * Exact verbatim {@code H:\hexie LineMapScreenWidget.java:107-113} connection visibility predicate.
-     */
     public boolean shouldRenderConnection(int x1, int y1, int x2, int y2) {
-        if (x1 < layout.mapX() || x1 > layout.mapX() + layout.mapW()) return false;
-        if (y1 < layout.mapY() || y1 > layout.mapY() + layout.mapH()) return false;
-        if (x2 > layout.mapX() + layout.mapW() || x2 < layout.mapX()) return false;
-        if (y2 > layout.mapY() + layout.mapH() || y2 < layout.mapY()) return false;
-        return true;
+        return inside(x1, y1) && inside(x2, y2);
     }
 
-    /**
-     * Per-frame pointer drag tracking matching {@code H:\hexie LineMapScreenWidget.renderWidget:53-63}.
-     */
     public void updatePointer(int mouseX, int mouseY) {
-        if (mouseX < layout.mapX() || mouseX > layout.mapX() + layout.mapW()) dragging = false;
-        if (mouseY < layout.mapY() || mouseY > layout.mapY() + layout.mapH()) dragging = false;
-        if (dragging) {
-            if (mouseX != lastX || lastY != mouseY) {
-                dx += (int) ((mouseX - lastX) * zoom);
-                dy += (int) ((mouseY - lastY) * zoom);
-                translates(mouseX - lastX, mouseY - lastY);
-                lastX = mouseX;
-                lastY = mouseY;
-            }
+        if (!dragging) return;
+        if (!inside(mouseX, mouseY)) {
+            dragging = false;
+            return;
         }
+        if (mouseX == lastX && mouseY == lastY) return;
+        // Retain sub-pixel offsets in map coordinates between zoom steps.
+        panX += (mouseX - lastX) / (double) zoom;
+        panY += (mouseY - lastY) / (double) zoom;
+        lastX = mouseX;
+        lastY = mouseY;
+        dirty = true;
     }
 
-    /**
-     * Scroll-wheel zoom matching {@code TicketVendorScreen.mouseScrolled} + {@code LineMapScreenWidget.mouseScrolled}:
-     * gated by {@link #inMap(double, double)}, adjusts zoom by {@code 0.05 * delta} clamped to {@code [0.2, 5.0]}.
-     */
     public boolean mouseScrolled(double mouseX, double mouseY, double delta) {
         if (!Double.isFinite(delta)) return false;
         if (!inMap(mouseX, mouseY)) return false;
@@ -388,35 +289,36 @@ public final class TicketVendorMapController {
     /** Adjusts zoom by {@code 0.05 * delta}, clamped strictly to {@code [0.2, 5.0]}, and rescales map geometry. */
     public void zoomBy(double delta) {
         if (!Double.isFinite(delta)) return;
-        this.zoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, this.zoom + (float) (ZOOM_STEP * delta)));
-        setScale(this.zoom);
+        float next = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, zoom + (float) (ZOOM_STEP * delta)));
+        if (zoom != next) {
+            zoom = next;
+            dirty = true;
+        }
     }
 
-    /**
-     * Handles mouse press in exact {@code H:\hexie TicketVendorScreen.mouseClicked} dispatch order:
-     * reset button -> line filter buttons -> {@link #inMap(double, double)} (stations -> connection tactics toggle -> pan drag).
-     */
+    /** Overlay buttons precede stations, route lines and the drag surface. */
     public ClickResult mouseClicked(double mouseX, double mouseY) {
         if (mouseX > layout.resetX()
                 && mouseX < layout.resetX() + layout.resetW()
                 && mouseY > layout.resetY()
                 && mouseY < layout.resetY() + layout.resetH()) {
             resetPressed = true;
-            chosenLineId = null;
-            reset();
+            resetAll();
             return ClickResult.RESET;
         }
         for (MutableLineButton button : lineButtons) {
             if (button.hit(mouseX, mouseY)) {
                 button.pressed = true;
-                chosenLineId = button.line.lineId();
+                selectLine(button.line.lineId());
                 return ClickResult.LINE_SELECTED;
             }
         }
         if (inMap(mouseX, mouseY)) {
-            ClickResult mapHit = checkMapClicked(mouseX, mouseY);
-            if (mapHit != ClickResult.NONE) {
-                return mapHit;
+            if (hitStation(mouseX, mouseY).isPresent()) return ClickResult.STATION_HIT;
+            var line = hitConnection(mouseX, mouseY);
+            if (line.isPresent()) {
+                toggleEdgeTactics(line.get().index());
+                return ClickResult.EDGE_TACTICS_TOGGLED;
             }
             dragging = true;
             lastX = (int) mouseX;
@@ -437,15 +339,16 @@ public final class TicketVendorMapController {
 
     /** Selects a line filter (or {@code null} to show all lines). */
     public void selectLine(Long lineId) {
+        if (!Objects.equals(chosenLineId, lineId)) dirty = true;
         this.chosenLineId = lineId;
     }
 
     /** Resets pan and zoom to initial {@code (dx=0, dy=0, zoom=1.0)} matching {@code LineMapScreenWidget.reset()}. */
     public void reset() {
-        this.dx = 0;
-        this.dy = 0;
-        this.zoom = 1.0f;
-        setScale(1.0f);
+        panX = panY = 0;
+        zoom = 1.0f;
+        dragging = false;
+        dirty = true;
     }
 
     /** Clears line filter and resets pan &amp; zoom (matching reset button callback). */
@@ -454,34 +357,32 @@ public final class TicketVendorMapController {
         reset();
     }
 
-    /** Toggles {@code tactics} ({@code 0 <-> 1}) for one edge by index. */
     public boolean toggleEdgeTactics(int edgeIndex) {
-        if (edgeIndex < 0 || edgeIndex >= edges.size()) return false;
-        MutableEdge e = edges.get(edgeIndex);
-        e.tactics = (e.tactics == 0) ? 1 : 0;
+        if (edgeIndex < 0 || edgeIndex >= links.size()) return false;
+        tactics[edgeIndex] = tactics[edgeIndex] == 0 ? 1 : 0;
+        dirty = true;
         return true;
     }
 
-    /** Finds the first visible station button containing {@code (mouseX, mouseY)}. */
     public Optional<VisibleStation> hitStation(double mouseX, double mouseY) {
-        for (MutableStation st : stations) {
-            if (shouldRenderStation(st.x, st.y, st.width, st.height)) {
-                if (mouseX > st.x && mouseX < st.x + st.width && mouseY > st.y && mouseY < st.y + st.height) {
-                    return Optional.of(toVisibleStation(st));
-                }
-            }
+        if (!inMap(mouseX, mouseY)) return Optional.empty();
+        project();
+        for (var st : stops) {
+            if (mouseX >= st.x() && mouseX < st.x() + st.width()
+                    && mouseY >= st.y() && mouseY < st.y() + st.height()) return Optional.of(st);
         }
         return Optional.empty();
     }
 
-    /** Finds the first visible connection edge bounding-box containing {@code (mouseX, mouseY)}. */
     public Optional<EdgeState> hitConnection(double mouseX, double mouseY) {
-        for (MutableEdge e : edges) {
-            if (shouldRenderConnection(e.pX1, e.pY1, e.pX2, e.pY2)) {
-                if (mouseX > Math.min(e.pX1, e.pX2) && mouseX < Math.max(e.pX1, e.pX2)
-                        && mouseY > Math.min(e.pY1, e.pY2) && mouseY < Math.max(e.pY1, e.pY2)) {
-                    return Optional.of(toEdgeState(e));
-                }
+        if (!inMap(mouseX, mouseY)) return Optional.empty();
+        project();
+        int q = 0;
+        for (int i = 0; i < quadEnds.length; i++) {
+            while (q < quadEnds[i]) {
+                var r = quads.get(q++);
+                if (mouseX >= r.x() && mouseX < r.x() + r.width()
+                        && mouseY >= r.y() && mouseY < r.y() + r.height()) return Optional.of(edges.get(i));
             }
         }
         return Optional.empty();
@@ -505,51 +406,72 @@ public final class TicketVendorMapController {
 
     /** Snapshot of all connection edges (including live transformed endpoints and {@code tactics 0/1}). */
     public List<EdgeState> edges() {
-        List<EdgeState> out = new ArrayList<>(edges.size());
-        for (MutableEdge e : edges) {
-            out.add(toEdgeState(e));
-        }
-        return out;
+        project();
+        return new ArrayList<>(edges);
     }
 
-    /**
-     * Produces all tinted {@code stick.png} quads for currently visible connection edges matching
-     * {@code LineMapScreenWidget.renderWidget:66-76} and {@code ConnectionLine.appendVertices:65-158}.
-     */
     public List<TintedRect> visibleConnectionQuads() {
-        List<TintedRect> out = new ArrayList<>();
-        for (MutableEdge e : edges) {
-            if (!shouldRenderConnection(e.pX1, e.pY1, e.pX2, e.pY2)
-                    || (chosenLineId != null && e.source.lineId() != chosenLineId)
-                    || !e.hasGeometry()) {
-                continue;
-            }
-            appendConnectionQuads(
-                    e.pX1, e.pY1, e.pX2, e.pY2,
-                    e.source.lineWidth(), e.tactics, e.themeColor, out);
-        }
-        return out;
+        project();
+        return new ArrayList<>(quads);
     }
 
-    /**
-     * Produces all currently visible stations matching {@code LineMapScreenWidget.renderWidget:85-93}
-     * and {@code StationButton.renderWidget:47-74}.
-     */
     public List<VisibleStation> visibleStations() {
-        List<VisibleStation> out = new ArrayList<>();
-        for (MutableStation st : stations) {
-            if (!shouldRenderStation(st.x, st.y, st.width, st.height)) continue;
-            if (chosenLineId != null && !st.source.lineIds().contains(chosenLineId)) continue;
-            out.add(toVisibleStation(st));
-        }
-        return out;
+        project();
+        return new ArrayList<>(stops);
     }
 
-    /**
-     * Exact 3-segment 45-degree chamfered {@code ConnectionLine.appendVertices} quad decomposition
-     * ({@code tactics == 0}: vertical/horizontal first then chamfer then orthogonal;
-     * {@code tactics == 1}: opposite bend orientation).
-     */
+    /** Project around the viewport center. Absolute GUI coordinates are applied only after scaling. */
+    private int x(Station station) {
+        int center = layout.mapW() / 2;
+        return layout.mapX() + center + (int) Math.round((station.mapX() - center + panX) * zoom);
+    }
+
+    private int y(Station station) {
+        int center = layout.mapH() / 2;
+        return layout.mapY() + center + (int) Math.round((station.mapY() - center + panY) * zoom);
+    }
+
+    private void project() {
+        if (!dirty) return;
+        stops.clear();
+        for (var station : stations) {
+            if (chosenLineId == null || station.lineIds().contains(chosenLineId)) projectStation(station);
+        }
+        edges.clear();
+        quads.clear();
+        for (int i = 0; i < links.size(); i++) {
+            Link link = links.get(i);
+            var c = link.connection();
+            int x1 = x(link.from), y1 = y(link.from);
+            int x2 = x(link.to), y2 = y(link.to);
+            int color = lineMap.lineOrNull(c.lineId()).colorRgb();
+            edges.add(new EdgeState(i, c.fromStationId(), c.toStationId(), c.lineId(), color, c.lineWidth(),
+                    x1, y1, x2, y2, tactics[i]));
+            if ((chosenLineId == null || c.lineId() == chosenLineId) && shouldRenderConnection(x1, y1, x2, y2)) {
+                appendConnectionQuads(x1, y1, x2, y2, c.lineWidth(), tactics[i], color, quads);
+            }
+            quadEnds[i] = quads.size();
+        }
+        dirty = false;
+    }
+
+    private void projectStation(Station station) {
+        float scale = station.scale() * zoom;
+        int size = Math.round(40.0f * scale);
+        int x = x(station) - Math.round(20.0f * scale);
+        int y = y(station) - Math.round(20.0f * scale);
+        if (!shouldRenderStation(x, y, size, size)) return;
+        int color = station.lineIds().isEmpty() ? 0xFFFFFF : lineMap.lineOrNull(station.lineIds().get(0)).colorRgb();
+        float itemScale = station.interchange() ? 0.25f : 0.3f;
+        int offset = Math.round((1.0f - itemScale) * 0.5f * size);
+        int item = Math.round(itemScale * size);
+        stops.add(new VisibleStation(station.stationId(), station.name(), station.logoItemId(), station.interchange(),
+                color, scale, x, y, size, size, x + size / 4, y + size / 4, size / 2,
+                x + offset, y + offset, item, item, x, y + (int) Math.round(0.85 * size),
+                STATION_LABEL_SCALE_FACTOR * scale));
+    }
+
+    /** Two perpendicular runs joined by a 45-degree chamfer. Tactics selects the first axis. */
     public static void appendConnectionQuads(
             int pX1, int pY1, int pX2, int pY2,
             int lineWidth, int tactics, int themeColor,
@@ -619,93 +541,4 @@ public final class TicketVendorMapController {
         }
     }
 
-    private ClickResult checkMapClicked(double mouseX, double mouseY) {
-        for (MutableStation st : stations) {
-            if (shouldRenderStation(st.x, st.y, st.width, st.height)) {
-                if (mouseX > st.x && mouseX < st.x + st.width) {
-                    if (mouseY > st.y && mouseY < st.y + st.height) {
-                        return ClickResult.STATION_HIT;
-                    }
-                }
-            }
-        }
-        for (MutableEdge e : edges) {
-            if (shouldRenderConnection(e.pX1, e.pY1, e.pX2, e.pY2)) {
-                if (mouseX > Math.min(e.pX1, e.pX2) && mouseX < Math.max(e.pX1, e.pX2)) {
-                    if (mouseY > Math.min(e.pY1, e.pY2) && mouseY < Math.max(e.pY2, e.pY1)) {
-                        e.tactics = (e.tactics == 0) ? 1 : 0;
-                        return ClickResult.EDGE_TACTICS_TOGGLED;
-                    }
-                }
-            }
-        }
-        return ClickResult.NONE;
-    }
-
-    private void translates(int px, int py) {
-        for (MutableEdge e : edges) {
-            e.pX1 += px;
-            e.pY1 += py;
-            e.pX2 += px;
-            e.pY2 += py;
-        }
-        for (MutableStation st : stations) {
-            st.setPos(st.staticX + px, st.staticY + py, st.scale);
-        }
-    }
-
-    private void setScale(float nextZoom) {
-        for (MutableEdge e : edges) {
-            e.pX1 = (int) (e.rawX1 * nextZoom);
-            e.pY1 = (int) (e.rawY1 * nextZoom);
-            e.pX2 = (int) (e.rawX2 * nextZoom);
-            e.pY2 = (int) (e.rawY2 * nextZoom);
-        }
-        for (MutableStation st : stations) {
-            st.setPos(
-                    (int) (st.source.mapX() * nextZoom),
-                    (int) (st.source.mapY() * nextZoom),
-                    st.source.scale() * nextZoom);
-        }
-        translates(layout.mapX() + (int) (dx * nextZoom), layout.mapY() + (int) (dy * nextZoom));
-        translates(-(int) ((nextZoom - 1.0f) * visionCentralX), -(int) ((nextZoom - 1.0f) * visionCentralY));
-    }
-
-    private static VisibleStation toVisibleStation(MutableStation st) {
-        float itemScale = st.source.interchange() ? 0.25f : 0.3f;
-        float itemOffset = (1.0f - itemScale) / 2.0f;
-        int markerSize = st.width / 2;
-        int markerX = st.x + st.width / 4;
-        int markerY = st.y + st.height / 4;
-        int itemX = st.x + Math.round(itemOffset * st.width);
-        int itemY = st.y + Math.round(itemOffset * st.height);
-        int itemWidth = Math.round(itemScale * st.width);
-        int itemHeight = Math.round(itemScale * st.height);
-        int labelX = st.x;
-        int labelY = st.y + (int) Math.round(0.85 * st.height);
-        float labelScale = STATION_LABEL_SCALE_FACTOR * st.scale;
-        return new VisibleStation(
-                st.source.stationId(),
-                st.source.name(),
-                st.source.logoItemId(),
-                st.source.interchange(),
-                st.themeColor,
-                st.scale,
-                st.x, st.y, st.width, st.height,
-                markerX, markerY, markerSize,
-                itemX, itemY, itemWidth, itemHeight,
-                labelX, labelY, labelScale);
-    }
-
-    private static EdgeState toEdgeState(MutableEdge e) {
-        return new EdgeState(
-                e.index,
-                e.source.fromStationId(),
-                e.source.toStationId(),
-                e.source.lineId(),
-                e.themeColor,
-                e.source.lineWidth(),
-                e.pX1, e.pY1, e.pX2, e.pY2,
-                e.tactics);
-    }
 }

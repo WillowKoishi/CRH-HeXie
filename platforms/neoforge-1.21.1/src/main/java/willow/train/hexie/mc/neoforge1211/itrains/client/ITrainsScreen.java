@@ -113,6 +113,8 @@ public final class ITrainsScreen extends Screen implements ITrainsPaneContext, I
     private final List<ColorSwatchSpot> colorSwatchSpots = new ArrayList<>();
     private @Nullable AquaColorPicker colorPicker;
     private @Nullable AquaButton applyBtn;
+    private record PendingApply(int index, ITrainsDraftState.Submission submission) {}
+    private final List<PendingApply> pendingApplies = new ArrayList<>();
 
     // macOS Dock Genie open/close transition bridge
     private final NeoForgeGenieEffectBridge genieEffect = new NeoForgeGenieEffectBridge();
@@ -210,9 +212,22 @@ public final class ITrainsScreen extends Screen implements ITrainsPaneContext, I
         if (action != ITrainsService.Action.SAVE_TEMPLATE) {
             overviewPane.onApplied();
         }
-        // Keep the per-carriage toast shown on Apply. The server already reports the count in the HUD.
-        if (action == ITrainsService.Action.APPLY_SINGLE && result.success() && !result.isBogeyOffsetFailed()) {
-            return;
+        if (action == ITrainsService.Action.APPLY_SINGLE) {
+            // Replies on this session arrive in request order. The active carriage and form
+            // fields may both have changed since the request was sent.
+            for (int i = 0; i < pendingApplies.size(); i++) {
+                PendingApply pending = pendingApplies.get(i);
+                if (pending.index != carriageIndex || pending.submission.mask != appliedMask) continue;
+                pendingApplies.remove(i).submission.confirm(result);
+                if (result.success() && !result.isBogeyOffsetFailed()) {
+                    if (carriageStates.length > 1) {
+                        showStatusFeedback(Component.translatable(ITrainsService.STATUS_APPLIED_TOAST, carriageIndex + 1),
+                                AquaTheme.AQUA_GREEN, 2500L);
+                    }
+                    return;
+                }
+                break;
+            }
         }
         Component msg = NeoForgeITrainsBridge.formatApplyResultMessage(result, carriageIndex, carriageStates.length);
         int color;
@@ -295,6 +310,7 @@ public final class ITrainsScreen extends Screen implements ITrainsPaneContext, I
             finishClosingNow();
             return;
         }
+        flushActive();
         super.resize(mc, width, height);
     }
 
@@ -425,7 +441,14 @@ public final class ITrainsScreen extends Screen implements ITrainsPaneContext, I
         }
 
         ITrainsDraftState state = draft();
+        buildToolbar(state);
+        if (hasTrainBar()) consistBar.buildWidgets(this::addRenderableWidget);
+        buildSidebar(state);
+        activePane().build(this, contentX(), contentY(), contentW());
+        buildFooter(state);
+    }
 
+    private void buildToolbar(ITrainsDraftState state) {
         // Header toolbar actions (top-right): [Flip 180°] [Save Template] [Load Template]
         int btnY = topPos + 4;
         int btnW = imageWidth >= 390 ? 54 : 44;
@@ -454,116 +477,79 @@ public final class ITrainsScreen extends Screen implements ITrainsPaneContext, I
                 }));
 
         if (consist.supportsConsistEdit()) {
-            int flipX = saveX - btnW - btnGap;
-            this.headerActionsLeftX = flipX;
-            int displayCarNo = activeCarriageIndex + 1;
-            Component flipError = consistBar.validateFlip180(activeCarriageIndex);
-            Component flipTip = flipError != null
-                    ? Component.translatable("gui.hexie.itrains.flip_tooltip_blocked", flipError)
-                    : Component.translatable("gui.hexie.itrains.flip_tooltip", displayCarNo);
-            AquaButton flipBtn = AquaButton.toolbar(flipX, btnY, btnW, 18,
-                    Component.translatable("gui.hexie.itrains.flip_carriage"), b -> {
-                        if (consistBar.isOpInFlight()) return;
-                        Component err = consistBar.validateFlip180(activeCarriageIndex);
-                        if (err != null) {
-                            showStatusFeedback(err, AquaTheme.AQUA_RED, 3000L);
-                            return;
-                        }
-                        UUID carriageId = state.initial.carriageId();
-                        if (carriageId == null) return;
-                        consistBar.setOpInFlight(true);
-                        NeoForgeITrainsBridge.sendConsistOp(
-                                sessionId,
-                                consist.trainId(),
-                                carriageId,
-                                ITrainsConsistOp.Action.FLIP_180,
-                                activeCarriageIndex);
-                        rebuildAllWidgets();
-                    }).withTooltip(Tooltip.create(flipTip));
-            flipBtn.active = !consistBar.isOpInFlight() && flipError == null;
-            addRenderableWidget(flipBtn);
+            headerActionsLeftX = saveX - btnW - btnGap;
+            Component error = consistBar.validateFlip180(activeCarriageIndex);
+            Component tip = error != null
+                    ? Component.translatable("gui.hexie.itrains.flip_tooltip_blocked", error)
+                    : Component.translatable("gui.hexie.itrains.flip_tooltip", activeCarriageIndex + 1);
+            var flip = AquaButton.toolbar(headerActionsLeftX, btnY, btnW, 18,
+                    Component.translatable("gui.hexie.itrains.flip_carriage"), b -> flipCarriage())
+                    .withTooltip(Tooltip.create(tip));
+            flip.active = !consistBar.isOpInFlight() && error == null;
+            addRenderableWidget(flip);
         }
+    }
 
-        if (hasTrainBar()) {
-            consistBar.buildWidgets(this::addRenderableWidget);
+    private void flipCarriage() {
+        if (consistBar.isOpInFlight()) return;
+        Component error = consistBar.validateFlip180(activeCarriageIndex);
+        if (error != null) {
+            showStatusFeedback(error, AquaTheme.AQUA_RED, 3000L);
+            return;
         }
+        UUID id = draft().initial.carriageId();
+        if (id == null) return;
+        flushActive();
+        consistBar.setOpInFlight(true);
+        NeoForgeITrainsBridge.sendConsistOp(sessionId, consist.trainId(), id,
+                ITrainsConsistOp.Action.FLIP_180, activeCarriageIndex);
+        rebuildAllWidgets();
+    }
 
-        // Left Finder / iTunes Source-List sidebar: row 0 = Overview, rows 1..N = hit categories
-        int topH = topAreaH();
-        int sideX = leftPos + 4;
-        int sideY = topPos + topH + SIDEBAR_HEADER_H + 4;
-        int totalRows = sidebarTotalRows();
-        int maxRows = sidebarVisibleRows();
-        int maxScroll = Math.max(0, totalRows - maxRows);
-        state.sidebarScroll = Mth.clamp(state.sidebarScroll, 0, maxScroll);
-        boolean hasScrollbar = maxScroll > 0;
-        int scrollbarPad = hasScrollbar ? 7 : 0;
-        int fullRowW = SIDEBAR_W - 5 - scrollbarPad;
-        int catTabW = SIDEBAR_W - 22 - scrollbarPad;
-        int visibleEnd = Math.min(totalRows, state.sidebarScroll + maxRows);
-
-        for (int vIdx = state.sidebarScroll; vIdx < visibleEnd; vIdx++) {
-            int rowY = sideY + (vIdx - state.sidebarScroll) * (ROW_H + 1);
-            if (vIdx == 0) {
-                AquaSidebarRow overviewRow = new AquaSidebarRow(
-                        sideX, rowY, fullRowW, ROW_H - 1,
-                        Component.translatable(ITrainsCategory.OVERVIEW_LANG_KEY),
-                        -1, state.activeCategory == null, b -> {
-                            if (state.activeCategory != null) {
-                                flushActive();
-                                state.activeCategory = null;
-                                ensureActiveSidebarRowVisible();
-                                rebuildAllWidgets();
-                            }
-                        });
-                addRenderableWidget(overviewRow);
-            } else {
-                ITrainsCategory cat = state.visibleCategories.get(vIdx - 1);
-                boolean checked = cat.inMask(state.applyMask);
-                int hits = state.counts.countFor(cat);
-                AquaCheckbox checkBtn = new AquaCheckbox(sideX, rowY, 16, ROW_H - 1, checked, b -> {
-                    flushActive();
-                    state.applyMask ^= cat.bit();
-                    rebuildAllWidgets();
-                });
-                sidebarCheckboxes.put(cat, checkBtn);
-                addRenderableWidget(checkBtn);
-
-                AquaSidebarRow tabBtn = new AquaSidebarRow(
-                        sideX + 17, rowY, catTabW, ROW_H - 1,
-                        Component.translatable(cat.langKey()), hits, cat == state.activeCategory, b -> {
-                            if (state.activeCategory != cat) {
-                                flushActive();
-                                state.activeCategory = cat;
-                                ensureActiveSidebarRowVisible();
-                                rebuildAllWidgets();
-                            }
-                        });
-                addRenderableWidget(tabBtn);
+    private void buildSidebar(ITrainsDraftState state) {
+        int x = leftPos + 4;
+        int y = topPos + topAreaH() + SIDEBAR_HEADER_H + 4;
+        int rows = sidebarTotalRows();
+        int visible = sidebarVisibleRows();
+        state.sidebarScroll = Mth.clamp(state.sidebarScroll, 0, Math.max(0, rows - visible));
+        int width = SIDEBAR_W - 5 - (rows > visible ? 7 : 0);
+        int end = Math.min(rows, state.sidebarScroll + visible);
+        for (int i = state.sidebarScroll; i < end; i++, y += ROW_H + 1) {
+            ITrainsCategory category = i == 0 ? null : state.visibleCategories.get(i - 1);
+            int offset = category == null ? 0 : 17;
+            if (category != null) {
+                var checkbox = new AquaCheckbox(x, y, 16, ROW_H - 1, category.inMask(state.applyMask),
+                        b -> selectMask(state, state.applyMask ^ category.bit()));
+                sidebarCheckboxes.put(category, checkbox);
+                addRenderableWidget(checkbox);
             }
+            addRenderableWidget(new AquaSidebarRow(x + offset, y, width - offset, ROW_H - 1,
+                    Component.translatable(OverviewPane.categoryKey(category)),
+                    category == null ? -1 : state.counts.countFor(category), category == state.activeCategory,
+                    b -> {
+                        if (state.activeCategory == category) return;
+                        flushActive();
+                        state.activeCategory = category;
+                        ensureActiveSidebarRowVisible();
+                        rebuildAllWidgets();
+                    }));
         }
+    }
 
-        // Right content pane (Overview or selected editing category)
-        activePane().build(this, contentX(), contentY(), contentW());
+    private void selectMask(ITrainsDraftState state, int mask) {
+        flushActive();
+        state.setSelectedMask(mask & state.visibleCategoryMask);
+        rebuildAllWidgets();
+    }
 
-        // Footer buttons
+    private void buildFooter(ITrainsDraftState state) {
         int footY = topPos + imageHeight - FOOTER_H + 3;
         AquaButton selectHitsBtn = AquaButton.silver(leftPos + 6, footY, 64, 18,
-                Component.translatable("gui.hexie.itrains.select_hits"), b -> {
-                    flushActive();
-                    state.applyMask = state.counts.defaultApplyMask() & state.visibleCategoryMask;
-                    rebuildAllWidgets();
-                });
-        selectHitsBtn.active = !state.visibleCategories.isEmpty();
-        addRenderableWidget(selectHitsBtn);
-
+                Component.translatable("gui.hexie.itrains.select_hits"), b -> selectMask(state, state.counts.defaultApplyMask()));
         AquaButton selectNoneBtn = AquaButton.silver(leftPos + 74, footY, 48, 18,
-                Component.translatable("gui.hexie.itrains.select_none"), b -> {
-                    flushActive();
-                    state.applyMask = 0;
-                    rebuildAllWidgets();
-                });
-        selectNoneBtn.active = !state.visibleCategories.isEmpty();
+                Component.translatable("gui.hexie.itrains.select_none"), b -> selectMask(state, 0));
+        selectHitsBtn.active = selectNoneBtn.active = !state.visibleCategories.isEmpty();
+        addRenderableWidget(selectHitsBtn);
         addRenderableWidget(selectNoneBtn);
 
         boolean multiCarTrain = carriageStates.length > 1;
@@ -575,29 +561,26 @@ public final class ITrainsScreen extends Screen implements ITrainsPaneContext, I
                         : "container.hexie.carriage_type_sign_edit_menu.cancel"),
                 b -> onClose()));
 
-        AquaButton applyButton = AquaButton.primary(leftPos + imageWidth - cancelW - applyW - 10, footY, applyW, 18,
-                Component.translatable("gui.hexie.itrains.apply"), b -> {
-                    flushActive();
-                    int effectiveMask = state.effectiveApplyMask();
-                    ITrainsTemplateModel payload = state.toData();
-                    Map<String, Map<String, String>> extraPayload = state.extraFacetsSnapshot();
-                    state.commitApplied(effectiveMask);
-                    NeoForgeITrainsBridge.sendApplySingle(
-                            sessionId, activeCarriageIndex, payload, effectiveMask, extraPayload);
-                    overviewPane.onApplied();
-                    if (multiCarTrain) {
-                        showStatusFeedback(
-                                Component.translatable("gui.hexie.itrains.applied_toast",
-                                        activeCarriageIndex + 1),
-                                AquaTheme.AQUA_GREEN, 2500L);
-                        rebuildAllWidgets();
-                    } else {
-                        onClose();
-                    }
-                });
-        applyButton.active = !state.visibleCategories.isEmpty() && state.effectiveApplyMask() != 0;
-        this.applyBtn = applyButton;
-        addRenderableWidget(applyButton);
+        applyBtn = AquaButton.primary(leftPos + imageWidth - cancelW - applyW - 10, footY, applyW, 18,
+                Component.translatable("gui.hexie.itrains.apply"), b -> applyCarriage());
+        applyBtn.active = canApply(state);
+        addRenderableWidget(applyBtn);
+    }
+
+    private boolean canApply(ITrainsDraftState state) {
+        // A reorder can move a different draft into the same server slot.
+        return !consistBar.isOpInFlight() && state.effectiveApplyMask() != 0;
+    }
+
+    private void applyCarriage() {
+        if (!canApply(draft())) return;
+        flushActive();
+        var submission = draft().submission();
+        pendingApplies.add(new PendingApply(activeCarriageIndex, submission));
+        NeoForgeITrainsBridge.sendApplySingle(sessionId, activeCarriageIndex,
+                submission.data, submission.mask, submission.facets);
+        if (carriageStates.length > 1) rebuildAllWidgets();
+        else onClose();
     }
 
     // ---- Input routing ----
@@ -1062,6 +1045,11 @@ public final class ITrainsScreen extends Screen implements ITrainsPaneContext, I
     }
 
     @Override
+    public int totalConsistSize() {
+        return consist.totalConsistSize();
+    }
+
+    @Override
     public boolean isAssembledTrain() {
         return assembledTrain;
     }
@@ -1192,7 +1180,7 @@ public final class ITrainsScreen extends Screen implements ITrainsPaneContext, I
             cb.setChecked(true);
         }
         if (applyBtn != null) {
-            applyBtn.active = !state.visibleCategories.isEmpty() && state.effectiveApplyMask() != 0;
+            applyBtn.active = canApply(state);
         }
     }
 

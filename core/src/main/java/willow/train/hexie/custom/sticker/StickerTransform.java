@@ -338,23 +338,7 @@ public final class StickerTransform {
         Objects.requireNonNull(entry, "entry");
         Objects.requireNonNull(newAnchorCell, "newAnchorCell");
         if (newAnchorCell.equals(entry.anchorCell())) return entry;
-        Vec delta = new Vec(
-                entry.anchorCell().x() - newAnchorCell.x(),
-                entry.anchorCell().y() - newAnchorCell.y(),
-                entry.anchorCell().z() - newAnchorCell.z());
-        float du = (float) delta.dot(StickerData.axisU(entry.facing()));
-        float dv = (float) delta.dot(StickerData.axisV(entry.facing()));
-        if (entry.mode() == StickerMode.WINDOW) {
-            WindowParams w = entry.window();
-            return new StickerEntry(entry.id(), newAnchorCell, entry.facing(), StickerMode.WINDOW,
-                    w.withOffset(cleanZero(w.offsetU() + du), cleanZero(w.offsetV() + dv)),
-                    entry.decal(), entry.revision());
-        }
-        DecalParams d = entry.decal();
-        return new StickerEntry(entry.id(), newAnchorCell, entry.facing(), StickerMode.DECAL,
-                entry.window(),
-                d.withOffset(cleanZero(d.offsetU() + du), cleanZero(d.offsetV() + dv)),
-                entry.revision());
+        return StickerEntry.fromAttachmentPayload(entry.toAttachmentPayload().reanchor(newAnchorCell));
     }
 
     /**
@@ -378,7 +362,7 @@ public final class StickerTransform {
             if (e == null) continue;
             boolean touches = inside(e.anchorCell(), minX, minY, minZ, maxX, maxY, maxZ);
             if (!touches) {
-                for (Cell aff : e.affectedCells()) {
+                for (Cell aff : e.footprint()) {
                     if (inside(aff, minX, minY, minZ, maxX, maxY, maxZ)) {
                         touches = true;
                         break;
@@ -412,7 +396,7 @@ public final class StickerTransform {
             if (e == null) continue;
             boolean touches = worldCells.contains(e.anchorCell());
             if (!touches) {
-                for (Cell aff : e.affectedCells()) {
+                for (Cell aff : e.footprint()) {
                     if (worldCells.contains(aff)) {
                         touches = true;
                         break;

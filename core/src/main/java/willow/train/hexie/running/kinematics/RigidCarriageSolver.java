@@ -14,7 +14,6 @@ import willow.train.hexie.consist.model.CarriageDefinition;
 import willow.train.hexie.consist.model.CouplingConnection;
 import willow.train.hexie.consist.model.CouplingEndpoint;
 import willow.train.hexie.consist.model.CouplingFacing;
-import willow.train.hexie.consist.model.CouplingKind;
 import willow.train.hexie.consist.model.MountType;
 import willow.train.hexie.track.graph.TrackGeometry;
 import willow.train.hexie.track.graph.TrackGeometry.Vector;
@@ -55,44 +54,27 @@ final class RigidCarriageSolver {
             throw new IllegalArgumentException("The rigid carriage rail anchor must be an end support");
         }
         CouplingEndpoint coupling = null;
-        double parentLength = 0, ownLength = 0;
-        double distance = parent == null ? pinned.get(first.id()) : proposed.get(first.id());
         CouplerClosure closure = null;
         if (parent != null) {
             var connection = connections.get(0);
             UUID ownId = connection.first().equals(parent.definition().id()) ? connection.second() : connection.first();
-            List<CouplingEndpoint> carCouplings = car.couplings();
-            for (int i = 0, n = carCouplings.size(); i < n; i++) {
-                CouplingEndpoint c = carCouplings.get(i);
-                if (c.id().equals(ownId)) {
-                    coupling = c;
-                    break;
-                }
-            }
+            coupling = car.coupling(ownId);
             if (coupling == null) throw new java.util.NoSuchElementException("Missing coupling " + ownId);
             if (length(vector(coupling.localPivot()).subtract(vector(high.mount().bodyPoint())))
                     < length(vector(coupling.localPivot()).subtract(vector(low.mount().bodyPoint())))) {
                 first = high;
                 last = low;
             }
-            distance = proposed.get(first.id());
-            if (coupling.kind() != CouplingKind.RIGID || parent.definition().kind() != CouplingKind.RIGID) {
-                throw new ConstraintFailure("Articulated joints require their registered constraint adapter");
-            }
-            if (!coupling.matches(parent.definition())) {
-                throw new IllegalArgumentException("Coupler models do not match");
-            }
-            parentLength = length(vector(parent.definition().effectiveComplete()).subtract(vector(parent.definition().axisPoint())));
-            ownLength = length(vector(coupling.effectiveComplete()).subtract(vector(coupling.axisPoint())));
+            double linkLength = checkedLinkLength(coupling, parent.definition());
             Vector parentPivot = parent.body().transform(parent.definition().localPivot());
             Point3 ownPivot = coupling.localPivot();
-            double linkLength = parentLength + ownLength;
             int branch = resolveBranch(car, parent, coupling, previous, proposed);
             closure = new CouplerClosure(parentPivot, ownPivot, linkLength,
                     coupling.maxExtension() + parent.definition().maxExtension(),
                     Math.max(1, car.frontExtent() + car.rearExtent()), branch);
         }
 
+        double distance = cursor(parent == null ? pinned : proposed, first);
         CoupledShape coupled = closure == null ? new CoupledShape(shape(first, last, distance), false)
                 : coupledShape(first, last, distance, closure);
         Shape shape = coupled.shape;
@@ -111,7 +93,7 @@ final class RigidCarriageSolver {
         if (coupled.broken) {
             first = car.referenceBogey();
             last = first.id().equals(high.id()) ? low : high;
-            shape = shape(first, last, proposed.get(first.id()));
+            shape = shape(first, last, cursor(proposed, first));
         }
 
         Placed placed = place(car, first, last, shape);
@@ -119,6 +101,12 @@ final class RigidCarriageSolver {
         var endpoints = solveCouplers(car, shape.pose, parent, coupling, coupled.broken);
         return new Solution(Map.of(car.id(), shape.pose), positions, endpoints,
                 coupled.broken ? List.of(connections.get(0)) : List.of());
+    }
+
+    private static double cursor(Map<UUID, Double> distances, BogeyDefinition support) {
+        Double value = distances.get(support.id());
+        if (value == null) throw new IllegalArgumentException("Missing support cursor");
+        return value;
     }
 
     private static Map<UUID, EndpointPose> solveCouplers(CarriageDefinition car, BodyPose bodyPose,
@@ -423,11 +411,6 @@ final class RigidCarriageSolver {
 
     private static Vector perpendicular(Vector up, Vector forward) {
         return up.subtract(forward.scale(up.dot(forward))).normalized();
-    }
-
-    private static EndpointPose endpoint(CouplingEndpoint endpoint, BodyPose pose) {
-        return new EndpointPose(pose.transform(endpoint.localPivot()), pose.transform(endpoint.localStart()),
-                pose.transform(endpoint.localComplete()));
     }
 
     private record RailPoint(double distance, TrackGeometry.Sample sample, BodyPose frame, Vector pivot) {}

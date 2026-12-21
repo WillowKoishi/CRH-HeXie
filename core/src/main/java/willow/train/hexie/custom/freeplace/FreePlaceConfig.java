@@ -1,10 +1,11 @@
 package willow.train.hexie.custom.freeplace;
 
-import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
 import java.util.Objects;
+import willow.train.hexie.base.collision.SeatLayout;
 import willow.train.hexie.base.math.Quat;
+import willow.train.hexie.base.space.BlockStateData;
 import willow.train.hexie.base.space.payload.FreePlaceCellData;
 import willow.train.hexie.base.spatial.model.AABB;
 import willow.train.hexie.base.spatial.model.Cell;
@@ -24,22 +25,18 @@ public record FreePlaceConfig(
         float offsetY,
         float offsetZ
 ) {
-    public static final float MAX_OFFSET = 2.0f;
+    public static final float MAX_OFFSET = FreePlaceCellData.MAX_OFFSET;
+    private static final Cell ORIGIN = new Cell(0, 0, 0);
     public static final String MODEL_HARD_SEAT = FreePlaceModel.ID_HARD_SEAT;
     public static final String MODEL_SOFT_SEAT = FreePlaceModel.ID_SOFT_SEAT;
     public static final String ITEM_MODEL_TAG = "HexieFreePlaceModel";
     public static final String SEAT_ANCHOR_PREFIX = "hexie_fp_anchor:";
 
     /** Local seat cushion offsets relative to block center {@code (0.5, 0, 0.5)} for {@code HARD_SEAT} (facing NORTH). */
-    public static final List<Vec> HARD_SEAT_LOCAL_OFFSETS = List.of(
-            new Vec(-0.25, 0.0, -0.3125),
-            new Vec(0.25, 0.0, -0.3125),
-            new Vec(0.25, 0.0, 0.3125),
-            new Vec(-0.25, 0.0, 0.3125)
-    );
+    public static final List<Vec> HARD_SEAT_LOCAL_OFFSETS = SeatLayout.HARD_SEAT_LOCAL_OFFSETS;
 
     /** Local seat anchor offset relative to block center {@code (0.5, 0.5, 0.5)} for {@code SOFT_SEAT}. */
-    public static final Vec SOFT_SEAT_LOCAL_OFFSET = new Vec(0.0, -0.5, 0.0);
+    public static final Vec SOFT_SEAT_LOCAL_OFFSET = SeatLayout.SOFT_SEAT_LOCAL_OFFSET;
 
     /** Default unoffset selection shape for seat models ({@code box(2, 0, 2, 14, 12, 14)}). */
     public static final AABB SEAT_DEFAULT_OUTLINE = new AABB(2.0 / 16.0, 0.0, 2.0 / 16.0, 14.0 / 16.0, 12.0 / 16.0, 14.0 / 16.0);
@@ -200,11 +197,7 @@ public record FreePlaceConfig(
      * (or other seat models), and an empty list for non-seat models (such as AC units).
      */
     public List<Vec> seatLocalPositions() {
-        FreePlaceModel m = model();
-        if (!m.seat()) {
-            return List.of();
-        }
-        return computeSeatPositions(0.0, 0.0, 0.0, m == FreePlaceModel.HARD_SEAT);
+        return seatWorldPositions(ORIGIN);
     }
 
     /**
@@ -212,38 +205,27 @@ public record FreePlaceConfig(
      * 1 seat for {@code SOFT_SEAT}, empty for non-seat models), transformed by YXZ rotation and sub-block offset.
      */
     public List<Vec> seatWorldPositions(Cell cell) {
-        Objects.requireNonNull(cell, "cell");
-        FreePlaceModel m = model();
-        if (!m.seat()) {
-            return List.of();
-        }
-        return computeSeatPositions(cell.x(), cell.y(), cell.z(), m == FreePlaceModel.HARD_SEAT);
+        FreePlaceModel model = model();
+        return seatPositions(cell, model == FreePlaceModel.HARD_SEAT, model.seat());
     }
 
     /** Explicit-flag overload preserved for compatibility with callers passing pre-resolved seat flags. */
     public List<Vec> seatPositions(Cell cell, boolean isHardSeat, boolean isSeat) {
         Objects.requireNonNull(cell, "cell");
-        if (!isSeat) {
-            return List.of();
-        }
-        return computeSeatPositions(cell.x(), cell.y(), cell.z(), isHardSeat);
+        return isSeat ? SeatLayout.freePlacePositions(cell, rotationQuat(), isHardSeat, offsetX, offsetY, offsetZ)
+                : List.of();
     }
 
-    private List<Vec> computeSeatPositions(double originX, double originY, double originZ, boolean isHardSeat) {
-        Quat q = rotationQuat();
-        double cx = originX + 0.5 + offsetX;
-        double cy = originY + 0.5 + offsetY;
-        double cz = originZ + 0.5 + offsetZ;
-        if (isHardSeat) {
-            List<Vec> out = new ArrayList<>(HARD_SEAT_LOCAL_OFFSETS.size());
-            for (Vec loc : HARD_SEAT_LOCAL_OFFSETS) {
-                Vec v = q.rotate(new Vec(loc.x(), -0.5 + loc.y(), loc.z()));
-                out.add(new Vec(cx + v.x(), cy + v.y(), cz + v.z()));
-            }
-            return List.copyOf(out);
+    /** Legacy free-place blocks may predate the model payload. A missing pack is not a hard seat. */
+    public static List<Vec> seatPositions(BlockStateData state, Cell cell) {
+        FreePlaceCellData data = state.payloadAs(FreePlaceCellData.class).orElse(null);
+        if (data == null) {
+            if (state.blockId().equals(FreePlaceModel.HARD_SEAT.itemId())) return DEFAULT.seatWorldPositions(cell);
+            if (state.blockId().equals(FreePlaceModel.SOFT_SEAT.itemId())) return DEFAULT.seatPositions(cell, false, true);
+            return List.of();
         }
-        Vec v = q.rotate(SOFT_SEAT_LOCAL_OFFSET);
-        return List.of(new Vec(cx + v.x(), cy + v.y(), cz + v.z()));
+        if (!FreePlaceModel.isKnownId(data.modelId())) return List.of();
+        return fromCellData(data).seatWorldPositions(cell);
     }
 
     /** Transforms a local AABB through the exact center, YXZ rotation, and sub-block offset used by all renderers. */

@@ -2,6 +2,7 @@ package dev.hexie.renderer.mc;
 
 import dev.hexie.renderer.*;
 import java.util.*;
+import org.joml.Matrix4f;
 import org.lwjgl.opengl.GL;
 import org.lwjgl.system.Platform;
 import static org.lwjgl.opengl.GL45C.*;
@@ -84,13 +85,16 @@ public final class ForwardLight {
     private static int opaqueColorTex, opaqueDepthTex;
     private static boolean ssrReady;
     private static long ssrPublishSeq = 1L;
-    private static float[] sunMatrix = {1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1};
-    private static final float[] viewProjMatrix = {1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1};
-    private static final float[] invViewProjMatrix = {1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1};
+
+    private static final float[] IDENTITY_MATRIX = {1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1};
+    private static final float[] IDENTITY_ROTATION = {1,0,0, 0,1,0, 0,0,1};
+    private static final float[] sunMatrix = IDENTITY_MATRIX.clone();
+    private static final float[] viewProjMatrix = IDENTITY_MATRIX.clone();
+    private static final float[] invViewProjMatrix = IDENTITY_MATRIX.clone();
     private static float waterCamX, waterCamY, waterCamZ, waterTimeSec;
     private static float ssrProjM22 = -1.0001f, ssrProjM32 = -0.1f, ssrInvW = 1f / 1920f, ssrInvH = 1f / 1080f;
     private static Vec shadowOrigin = Vec.ZERO;
-    private static Vec gridOrigin = Vec.ZERO;
+    private static Vec relativeGridOrigin = Vec.ZERO;
     private static float sunShadowRange = 128.0f;
     private static Sun sun = Sun.OFF;
     private static Atmosphere atmosphere = Atmosphere.DEFAULT;
@@ -98,40 +102,7 @@ public final class ForwardLight {
     private static List<Lamp> fallbackEntityLamps = List.of();
     private static int reportedLights, reportedFaces;
 
-    private static final class ProgramLayout {
-        final int enabled, sunDir, sunColor, sunMat, sunRange, shadowCamOff, gridOrigin,
-                hasShadow, hasPointAtlas, rotation, hasNormal, translucentPass,
-                shadowMap, shadowDepth, pointAtlas, lampData, lightGrid, lampCount,
-                skyZenith, skyHorizon, weather, lookParams, viewProj, invViewProj, projZ, waterCam, hasSsr, opaqueColor, opaqueDepth;
-        boolean samplersBound;
-        long lastFrameId = Long.MIN_VALUE;
-        long lastSsrSeq = Long.MIN_VALUE;
-        double lastCamX = Double.NaN, lastCamY = Double.NaN, lastCamZ = Double.NaN;
-        float[] lastRotationRef;
-        byte lastPackedNormal = -1;
-        byte lastTranslucentPass = -1;
-
-        ProgramLayout(int enabled, int sunDir, int sunColor, int sunMat, int sunRange, int shadowCamOff,
-                      int gridOrigin, int hasShadow, int hasPointAtlas, int rotation, int hasNormal, int translucentPass,
-                      int shadowMap, int shadowDepth, int pointAtlas, int lampData, int lightGrid, int lampCount,
-                      int skyZenith, int skyHorizon, int weather, int lookParams, int viewProj, int invViewProj,
-                      int projZ, int waterCam, int hasSsr, int opaqueColor, int opaqueDepth) {
-            this.enabled = enabled; this.sunDir = sunDir; this.sunColor = sunColor; this.sunMat = sunMat;
-            this.sunRange = sunRange; this.shadowCamOff = shadowCamOff; this.gridOrigin = gridOrigin;
-            this.hasShadow = hasShadow; this.hasPointAtlas = hasPointAtlas; this.rotation = rotation;
-            this.hasNormal = hasNormal; this.translucentPass = translucentPass; this.shadowMap = shadowMap; this.shadowDepth = shadowDepth;
-            this.pointAtlas = pointAtlas; this.lampData = lampData; this.lightGrid = lightGrid; this.lampCount = lampCount;
-            this.skyZenith = skyZenith; this.skyHorizon = skyHorizon; this.weather = weather; this.lookParams = lookParams;
-            this.viewProj = viewProj; this.invViewProj = invViewProj; this.projZ = projZ; this.waterCam = waterCam;
-            this.hasSsr = hasSsr; this.opaqueColor = opaqueColor; this.opaqueDepth = opaqueDepth;
-        }
-    }
-
-    private static final ProgramLayout NONE = new ProgramLayout(
-            -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
-            -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1);
     private static final Map<Integer, ProgramLayout> PROGRAM_CACHE = new HashMap<>();
-    private static final Set<Integer> SANITIZED_INACTIVE = new HashSet<>();
     private static int hotProgramId;
     private static ProgramLayout hotProgramMeta;
     private static byte cachedGpuForward = -1; // -1 unknown, 0 false, 1 true
@@ -164,7 +135,10 @@ public final class ForwardLight {
     }
 
     public static boolean needsInactiveSanitize() {
-        return !PROGRAM_CACHE.isEmpty() && SANITIZED_INACTIVE.size() < PROGRAM_CACHE.size();
+        for (ProgramLayout layout : PROGRAM_CACHE.values()) {
+            if (layout.enabled >= 0 && !layout.inactive) return true;
+        }
+        return false;
     }
 
     public static BoxTree buildBoxTree(List<Box> boxes) {
@@ -181,9 +155,7 @@ public final class ForwardLight {
         shadowDepthTex = shadowCompareSampler = shadowRawSampler = 0;
         pointAtlasTex = pointCompareSampler = lampDataTex = lightGridTex = 0;
         opaqueColorTex = opaqueDepthTex = 0;
-        ssrReady = false;
-        boundUnitsFrameSeq = Long.MIN_VALUE;
-        boundUnitsSsrSeq = Long.MIN_VALUE;
+        clearSsrSnapshot();
         sun = Sun.OFF;
         atmosphere = Atmosphere.DEFAULT;
         activePointLampCount = 0;
@@ -193,10 +165,10 @@ public final class ForwardLight {
 
     /** Releases compare/raw sampler bindings on dedicated units 4/5/7 once per frame after world rendering. */
     public static void endFrameSamplers() {
-        if (!samplersBoundActive) return;
-        samplersBoundActive = false;
         boundUnitsFrameSeq = Long.MIN_VALUE;
         boundUnitsSsrSeq = Long.MIN_VALUE;
+        if (!samplersBoundActive) return;
+        samplersBoundActive = false;
         if (supportsGpuForward()) {
             glBindSampler(UNIT_SHADOW_CMP, 0);
             glBindSampler(UNIT_SHADOW_RAW, 0);
@@ -207,6 +179,7 @@ public final class ForwardLight {
     public static void clearSsrSnapshot() {
         if (ssrReady) {
             ssrReady = false;
+            waterCamX = waterCamY = waterCamZ = waterTimeSec = 0f;
             ssrPublishSeq++;
         }
     }
@@ -224,26 +197,40 @@ public final class ForwardLight {
     public static void publishSsrSnapshot(int colorTex, int depthTex, float[] viewProj16, float[] invViewProj16,
                                           float projM22, float projM32, int texW, int texH,
                                           float camWrapX, float camY, float camWrapZ, float timeSec) {
-        if (colorTex != 0 && depthTex != 0 && viewProj16 != null && viewProj16.length == 16) {
-            opaqueColorTex = colorTex;
-            opaqueDepthTex = depthTex;
-            System.arraycopy(viewProj16, 0, viewProjMatrix, 0, 16);
-            if (invViewProj16 != null && invViewProj16.length == 16) {
-                System.arraycopy(invViewProj16, 0, invViewProjMatrix, 0, 16);
-            }
-            ssrProjM22 = projM22;
-            ssrProjM32 = projM32;
-            ssrInvW = 1.0f / Math.max(1, texW);
-            ssrInvH = 1.0f / Math.max(1, texH);
-            waterCamX = camWrapX;
-            waterCamY = camY;
-            waterCamZ = camWrapZ;
-            waterTimeSec = timeSec;
-            ssrReady = true;
-            ssrPublishSeq++;
-        } else {
+        if (colorTex == 0 || depthTex == 0 || !finiteMatrix(viewProj16)) {
             clearSsrSnapshot();
+            return;
         }
+        // The short overload supplies only the forward transform. Its inverse must describe this same frame.
+        if (invViewProj16 == null) {
+            invViewProj16 = new Matrix4f().set(viewProj16).invert().get(invViewProjMatrix);
+        }
+        if (!finiteMatrix(invViewProj16)) {
+            clearSsrSnapshot();
+            return;
+        }
+        if (invViewProj16 != invViewProjMatrix) System.arraycopy(invViewProj16, 0, invViewProjMatrix, 0, 16);
+        opaqueColorTex = colorTex;
+        opaqueDepthTex = depthTex;
+        System.arraycopy(viewProj16, 0, viewProjMatrix, 0, 16);
+        ssrProjM22 = projM22;
+        ssrProjM32 = projM32;
+        ssrInvW = 1.0f / Math.max(1, texW);
+        ssrInvH = 1.0f / Math.max(1, texH);
+        waterCamX = camWrapX;
+        waterCamY = camY;
+        waterCamZ = camWrapZ;
+        waterTimeSec = timeSec;
+        ssrReady = true;
+        ssrPublishSeq++;
+    }
+
+    private static boolean finiteMatrix(float[] values) {
+        if (values == null || values.length != 16) return false;
+        for (float value : values) {
+            if (!Float.isFinite(value)) return false;
+        }
+        return true;
     }
 
     public static Sun currentSun() { return sun; }
@@ -256,7 +243,6 @@ public final class ForwardLight {
 
     public static void invalidatePrograms() {
         PROGRAM_CACHE.clear();
-        SANITIZED_INACTIVE.clear();
         hotProgramId = 0;
         hotProgramMeta = null;
     }
@@ -278,24 +264,24 @@ public final class ForwardLight {
             List<Lamp> allLampsForEntityFallback, int casterFaceCount) {
         boolean hasSun = daylight != null && !daylight.color().equals(Vec.ZERO) && shadowTex != 0;
         boolean hasPoints = ptAtlasTex != 0 && dataTex != 0 && gridTex != 0 && pointCount > 0;
-        // Keep FULL-tier sky, atmosphere, clouds & ambient shading continuously active even at the exact twilight moment
-        // when sunY == 0 and no local lamps are nearby (eliminates vanilla flash/pop during dusk -> night transitions!).
+        // Keep sky shading active at twilight, even without shadows or local lamps.
         active = true;
         publishedFrameSeq++;
-        SANITIZED_INACTIVE.clear();
         sun = daylight != null ? daylight : Sun.OFF;
-        atmosphere = atmo != null ? atmo : Atmosphere.DEFAULT;
+        Atmosphere next = atmo != null ? atmo : Atmosphere.DEFAULT;
+        if (atmosphere.ssrEnabled() != next.ssrEnabled()) ssrPublishSeq++;
+        atmosphere = next;
         shadowDepthTex = hasSun ? shadowTex : 0;
         shadowCompareSampler = compareSampler;
         shadowRawSampler = rawSampler;
-        if (sunMat != null && sunMat.length == 16) sunMatrix = sunMat;
+        System.arraycopy(finiteMatrix(sunMat) ? sunMat : IDENTITY_MATRIX, 0, sunMatrix, 0, 16);
         sunShadowRange = Math.max(16.0f, sunRange);
         shadowOrigin = shadowOrig != null ? shadowOrig : Vec.ZERO;
         pointAtlasTex = hasPoints ? ptAtlasTex : 0;
         pointCompareSampler = ptCompareSampler;
         lampDataTex = hasPoints ? dataTex : 0;
         lightGridTex = hasPoints ? gridTex : 0;
-        gridOrigin = gridOrig != null ? gridOrig : Vec.ZERO;
+        relativeGridOrigin = (gridOrig != null ? gridOrig : Vec.ZERO).minus(shadowOrigin);
         activePointLampCount = hasPoints ? Math.min(pointCount, MAX_POINT_LAMPS) : 0;
         fallbackEntityLamps = allLampsForEntityFallback != null ? allLampsForEntityFallback : List.of();
         reportedLights = Math.max(activePointLampCount, fallbackEntityLamps.size());
@@ -338,12 +324,7 @@ public final class ForwardLight {
     }
 
     public static void draw(Vec camera, float[] rotation, boolean packedNormal, int receiverMask, Runnable original) {
-        long start = receiverMask == TARGET_WORLD ? System.nanoTime() : 0;
-        try {
-            drawReceiver(0, camera.x(), camera.y(), camera.z(), rotation, packedNormal, false, original);
-        } finally {
-            if (receiverMask == TARGET_WORLD) ClientRenderState.timings.terrainDrawNs += System.nanoTime() - start;
-        }
+        drawWithProgram(0, camera, rotation, packedNormal, receiverMask, original);
     }
 
     /** Zero-glGetInteger fast path when the caller already knows the currently bound OpenGL program ID. */
@@ -370,74 +351,11 @@ public final class ForwardLight {
     }
 
     private static ProgramLayout programMeta(int program) {
-        if (program == hotProgramId) {
-            return hotProgramMeta;
+        if (program != hotProgramId) {
+            hotProgramMeta = PROGRAM_CACHE.computeIfAbsent(program, ProgramLayout::new);
+            hotProgramId = program;
         }
-        ProgramLayout cached = PROGRAM_CACHE.computeIfAbsent(program, p -> {
-            int enabled = glGetUniformLocation(p, "hexieEnabled");
-            if (enabled < 0) return NONE;
-            return new ProgramLayout(
-                    enabled,
-                    glGetUniformLocation(p, "hexieSunDir"),
-                    glGetUniformLocation(p, "hexieSunColor"),
-                    glGetUniformLocation(p, "u_HexieSunMat"),
-                    glGetUniformLocation(p, "u_HexieSunRange"),
-                    glGetUniformLocation(p, "u_HexieShadowCamOff"),
-                    glGetUniformLocation(p, "u_HexieGridOrigin"),
-                    glGetUniformLocation(p, "u_HexieHasShadow"),
-                    glGetUniformLocation(p, "u_HexieHasPointAtlas"),
-                    glGetUniformLocation(p, "hexieRotation"),
-                    glGetUniformLocation(p, "hexieHasNormal"),
-                    glGetUniformLocation(p, "hexieTranslucentPass"),
-                    glGetUniformLocation(p, "u_HexieShadowMap"),
-                    glGetUniformLocation(p, "u_HexieShadowDepth"),
-                    glGetUniformLocation(p, "u_HexiePointAtlas"),
-                    glGetUniformLocation(p, "u_HexieLampData"),
-                    glGetUniformLocation(p, "u_HexieLightGrid"),
-                    glGetUniformLocation(p, "u_HexieLampCount"),
-                    glGetUniformLocation(p, "u_HexieSkyZenith"),
-                    glGetUniformLocation(p, "u_HexieSkyHorizon"),
-                    glGetUniformLocation(p, "u_HexieWeather"),
-                    glGetUniformLocation(p, "u_HexieLook"),
-                    glGetUniformLocation(p, "u_HexieViewProj"),
-                    glGetUniformLocation(p, "u_HexieInvViewProj"),
-                    glGetUniformLocation(p, "u_HexieProjZ"),
-                    glGetUniformLocation(p, "u_HexieWaterCam"),
-                    glGetUniformLocation(p, "u_HexieHasSsr"),
-                    glGetUniformLocation(p, "u_HexieOpaqueColor"),
-                    glGetUniformLocation(p, "u_HexieOpaqueDepth")
-            );
-        });
-        ProgramLayout resolved = cached == NONE ? null : cached;
-        hotProgramId = program;
-        hotProgramMeta = resolved;
-        return resolved;
-    }
-
-    /** Moves inactive shadow & integer grid samplers off unit 0 so sampler2DShadow/usampler2D never collide with unit 0. */
-    private static void bindSafeInactiveSamplers() {
-        if (ClientRenderState.demo != null
-                && ClientRenderState.engine().route().tier() == RenderSettings.Tier.IRIS
-                && !needsInactiveSanitize()) {
-            return;
-        }
-        int program = glGetInteger(GL_CURRENT_PROGRAM);
-        if (program == 0 || SANITIZED_INACTIVE.contains(program)) return;
-        ProgramLayout meta = programMeta(program);
-        if (meta == null) {
-            SANITIZED_INACTIVE.add(program);
-            return;
-        }
-        if (meta.shadowMap >= 0) glUniform1i(meta.shadowMap, UNIT_SHADOW_CMP);
-        if (meta.shadowDepth >= 0) glUniform1i(meta.shadowDepth, UNIT_SHADOW_RAW);
-        if (meta.pointAtlas >= 0) glUniform1i(meta.pointAtlas, UNIT_POINT_ATLAS);
-        if (meta.lampData >= 0) glUniform1i(meta.lampData, UNIT_LAMP_DATA);
-        if (meta.lightGrid >= 0) glUniform1i(meta.lightGrid, UNIT_LIGHT_GRID);
-        if (meta.opaqueColor >= 0) glUniform1i(meta.opaqueColor, UNIT_OPAQUE_COLOR);
-        if (meta.opaqueDepth >= 0) glUniform1i(meta.opaqueDepth, UNIT_OPAQUE_DEPTH);
-        if (meta.hasSsr >= 0) glUniform1i(meta.hasSsr, 0);
-        if (meta.enabled >= 0) glUniform1i(meta.enabled, 0);
-        SANITIZED_INACTIVE.add(program);
+        return hotProgramMeta;
     }
 
     private static void drawReceiver(int knownProgram, double cx, double cy, double cz, float[] rotation,
@@ -446,20 +364,37 @@ public final class ForwardLight {
             original.run();
             return;
         }
-        if (!active || ClientRenderState.engine().route().tier() != RenderSettings.Tier.FULL) {
-            bindSafeInactiveSamplers();
-            original.run();
-            return;
-        }
         int program = knownProgram > 0 ? knownProgram : glGetInteger(GL_CURRENT_PROGRAM);
-        ProgramLayout meta = program == 0 ? null : programMeta(program);
-        if (meta == null) {
+        ProgramLayout layout = program == 0 ? null : programMeta(program);
+        if (layout == null || layout.enabled < 0) {
             original.run();
             return;
         }
 
-        // OpenGL 4.5 DSA dedicated units 4..10: bind ONCE per frame / SSR snapshot (released once at endFrameSamplers!)
-        boolean hasPoints = pointAtlasTex != 0 && lampDataTex != 0 && lightGridTex != 0 && activePointLampCount > 0;
+        layout.bindSamplers();
+        if (!active || ClientRenderState.demo == null || ClientRenderState.engine().route().tier() != RenderSettings.Tier.FULL) {
+            layout.disable();
+            original.run();
+            return;
+        }
+
+        boolean reflections = ssrReady && atmosphere.ssrEnabled();
+        bindTextures(reflections);
+        layout.uploadLighting();
+        layout.uploadReflection(reflections);
+        layout.uploadCamera(cx, cy, cz, rotation, packedNormal, translucentPass);
+        layout.inactive = false;
+        glUniform1i(layout.enabled, 1);
+        try {
+            original.run();
+        } finally {
+            // The original draw may bind another program.
+            glProgramUniform1i(program, layout.enabled, 0);
+        }
+    }
+
+    // Unit bindings belong to the context. Uniform locations and values belong to each program.
+    private static void bindTextures(boolean reflections) {
         if (boundUnitsFrameSeq != publishedFrameSeq) {
             if (shadowDepthTex != 0) {
                 glBindTextureUnit(UNIT_SHADOW_CMP, shadowDepthTex);
@@ -468,7 +403,7 @@ public final class ForwardLight {
                 glBindSampler(UNIT_SHADOW_RAW, shadowRawSampler);
                 samplersBoundActive = true;
             }
-            if (hasPoints) {
+            if (activePointLampCount > 0) {
                 glBindTextureUnit(UNIT_POINT_ATLAS, pointAtlasTex);
                 glBindSampler(UNIT_POINT_ATLAS, pointCompareSampler);
                 glBindTextureUnit(UNIT_LAMP_DATA, lampDataTex);
@@ -479,9 +414,8 @@ public final class ForwardLight {
             }
             boundUnitsFrameSeq = publishedFrameSeq;
         }
-        boolean hasSsr = ssrReady && atmosphere.ssrEnabled() && opaqueColorTex != 0 && opaqueDepthTex != 0;
         if (boundUnitsSsrSeq != ssrPublishSeq) {
-            if (hasSsr) {
+            if (reflections) {
                 glBindTextureUnit(UNIT_OPAQUE_COLOR, opaqueColorTex);
                 glBindSampler(UNIT_OPAQUE_COLOR, 0);
                 glBindTextureUnit(UNIT_OPAQUE_DEPTH, opaqueDepthTex);
@@ -489,82 +423,137 @@ public final class ForwardLight {
             }
             boundUnitsSsrSeq = ssrPublishSeq;
         }
+    }
 
-        if (!meta.samplersBound) {
-            if (meta.shadowMap >= 0) glUniform1i(meta.shadowMap, UNIT_SHADOW_CMP);
-            if (meta.shadowDepth >= 0) glUniform1i(meta.shadowDepth, UNIT_SHADOW_RAW);
-            if (meta.pointAtlas >= 0) glUniform1i(meta.pointAtlas, UNIT_POINT_ATLAS);
-            if (meta.lampData >= 0) glUniform1i(meta.lampData, UNIT_LAMP_DATA);
-            if (meta.lightGrid >= 0) glUniform1i(meta.lightGrid, UNIT_LIGHT_GRID);
-            if (meta.opaqueColor >= 0) glUniform1i(meta.opaqueColor, UNIT_OPAQUE_COLOR);
-            if (meta.opaqueDepth >= 0) glUniform1i(meta.opaqueDepth, UNIT_OPAQUE_DEPTH);
-            meta.samplersBound = true;
+    private static final class ProgramLayout {
+        final int program;
+        final int enabled, sunDir, sunColor, sunMat, sunRange, shadowCamOff, gridOffset,
+                hasShadow, hasPointAtlas, rotation, hasNormal, translucentPass,
+                shadowMap, shadowDepth, pointAtlas, lampData, lightGrid, lampCount,
+                skyZenith, skyHorizon, weather, lookParams, viewProj, invViewProj, projZ, waterCam, hasSsr, opaqueColor, opaqueDepth;
+        boolean samplersBound, inactive;
+        long lastLightingSeq = Long.MIN_VALUE;
+        long lastSsrSeq = Long.MIN_VALUE;
+        double lastCamX = Double.NaN, lastCamY = Double.NaN, lastCamZ = Double.NaN;
+        boolean identityRotation;
+        int lastPackedNormal = -1;
+        int lastTranslucentPass = -1;
+
+        ProgramLayout(int program) {
+            this.program = program;
+            enabled = glGetUniformLocation(program, "hexieEnabled");
+            sunDir = location("hexieSunDir");
+            sunColor = location("hexieSunColor");
+            sunMat = location("u_HexieSunMat");
+            sunRange = location("u_HexieSunRange");
+            shadowCamOff = location("u_HexieShadowCamOff");
+            gridOffset = location("u_HexieGridOrigin");
+            hasShadow = location("u_HexieHasShadow");
+            hasPointAtlas = location("u_HexieHasPointAtlas");
+            rotation = location("hexieRotation");
+            hasNormal = location("hexieHasNormal");
+            translucentPass = location("hexieTranslucentPass");
+            shadowMap = location("u_HexieShadowMap");
+            shadowDepth = location("u_HexieShadowDepth");
+            pointAtlas = location("u_HexiePointAtlas");
+            lampData = location("u_HexieLampData");
+            lightGrid = location("u_HexieLightGrid");
+            lampCount = location("u_HexieLampCount");
+            skyZenith = location("u_HexieSkyZenith");
+            skyHorizon = location("u_HexieSkyHorizon");
+            weather = location("u_HexieWeather");
+            lookParams = location("u_HexieLook");
+            viewProj = location("u_HexieViewProj");
+            invViewProj = location("u_HexieInvViewProj");
+            projZ = location("u_HexieProjZ");
+            waterCam = location("u_HexieWaterCam");
+            hasSsr = location("u_HexieHasSsr");
+            opaqueColor = location("u_HexieOpaqueColor");
+            opaqueDepth = location("u_HexieOpaqueDepth");
         }
 
-        if (meta.lastFrameId != publishedFrameSeq) {
-            if (meta.sunDir >= 0) setVec(meta.sunDir, sun.direction());
-            if (meta.sunColor >= 0) setVec(meta.sunColor, sun.color());
-            if (meta.sunMat >= 0) glUniformMatrix4fv(meta.sunMat, false, sunMatrix);
-            if (meta.sunRange >= 0) glUniform1f(meta.sunRange, sunShadowRange);
-            if (meta.gridOrigin >= 0) setVec(meta.gridOrigin, gridOrigin.minus(shadowOrigin));
-            if (meta.hasShadow >= 0) glUniform1i(meta.hasShadow, shadowDepthTex != 0 ? 1 : 0);
-            if (meta.hasPointAtlas >= 0) glUniform1i(meta.hasPointAtlas, hasPoints ? 1 : 0);
-            if (meta.lampCount >= 0) glUniform1i(meta.lampCount, hasPoints ? activePointLampCount : 0);
-            if (meta.skyZenith >= 0) setVec(meta.skyZenith, atmosphere.skyZenith());
-            if (meta.skyHorizon >= 0) setVec(meta.skyHorizon, atmosphere.skyHorizon());
-            if (meta.weather >= 0) {
-                glUniform4f(meta.weather, atmosphere.rain(), atmosphere.wetness(),
+        private int location(String name) {
+            return enabled < 0 ? -1 : glGetUniformLocation(program, name);
+        }
+
+        // Shadow and integer samplers must have distinct units from first use, even when lighting is disabled.
+        void bindSamplers() {
+            if (samplersBound) return;
+            if (shadowMap >= 0) glUniform1i(shadowMap, UNIT_SHADOW_CMP);
+            if (shadowDepth >= 0) glUniform1i(shadowDepth, UNIT_SHADOW_RAW);
+            if (pointAtlas >= 0) glUniform1i(pointAtlas, UNIT_POINT_ATLAS);
+            if (lampData >= 0) glUniform1i(lampData, UNIT_LAMP_DATA);
+            if (lightGrid >= 0) glUniform1i(lightGrid, UNIT_LIGHT_GRID);
+            if (opaqueColor >= 0) glUniform1i(opaqueColor, UNIT_OPAQUE_COLOR);
+            if (opaqueDepth >= 0) glUniform1i(opaqueDepth, UNIT_OPAQUE_DEPTH);
+            samplersBound = true;
+        }
+
+        void disable() {
+            if (inactive) return;
+            if (hasSsr >= 0) glUniform1i(hasSsr, 0);
+            glUniform1i(enabled, 0);
+            lastSsrSeq = Long.MIN_VALUE;
+            inactive = true;
+        }
+
+        void uploadLighting() {
+            if (lastLightingSeq == publishedFrameSeq) return;
+            if (sunDir >= 0) setVec(sunDir, sun.direction());
+            if (sunColor >= 0) setVec(sunColor, sun.color());
+            if (sunMat >= 0) glUniformMatrix4fv(sunMat, false, sunMatrix);
+            if (sunRange >= 0) glUniform1f(sunRange, sunShadowRange);
+            if (gridOffset >= 0) setVec(gridOffset, relativeGridOrigin);
+            if (hasShadow >= 0) glUniform1i(hasShadow, shadowDepthTex != 0 ? 1 : 0);
+            if (hasPointAtlas >= 0) glUniform1i(hasPointAtlas, activePointLampCount > 0 ? 1 : 0);
+            if (lampCount >= 0) glUniform1i(lampCount, activePointLampCount);
+            if (skyZenith >= 0) setVec(skyZenith, atmosphere.skyZenith());
+            if (skyHorizon >= 0) setVec(skyHorizon, atmosphere.skyHorizon());
+            if (weather >= 0) {
+                glUniform4f(weather, atmosphere.rain(), atmosphere.wetness(),
                         atmosphere.sunElevation(), atmosphere.dayFactor());
             }
-            if (meta.lookParams >= 0) {
-                glUniform4f(meta.lookParams, atmosphere.ambientScale(), atmosphere.shadowSoftness(),
+            if (lookParams >= 0) {
+                glUniform4f(lookParams, atmosphere.ambientScale(), atmosphere.shadowSoftness(),
                         atmosphere.reflScale(), atmosphere.wetEnabled());
             }
-            meta.lastFrameId = publishedFrameSeq;
-            meta.lastCamX = Double.NaN;
-        }
-        if (meta.lastSsrSeq != ssrPublishSeq) {
-            if (meta.hasSsr >= 0) glUniform1i(meta.hasSsr, hasSsr ? 1 : 0);
-            if (hasSsr && meta.viewProj >= 0) glUniformMatrix4fv(meta.viewProj, false, viewProjMatrix);
-            if (hasSsr && meta.invViewProj >= 0) glUniformMatrix4fv(meta.invViewProj, false, invViewProjMatrix);
-            if (hasSsr && meta.projZ >= 0) glUniform4f(meta.projZ, ssrProjM22, ssrProjM32, ssrInvW, ssrInvH);
-            if (meta.waterCam >= 0) glUniform4f(meta.waterCam, waterCamX, waterCamY, waterCamZ, waterTimeSec);
-            meta.lastSsrSeq = ssrPublishSeq;
+            lastLightingSeq = publishedFrameSeq;
+            lastCamX = Double.NaN;
         }
 
-        if (meta.shadowCamOff >= 0 && (cx != meta.lastCamX || cy != meta.lastCamY || cz != meta.lastCamZ)) {
-            glUniform3f(meta.shadowCamOff,
-                    (float) (cx - shadowOrigin.x()),
-                    (float) (cy - shadowOrigin.y()),
-                    (float) (cz - shadowOrigin.z()));
-            meta.lastCamX = cx; meta.lastCamY = cy; meta.lastCamZ = cz;
+        void uploadReflection(boolean reflections) {
+            if (lastSsrSeq == ssrPublishSeq) return;
+            if (hasSsr >= 0) glUniform1i(hasSsr, reflections ? 1 : 0);
+            if (reflections && viewProj >= 0) glUniformMatrix4fv(viewProj, false, viewProjMatrix);
+            if (reflections && invViewProj >= 0) glUniformMatrix4fv(invViewProj, false, invViewProjMatrix);
+            if (reflections && projZ >= 0) glUniform4f(projZ, ssrProjM22, ssrProjM32, ssrInvW, ssrInvH);
+            if (waterCam >= 0) glUniform4f(waterCam, waterCamX, waterCamY, waterCamZ, waterTimeSec);
+            lastSsrSeq = ssrPublishSeq;
         }
 
-        if (meta.rotation >= 0) {
-            boolean isId = rotation[0] == 1f && rotation[4] == 1f && rotation[8] == 1f
-                    && rotation[1] == 0f && rotation[2] == 0f && rotation[3] == 0f
-                    && rotation[5] == 0f && rotation[6] == 0f && rotation[7] == 0f;
-            if (!isId || meta.lastRotationRef != rotation) {
-                glUniformMatrix3fv(meta.rotation, false, rotation);
-                meta.lastRotationRef = isId ? rotation : null;
+        void uploadCamera(double cx, double cy, double cz, float[] orientation, boolean packed, boolean translucent) {
+            if (shadowCamOff >= 0 && (cx != lastCamX || cy != lastCamY || cz != lastCamZ)) {
+                glUniform3f(shadowCamOff,
+                        (float) (cx - shadowOrigin.x()),
+                        (float) (cy - shadowOrigin.y()),
+                        (float) (cz - shadowOrigin.z()));
+                lastCamX = cx; lastCamY = cy; lastCamZ = cz;
             }
-        }
-        byte packedByte = packedNormal ? (byte) 1 : (byte) 0;
-        if (meta.hasNormal >= 0 && meta.lastPackedNormal != packedByte) {
-            glUniform1i(meta.hasNormal, packedByte);
-            meta.lastPackedNormal = packedByte;
-        }
-        byte transByte = translucentPass ? (byte) 1 : (byte) 0;
-        if (meta.translucentPass >= 0 && meta.lastTranslucentPass != transByte) {
-            glUniform1i(meta.translucentPass, transByte);
-            meta.lastTranslucentPass = transByte;
-        }
-        glUniform1i(meta.enabled, 1);
-
-        try {
-            original.run();
-        } finally {
-            glProgramUniform1i(program, meta.enabled, 0);
+            if (rotation >= 0) {
+                boolean identity = Arrays.equals(orientation, IDENTITY_ROTATION);
+                if (!identity || !identityRotation) glUniformMatrix3fv(rotation, false, orientation);
+                identityRotation = identity;
+            }
+            int normal = packed ? 1 : 0;
+            if (hasNormal >= 0 && lastPackedNormal != normal) {
+                glUniform1i(hasNormal, normal);
+                lastPackedNormal = normal;
+            }
+            int pass = translucent ? 1 : 0;
+            if (translucentPass >= 0 && lastTranslucentPass != pass) {
+                glUniform1i(translucentPass, pass);
+                lastTranslucentPass = pass;
+            }
         }
     }
 

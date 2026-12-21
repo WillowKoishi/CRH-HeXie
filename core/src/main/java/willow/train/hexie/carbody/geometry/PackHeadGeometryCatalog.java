@@ -22,7 +22,7 @@ import willow.train.hexie.base.util.MiniJson;
 /**
  * Pure-Java authored head and end-face geometry catalog for all 6 {@link HeadShellKind} static
  * player collision shells, floor clip shapes, render/control bounds, and ray-picking geometry,
- * ported verbatim from original {@code H:\hexie}:
+ * ported from legacy HeXie.
  * <ul>
  *   <li>{@code HeadGeometry} + {@code EmuCollision.ForHeadGeometry} ({@code crh2a_head_collision.json})</li>
  *   <li>{@code EmuCollision.ForCRH2EndFaceBlock} ({@code crh2a_endface})</li>
@@ -88,7 +88,7 @@ public final class PackHeadGeometryCatalog {
     private static final double EPSILON = 1.0e-9;
     private static final Face[] HORIZONTALS = {Face.NORTH, Face.EAST, Face.SOUTH, Face.WEST};
 
-    /** Exact 6 static player collision shell blocks matching {@code PlayerCollisionShell} in {@code H:\hexie}. */
+    /** Exact 6 static player collision shell blocks matching {@code PlayerCollisionShell} in legacy HeXie. */
     public enum HeadShellKind {
         CRH2A_HEAD,
         CRH2A_ENDFACE,

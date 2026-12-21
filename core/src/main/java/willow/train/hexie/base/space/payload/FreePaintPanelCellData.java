@@ -5,6 +5,7 @@ import java.util.LinkedHashSet;
 import java.util.Set;
 import willow.train.hexie.base.asset.AssetHash;
 import willow.train.hexie.base.math.MathClamp;
+import willow.train.hexie.base.text.DisplayText;
 
 /**
  * Pure-Java SSOT payload for {@code free_paint_panel} ({@code FreePaintPanelBlockEntity} / {@code FreePaintConfig}):
@@ -26,7 +27,7 @@ public record FreePaintPanelCellData(
         int edgeColorRgb,
         String presetId,
         String presetName
-) implements CellPayload {
+) implements CellPayload, PaintedFaces.Panel {
 
     public static final float MIN_THICKNESS = 1.0f;
     public static final float MAX_THICKNESS = 16.0f;
@@ -128,8 +129,8 @@ public record FreePaintPanelCellData(
         bottomHash = PayloadUtil.validSha256OrEmpty(bottomHash);
         leftHash = PayloadUtil.validSha256OrEmpty(leftHash);
         rightHash = PayloadUtil.validSha256OrEmpty(rightHash);
-        thickness = quantizeTenth(MathClamp.clamp(thickness, MIN_THICKNESS, MAX_THICKNESS));
-        depthOffset = quantizeTenth(MathClamp.clamp(depthOffset, MIN_DEPTH_OFFSET, MAX_DEPTH_OFFSET));
+        thickness = clampThickness(thickness);
+        depthOffset = clampDepthOffset(depthOffset);
         edgeColorRgb = edgeColorRgb & 0xFFFFFF;
         presetId = sanitizePresetId(presetId);
         presetName = sanitizePresetName(presetName);
@@ -141,77 +142,37 @@ public record FreePaintPanelCellData(
         return tenths == 0 ? 0.0f : (tenths / 10.0f);
     }
 
+    // Invalid dimensions still need a non-degenerate preview and the same bounds after saving.
+    static float dimension(float value, float min, float max, float fallback) {
+        return Float.isNaN(value) ? fallback : quantizeTenth(MathClamp.clamp(value, min, max));
+    }
+
+    public static float clampThickness(float value) {
+        return dimension(value, MIN_THICKNESS, MAX_THICKNESS, DEFAULT_THICKNESS);
+    }
+
+    public static float clampDepthOffset(float value) {
+        return dimension(value, MIN_DEPTH_OFFSET, MAX_DEPTH_OFFSET, DEFAULT_DEPTH_OFFSET);
+    }
+
     public static String sanitizePresetId(String raw) {
-        if (raw == null) return "";
-        String t = raw.trim();
-        return t.length() > MAX_PRESET_ID_LENGTH ? t.substring(0, MAX_PRESET_ID_LENGTH) : t;
+        return raw == null ? "" : DisplayText.truncateUtf16(raw.trim(), MAX_PRESET_ID_LENGTH);
     }
 
     public static String sanitizePresetName(String raw) {
-        if (raw == null) return "";
-        String t = raw.trim();
-        return t.length() > MAX_PRESET_NAME_LENGTH ? t.substring(0, MAX_PRESET_NAME_LENGTH) : t;
+        return raw == null ? "" : DisplayText.truncateUtf16(raw.trim(), MAX_PRESET_NAME_LENGTH);
     }
 
     public String effectiveBackHash() {
-        return switch (backMode) {
-            case INDEPENDENT -> backHash;
-            case MIRROR_FRONT -> frontHash;
-            case DEFAULT_25G_BACK -> "";
-        };
+        return effectiveHash(LocalFace.BACK);
     }
 
     public String effectiveHash(LocalFace face) {
-        if (face == null) return "";
-        return switch (face) {
-            case FRONT -> frontHash;
-            case BACK -> effectiveBackHash();
-            case TOP -> sideMode == SideMode.AUTO_EDGE ? "" : topHash;
-            case BOTTOM -> switch (sideMode) {
-                case AUTO_EDGE -> "";
-                case UNIFIED_SIDE -> topHash;
-                case INDEPENDENT_SIDES -> bottomHash;
-            };
-            case LEFT -> switch (sideMode) {
-                case AUTO_EDGE -> "";
-                case UNIFIED_SIDE -> topHash;
-                case INDEPENDENT_SIDES -> leftHash;
-            };
-            case RIGHT -> switch (sideMode) {
-                case AUTO_EDGE -> "";
-                case UNIFIED_SIDE -> topHash;
-                case INDEPENDENT_SIDES -> rightHash;
-            };
-        };
+        return panelHash(face, backMode, sideMode);
     }
 
     public String rawHash(LocalFace face) {
-        if (face == null) return "";
-        return switch (face) {
-            case FRONT -> frontHash;
-            case BACK -> backHash;
-            case TOP -> topHash;
-            case BOTTOM -> bottomHash;
-            case LEFT -> leftHash;
-            case RIGHT -> rightHash;
-        };
-    }
-
-    public float minAlongNormal() {
-        float thick = thickness / 16.0f;
-        float offset = depthOffset / 16.0f;
-        float maxAllowedMin = Math.max(0.0f, 1.0f - thick);
-        return Math.min(offset, maxAllowedMin);
-    }
-
-    public float maxAlongNormal() {
-        return minAlongNormal() + thickness / 16.0f;
-    }
-
-    public boolean hasAnyTexture() {
-        return !frontHash.isEmpty() || !backHash.isEmpty()
-                || !topHash.isEmpty() || !bottomHash.isEmpty()
-                || !leftHash.isEmpty() || !rightHash.isEmpty();
+        return storedHash(face);
     }
 
     @Override

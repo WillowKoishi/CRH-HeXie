@@ -51,11 +51,11 @@ public final class ModernMarkingPane implements ITrainsCategoryPane {
                 }));
 
         if (mm.type25zMode()) {
-            mmChs = ctx.addBox(x, y + 30, half, 16, mm.typeChs(), 64);
-            mmPinyin = ctx.addBox(x + half + 6, y + 30, half, 16, mm.typePinyin(), 64);
-            mmAbbr = ctx.addBox(x, y + 58, half / 2, 16, mm.typeAbbr(), 32);
-            mmSub = ctx.addBox(x + half / 2 + 4, y + 58, half / 2 - 4, 16, mm.subType(), 32);
-            mmNum = ctx.addBox(x + half + 6, y + 58, half - 46, 16, mm.number(), 32);
+            mmChs = ctx.addTextBox(x, y + 30, half, 16, mm.typeChs(), 64);
+            mmPinyin = ctx.addTextBox(x + half + 6, y + 30, half, 16, mm.typePinyin(), 64);
+            mmAbbr = ctx.addTextBox(x, y + 58, half / 2, 16, mm.typeAbbr(), 32);
+            mmSub = ctx.addTextBox(x + half / 2 + 4, y + 58, half / 2 - 4, 16, mm.subType(), 32);
+            mmNum = ctx.addTextBox(x + half + 6, y + 58, half - 46, 16, mm.number(), 32);
             ctx.addWidget(AquaButton.silver(x + w - 40, y + 58, 40, 16, Component.translatable("gui.hexie.itrains.random_btn"), b -> {
                 ctx.flushActive();
                 String code = mmAbbr.getValue().isBlank() ? "YZ" : mmAbbr.getValue();
@@ -63,9 +63,9 @@ public final class ModernMarkingPane implements ITrainsCategoryPane {
                 mmNum.setValue(gen);
             }));
         } else {
-            mmLegNum = ctx.addBox(x, y + 28, w, 16, mm.legacyNumber(), 64);
-            mmLegChs = ctx.addBox(x, y + 56, half, 16, mm.legacyChinese(), 64);
-            mmLegEng = ctx.addBox(x + half + 6, y + 56, half, 16, mm.legacyEnglish(), 64);
+            mmLegNum = ctx.addTextBox(x, y + 28, w, 16, mm.legacyNumber(), 64);
+            mmLegChs = ctx.addTextBox(x, y + 56, half, 16, mm.legacyChinese(), 64);
+            mmLegEng = ctx.addTextBox(x + half + 6, y + 56, half, 16, mm.legacyEnglish(), 64);
         }
 
         mmColor = ctx.addBox(x, y + 88, 108, 16, ITrainsPresets.formatHexColor(mm.color()), 16);

@@ -7,7 +7,7 @@ import dev.hexie.renderer.InstanceStyle;
 import dev.hexie.renderer.LightState;
 import dev.hexie.renderer.Pose;
 import dev.hexie.renderer.ProceduralDeform;
-import dev.hexie.renderer.StructureRevision;
+import dev.hexie.renderer.RenderKeys;
 import dev.hexie.renderer.Triangle;
 import dev.hexie.renderer.Vec;
 import dev.hexie.renderer.VectorSurfaceSpec;
@@ -22,13 +22,12 @@ import dev.hexie.renderer.neoforge.OpeningCutoutController;
 import dev.hexie.renderer.neoforge.Viewport3DRenderer;
 import dev.hexie.renderer.neoforge.text.VectorSurfaceManager;
 import dev.hexie.renderer.parse.CompiledMesh;
+import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.IdentityHashMap;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -37,10 +36,8 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicReference;
 import net.minecraft.client.Minecraft;
-import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.renderer.RenderType;
 import net.minecraft.core.BlockPos;
-import net.minecraft.core.Direction;
 import net.minecraft.world.level.BlockAndTintGetter;
 import net.minecraft.world.level.block.state.BlockState;
 import org.joml.Matrix4f;
@@ -63,6 +60,7 @@ import willow.train.hexie.render.RenderPose;
 import willow.train.hexie.render.RenderSubmission;
 import willow.train.hexie.render.VectorTextSurface;
 import willow.train.hexie.render.Viewport3DRequest;
+import willow.train.hexie.render.scene.PoseBatch;
 import willow.train.hexie.render.scene.SceneTxnQueue;
 
 /**
@@ -77,7 +75,6 @@ import willow.train.hexie.render.scene.SceneTxnQueue;
  */
 public final class HexieV3NeoForgeRenderConsumer implements RenderConsumer, PartTriangleSource {
     public static final String HOST_PROVIDER_ID = "hexie_v3_core";
-    private static final long CUT_CLUSTER_GROUP_PREFIX = 0x48584300_00000000L;
     private static final Runnable NOOP = () -> {};
 
     private static final ThreadLocal<BlockPos.MutableBlockPos> CASTER_POS =
@@ -87,20 +84,15 @@ public final class HexieV3NeoForgeRenderConsumer implements RenderConsumer, Part
     private final NeoForgeBlockLightInspector blockLightInspector = new NeoForgeBlockLightInspector(compiler);
 
     private final Map<String, RenderSubmission> submissionsBySource = new ConcurrentHashMap<>();
-    private final Map<String, CachedSurfaceList> vectorSurfacesBySource = new ConcurrentHashMap<>();
     private volatile RenderSubmission latestSubmission;
     private volatile long lastEngineClearGen = Long.MIN_VALUE;
 
-    private final it.unimi.dsi.fastutil.longs.Long2LongOpenHashMap uploadedContentSigs =
-            new it.unimi.dsi.fastutil.longs.Long2LongOpenHashMap(256);
-    { uploadedContentSigs.defaultReturnValue(Long.MIN_VALUE); }
     // A new revision must exceed the previous revision of this group, even after
     // removal. One sequence avoids retaining every departed train and text ID.
     private final java.util.concurrent.atomic.AtomicLong revision = new java.util.concurrent.atomic.AtomicLong();
-    private final Map<String, Long> surfaceContentSigs = new ConcurrentHashMap<>();
+    private final SubmittedSurfaces submittedSurfaces = new SubmittedSurfaces(revision::incrementAndGet);
     private final Map<String, GizmoOverlay> activeGizmosByChannel = new ConcurrentHashMap<>();
-    private final it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap uploadedTriCounts =
-            new it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap(256);
+    private final GroupUploads uploads = new GroupUploads(compiler, revision::incrementAndGet, this::resolveCarriageHostUuid);
     private final Map<String, DynamicTextureSpec> dynamicTextures = new ConcurrentHashMap<>();
     // Adding a new ID cannot invalidate another carriage's already confirmed textures.
     private volatile Map<String, DynamicTextureSpec> retainedPaintTextures = Collections.unmodifiableMap(dynamicTextures);
@@ -112,68 +104,46 @@ public final class HexieV3NeoForgeRenderConsumer implements RenderConsumer, Part
     private final Set<String> dirtyPaintTextures = ConcurrentHashMap.newKeySet();
     private final Map<String, Viewport3DRequest> viewport3DRequests = new ConcurrentHashMap<>();
     private final PreviewSurfaceCache previewSurfaces = new PreviewSurfaceCache();
-
-    // Channel F unified multi-cell world cut clusters (D3-10)
-    private volatile List<OpeningCutoutController.WindowOpening> lastSubmittedWorldWins = List.of();
-    private volatile Set<BlockPos> callerExternallyRenderedCuts = Set.of();
-    private volatile long worldOpeningsGeneration = 0L;
+    private final WorldCutClusters cutClusters = new WorldCutClusters(compiler, revision::incrementAndGet);
     private volatile long resourceReloadGeneration = 1L;
-    private long syncedCutClustersGeneration = Long.MIN_VALUE;
-    private long syncedCutClustersModelGen = Long.MIN_VALUE;
-    private long cutClusterEngineClearGen = Long.MIN_VALUE;
-    private long lastCutClusterSectionRev = Long.MIN_VALUE;
-    private long lastCutClusterCheckTick = Long.MIN_VALUE;
-    private long lastCutClusterRetryTick = Long.MIN_VALUE;
-    private boolean worldCutClustersNeedRetry = false;
-    private final Map<Long, WorldCutClusterGroup> activeWorldCutClusters = new ConcurrentHashMap<>();
-    private final it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<CachedGroupPose> cachedGroupPoses =
-            new it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<>(256);
-    private record BodyCut(long id, long uploaded, String key, CompiledMesh host,
-                           List<OpeningCutoutSubmission> openings) {}
-    private final it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<BodyCut> carriageBodyCutChildren =
-            new it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<>(16);
-    private static final int MAX_SHARED_DEFORMED_MESHES = 256;
     private final Map<Long, DeformedMeshSubmission> frameDeformsByGroup = new HashMap<>(64);
-    private final LinkedHashMap<String, CompiledMesh> sharedDeformedMeshes = new LinkedHashMap<>(64, 0.75f, true);
-    private long sharedDeformModelGen = Long.MIN_VALUE;
 
     // Render-thread reusable scratch collections (zero per-frame heap allocation / zero Long boxing)
-    private final it.unimi.dsi.fastutil.longs.LongOpenHashSet frameLiveGroups =
-            new it.unimi.dsi.fastutil.longs.LongOpenHashSet(128);
+    private final LongOpenHashSet frameLiveGroups =
+            new LongOpenHashSet(128);
     private final it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap batchIndexScratch =
             new it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap(64);
-    private final it.unimi.dsi.fastutil.longs.LongOpenHashSet frameLitOwnerGroups =
-            new it.unimi.dsi.fastutil.longs.LongOpenHashSet(32);
+    private final LongOpenHashSet frameLitOwnerGroups =
+            new LongOpenHashSet(32);
     private final Map<Long, List<OpeningCutoutSubmission>> frameOpeningsByGroup = new HashMap<>(16);
     private final List<List<OpeningCutoutSubmission>> frameOpeningListPool = new ArrayList<>(16);
     private final List<String> dirtyTexScratch = new ArrayList<>(16);
     private final List<CeilingLampEntry> pendingCeilingLights = new ArrayList<>(32);
     private final IdentityHashMap<LightSubmission, CachedLightConv> cachedLightConvs = new IdentityHashMap<>(128);
     private final Object ceilingLightLock = new Object();
-    // Per-source immutable submission fast-path cache: unchanged sources (e.g. world/decals/preview while trains run at 350 km/h)
-    // bypass ActionGroupFrame re-walking, contentSig hashing, style conversion & LightSubmission translation completely!
+    // An unchanged source can reuse all converted poses, styles and lights.
     private final Map<String, CachedSourceOutput> cachedSourceOutputs = new HashMap<>(8);
     private final Set<String> pendingRemoveCachedSources = ConcurrentHashMap.newKeySet();
-    private final Object cutClusterWatchLock = new Object();
-    private final it.unimi.dsi.fastutil.longs.LongOpenHashSet cutClusterWatchedCells =
-            new it.unimi.dsi.fastutil.longs.LongOpenHashSet();
-    private volatile boolean cutClusterWatchedDirty = false;
+
+    private record SourceVersion(long scene, long models, boolean basic, boolean skipLights,
+                                 InstancedCarriageBodyPartsProvider provider) {
+        boolean sameResources(SourceVersion other) {
+            return other != null && scene == other.scene && models == other.models;
+        }
+    }
 
     private static final class CachedSourceOutput {
         RenderSubmission lastSub;
-        long lastClearGen;
-        long lastModelGen;
-        boolean lastSkipLights;
-        boolean lastVanillaBasic;
+        SourceVersion version;
         final SourcePoseCache poses = new SourcePoseCache();
         Map<Long, CarriageDeform> carriageDeforms = Map.of();
         final ArrayList<LightState> lights = new ArrayList<>(16);
         final ArrayList<CeilingLampEntry> ceilingLights = new ArrayList<>(16);
 
         boolean advanceTrain(RenderSubmission sub) {
-            if (lastSub == null || !sub.sourceId().startsWith(ConsistVisualOrchestrator.SOURCE_CONSIST_PREFIX)
+            if (!sub.sourceId().startsWith(ConsistVisualOrchestrator.SOURCE_CONSIST_PREFIX)
                     || !sub.removedGroupIds().isEmpty() || !lastSub.openings().equals(sub.openings())
-                    || (!lastSkipLights && !lastSub.lights().equals(sub.lights()))
+                    || (!version.skipLights && !lastSub.lights().equals(sub.lights()))
                     || !sameDeformLayout(sub)) return false;
             if (!poses.advance(lastSub.groups(), sub.groups())) return false;
             for (int i = 0; i < sub.deformedMeshes().size(); i++) {
@@ -194,14 +164,7 @@ public final class HexieV3NeoForgeRenderConsumer implements RenderConsumer, Part
             var prior = lastSub.deformedMeshes();
             if (next.size() != prior.size()) return false;
             if (next.isEmpty()) return true;
-            boolean moving = false;
-            for (int i = 0; i < sub.groups().size(); i++) {
-                var group = sub.groups().get(i);
-                if (group.kind() == ActionGroupFrame.GroupKind.CARRIAGE_BODY && group.previousMotionPose().isPresent()) {
-                    moving = true;
-                    break;
-                }
-            }
+            boolean moving = hasMovingBody(sub);
             for (int i = 0; i < next.size(); i++) {
                 var a = prior.get(i);
                 var b = next.get(i);
@@ -217,30 +180,9 @@ public final class HexieV3NeoForgeRenderConsumer implements RenderConsumer, Part
         }
     }
 
-    private record CachedSurfaceList(String[] ids, long[] revs, Set<String> idSet) {}
-
     private record CachedLightConv(LightState state, CeilingLampEntry ceilingEntry) {}
 
     private record CeilingLampEntry(long attachId, LightState source) {}
-
-    private record WorldCutClusterGroup(long groupId, BlockPos origin, GroupPose cachedGroupPose, String geomKey,
-                                        Set<BlockPos> cells, long stateSig, long contentSig) {}
-
-    private static final class CachedGroupPose {
-        RenderPose srcCurr;
-        RenderPose srcPrev;
-        long parentId;
-        boolean bakedIdentity;
-        ActionGroupFrame.GroupKind kind;
-        List<ModelPartRef> parts;
-        InstanceStyle style;
-
-        boolean matchesGeometry(ActionGroupFrame group) {
-            return kind == group.kind() && (parts == group.parts() || parts.equals(group.parts()));
-        }
-        Pose currPose;
-        GroupPose groupPose;
-    }
 
     /**
      * Zero-extra-copy {@link ImageSource} backed directly by {@link DynamicTextureSpec#asReadOnlyByteBuffer()}
@@ -407,15 +349,12 @@ public final class HexieV3NeoForgeRenderConsumer implements RenderConsumer, Part
         ClientRenderState.drainDirtyWorldChunks(out);
     }
 
-    /** Event-driven single-block notification so cutout clusters re-verify ONLY when a watched cell/neighbor changes. */
     public void onWorldBlockChangedForCutClusters(BlockPos pos) {
-        if (pos == null || activeWorldCutClusters.isEmpty()) return;
-        long packed = pos.asLong();
-        synchronized (cutClusterWatchLock) {
-            if (cutClusterWatchedCells.contains(packed)) {
-                cutClusterWatchedDirty = true;
-            }
-        }
+        if (pos != null) cutClusters.blockChanged(pos);
+    }
+
+    public void onWorldChunkChangedForCutClusters(long chunk) {
+        cutClusters.chunkChanged(chunk);
     }
 
     private static final Map<net.minecraft.world.level.block.entity.BlockEntityType<?>, Boolean> SKIP_WORLD_BE_CACHE =
@@ -483,8 +422,6 @@ public final class HexieV3NeoForgeRenderConsumer implements RenderConsumer, Part
 
     private volatile InstancedCarriageBodyPartsProvider carriageBodyPartsProvider;
     private volatile java.util.function.Function<Long, UUID> carriageUuidResolver;
-    private final Map<Long, BlockPos> carriageBodyAnchorPos = new ConcurrentHashMap<>();
-    private final Map<Long, String> uploadedCarriageSpecialModelKeys = new ConcurrentHashMap<>();
 
     public void registerFrameCollector(FrameCollector collector) {
         if (collector != null && !frameCollectors.contains(collector)) {
@@ -611,9 +548,8 @@ public final class HexieV3NeoForgeRenderConsumer implements RenderConsumer, Part
     public void onResourceReload() {
         // Model caches are invalidated & re-prewarmed inside ModelEvent.BakingCompleted (which precedes
         // ResourceManagerReloadListener in SimpleReloadInstance), so do NOT wipe freshly prewarmed meshes here!
-        uploadedContentSigs.clear();
-        uploadedTriCounts.clear();
-        clearBodies(ClientRenderState.demo == null ? null : ClientRenderState.engine());
+        uploads.clear(ClientRenderState.demo == null ? null : ClientRenderState.engine(), true);
+        cachedSourceOutputs.clear();
         clearPreviewSurfaces();
         EndFaceDeformEmitter.clearDeformCache();
         dirtyPaintTextures.addAll(dynamicTextures.keySet());
@@ -621,7 +557,6 @@ public final class HexieV3NeoForgeRenderConsumer implements RenderConsumer, Part
             src.registeredClearGen = Long.MIN_VALUE;
         }
         resourceReloadGeneration++;
-        worldOpeningsGeneration++;
         var vsMgr = HexieClient.vectorSurfaces();
         if (vsMgr != null) {
             vsMgr.invalidateUploaded();
@@ -631,7 +566,25 @@ public final class HexieV3NeoForgeRenderConsumer implements RenderConsumer, Part
     @Override
     public void accept(RenderSubmission submission) {
         if (submission == null) return;
-        this.latestSubmission = submission;
+        latestSubmission = submission;
+        trackSource(submission);
+        for (var mesh : submission.proceduralMeshes()) compiler.registerProceduralMesh(mesh);
+        for (var texture : submission.dynamicTextures()) acceptTexture(texture);
+
+        var manager = HexieClient.vectorSurfaces();
+        if (manager != null) {
+            submittedSurfaces.replace(submission.sourceId(), submission.vectorTextSurfaces(), manager,
+                    ClientRenderState.demo != null ? ClientRenderState.engine() : null);
+        }
+        for (var request : submission.viewport3DRequests()) viewport3DRequests.put(request.requestId(), request);
+        for (var gizmo : submission.gizmoOverlays()) acceptGizmo(toGizmoOverlay(gizmo));
+        if (!submission.openings().isEmpty()) {
+            cutClusters.submit(HexieClient.cutoutController(), submission.openings(), Set.of(), false);
+        }
+        for (long removed : submission.removedGroupIds()) onGroupRemoved(removed);
+    }
+
+    private void trackSource(RenderSubmission submission) {
         String srcId = submission.sourceId();
         boolean isEmptyDynamic = submission.groups().isEmpty()
                 && submission.lights().isEmpty()
@@ -640,171 +593,34 @@ public final class HexieV3NeoForgeRenderConsumer implements RenderConsumer, Part
                 && submission.openings().isEmpty()
                 && submission.deformedMeshes().isEmpty();
         if (isEmptyDynamic) {
-            this.submissionsBySource.remove(srcId);
-            this.pendingRemoveCachedSources.add(srcId);
+            submissionsBySource.remove(srcId);
+            pendingRemoveCachedSources.add(srcId);
         } else {
-            this.pendingRemoveCachedSources.remove(srcId);
-            this.submissionsBySource.put(srcId, submission);
-        }
-
-        // Channel C: pure-Java procedural meshes generated in :core -> revision-keyed CompiledMesh cache
-        for (ProceduralMeshSpec pm : submission.proceduralMeshes()) {
-            compiler.registerProceduralMesh(pm);
-        }
-
-        // Channel B: dynamic textures (single-copy: retains immutable DynamicTextureSpec directly)
-        for (DynamicTextureSpec tex : submission.dynamicTextures()) {
-            DynamicTextureSpec prev = dynamicTextures.get(tex.textureId());
-            if (prev == null || prev.revision() != tex.revision()) {
-                dynamicTextures.put(tex.textureId(), tex);
-                if (prev != null && tex.textureId().startsWith("paint:")) {
-                    retainedPaintTextures = Collections.unmodifiableMap(dynamicTextures);
-                }
-                dirtyPaintTextures.add(tex.textureId());
-            }
-        }
-
-        // Channel B: 2D vector & typography surfaces -> standalone renderer VectorSurfaceManager
-        // Track active surfaces per sourceId so broken/removed signs are cleanly evicted; fast-path
-        // unchanged ordered (surfaceId, revision) lists with ZERO HashSet allocations on moving frames!
-        var vsMgr = HexieClient.vectorSurfaces();
-        if (vsMgr != null) {
-            List<VectorTextSurface> surfaces = submission.vectorTextSurfaces();
-            CachedSurfaceList prev = vectorSurfacesBySource.get(srcId);
-            int n = surfaces.size();
-            boolean unchanged = false;
-            if (n == 0) {
-                unchanged = (prev == null || prev.ids.length == 0);
-            } else if (prev != null && prev.ids.length == n) {
-                unchanged = true;
-                for (int i = 0; i < n; i++) {
-                    VectorTextSurface s = surfaces.get(i);
-                    if (prev.revs[i] != s.revision() || !prev.ids[i].equals(s.surfaceId())) {
-                        unchanged = false;
-                        break;
-                    }
-                }
-            }
-            if (!unchanged) {
-                Set<String> currSurfaces;
-                if (n == 0) {
-                    currSurfaces = Set.of();
-                    vectorSurfacesBySource.remove(srcId);
-                } else {
-                    String[] nextIds = new String[n];
-                    long[] nextRevs = new long[n];
-                    currSurfaces = new HashSet<>(n * 2);
-                    for (int i = 0; i < n; i++) {
-                        VectorTextSurface surface = surfaces.get(i);
-                        String sid = surface.surfaceId();
-                        long nextSig = surface.revision();
-                        nextIds[i] = sid;
-                        nextRevs[i] = nextSig;
-                        currSurfaces.add(sid);
-                        Long prevSig = surfaceContentSigs.get(sid);
-                        if (prevSig == null || prevSig != nextSig) {
-                            vsMgr.submit(toVectorSurfaceSpec(surface, revision.incrementAndGet()));
-                            surfaceContentSigs.put(sid, nextSig);
-                        }
-                    }
-                    vectorSurfacesBySource.put(srcId, new CachedSurfaceList(nextIds, nextRevs, currSurfaces));
-                }
-                if (prev != null && !prev.idSet.isEmpty()) {
-                    HexieRenderEngine engine = ClientRenderState.demo != null ? ClientRenderState.engine() : null;
-                    for (String staleId : prev.idSet) {
-                        if (!currSurfaces.contains(staleId)) {
-                            vsMgr.remove(staleId, engine);
-                            surfaceContentSigs.remove(staleId);
-                        }
-                    }
-                }
-            }
-        }
-
-        // Channel D: 3D GUI / item viewports
-        for (Viewport3DRequest req : submission.viewport3DRequests()) {
-            viewport3DRequests.put(req.requestId(), req);
-        }
-
-        // Channel E: world/local gizmos -> standalone renderer GizmoOverlayRenderer (retained across engine.clear())
-        for (GizmoOverlaySubmission gizmo : submission.gizmoOverlays()) {
-            GizmoOverlay overlay = toGizmoOverlay(gizmo);
-            if (overlay.primitives().isEmpty()) {
-                activeGizmosByChannel.remove(overlay.channelId());
-            } else {
-                activeGizmosByChannel.put(overlay.channelId(), overlay);
-            }
-            if (ClientRenderState.demo != null) {
-                ClientRenderState.engine().setGizmoOverlay(overlay);
-            }
-        }
-
-        // Channel F: world-anchored parametric window cutouts -> standalone renderer OpeningCutoutController
-        OpeningCutoutController cc = HexieClient.cutoutController();
-        if (cc != null && !submission.openings().isEmpty()) {
-            List<OpeningCutoutController.WindowOpening> worldWins = null;
-            Set<BlockPos> externalCuts = null;
-            for (OpeningCutoutSubmission op : submission.openings()) {
-                if (op.ownerGroupId() == 0L && op.kind() == OpeningCutoutSubmission.CutoutKind.PARAMETRIC_WINDOW) {
-                    if (worldWins == null) worldWins = new ArrayList<>();
-                    worldWins.add(new OpeningCutoutController.WindowOpening(
-                            op.openingId(), toPose(op.placement()), toVec(op.inwardNormal()), op.parameters()));
-                    if (!op.externallyRenderedCuts().isEmpty()) {
-                        if (externalCuts == null) externalCuts = new HashSet<>();
-                        for (Cell c : op.externallyRenderedCuts()) {
-                            externalCuts.add(new BlockPos(c.x(), c.y(), c.z()));
-                        }
-                    }
-                }
-            }
-            if (worldWins != null) {
-                Set<BlockPos> immutableExt = externalCuts == null ? Set.of() : Set.copyOf(externalCuts);
-                // Only update OpeningCutoutController when world openings actually change; avoids the
-                // 40 Hz ping-pong wiping syncWorldCutClusters' externallyRenderedCuts & remeshing chunks!
-                if (!worldWins.equals(lastSubmittedWorldWins) || !immutableExt.equals(callerExternallyRenderedCuts)) {
-                    this.lastSubmittedWorldWins = List.copyOf(worldWins);
-                    this.callerExternallyRenderedCuts = immutableExt;
-                    cc.updateWorldOpenings(worldWins, immutableExt);
-                    this.worldOpeningsGeneration++;
-                }
-            }
-        }
-
-        for (Long removed : submission.removedGroupIds()) {
-            onGroupRemoved(removed);
+            pendingRemoveCachedSources.remove(srcId);
+            submissionsBySource.put(srcId, submission);
         }
     }
 
-    private void releaseBody(long groupId) {
-        String key = uploadedCarriageSpecialModelKeys.remove(groupId);
-        if (key == null) return;
-        compiler.evictCarriageSpecialCache(groupId);
-        if (ClientRenderState.demo != null && !uploadedCarriageSpecialModelKeys.containsValue(key)) {
-            ClientRenderState.engine().unregisterModel(key);
+    private void acceptTexture(DynamicTextureSpec texture) {
+        String id = texture.textureId();
+        DynamicTextureSpec previous = dynamicTextures.get(id);
+        if (previous != null && previous.revision() == texture.revision()) return;
+        dynamicTextures.put(id, texture);
+        if (previous != null && id.startsWith("paint:")) {
+            retainedPaintTextures = Collections.unmodifiableMap(dynamicTextures);
         }
+        dirtyPaintTextures.add(id);
     }
 
-    private void clearBodies(HexieRenderEngine engine) {
-        if (engine != null) uploadedCarriageSpecialModelKeys.values().forEach(engine::unregisterModel);
-        uploadedCarriageSpecialModelKeys.clear();
-        compiler.clearPanelParts(engine == null ? key -> {} : engine::unregisterModel);
-        compiler.clearCarriageBatches();
-        compiler.prepareBlockShadows(false);
+    private void acceptGizmo(GizmoOverlay overlay) {
+        if (overlay.primitives().isEmpty()) activeGizmosByChannel.remove(overlay.channelId());
+        else activeGizmosByChannel.put(overlay.channelId(), overlay);
+        if (ClientRenderState.demo != null) ClientRenderState.engine().setGizmoOverlay(overlay);
     }
 
     @Override
     public void onGroupRemoved(long groupId) {
-        uploadedContentSigs.remove(groupId);
-        uploadedTriCounts.remove(groupId);
-        cachedGroupPoses.remove(groupId);
-        carriageBodyAnchorPos.remove(groupId);
-        releaseBody(groupId);
-        BodyCut cutChild = carriageBodyCutChildren.remove(groupId);
-        if (ClientRenderState.demo != null) {
-            HexieRenderEngine engine = ClientRenderState.engine();
-            engine.removeGroup(groupId);
-            dropCut(engine, cutChild);
-        }
+        uploads.remove(ClientRenderState.demo == null ? null : ClientRenderState.engine(), groupId);
     }
 
     /** Explicitly removes a dynamic texture and publishes {@link ImageSource.Removed} ({@code D3-11}). */
@@ -851,31 +667,8 @@ public final class HexieV3NeoForgeRenderConsumer implements RenderConsumer, Part
         clearPreviewSurfaces();
         EndFaceDeformEmitter.clearDeformCache();
 
-        for (WorldCutClusterGroup cluster : activeWorldCutClusters.values()) {
-            if (engine != null) {
-                engine.removeGroup(cluster.groupId);
-                engine.unregisterModel(cluster.geomKey);
-            }
-        }
-        activeWorldCutClusters.clear();
-        lastSubmittedWorldWins = List.of();
-        callerExternallyRenderedCuts = Set.of();
-        worldOpeningsGeneration++;
-        syncedCutClustersGeneration = Long.MIN_VALUE;
-        syncedCutClustersModelGen = Long.MIN_VALUE;
-        cutClusterEngineClearGen = Long.MIN_VALUE;
-        lastCutClusterSectionRev = Long.MIN_VALUE;
-        lastCutClusterCheckTick = Long.MIN_VALUE;
-        lastCutClusterRetryTick = Long.MIN_VALUE;
-        worldCutClustersNeedRetry = false;
-        cachedGroupPoses.clear();
-        carriageBodyCutChildren.clear();
-        if (engine != null && !sharedDeformedMeshes.isEmpty()) {
-            for (String defKey : sharedDeformedMeshes.keySet()) {
-                engine.unregisterModel(defKey);
-            }
-        }
-        sharedDeformedMeshes.clear();
+        cutClusters.clear(engine);
+        uploads.clear(engine, false);
         cachedLightConvs.clear();
 
         synchronized (ceilingLightLock) {
@@ -886,15 +679,9 @@ public final class HexieV3NeoForgeRenderConsumer implements RenderConsumer, Part
         submissionsBySource.clear();
         cachedSourceOutputs.clear();
         pendingRemoveCachedSources.clear();
-        uploadedTriCounts.clear();
-        vectorSurfacesBySource.clear();
-        uploadedContentSigs.clear();
-        carriageBodyAnchorPos.clear();
-        clearBodies(engine);
+        submittedSurfaces.clear();
         compiler.clearSessionProceduralMeshes(engine != null ? engine::unregisterModel : key -> {});
-        surfaceContentSigs.clear();
         activeGizmosByChannel.clear();
-        uploadedTriCounts.clear();
         dynamicTextures.clear();
         retainedPaintTextures = Collections.unmodifiableMap(dynamicTextures);
         dirtyPaintTextures.clear();
@@ -916,51 +703,7 @@ public final class HexieV3NeoForgeRenderConsumer implements RenderConsumer, Part
 
     @Override
     public void replaceWorldOpenings(List<OpeningCutoutSubmission> openings, Set<Cell> externallyRenderedCuts) {
-        OpeningCutoutController cc = HexieClient.cutoutController();
-        if (cc == null) return;
-
-        Set<BlockPos> callerExt = null;
-        if (externallyRenderedCuts != null && !externallyRenderedCuts.isEmpty()) {
-            callerExt = new HashSet<>(externallyRenderedCuts.size() * 2);
-            for (Cell c : externallyRenderedCuts) {
-                if (c != null) callerExt.add(new BlockPos(c.x(), c.y(), c.z()));
-            }
-        }
-
-        List<OpeningCutoutController.WindowOpening> worldWins;
-        if (openings == null || openings.isEmpty()) {
-            worldWins = List.of();
-        } else {
-            worldWins = new ArrayList<>(openings.size());
-            for (int i = 0, n = openings.size(); i < n; i++) {
-                OpeningCutoutSubmission op = openings.get(i);
-                if (op.kind() == OpeningCutoutSubmission.CutoutKind.PARAMETRIC_WINDOW) {
-                    worldWins.add(new OpeningCutoutController.WindowOpening(
-                            op.openingId(), toPose(op.placement()), toVec(op.inwardNormal()), op.parameters()));
-                    if (!op.externallyRenderedCuts().isEmpty()) {
-                        if (callerExt == null) callerExt = new HashSet<>();
-                        for (Cell c : op.externallyRenderedCuts()) {
-                            callerExt.add(new BlockPos(c.x(), c.y(), c.z()));
-                        }
-                    }
-                }
-            }
-        }
-
-        Set<BlockPos> immutableExt = callerExt == null ? Set.of() : Set.copyOf(callerExt);
-        this.lastSubmittedWorldWins = List.copyOf(worldWins);
-        this.callerExternallyRenderedCuts = immutableExt;
-        // Preserve currently active world cut-cluster cells so OpeningCutoutController never flickers/remeshes.
-        Set<BlockPos> effectiveExt = immutableExt;
-        if (!activeWorldCutClusters.isEmpty()) {
-            Set<BlockPos> merged = new HashSet<>(immutableExt);
-            for (WorldCutClusterGroup g : activeWorldCutClusters.values()) {
-                merged.addAll(g.cells);
-            }
-            effectiveExt = merged;
-        }
-        cc.updateWorldOpenings(worldWins, effectiveExt);
-        this.worldOpeningsGeneration++;
+        cutClusters.submit(HexieClient.cutoutController(), openings, externallyRenderedCuts, true);
     }
 
     @Override
@@ -1035,98 +778,132 @@ public final class HexieV3NeoForgeRenderConsumer implements RenderConsumer, Part
             frameCollectors.get(i).onRenderFrame(frameId, partialTick);
         }
         long clearGen = engine.clearGeneration();
-        if (clearGen != lastEngineClearGen) {
-            lastEngineClearGen = clearGen;
-            clearBodies(engine);
-            uploadedContentSigs.clear();
-            uploadedTriCounts.clear();
-            cachedGroupPoses.clear();
-            carriageBodyCutChildren.clear();
-            sharedDeformedMeshes.clear();
-            sharedDeformModelGen = Long.MIN_VALUE;
-            cachedLightConvs.clear();
-            cachedSourceOutputs.clear();
-            dirtyPaintTextures.addAll(dynamicTextures.keySet());
-            for (SpecImageSource src : registeredDynamicImages.values()) {
-                src.registeredClearGen = Long.MIN_VALUE;
-            }
-            var vsMgr = HexieClient.vectorSurfaces();
-            if (vsMgr != null) {
-                vsMgr.invalidateUploaded();
-            }
-            for (GizmoOverlay overlay : activeGizmosByChannel.values()) {
-                engine.setGizmoOverlay(overlay);
-            }
-        }
-
+        if (clearGen != lastEngineClearGen) resetUploads(engine, clearGen);
         flushPendingTextures(engine);
-
-        frameLiveGroups.clear();
-        frameLitOwnerGroups.clear();
-        synchronized (ceilingLightLock) {
-            pendingCeilingLights.clear();
-        }
-        boolean vanillaBasicTier = activeTier == RenderSettings.Tier.BASIC;
-        boolean irisTier = activeTier == RenderSettings.Tier.IRIS;
-        boolean skipLights = irisTier || (!vanillaBasicTier && engine.settings().isDisabled());
-        long curModelGen = compiler.modelGeneration() ^ (resourceReloadGeneration * 0x9E3779B97F4A7C15L);
-        boolean interiorLighting = vanillaBasicTier && Minecraft.getInstance() != null && Minecraft.getInstance().level != null;
-
-        int uploadedBeforeCount = uploadedContentSigs.size();
-        int matchedExistingUploaded = 0;
-
-        if (!pendingRemoveCachedSources.isEmpty()) {
-            var pit = pendingRemoveCachedSources.iterator();
-            while (pit.hasNext()) {
-                String rmSrc = pit.next();
-                pit.remove();
-                if (!submissionsBySource.containsKey(rmSrc)) {
-                    cachedSourceOutputs.remove(rmSrc);
-                }
+        discardRemovedSources();
+        var changed = uploads.invalidateParts(engine);
+        if (!changed.isEmpty()) {
+            for (var cache : cachedSourceOutputs.values()) {
+                if (cache.poses.intersects(changed)) cache.lastSub = null;
             }
         }
-        // Merge all active render sources, giving the first submission of each group ownership for this frame.
-        if (!submissionsBySource.isEmpty()) {
-            if (interiorLighting) {
-                for (RenderSubmission sub : submissionsBySource.values()) {
-                    if (sub == null) continue;
-                    List<LightSubmission> lights = sub.lights();
-                    for (int i = 0, n = lights.size(); i < n; i++) {
-                        LightSubmission ls = lights.get(i);
-                        if (ls.enabled() && ls.intensity() > 0.05) {
-                            frameLitOwnerGroups.add(ls.ownerGroupId());
-                            if (ls.attachmentId() != ActionGroupFrame.ROOT_PARENT) {
-                                frameLitOwnerGroups.add(ls.attachmentId());
-                            }
+
+        boolean basic = activeTier == RenderSettings.Tier.BASIC;
+        boolean skipLights = activeTier == RenderSettings.Tier.IRIS || (!basic && engine.settings().isDisabled());
+        var version = new SourceVersion(clearGen, modelGeneration(), basic, skipLights, carriageBodyPartsProvider);
+        new SourceFrame(engine, version, partialTick, outPoses, outDeforms, outLights).collect();
+
+        syncWorldCutClusters(engine, outPoses, frameLiveGroups, clearGen);
+        var parts = externalCarriageParts;
+        if (parts != null) parts.collect(engine, partialTick, frameLiveGroups::contains, outPoses);
+        var surfaces = HexieClient.vectorSurfaces();
+        if (surfaces != null) surfaces.sync(engine, outPoses, frameLiveGroups);
+    }
+
+    private long modelGeneration() {
+        return compiler.modelGeneration() ^ (resourceReloadGeneration * 0x9E3779B97F4A7C15L);
+    }
+
+    private void resetUploads(HexieRenderEngine engine, long clearGen) {
+        lastEngineClearGen = clearGen;
+        uploads.clear(engine, true);
+        cachedLightConvs.clear();
+        cachedSourceOutputs.clear();
+        dirtyPaintTextures.addAll(dynamicTextures.keySet());
+        for (SpecImageSource src : registeredDynamicImages.values()) {
+            src.registeredClearGen = Long.MIN_VALUE;
+        }
+        var vsMgr = HexieClient.vectorSurfaces();
+        if (vsMgr != null) {
+            vsMgr.invalidateUploaded();
+        }
+        for (GizmoOverlay overlay : activeGizmosByChannel.values()) {
+            engine.setGizmoOverlay(overlay);
+        }
+    }
+
+    private void discardRemovedSources() {
+        if (pendingRemoveCachedSources.isEmpty()) return;
+        var pending = pendingRemoveCachedSources.iterator();
+        while (pending.hasNext()) {
+            String id = pending.next();
+            pending.remove();
+            if (!submissionsBySource.containsKey(id)) cachedSourceOutputs.remove(id);
+        }
+    }
+
+    private static boolean hasMovingBody(RenderSubmission sub) {
+        for (int i = 0; i < sub.groups().size(); i++) {
+            var group = sub.groups().get(i);
+            if (group.kind() == ActionGroupFrame.GroupKind.CARRIAGE_BODY && group.previousMotionPose().isPresent()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Merges all active sources. Only the first owner of a group may draw it. */
+    private final class SourceFrame {
+        private final HexieRenderEngine engine;
+        private final SourceVersion version;
+        private final float partialTick;
+        private final List<GroupPose> outPoses;
+        private final List<ProceduralDeform> outDeforms;
+        private final List<LightState> outLights;
+        private int claimedUploads;
+
+        SourceFrame(HexieRenderEngine engine, SourceVersion version, float partialTick,
+                    List<GroupPose> outPoses, List<ProceduralDeform> outDeforms, List<LightState> outLights) {
+            this.engine = engine;
+            this.version = version;
+            this.partialTick = partialTick;
+            this.outPoses = outPoses;
+            this.outDeforms = outDeforms;
+            this.outLights = outLights;
+        }
+
+        void collect() {
+            frameLiveGroups.clear();
+            frameLitOwnerGroups.clear();
+            synchronized (ceilingLightLock) {
+                pendingCeilingLights.clear();
+            }
+            if (!submissionsBySource.isEmpty()) {
+                if (version.basic && Minecraft.getInstance() != null && Minecraft.getInstance().level != null) {
+                    collectLitGroups();
+                }
+                collectSources();
+            }
+            SceneTxnQueue.forEachPoseBatch(this::standalone);
+            if (claimedUploads < uploads.ids().size()) {
+                var gone = uploads.evictAbsent(engine, frameLiveGroups);
+                cachedSourceOutputs.values().removeIf(cache -> cache.poses.intersects(gone));
+            }
+        }
+
+        private void collectLitGroups() {
+            for (RenderSubmission sub : submissionsBySource.values()) {
+                if (sub == null) continue;
+                List<LightSubmission> lights = sub.lights();
+                for (int i = 0, n = lights.size(); i < n; i++) {
+                    LightSubmission ls = lights.get(i);
+                    if (ls.enabled() && ls.intensity() > 0.05) {
+                        frameLitOwnerGroups.add(ls.ownerGroupId());
+                        if (ls.attachmentId() != ActionGroupFrame.ROOT_PARENT) {
+                            frameLitOwnerGroups.add(ls.attachmentId());
                         }
                     }
                 }
             }
+        }
+
+        private void collectSources() {
             try (var batch = engine.new StructureBatch()) {
                 for (RenderSubmission sub : submissionsBySource.values()) {
                     if (sub == null) continue;
-                    String sourceId = sub.sourceId();
-                    CachedSourceOutput cache = cachedSourceOutputs.computeIfAbsent(sourceId, k -> new CachedSourceOutput());
-                    if (cache.lastSub != null && cache.lastClearGen == clearGen && cache.lastModelGen == curModelGen
-                            && cache.lastSkipLights == skipLights && cache.lastVanillaBasic == vanillaBasicTier
-                            && cache.poses.available(frameLiveGroups, uploadedContentSigs)
-                            && (cache.lastSub == sub || cache.advanceTrain(sub))) {
-                        for (int i = 0; i < cache.poses.size(); i++) {
-                            frameLiveGroups.add(cache.poses.groupId(i));
-                        }
-                        matchedExistingUploaded += cache.poses.size();
-                    } else {
-                        matchedExistingUploaded += rebuildSource(engine, batch, sub, cache, clearGen, curModelGen,
-                                vanillaBasicTier, skipLights, uploadedBeforeCount);
-                    }
-                    cache.poses.appendTo(outPoses, SceneTxnQueue.poseBatchFor(sourceId), frameLitOwnerGroups, batchIndexScratch);
-                    if (!cache.carriageDeforms.isEmpty()) appendCarriageDeforms(cache.carriageDeforms, partialTick, outDeforms);
-                    if (!cache.lights.isEmpty()) outLights.addAll(cache.lights);
-                    if (!cache.ceilingLights.isEmpty()) {
-                        synchronized (ceilingLightLock) {
-                            pendingCeilingLights.addAll(cache.ceilingLights);
-                        }
-                    }
+                    var cache = cachedSourceOutputs.computeIfAbsent(sub.sourceId(), key -> new CachedSourceOutput());
+                    if (!reuse(cache, sub)) rebuild(batch, sub, cache);
+                    append(sub.sourceId(), cache);
                 }
             } catch (RuntimeException | Error failure) {
                 // A queued cut may have failed after its source was marked current.
@@ -1136,182 +913,114 @@ public final class HexieV3NeoForgeRenderConsumer implements RenderConsumer, Part
             }
         }
 
-        // Emit any standalone PoseBatches whose sourceId is not backed by submissionsBySource
-        final int[] standaloneMatched = {0};
-        SceneTxnQueue.forEachPoseBatch(batch -> {
+        private boolean reuse(CachedSourceOutput cache, RenderSubmission sub) {
+            if (cache.lastSub == null || !version.equals(cache.version)
+                    || !cache.poses.tryClaim(frameLiveGroups, uploads.ids())) return false;
+            if (cache.lastSub != sub && !cache.advanceTrain(sub)) {
+                cache.poses.release(frameLiveGroups);
+                return false;
+            }
+            return true;
+        }
+
+        private void append(String sourceId, CachedSourceOutput cache) {
+            claimedUploads += cache.poses.size();
+            cache.poses.appendTo(outPoses, SceneTxnQueue.poseBatchFor(sourceId), frameLitOwnerGroups, batchIndexScratch);
+            if (!cache.carriageDeforms.isEmpty()) appendCarriageDeforms(cache.carriageDeforms, partialTick, outDeforms);
+            if (!cache.lights.isEmpty()) outLights.addAll(cache.lights);
+            if (!cache.ceilingLights.isEmpty()) {
+                synchronized (ceilingLightLock) {
+                    pendingCeilingLights.addAll(cache.ceilingLights);
+                }
+            }
+        }
+
+        private void standalone(PoseBatch batch) {
             if (submissionsBySource.containsKey(batch.sourceId())) return;
             long[] ids = batch.nodeIds();
             long[] parents = batch.parentIds();
             for (int i = 0, n = batch.count(); i < n; i++) {
                 long gid = ids[i];
                 if (!frameLiveGroups.add(gid)) continue;
+                if (uploads.ids().contains(gid)) claimedUploads++;
                 long pid = parents[i] == ActionGroupFrame.ROOT_PARENT ? GroupPose.ROOT : parents[i];
-                if (uploadedBeforeCount > 0 && uploadedContentSigs.containsKey(gid)) {
-                    standaloneMatched[0]++;
-                }
                 outPoses.add(new GroupPose(gid, pid, SourcePoseCache.poseFromBatch(batch, i), Optional.empty(), InstanceStyle.DEFAULT));
-            }
-        });
-        matchedExistingUploaded += standaloneMatched[0];
-
-        // Evict only groups absent from ALL active sources (O(1) skip when every previously uploaded group is still live!)
-        if (uploadedBeforeCount > 0 && matchedExistingUploaded < uploadedBeforeCount) {
-            it.unimi.dsi.fastutil.longs.LongOpenHashSet evictedIds = null;
-            var it = uploadedContentSigs.keySet().iterator();
-            while (it.hasNext()) {
-                long gid = it.nextLong();
-                if (!frameLiveGroups.contains(gid)) {
-                    it.remove();
-                    uploadedTriCounts.remove(gid);
-                    cachedGroupPoses.remove(gid);
-                    carriageBodyAnchorPos.remove(gid);
-                    releaseBody(gid);
-                    carriageBodyCutChildren.remove(gid);
-                    engine.removeGroup(gid);
-                    if (evictedIds == null) evictedIds = new it.unimi.dsi.fastutil.longs.LongOpenHashSet(8);
-                    evictedIds.add(gid);
-                }
-            }
-            if (evictedIds != null && !cachedSourceOutputs.isEmpty()) {
-                final var ev = evictedIds;
-                cachedSourceOutputs.values().removeIf(cache -> cache.poses.intersects(ev));
             }
         }
 
-        // D3-10: Synchronize multi-cell connected world cut clusters under fixed-world CutGroups (0x48584300)
-        syncWorldCutClusters(engine, outPoses, frameLiveGroups, clearGen);
-        var parts = externalCarriageParts;
-        if (parts != null) parts.collect(engine, partialTick, frameLiveGroups::contains, outPoses);
+        private void rebuild(HexieRenderEngine.StructureBatch batch, RenderSubmission sub, CachedSourceOutput cache) {
+            String sourceId = sub.sourceId();
+            boolean isPreviewSource = RenderSubmission.SOURCE_PREVIEW.equals(sourceId);
+            boolean complete = true;
+            boolean sameSubmission = cache.lastSub == sub;
+            cache.lastSub = null;
+            cache.poses.clear();
+            cache.lights.clear();
+            cache.ceilingLights.clear();
 
-        // Deterministic post-collectHostFrame vector-surface sync (HexieClient.VECTOR_SURFACE_PROVIDER_ID unregistered)
-        VectorSurfaceManager vsMgr = HexieClient.vectorSurfaces();
-        if (vsMgr != null) {
-            vsMgr.sync(engine, outPoses, frameLiveGroups);
+            var deforms = sub.deformedMeshes();
+            boolean train = !deforms.isEmpty() && (sourceId.startsWith(ConsistVisualOrchestrator.SOURCE_CONSIST_PREFIX)
+                    || RenderSubmission.SOURCE_CONSIST.equals(sourceId));
+            boolean moving = train && hasMovingBody(sub);
+            Map<Long, CarriageDeform> prior = train && version.sameResources(cache.version)
+                    ? cache.carriageDeforms : Map.of();
+            Map<Long, CarriageDeform> next = train ? new HashMap<>(deforms.size() * 2) : Map.of();
+            try {
+                indexOpenings(sub.openings());
+                for (var deform : deforms) frameDeformsByGroup.put(deform.groupId(), deform);
+                List<ActionGroupFrame> groups = sub.groups();
+                for (int i = 0; i < groups.size(); i++) {
+                    var group = groups.get(i);
+                    long gid = group.groupId();
+                    if (!frameLiveGroups.add(gid)) {
+                        complete = false;
+                        continue;
+                    }
+                    List<OpeningCutoutSubmission> openings = frameOpeningsByGroup.isEmpty()
+                            ? List.of() : frameOpeningsByGroup.getOrDefault(gid, List.of());
+                    var deformation = deforms.isEmpty() ? null : frameDeformsByGroup.get(gid);
+                    boolean fixed = group.kind() == ActionGroupFrame.GroupKind.STATIC_WORLD
+                            && group.isRoot() && !isPreviewSource && openings.isEmpty();
+
+                    // Moving coupled ends keep their mesh and stream the new positions and normals.
+                    CarriageDeform track = null;
+                    if (train && deformation != null && deformation.poseRevision() != 1L
+                            && group.parts().size() == 1 && openings.isEmpty() && !group.isRoot()) {
+                        var previous = prior.get(gid);
+                        String model = group.parts().getFirst().geometryId();
+                        track = previous != null && sameSubmission ? previous
+                                : CarriageDeform.moving(model, deformation, moving ? previous : null);
+                    }
+                    boolean streaming = track != null && track.from() != null;
+                    var uploaded = uploads.ensure(engine, batch, group, openings, streaming ? null : deformation,
+                            fixed, version.provider);
+                    if (track != null && uploaded.triangles() == deformation.triangleCount()) {
+                        next.put(gid, track);
+                    }
+                    if (!uploaded.append(cache.poses, group, frameLiveGroups, version.basic)) complete = false;
+                }
+            } finally {
+                if (!deforms.isEmpty()) frameDeformsByGroup.clear();
+                if (!frameOpeningsByGroup.isEmpty()) releaseFrameOpeningLists();
+            }
+
+            if (!version.skipLights) cacheLights(sub.lights(), cache, version.basic);
+            cache.carriageDeforms = next;
+            cache.version = version;
+            if (complete) cache.lastSub = sub;
         }
     }
 
-    private int rebuildSource(HexieRenderEngine engine, HexieRenderEngine.StructureBatch batch,
-                              RenderSubmission sub, CachedSourceOutput cache,
-                              long clearGen, long curModelGen, boolean vanillaBasicTier, boolean skipLights,
-                              int uploadedBeforeCount) {
-        String sourceId = sub.sourceId();
-        boolean isPreviewSource = RenderSubmission.SOURCE_PREVIEW.equals(sourceId);
-        boolean complete = true;
-        int matchedExistingUploaded = 0;
-        boolean sameSubmission = cache.lastSub == sub;
-        cache.lastSub = null;
-        cache.poses.clear();
-        cache.lights.clear();
-        cache.ceilingLights.clear();
-
-        List<OpeningCutoutSubmission> subOpenings = sub.openings();
-        boolean hasGroupOpenings = false;
-        if (!subOpenings.isEmpty()) {
-            releaseFrameOpeningLists();
-            int poolIdx = 0;
-            for (int i = 0, n = subOpenings.size(); i < n; i++) {
-                OpeningCutoutSubmission op = subOpenings.get(i);
-                if (op.ownerGroupId() != 0L) {
-                    List<OpeningCutoutSubmission> bucket = frameOpeningsByGroup.get(op.ownerGroupId());
-                    if (bucket == null) {
-                        if (poolIdx < frameOpeningListPool.size()) {
-                            bucket = frameOpeningListPool.get(poolIdx++);
-                        } else {
-                            bucket = new ArrayList<>(2);
-                            frameOpeningListPool.add(bucket);
-                            poolIdx++;
-                        }
-                        frameOpeningsByGroup.put(op.ownerGroupId(), bucket);
-                    }
-                    bucket.add(op);
-                    hasGroupOpenings = true;
-                }
-            }
+    private void indexOpenings(List<OpeningCutoutSubmission> openings) {
+        for (var opening : openings) {
+            if (opening.ownerGroupId() == 0L) continue;
+            var bucket = frameOpeningsByGroup.computeIfAbsent(opening.ownerGroupId(), id -> {
+                int index = frameOpeningsByGroup.size();
+                if (index == frameOpeningListPool.size()) frameOpeningListPool.add(new ArrayList<>(2));
+                return frameOpeningListPool.get(index);
+            });
+            bucket.add(opening);
         }
-
-        // Moving coupled ends keep their original mesh. Submit positions and normals
-        // through the renderer's deformation channel, including on source-cache hits.
-        List<DeformedMeshSubmission> deforms = sub.deformedMeshes();
-        boolean hasDeforms = !deforms.isEmpty();
-        boolean trainDeforms = hasDeforms && (sourceId.startsWith(ConsistVisualOrchestrator.SOURCE_CONSIST_PREFIX)
-                || RenderSubmission.SOURCE_CONSIST.equals(sourceId));
-        Map<Long, CarriageDeform> prior = trainDeforms && cache.lastModelGen == curModelGen
-                && cache.lastClearGen == clearGen ? cache.carriageDeforms : Map.of();
-        Map<Long, CarriageDeform> next = trainDeforms ? new HashMap<>(deforms.size() * 2) : Map.of();
-        boolean movingBody = trainDeforms && sub.groups().stream().anyMatch(g ->
-                g.kind() == ActionGroupFrame.GroupKind.CARRIAGE_BODY && g.previousMotionPose().isPresent());
-        if (hasDeforms) {
-            frameDeformsByGroup.clear();
-            for (int i = 0, n = deforms.size(); i < n; i++) {
-                DeformedMeshSubmission dm = deforms.get(i);
-                frameDeformsByGroup.put(dm.groupId(), dm);
-            }
-        }
-
-        List<ActionGroupFrame> groups = sub.groups();
-        for (int i = 0, n = groups.size(); i < n; i++) {
-            ActionGroupFrame group = groups.get(i);
-            long gid = group.groupId();
-            if (!frameLiveGroups.add(gid)) {
-                complete = false;
-                continue;
-            }
-            if (uploadedBeforeCount > 0 && uploadedContentSigs.containsKey(gid)) {
-                matchedExistingUploaded++;
-            }
-
-            List<OpeningCutoutSubmission> groupOpenings = hasGroupOpenings
-                    ? frameOpeningsByGroup.getOrDefault(gid, List.of())
-                    : List.of();
-            DeformedMeshSubmission groupDeform = hasDeforms ? frameDeformsByGroup.get(gid) : null;
-            boolean bakeFixedWorldPose = group.kind() == ActionGroupFrame.GroupKind.STATIC_WORLD
-                    && group.isRoot()
-                    && !isPreviewSource
-                    && groupOpenings.isEmpty();
-
-            CarriageDeform track = null;
-            if (trainDeforms && groupDeform != null && groupDeform.poseRevision() != 1L
-                    && group.parts().size() == 1 && groupOpenings.isEmpty() && !group.isRoot()) {
-                CarriageDeform previous = prior.get(gid);
-                String model = group.parts().getFirst().geometryId();
-                track = previous != null && sameSubmission ? previous
-                        : CarriageDeform.moving(model, groupDeform, movingBody ? previous : null);
-            }
-            boolean streaming = track != null && track.from() != null;
-            ensureGroupUploaded(engine, batch, group, groupOpenings, streaming ? null : groupDeform, bakeFixedWorldPose);
-            if (track != null && uploadedTriCounts.getOrDefault(gid, -1) == groupDeform.triangleCount()) {
-                next.put(gid, track);
-            }
-
-            long parentId = group.isRoot() ? GroupPose.ROOT : group.parentGroupId();
-            InstanceStyle style = toStyle(gid, group.groupParams());
-            boolean interiorLighting = vanillaBasicTier && group.kind() != ActionGroupFrame.GroupKind.STATIC_WORLD;
-            cache.poses.add(resolveCachedGroupPose(gid, parentId, group, bakeFixedWorldPose, style),
-                    bakeFixedWorldPose, interiorLighting);
-
-            // Cut-cell children inherit their parent's motion. Their local pose is always identity.
-            BodyCut child = carriageBodyCutChildren.get(gid);
-            if (child != null) {
-                if (!frameLiveGroups.add(child.id())) {
-                    complete = false;
-                    continue;
-                }
-                if (uploadedBeforeCount > 0 && uploadedContentSigs.containsKey(child.id())) {
-                    matchedExistingUploaded++;
-                }
-                cache.poses.add(resolveCachedIdentityChildPose(child.id(), gid, style), true, interiorLighting);
-            }
-        }
-
-        if (!skipLights) cacheLights(sub.lights(), cache, vanillaBasicTier);
-        cache.carriageDeforms = next;
-        cache.lastClearGen = clearGen;
-        cache.lastModelGen = curModelGen;
-        cache.lastSkipLights = skipLights;
-        cache.lastVanillaBasic = vanillaBasicTier;
-        // A partial source must be reconsidered if the overlapping owner disappears next frame.
-        if (complete) cache.lastSub = sub;
-        return matchedExistingUploaded;
     }
 
     private void cacheLights(List<LightSubmission> lights, CachedSourceOutput cache, boolean vanillaBasicTier) {
@@ -1352,503 +1061,10 @@ public final class HexieV3NeoForgeRenderConsumer implements RenderConsumer, Part
     }
 
     private void syncWorldCutClusters(HexieRenderEngine engine, List<GroupPose> outPoses,
-                                      it.unimi.dsi.fastutil.longs.LongOpenHashSet liveGroups, long clearGen) {
-        OpeningCutoutController cc = HexieClient.cutoutController();
-        if (cc == null) return;
-
+                                      LongOpenHashSet liveGroups, long clearGen) {
         Minecraft mc = Minecraft.getInstance();
-        ClientLevel level = mc != null ? mc.level : null;
-        long modelGen = compiler.modelGeneration() ^ (resourceReloadGeneration * 0x9E3779B97F4A7C15L);
-        boolean needsSync = (worldOpeningsGeneration != syncedCutClustersGeneration)
-                || (cutClusterEngineClearGen != clearGen)
-                || (syncedCutClustersModelGen != modelGen);
-        if (!needsSync && worldCutClustersNeedRetry && level != null) {
-            long gameTick = level.getGameTime();
-            if (lastCutClusterSectionRev != ClientRenderState.sectionRevision
-                    || Math.abs(gameTick - lastCutClusterRetryTick) >= 20L) {
-                lastCutClusterRetryTick = gameTick;
-                needsSync = true;
-            }
-        }
-
-        if (!needsSync && !activeWorldCutClusters.isEmpty() && level != null && cutClusterWatchedDirty) {
-            cutClusterWatchedDirty = false;
-            lastCutClusterSectionRev = ClientRenderState.sectionRevision;
-            for (WorldCutClusterGroup g : activeWorldCutClusters.values()) {
-                if (computeCellsStateSig(level, g.cells) != g.stateSig) {
-                    needsSync = true;
-                    break;
-                }
-            }
-        }
-
-        if (needsSync) {
-            if (level == null) {
-                if (!activeWorldCutClusters.isEmpty()) {
-                    for (WorldCutClusterGroup g : activeWorldCutClusters.values()) {
-                        engine.removeGroup(g.groupId);
-                        engine.unregisterModel(g.geomKey);
-                    }
-                    activeWorldCutClusters.clear();
-                }
-                syncedCutClustersGeneration = worldOpeningsGeneration;
-                syncedCutClustersModelGen = modelGen;
-                cutClusterEngineClearGen = clearGen;
-                worldCutClustersNeedRetry = false;
-                return;
-            }
-
-            long targetGen = worldOpeningsGeneration;
-            Set<BlockPos> callerExt = callerExternallyRenderedCuts;
-            List<OpeningCutoutController.CutCluster> clusters = cc.computeConnectedCutClusters(level, callerExt::contains);
-            Set<BlockPos> combinedExternal = callerExt.isEmpty() ? new HashSet<>() : new HashSet<>(callerExt);
-            Set<Long> keptClusterIds = new HashSet<>();
-            boolean anyUnloaded = false;
-            String dimId = level.dimension().location().toString();
-
-            for (int i = 0, n = clusters.size(); i < n; i++) {
-                OpeningCutoutController.CutCluster cluster = clusters.get(i);
-                // Single-cell, single-window cuts are handled directly in chunk meshing via tesselateCutBlock.
-                // Multi-cell or multi-opening clusters compile as one unified seamless CutGroup mesh.
-                if (cluster.cells().size() <= 1 && cluster.openings().size() <= 1) {
-                    continue;
-                }
-                boolean allLoaded = true;
-                for (BlockPos bp : cluster.cells()) {
-                    if (!level.hasChunk(bp.getX() >> 4, bp.getZ() >> 4)) {
-                        allLoaded = false;
-                        break;
-                    }
-                }
-                if (!allLoaded) {
-                    anyUnloaded = true;
-                    continue;
-                }
-
-                long gid = CUT_CLUSTER_GROUP_PREFIX | (fnv1a64("cut:" + cluster.clusterKey()) & 0xFFFFFFFFL);
-                while (!keptClusterIds.add(gid)) {
-                    gid = CUT_CLUSTER_GROUP_PREFIX | ((gid + 1L) & 0xFFFFFFFFL);
-                }
-
-                long stateSig = computeCellsStateSig(level, cluster.cells());
-                long contentSig = ((stateSig * 31L ^ (cluster.openings().hashCode() * 1315423911L)
-                        ^ (cluster.cells().size() * 17L)) * 31L) ^ modelGen;
-                WorldCutClusterGroup existing = activeWorldCutClusters.get(gid);
-                if (existing != null && existing.contentSig == contentSig
-                        && existing.cells.equals(cluster.cells()) && engine.hasGroup(gid)) {
-                    combinedExternal.addAll(cluster.cells());
-                    continue;
-                }
-
-                BlockPos origin = BlockPos.of(cluster.clusterKey());
-                CompiledMesh hostMesh = compiler.compileWorldClusterHost(level, origin, cluster.cells(), cluster.openings());
-                if (hostMesh.isEmpty()) {
-                    keptClusterIds.remove(gid);
-                    continue;
-                }
-
-                String geomKey = "hexie:cut_cluster:" + Long.toHexString(gid);
-                engine.registerCompiledModel(geomKey, hostMesh);
-
-                Pose originPose = new Pose(new Vec(origin.getX(), origin.getY(), origin.getZ()), 0, 0, 0, 1);
-                InstanceStyle cutTerrainStyle = InstanceStyle.DEFAULT.withShaderParams(-0.18f, 0.0f, 0.0f, 0.0f);
-                StructureRevision.ModelRef ref = new StructureRevision.ModelRef(
-                        geomKey, "atlas:blocks", originPose, cutTerrainStyle);
-                List<StructureRevision.OpeningRequest> reqs = new ArrayList<>(cluster.openings().size());
-                long monoRev = revision.incrementAndGet();
-                for (int oi = 0, on = cluster.openings().size(); oi < on; oi++) {
-                    OpeningCutoutController.WindowOpening wo = cluster.openings().get(oi);
-                    reqs.add(new StructureRevision.OpeningRequest(
-                            ref,
-                            wo.placement(),
-                            wo.inwardNormal(),
-                            new StructureRevision.AnchorHit(monoRev, wo.openingId(), 0.5, 0.5),
-                            StructureRevision.CutMode.ANCHORED_LAYER,
-                            Optional.of(""),
-                            new StructureRevision.ModelRef("", "", Pose.IDENTITY),
-                            wo.parameters()));
-                }
-
-                // Section coordinates + Pose.IDENTITY unlock WorldCasters static shadow partitioning
-                // and StandardGeometry 128^3 static region MDI batching.
-                StructureRevision.SurfaceHostId hostId = new StructureRevision.SurfaceHostId.World(
-                        dimId, new StructureRevision.Cell(origin.getX() >> 4, origin.getY() >> 4, origin.getZ() >> 4));
-                engine.structure(new StructureRevision(gid, monoRev, hostId, List.of(ref), reqs, true));
-
-                GroupPose cachedGp = new GroupPose(gid, GroupPose.ROOT, Pose.IDENTITY, Optional.empty(), InstanceStyle.DEFAULT);
-                activeWorldCutClusters.put(gid, new WorldCutClusterGroup(
-                        gid, origin, cachedGp, geomKey, cluster.cells(), stateSig, contentSig));
-                combinedExternal.addAll(cluster.cells());
-            }
-
-            if (!activeWorldCutClusters.isEmpty()) {
-                var it = activeWorldCutClusters.entrySet().iterator();
-                while (it.hasNext()) {
-                    var e = it.next();
-                    if (!keptClusterIds.contains(e.getKey())) {
-                        engine.removeGroup(e.getKey());
-                        engine.unregisterModel(e.getValue().geomKey);
-                        it.remove();
-                    }
-                }
-            }
-
-            cc.setExternallyRenderedCuts(combinedExternal);
-            synchronized (cutClusterWatchLock) {
-                cutClusterWatchedCells.clear();
-                BlockPos.MutableBlockPos nb = new BlockPos.MutableBlockPos();
-                Direction[] dirs = Direction.values();
-                for (WorldCutClusterGroup g : activeWorldCutClusters.values()) {
-                    for (BlockPos bp : g.cells) {
-                        cutClusterWatchedCells.add(bp.asLong());
-                        for (int d = 0; d < dirs.length; d++) {
-                            nb.setWithOffset(bp, dirs[d]);
-                            cutClusterWatchedCells.add(nb.asLong());
-                        }
-                    }
-                }
-                cutClusterWatchedDirty = false;
-            }
-            syncedCutClustersGeneration = targetGen;
-            syncedCutClustersModelGen = modelGen;
-            cutClusterEngineClearGen = clearGen;
-            worldCutClustersNeedRetry = anyUnloaded;
-            lastCutClusterSectionRev = ClientRenderState.sectionRevision;
-        }
-
-        if (!activeWorldCutClusters.isEmpty()) {
-            for (WorldCutClusterGroup g : activeWorldCutClusters.values()) {
-                if (liveGroups.add(g.groupId)) {
-                    outPoses.add(g.cachedGroupPose);
-                }
-            }
-        }
-    }
-
-    private static long computeCellsStateSig(ClientLevel level, Set<BlockPos> cells) {
-        long h = cells.size() * 0x9E3779B97F4A7C15L;
-        BlockPos.MutableBlockPos neighbor = new BlockPos.MutableBlockPos();
-        Direction[] dirs = Direction.values();
-        for (BlockPos bp : cells) {
-            BlockState st = level.getBlockState(bp);
-            long cellH = bp.asLong() * 31L + System.identityHashCode(st);
-            // Include the 6 exterior neighbor BlockStates so placing/breaking adjacent blocks invalidates
-            // Block.shouldRenderFace face culling and BACK_PROBE_MATERIAL depth probes on cut clusters.
-            for (int d = 0; d < dirs.length; d++) {
-                neighbor.setWithOffset(bp, dirs[d]);
-                if (cells.contains(neighbor)) continue;
-                BlockState ns = level.getBlockState(neighbor);
-                cellH = cellH * 31L + (d + 1L);
-                cellH = cellH * 31L + System.identityHashCode(ns);
-            }
-            cellH ^= (cellH >>> 33);
-            cellH *= 0xff51afd7ed558ccdL;
-            cellH ^= (cellH >>> 33);
-            h += cellH;
-        }
-        return h;
-    }
-
-    private GroupPose resolveCachedGroupPose(long gid, long parentId, ActionGroupFrame group,
-                                             boolean bakeFixedWorldPose, InstanceStyle style) {
-        RenderPose srcCurr = bakeFixedWorldPose ? RenderPose.IDENTITY : group.currentPose();
-        RenderPose srcPrev = (group.kind().allowsMotionInterpolation() && group.previousMotionPose().isPresent())
-                ? group.previousMotionPose().get() : null;
-        CachedGroupPose c = cachedGroupPoses.get(gid);
-        if (c != null
-                && c.parentId == parentId
-                && c.bakedIdentity == bakeFixedWorldPose
-                && (c.srcCurr == srcCurr || c.srcCurr.equals(srcCurr))
-                && (c.srcPrev == srcPrev || java.util.Objects.equals(c.srcPrev, srcPrev))
-                && c.style.equals(style)) {
-            c.parts = group.parts();
-            c.kind = group.kind();
-            return c.groupPose;
-        }
-        Pose currPose = bakeFixedWorldPose ? Pose.IDENTITY
-                : c != null && srcCurr.equals(c.srcCurr) ? c.currPose : toPose(srcCurr);
-        Optional<Pose> prevPose = srcPrev == null ? Optional.empty()
-                : Optional.of(c != null && srcPrev.equals(c.srcCurr) ? c.currPose : toPose(srcPrev));
-        GroupPose gp = new GroupPose(gid, parentId, currPose, prevPose, style);
-        if (c == null) {
-            c = new CachedGroupPose();
-            cachedGroupPoses.put(gid, c);
-        }
-        c.srcCurr = srcCurr;
-        c.srcPrev = srcPrev;
-        c.parentId = parentId;
-        c.bakedIdentity = bakeFixedWorldPose;
-        c.parts = group.parts();
-        c.kind = group.kind();
-        c.style = style;
-        c.currPose = currPose;
-        c.groupPose = gp;
-        return gp;
-    }
-
-    private GroupPose resolveCachedIdentityChildPose(long gid, long parentId, InstanceStyle style) {
-        CachedGroupPose c = cachedGroupPoses.get(gid);
-        if (c != null && c.parentId == parentId && c.bakedIdentity && c.style.equals(style)) {
-            return c.groupPose;
-        }
-        GroupPose gp = new GroupPose(gid, parentId, Pose.IDENTITY, Optional.empty(), style);
-        if (c == null) {
-            c = new CachedGroupPose();
-            cachedGroupPoses.put(gid, c);
-        }
-        c.srcCurr = RenderPose.IDENTITY;
-        c.srcPrev = null;
-        c.parentId = parentId;
-        c.bakedIdentity = true;
-        c.style = style;
-        c.currPose = Pose.IDENTITY;
-        c.groupPose = gp;
-        return gp;
-    }
-
-    private void dropCut(HexieRenderEngine engine, BodyCut cut) {
-        if (cut == null) return;
-        cachedGroupPoses.remove(cut.id());
-        uploadedContentSigs.remove(cut.id());
-        engine.removeGroup(cut.id());
-    }
-
-    // Paint and other rigid attachments can refresh many times while the cut metal shell is unchanged.
-    // The shell is a separate, live child. Reuse only its exact mesh and ordered opening requests.
-    private void uploadBodyCut(HexieRenderEngine.StructureBatch batch, long parent, long contentSig, String key,
-                               CompiledMesh mesh, List<OpeningCutoutSubmission> openings) {
-        BodyCut previous = carriageBodyCutChildren.get(parent);
-        if (previous != null && uploadedContentSigs.get(previous.id()) == previous.uploaded()
-                && previous.host() == mesh && previous.key().equals(key) && previous.openings().equals(openings)) return;
-
-        long cutChildGid = parent ^ 0x517CC1B727220A95L;
-        StructureRevision.ModelRef childTarget = new StructureRevision.ModelRef(
-                key, "solid", Pose.IDENTITY, InstanceStyle.DEFAULT);
-        long childMonoRev = revision.incrementAndGet();
-        List<StructureRevision.OpeningRequest> childReqs = new ArrayList<>(openings.size());
-        for (int oi = 0, on = openings.size(); oi < on; oi++) {
-            OpeningCutoutSubmission op = openings.get(oi);
-            childReqs.add(new StructureRevision.OpeningRequest(
-                    childTarget,
-                    toPose(op.placement()),
-                    toVec(op.inwardNormal()),
-                    new StructureRevision.AnchorHit(childMonoRev, op.openingId(), 0.5, 0.5),
-                    StructureRevision.CutMode.ANCHORED_LAYER,
-                    Optional.of(op.formattedCutMask()),
-                    new StructureRevision.ModelRef("", "", Pose.IDENTITY),
-                    op.parameters()));
-        }
-        StructureRevision.SurfaceHostId childHost = new StructureRevision.SurfaceHostId.Carriage(
-                resolveCarriageHostUuid(parent), new StructureRevision.Cell(0, 0, 0));
-        batch.submit(new StructureRevision(
-                cutChildGid, childMonoRev, childHost, List.of(childTarget), childReqs, false));
-        uploadedContentSigs.put(cutChildGid, contentSig);
-        carriageBodyCutChildren.put(parent, new BodyCut(cutChildGid, contentSig, key, mesh, List.copyOf(openings)));
-    }
-
-    private void ensureGroupUploaded(HexieRenderEngine engine, HexieRenderEngine.StructureBatch batch,
-                                     ActionGroupFrame group,
-                                     List<OpeningCutoutSubmission> openings,
-                                     DeformedMeshSubmission deform,
-                                     boolean bakeFixedWorldPose) {
-        long openingsSig = openings.isEmpty() ? 0L : openings.hashCode();
-        long deformSig = deform != null ? (deform.poseRevision() * 0x9E3779B97F4A7C15L ^ deform.vertices().size()) : 0L;
-        long poseSig = bakeFixedWorldPose ? (group.currentPose().hashCode() * 0x517CC1B727220A95L) : 0L;
-        boolean isCarriageBody = group.kind() == ActionGroupFrame.GroupKind.CARRIAGE_BODY;
-        long rawSig = group.structureRevision() * 31L
-                ^ (openingsSig * 1315423911L)
-                ^ (openings.size() * 17L)
-                ^ deformSig
-                ^ poseSig
-                ^ (compiler.modelGeneration() * 0x517CC1B727220A95L);
-        long contentSig = rawSig == Long.MIN_VALUE ? Long.MIN_VALUE + 1L : rawSig;
-        if (uploadedContentSigs.get(group.groupId()) == contentSig) {
-            // A replacement may keep its revision when only its material, local
-            // transform or part parameters changed. Verify the actual immutable list.
-            CachedGroupPose previous = cachedGroupPoses.get(group.groupId());
-            if (previous != null && previous.matchesGeometry(group)) return;
-        }
-        long monoRev = revision.incrementAndGet();
-        List<ModelPartRef> groupParts = group.parts();
-        List<StructureRevision.ModelRef> refs = new ArrayList<>(groupParts.size());
-        int totalTris = 0;
-
-        boolean usedCachedCarriageBody = false;
-        boolean splitCarriageOpenings = false;
-        if (isCarriageBody && carriageBodyPartsProvider != null) {
-            BlockPos assembledAnchor = carriageBodyAnchorPos.computeIfAbsent(group.groupId(), ignored -> {
-                var tr = group.currentPose().translation();
-                return BlockPos.containing(tr.x(), tr.y(), tr.z());
-            });
-            // Cutting needs a single target in carriage space. Ordinary shells reuse their original
-            // block meshes, including the exact material ranges and the already uploaded GPU buffers.
-            int[] sharedTriangles = {0};
-            NeoForgeModelMeshCompiler.BodyInstanceSink instances = openings.isEmpty() ? (ref, mesh) -> {
-                engine.registerCompiledModel(ref.geometryId(), mesh);
-                refs.add(ref);
-                sharedTriangles[0] += mesh.triangles().size();
-            } : null;
-            NeoForgeModelMeshCompiler.CompiledCarriageBody body = carriageBodyPartsProvider.resolve(
-                    group.groupId(), group.structureRevision(), assembledAnchor, instances, openings);
-            totalTris += sharedTriangles[0];
-            if (body != null) {
-                String nextBodyKey = (body.bodyModelKey() != null
-                        && body.bodyMesh() != null
-                        && !body.bodyMesh().isEmpty())
-                        ? body.bodyModelKey()
-                        : null;
-                if (nextBodyKey != null) {
-                    String previous = uploadedCarriageSpecialModelKeys.put(group.groupId(), nextBodyKey);
-                    if (previous != null && !uploadedCarriageSpecialModelKeys.containsValue(previous)) engine.unregisterModel(previous);
-                    engine.registerCompiledModel(nextBodyKey, body.bodyMesh());
-                } else {
-                    releaseBody(group.groupId());
-                }
-
-                if (nextBodyKey == null || openings.isEmpty()) {
-                    dropCut(engine, carriageBodyCutChildren.remove(group.groupId()));
-                    if (nextBodyKey != null) {
-                        totalTris += body.bodyMesh().triangles().size();
-                        refs.add(new StructureRevision.ModelRef(nextBodyKey, "solid", Pose.IDENTITY, InstanceStyle.DEFAULT));
-                    }
-                } else {
-                    totalTris += body.bodyMesh().triangles().size();
-                    uploadBodyCut(batch, group.groupId(), contentSig, nextBodyKey, body.bodyMesh(), openings);
-                    splitCarriageOpenings = true;
-                }
-                // Append all static rigid carriage attachments (FreePaint, workbench static roots, static door frames,
-                // SS7D side plates, coupler static bases, bogey bolsters/EMU floors, FreePlace) directly into bodyGid!
-                for (int i = 0, n = groupParts.size(); i < n; i++) {
-                    ModelPartRef part = groupParts.get(i);
-                    String pGeom = part.geometryId();
-                    CompiledMesh mesh = compiler.resolvePartMesh(pGeom, part.materialId());
-                    if (mesh.isEmpty()) continue;
-                    boolean ignoreLayer = pGeom.startsWith("block:") || pGeom.startsWith("blockstate:");
-                    String modelKey = (!ignoreLayer && ("translucent".equals(part.materialId())
-                            || "cutout".equals(part.materialId()) || "solid".equals(part.materialId())))
-                            ? (pGeom + "|layer=" + part.materialId())
-                            : pGeom;
-                    engine.registerCompiledModel(modelKey, mesh);
-                    totalTris += mesh.triangles().size();
-                    refs.add(new StructureRevision.ModelRef(
-                            modelKey,
-                            part.materialId(),
-                            toPose(part.localPose()),
-                            toStyle(part.params())));
-                }
-                usedCachedCarriageBody = true;
-            }
-        }
-
-        if (!usedCachedCarriageBody) {
-            RenderPose fixedBake = bakeFixedWorldPose ? group.currentPose() : null;
-            for (int i = 0, n = groupParts.size(); i < n; i++) {
-                ModelPartRef part = groupParts.get(i);
-                CompiledMesh mesh = compiler.resolvePartMesh(part.geometryId(), part.materialId());
-                if (mesh.isEmpty()) continue;
-                boolean ignoreLayer = part.geometryId().startsWith("block:") || part.geometryId().startsWith("blockstate:");
-                String modelKey = (!ignoreLayer && ("translucent".equals(part.materialId())
-                        || "cutout".equals(part.materialId()) || "solid".equals(part.materialId())))
-                        ? (part.geometryId() + "|layer=" + part.materialId())
-                        : part.geometryId();
-                if (deform != null && i == 0 && mesh.triangles().size() * 3 == deform.vertices().size()) {
-                    // Content-addressed immutable CompiledMesh cache keyed by (modelKey, deform.poseRevision()).
-                    // Identical straight/curve couplings and repeated route passes reuse the EXACT same
-                    // CompiledMesh object identity (preventing GPU arena churn and duplicate LOD builds).
-                    long curModelGen = compiler.modelGeneration();
-                    if (sharedDeformModelGen != curModelGen) {
-                        if (!sharedDeformedMeshes.isEmpty()) {
-                            for (String oldKey : sharedDeformedMeshes.keySet()) {
-                                engine.unregisterModel(oldKey);
-                            }
-                            sharedDeformedMeshes.clear();
-                        }
-                        sharedDeformModelGen = curModelGen;
-                    }
-                    boolean isRestFree = deform.poseRevision() == 1L;
-                    String defModelKey = isRestFree
-                            ? ("hexie:deformed_rest:" + modelKey)
-                            : ("hexie:deform_q:" + modelKey + ":" + Long.toHexString(deform.poseRevision()));
-                    CompiledMesh sharedMesh = sharedDeformedMeshes.get(defModelKey);
-                    if (sharedMesh == null) {
-                        if (sharedDeformedMeshes.size() >= MAX_SHARED_DEFORMED_MESHES) {
-                            var eldest = sharedDeformedMeshes.entrySet().iterator();
-                            if (eldest.hasNext()) {
-                                String evictedKey = eldest.next().getKey();
-                                eldest.remove();
-                                engine.unregisterModel(evictedKey);
-                            }
-                        }
-                        sharedMesh = applyDeformToCompiledMesh(mesh, deform);
-                        // The finite rest shape is reusable across sessions. Sampled endpoints
-                        // belong to the live scene and must release GPU slots on retirement.
-                        if (!isRestFree) sharedMesh = sharedMesh.withoutDiskCache();
-                        sharedDeformedMeshes.put(defModelKey, sharedMesh);
-                        engine.registerCompiledModel(defModelKey, sharedMesh);
-                    }
-                    modelKey = defModelKey;
-                } else {
-                    engine.registerCompiledModel(modelKey, mesh);
-                }
-                totalTris += mesh.triangles().size();
-                RenderPose partPose = fixedBake != null ? fixedBake.compose(part.localPose()) : part.localPose();
-                refs.add(new StructureRevision.ModelRef(
-                        modelKey,
-                        part.materialId(),
-                        toPose(partPose),
-                        toStyle(part.params())));
-            }
-        }
-
-        StructureRevision.ModelRef primaryTarget = refs.isEmpty()
-                ? new StructureRevision.ModelRef("", "", Pose.IDENTITY)
-                : refs.get(0);
-        List<StructureRevision.OpeningRequest> reqs = (openings.isEmpty() || splitCarriageOpenings)
-                ? List.of()
-                : new ArrayList<>(openings.size());
-        if (!splitCarriageOpenings) {
-            for (int i = 0, n = openings.size(); i < n; i++) {
-                OpeningCutoutSubmission op = openings.get(i);
-                reqs.add(new StructureRevision.OpeningRequest(
-                        primaryTarget,
-                        toPose(op.placement()),
-                        toVec(op.inwardNormal()),
-                        new StructureRevision.AnchorHit(monoRev, op.openingId(), 0.5, 0.5),
-                        StructureRevision.CutMode.ANCHORED_LAYER,
-                        Optional.of(op.formattedCutMask()),
-                        new StructureRevision.ModelRef("", "", Pose.IDENTITY),
-                        op.parameters()));
-            }
-        }
-
-        boolean isFixedWorld = group.kind() == ActionGroupFrame.GroupKind.STATIC_WORLD && group.isRoot();
-        StructureRevision.SurfaceHostId host;
-        if (group.kind() == ActionGroupFrame.GroupKind.STATIC_WORLD) {
-            var tr = group.currentPose().translation();
-            int secX = ((int) Math.floor(tr.x())) >> 4;
-            int secY = ((int) Math.floor(tr.y())) >> 4;
-            int secZ = ((int) Math.floor(tr.z())) >> 4;
-            Minecraft mcInst = Minecraft.getInstance();
-            String dim = (mcInst != null && mcInst.level != null)
-                    ? mcInst.level.dimension().location().toString()
-                    : "minecraft:overworld";
-            host = new StructureRevision.SurfaceHostId.World(dim,
-                    new StructureRevision.Cell(secX, secY, secZ));
-        } else {
-            long carriageRootGid = group.isRoot() ? group.groupId() : group.parentGroupId();
-            var tr = group.currentPose().translation();
-            StructureRevision.Cell localCell = group.isRoot()
-                    ? new StructureRevision.Cell(0, 0, 0)
-                    : new StructureRevision.Cell(
-                            (int) Math.floor(tr.x()), (int) Math.floor(tr.y()), (int) Math.floor(tr.z()));
-            host = new StructureRevision.SurfaceHostId.Carriage(
-                    resolveCarriageHostUuid(carriageRootGid), localCell);
-        }
-
-        batch.submit(new StructureRevision(
-                group.groupId(), monoRev, host, refs, reqs, isFixedWorld));
-        uploadedTriCounts.put(group.groupId(), totalTris);
-        uploadedContentSigs.put(group.groupId(), contentSig);
+        cutClusters.sync(HexieClient.cutoutController(), mc == null ? null : mc.level, engine, clearGen,
+                modelGeneration(), outPoses, liveGroups);
     }
 
     /** Returns {@code false} when the active renderer tier/preset (IRIS or FULL Preset.OFF) does not consume ForwardLight point lights. */
@@ -1865,26 +1081,6 @@ public final class HexieV3NeoForgeRenderConsumer implements RenderConsumer, Part
         for (CarriageDeform track : tracks.values()) {
             if (track.from() != null) out.add(track.sample(pt));
         }
-    }
-
-    private static CompiledMesh applyDeformToCompiledMesh(CompiledMesh baseMesh, DeformedMeshSubmission dm) {
-        List<CompiledMesh.Tri> baseTris = baseMesh.triangles();
-        List<willow.train.hexie.base.spatial.model.Vec> verts = dm.vertices();
-        List<willow.train.hexie.base.spatial.model.Vec> norms = dm.normals();
-        boolean hasNorms = norms != null && norms.size() == verts.size();
-        List<CompiledMesh.Tri> outTris = new ArrayList<>(baseTris.size());
-        for (int ti = 0, tn = baseTris.size(); ti < tn; ti++) {
-            CompiledMesh.Tri t = baseTris.get(ti);
-            int vi = ti * 3;
-            CompiledMesh.Vertex va = new CompiledMesh.Vertex(
-                    toVec(verts.get(vi)), hasNorms ? toVec(norms.get(vi)) : t.a().normal(), t.a().u(), t.a().v());
-            CompiledMesh.Vertex vb = new CompiledMesh.Vertex(
-                    toVec(verts.get(vi + 1)), hasNorms ? toVec(norms.get(vi + 1)) : t.b().normal(), t.b().u(), t.b().v());
-            CompiledMesh.Vertex vc = new CompiledMesh.Vertex(
-                    toVec(verts.get(vi + 2)), hasNorms ? toVec(norms.get(vi + 2)) : t.c().normal(), t.c().u(), t.c().v());
-            outTris.add(new CompiledMesh.Tri(t.originalFaceId(), va, vb, vc, t.materialId(), t.argb(), t.translucent()));
-        }
-        return CompiledMesh.of(outTris);
     }
 
     private void flushPendingTextures(HexieRenderEngine engine) {
@@ -2076,7 +1272,7 @@ public final class HexieV3NeoForgeRenderConsumer implements RenderConsumer, Part
         return toVectorSurfaceSpec(s, Math.max(1L, s.revision()));
     }
 
-    private static VectorSurfaceSpec toVectorSurfaceSpec(VectorTextSurface s, long effectiveRevision) {
+    static VectorSurfaceSpec toVectorSurfaceSpec(VectorTextSurface s, long effectiveRevision) {
         List<VectorSurfaceSpec.TextRun> runs = s.textRuns().isEmpty()
                 ? List.of() : new ArrayList<>(s.textRuns().size());
         for (var r : s.textRuns()) {
@@ -2128,9 +1324,8 @@ public final class HexieV3NeoForgeRenderConsumer implements RenderConsumer, Part
                 depthProfile.add(new VectorSurfaceSpec.DepthSample(ds.vFrac(), ds.localDepthZ()));
             }
         }
-        // Every vector surface gets a 56-bit FNV-1a groupId (zero 32-bit hashCode collision risk),
-        // while ownerGroupId acts strictly as attachParentId for carriage-mounted signs & cab LCDs.
-        long surfaceGroupId = 0x56000000_00000000L | (fnv1a64(s.surfaceId()) & 0x00FFFFFFFFFFFFFFL);
+        // A surface has its own stable group. Mounted signs and LCDs attach to their owner.
+        long surfaceGroupId = RenderKeys.surfaceGroup(s.surfaceId());
         long attachParentId = (s.ownerGroupId() != 0L && s.ownerGroupId() != ActionGroupFrame.ROOT_PARENT)
                 ? s.ownerGroupId()
                 : GroupPose.ROOT;
@@ -2139,17 +1334,6 @@ public final class HexieV3NeoForgeRenderConsumer implements RenderConsumer, Part
                 s.physicalWidthMeters(), s.physicalHeightMeters(), s.canvasWidthPx(), s.canvasHeightPx(),
                 s.backgroundArgb(), s.doubleSided(), s.emissive(), s.opaque(),
                 runs, rects, lines, images, quads, depthProfile, s.dynamicSurface());
-    }
-
-    private static long fnv1a64(String s) {
-        long h = 0xcbf29ce484222325L;
-        if (s != null) {
-            for (int i = 0; i < s.length(); i++) {
-                h ^= s.charAt(i);
-                h *= 0x100000001b3L;
-            }
-        }
-        return h;
     }
 
     private static GizmoOverlay toGizmoOverlay(GizmoOverlaySubmission sub) {

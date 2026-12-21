@@ -579,8 +579,7 @@ public final class NeoForgeConsistRuntimeBridge {
                 return new Point3(pos.x(), pos.y(), pos.z());
             }
         }
-        return sim.extractTrainMotionSnapshot(topo.trainId(), false, false)
-                .map(TrainSimulationWorld.TrainMotionSnapshot::centerPos)
+        return sim.trainCenter(topo.trainId())
                 .filter(p -> Double.isFinite(p.x()) && Double.isFinite(p.y()) && Double.isFinite(p.z()))
                 .orElse(null);
     }

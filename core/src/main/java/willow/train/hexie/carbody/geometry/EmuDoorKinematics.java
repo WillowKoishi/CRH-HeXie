@@ -15,7 +15,7 @@ import willow.train.hexie.base.spatial.model.Vec;
  * Pure-Java 17 CRH1A and CRH2A EMU door kinematics, animation curves, and exact collision/interaction geometry.
  *
  * <p>Verbatim port of {@code CRH1DoorGeometry}, {@code CRH2DoorBlock}, and the CRH1/CRH2 door sections of
- * {@code EmuCollision}, {@code EmuBlockInteract}, and {@code CustomRenderedDoorEntity} from {@code H:\hexie}.
+ * {@code EmuCollision}, {@code EmuBlockInteract}, and {@code CustomRenderedDoorEntity} from legacy HeXie.
  * Contains zero Minecraft, NeoForge, JOML, or Gson dependencies so both {@code :core} animation/rendering and
  * thin platform block adapters share a single authoritative source of truth.
  */

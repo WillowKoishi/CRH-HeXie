@@ -3,6 +3,7 @@ package willow.train.hexie.signage;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
+import willow.train.hexie.base.space.payload.CouplerCellData.EndFace25gMarkingsData;
 import willow.train.hexie.traincontrol.cab.CabDisplayState;
 
 /**
@@ -570,7 +571,7 @@ public final class SignDataModels {
         public static final String NBT_KEY = "EndFaceMarkings";
         public static final int DEFAULT_RED = 0xB82820;
         public static final int REPAIR_ROWS = 5;
-        public static final int MAX_FIELD_LENGTH = 24;
+        public static final int MAX_FIELD_LENGTH = EndFace25gMarkingsData.MAX_FIELD_LENGTH;
         public static final String EMPTY_PLACEHOLDER = "xxx";
 
         public static final EndFace25gMarkings DEFAULT = new EndFace25gMarkings(
@@ -596,14 +597,7 @@ public final class SignDataModels {
         public static String sanitize(String raw) {
             if (raw == null) return "";
             String cleaned = SignTypography.clean(raw.trim(), MAX_FIELD_LENGTH).trim();
-            if (cleaned.length() > MAX_FIELD_LENGTH) {
-                int end = MAX_FIELD_LENGTH;
-                if (Character.isHighSurrogate(cleaned.charAt(end - 1))) {
-                    end--;
-                }
-                cleaned = cleaned.substring(0, end);
-            }
-            return cleaned;
+            return EndFace25gMarkingsData.sanitize(cleaned);
         }
 
         private static List<String> normalizeRows(List<String> rows) {

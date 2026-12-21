@@ -184,7 +184,7 @@ public final class CopycatPanels {
             if (properties.contains(key, Tag.TAG_STRING)) values.put(key, properties.getString(key));
         }
         var state = new BlockStateData(new BlockId(name.getNamespace(), name.getPath()), values);
-        var rotated = state.rotateCW(steps);
+        var rotated = CreateBlockRotation.rotate(state, state.rotateCW(steps), steps);
         if (rotated == state) return false;
         rotated.properties().forEach(properties::putString);
         return true;

@@ -42,6 +42,9 @@ public final class ViewPassOwnership {
         if (fastSubmittedHexie > 0) totals.merge(Owner.HEXIE, fastSubmittedHexie, Integer::sum);
         return totals;
     }
-    public int missing() { return Math.max(0, (assigned.size() + fastExpectedHexie) - (submitted.size() + fastSubmittedHexie)); }
+    public int missing() {
+        // A bulk submission cannot discharge an explicitly assigned key, or vice versa.
+        return assigned.size() - submitted.size() + Math.max(0, fastExpectedHexie - fastSubmittedHexie);
+    }
     public int duplicatesPrevented() { return duplicates; }
 }

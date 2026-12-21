@@ -7,7 +7,6 @@ import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.AbstractButton;
 import net.minecraft.client.gui.components.Button;
-import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.narration.NarrationElementOutput;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
@@ -537,7 +536,7 @@ final class MacOs7Ui {
     }
 
     /** 9-slice texture-backed Mac OS 7 recessed text field (normal, focused, disabled). */
-    static final class Mac7EditBox extends EditBox {
+    static final class Mac7EditBox extends MediaEditBox {
         Mac7EditBox(Font font, int x, int y, int width, int height, Component message) {
             super(font, x, y, width, height, message);
             setBordered(false);

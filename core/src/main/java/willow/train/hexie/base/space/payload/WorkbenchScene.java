@@ -2,6 +2,7 @@ package willow.train.hexie.base.space.payload;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.UnaryOperator;
 import willow.train.hexie.base.math.Mat4;
 import willow.train.hexie.base.math.MathClamp;
 
@@ -11,6 +12,37 @@ public interface WorkbenchScene<B extends WorkbenchBox<B>> {
     int DEFAULT_DOOR_TICKS = 20;
 
     List<? extends Part<B>> roots();
+
+    /** Child meshes inherit their parent's transform. Their boxes already use anchor coordinates. */
+    interface Branch<N extends Branch<N, B>, B extends WorkbenchBox<B>> extends Part<B>, WorkbenchPose.Root {
+        @Override List<N> children();
+        N withGeometry(List<N> children, List<B> boxes);
+
+        default List<N> transformChildBoxes(UnaryOperator<B> transform) {
+            return mapChildren(children(), transform, 1);
+        }
+
+        private static <N extends Branch<N, B>, B extends WorkbenchBox<B>> List<N> mapChildren(
+                List<N> children, UnaryOperator<B> transform, int depth) {
+            if (children.isEmpty() || depth > MAX_DEPTH) return children;
+            List<N> changed = null;
+            for (int i = 0; i < children.size(); i++) {
+                N node = children.get(i);
+                List<N> next = mapChildren(node.children(), transform, depth + 1);
+                if (next == node.children() && node.collisionBoxes().isEmpty()) continue;
+                if (changed == null) changed = new ArrayList<>(children);
+                changed.set(i, node.withGeometry(next, mapped(node.collisionBoxes(), transform)));
+            }
+            return changed == null ? children : changed;
+        }
+    }
+
+    static <T> List<T> mapped(List<T> values, UnaryOperator<T> transform) {
+        if (values.isEmpty()) return List.of();
+        List<T> result = new ArrayList<>(values.size());
+        for (T value : values) result.add(transform.apply(value));
+        return result;
+    }
 
     interface Part<B extends WorkbenchBox<B>> {
         boolean isDoor();

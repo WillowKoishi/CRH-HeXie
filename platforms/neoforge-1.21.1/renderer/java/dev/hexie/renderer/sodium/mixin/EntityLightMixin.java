@@ -1,8 +1,6 @@
 package dev.hexie.renderer.sodium.mixin;
 
 import com.llamalad7.mixinextras.injector.ModifyReturnValue;
-import dev.hexie.renderer.Vec;
-import dev.hexie.renderer.mc.ClientRenderState;
 import net.minecraft.client.renderer.LightTexture;
 import net.minecraft.client.renderer.entity.EntityRenderDispatcher;
 import net.minecraft.world.entity.*;

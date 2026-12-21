@@ -5,7 +5,7 @@ import net.minecraft.world.level.block.state.BlockState;
 import willow.train.hexie.custom.paint.FreePaintConfigs.PanelConfig;
 
 public class FreePaintPanelBlockEntity extends FreePaintBlockEntity<PanelConfig> {
-    private static final Format<PanelConfig> FORMAT = new Format<>(
+    static final Format<PanelConfig> FORMAT = new Format<>(
             FreePaintNbtCodec.PANEL_NBT_KEY, PanelConfig.DEFAULT,
             FreePaintNbtCodec::readPanel, FreePaintNbtCodec::writePanel);
 

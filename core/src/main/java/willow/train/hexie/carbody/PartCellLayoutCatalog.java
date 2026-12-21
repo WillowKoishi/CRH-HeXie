@@ -16,7 +16,7 @@ import willow.train.hexie.base.util.MiniJson;
 /**
  * Pure-Java {@link MiniJson} loader &amp; cache for {@code /data/hexie/crh2a_parts/<model>.json}
  * 16-cell modular part layouts and exact per-cell clipped bounding boxes, migrated verbatim from
- * original {@code H:\hexie} {@code CRH2PartShapes} &amp; {@code CRH2PartBlock}.
+ * legacy HeXie {@code CRH2PartShapes} &amp; {@code CRH2PartBlock}.
  *
  * <p>Shared by CRH2A, CRH1A, and Carriage25G modular panels, floors, carports, and skirts
  * ({@code part=0..15}) across both thin compat wrappers ({@code Crh2PartCellLayout}) and

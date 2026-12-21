@@ -83,9 +83,7 @@ public final class VehicleMarkingPartEntity extends HexieBlockEntity
     public void setCarriageNumber(String number) {
         if (!PassengerCarriageNumber.valid(number) || data.carriageNumber().equals(number)) return;
         data = data.withCarriageNumber(number);
-        overlayVersion++;
-        setChanged();
-        sendData();
+        publishMarkings();
     }
 
     public int overlayVersion() {
@@ -95,6 +93,12 @@ public final class VehicleMarkingPartEntity extends HexieBlockEntity
     private void markOverlayDirty() {
         this.overlayDirty = true;
         this.overlayVersion++;
+    }
+
+    private void publishMarkings() {
+        markOverlayDirty();
+        setChanged();
+        sendData();
     }
 
     @Override
@@ -107,8 +111,7 @@ public final class VehicleMarkingPartEntity extends HexieBlockEntity
         int selected = Math.clamp(slot, 0, 1);
         if (data.markingSlot() == selected) return;
         data = data.withMarkingSlot(selected);
-        setChanged();
-        sendData();
+        publishMarkings();
     }
 
     @Override
@@ -120,9 +123,7 @@ public final class VehicleMarkingPartEntity extends HexieBlockEntity
     public void setPanelText(int slot, PanelText text) {
         int clamped = Math.clamp(slot, 0, 1);
         data = data.withPanelText(clamped, PanelTextMenu.toCore(text));
-        markOverlayDirty();
-        setChanged();
-        sendData();
+        publishMarkings();
     }
 
     @Override
@@ -135,9 +136,7 @@ public final class VehicleMarkingPartEntity extends HexieBlockEntity
         if (slot < 0 || slot >= SignDataModels.VehicleMarkingData.MAX_SLOTS
                 || direction < 0 || direction > 2 || data.harmony(slot) == direction) return;
         data = data.withHarmony(slot, direction);
-        markOverlayDirty();
-        setChanged();
-        sendData();
+        publishMarkings();
     }
 
     @Override
@@ -228,38 +227,19 @@ public final class VehicleMarkingPartEntity extends HexieBlockEntity
                 data.carriageNumber(), nextStyle, List.of(cleaned), data.series25Fields(),
                 data.markingColorRgb(), left, data.markingSlot(),
                 data.harmonySlot0(), data.harmonySlot1(), data.panelText0(), data.panelText1());
-        markOverlayDirty();
-        setChanged();
-        sendData();
+        publishMarkings();
     }
 
     @Override
     public void updateFull(PanelMarkingStyle style, String[] values, int color, boolean left) {
         PanelMarkingStyle target = style == null ? defaultStyle(getBlockState()) : style;
-        List<String> nextEmu = data.emuFields();
-        List<String> nextS25 = data.series25Fields();
-        if (target == PanelMarkingStyle.SERIES_25) {
-            if (values == null || values.length != SignDataModels.VehicleMarkingData.SERIES25_FIELD_COUNT) return;
-            String[] cleaned = new String[SignDataModels.VehicleMarkingData.SERIES25_FIELD_COUNT];
-            for (int i = 0; i < cleaned.length; i++) {
-                cleaned[i] = SignTypography.clean(values[i], SignageNbtCodec.MAX_MARKING_FIELD_LENGTH);
-            }
-            nextS25 = List.of(cleaned);
-        } else {
-            if (values == null || values.length != SignDataModels.VehicleMarkingData.EMU_FIELD_COUNT) return;
-            String[] cleaned = new String[SignDataModels.VehicleMarkingData.EMU_FIELD_COUNT];
-            for (int i = 0; i < cleaned.length; i++) {
-                cleaned[i] = SignTypography.clean(values[i], SignageNbtCodec.MAX_MARKING_FIELD_LENGTH);
-            }
-            nextEmu = List.of(cleaned);
+        if (values == null || values.length != target.fieldCount()) return;
+        String[] cleaned = new String[values.length];
+        for (int i = 0; i < cleaned.length; i++) {
+            cleaned[i] = SignTypography.clean(values[i], SignageNbtCodec.MAX_MARKING_FIELD_LENGTH);
         }
-        data = new SignDataModels.VehicleMarkingData(
-                data.carriageNumber(), target, nextEmu, nextS25,
-                color & 0xFFFFFF, left, data.markingSlot(),
-                data.harmonySlot0(), data.harmonySlot1(), data.panelText0(), data.panelText1());
-        markOverlayDirty();
-        setChanged();
-        sendData();
+        data = data.updateFull(target, cleaned, color, left, null);
+        publishMarkings();
     }
 
     @Override
@@ -270,17 +250,13 @@ public final class VehicleMarkingPartEntity extends HexieBlockEntity
                 List.of("", "", ""), List.of("", "", "", "", ""),
                 defaultColor(state), false, data.markingSlot(),
                 data.harmonySlot0(), data.harmonySlot1(), data.panelText0(), data.panelText1());
-        markOverlayDirty();
-        setChanged();
-        sendData();
+        publishMarkings();
     }
 
     @Override
     public void toggleDescription() {
         data = data.toggleDescription();
-        markOverlayDirty();
-        setChanged();
-        sendData();
+        publishMarkings();
     }
 
     public boolean hasMarkings() {
@@ -294,9 +270,7 @@ public final class VehicleMarkingPartEntity extends HexieBlockEntity
                 List.of("", "", ""), List.of("", "", "", "", ""),
                 defaultColor(state), false, 0,
                 0, 0, PanelTextData.EMPTY, PanelTextData.EMPTY);
-        markOverlayDirty();
-        setChanged();
-        sendData();
+        publishMarkings();
     }
 
     @Override

@@ -442,10 +442,8 @@ public final class PlayerCarriageSavedData extends SavedData {
             trainId = null;
         }
         String dim = t.contains(KEY_DIMENSION) ? t.getString(KEY_DIMENSION) : ConsistTopology.DEFAULT_DIMENSION_ID;
-        Vec localPos = new Vec(t.getDouble(KEY_LOCAL_X), t.getDouble(KEY_LOCAL_Y), t.getDouble(KEY_LOCAL_Z));
-        if (!CarriagePlayerProtocol.isFinite(localPos)) {
-            return null;
-        }
+        Vec localPos = position(t, KEY_LOCAL_X, KEY_LOCAL_Y, KEY_LOCAL_Z);
+        if (localPos == null) return null;
         float localYaw = t.getFloat(KEY_LOCAL_YAW);
         float pitch = t.getFloat(KEY_PITCH);
         if (!Float.isFinite(localYaw) || !Float.isFinite(pitch)) {
@@ -453,37 +451,35 @@ public final class PlayerCarriageSavedData extends SavedData {
         }
         boolean seated = t.getBoolean(KEY_SEAT);
         boolean cabMode = t.getBoolean(KEY_CAB_SEAT);
-        boolean hasConsole = t.contains(KEY_HAS_CONSOLE_CELL)
-                ? (t.getBoolean(KEY_HAS_CONSOLE_CELL) && t.contains(KEY_CONSOLE_CELL))
-                : (cabMode && t.contains(KEY_CONSOLE_CELL));
-        Optional<Cell> consoleCell = hasConsole
-                ? Optional.of(NeoForgeLevelBlockSpace.toCell(BlockPos.of(t.getLong(KEY_CONSOLE_CELL))))
-                : Optional.empty();
+        boolean hasConsole = t.contains(KEY_HAS_CONSOLE_CELL) ? t.getBoolean(KEY_HAS_CONSOLE_CELL) : cabMode;
+        Optional<Cell> consoleCell = hasConsole ? Optional.ofNullable(cell(t, KEY_CONSOLE_CELL)) : Optional.empty();
         boolean simpleMode = t.getBoolean(KEY_SIMPLE_CAB);
-        double eyeHeightOffset = t.contains(KEY_EYE_HEIGHT_OFFSET)
+        double eyeHeightOffset = t.contains(KEY_EYE_HEIGHT_OFFSET, Tag.TAG_ANY_NUMERIC)
                 ? t.getDouble(KEY_EYE_HEIGHT_OFFSET)
                 : SeatDismountSolver.EYE_HEIGHT;
         if (!Double.isFinite(eyeHeightOffset)) {
             eyeHeightOffset = SeatDismountSolver.EYE_HEIGHT;
         }
-        Cell seatCell = t.contains(KEY_SEAT_CELL)
-                ? NeoForgeLevelBlockSpace.toCell(BlockPos.of(t.getLong(KEY_SEAT_CELL)))
-                : null;
-        int seatSlot = t.contains(KEY_SEAT_SLOT) ? t.getInt(KEY_SEAT_SLOT) : -1;
-        boolean hasFallback = t.contains(KEY_HAS_FALLBACK_WORLD)
-                ? (t.getBoolean(KEY_HAS_FALLBACK_WORLD)
-                        && t.contains(KEY_WORLD_X) && t.contains(KEY_WORLD_Y) && t.contains(KEY_WORLD_Z))
-                : (t.contains(KEY_WORLD_X) && t.contains(KEY_WORLD_Y) && t.contains(KEY_WORLD_Z));
-        Vec fallbackWorldPos = null;
-        if (hasFallback) {
-            Vec candidate = new Vec(t.getDouble(KEY_WORLD_X), t.getDouble(KEY_WORLD_Y), t.getDouble(KEY_WORLD_Z));
-            if (CarriagePlayerProtocol.isFinite(candidate)) {
-                fallbackWorldPos = candidate;
-            }
-        }
+        Cell seatCell = cell(t, KEY_SEAT_CELL);
+        int seatSlot = t.contains(KEY_SEAT_SLOT, Tag.TAG_ANY_NUMERIC) ? t.getInt(KEY_SEAT_SLOT) : -1;
+        boolean hasFallback = !t.contains(KEY_HAS_FALLBACK_WORLD) || t.getBoolean(KEY_HAS_FALLBACK_WORLD);
+        Vec fallbackWorldPos = hasFallback ? position(t, KEY_WORLD_X, KEY_WORLD_Y, KEY_WORLD_Z) : null;
         return new DecodedFields(
                 playerId, carriageId, trainId, dim, localPos, localYaw, pitch,
                 seated, cabMode, consoleCell, simpleMode, eyeHeightOffset,
                 seatCell, seatSlot, fallbackWorldPos);
+    }
+
+    private static Cell cell(CompoundTag tag, String key) {
+        return tag.contains(key, Tag.TAG_ANY_NUMERIC)
+                ? NeoForgeLevelBlockSpace.toCell(BlockPos.of(tag.getLong(key))) : null;
+    }
+
+    private static Vec position(CompoundTag tag, String x, String y, String z) {
+        // Numeric getters alone turn missing or mistyped coordinates into a plausible origin.
+        if (!tag.contains(x, Tag.TAG_ANY_NUMERIC) || !tag.contains(y, Tag.TAG_ANY_NUMERIC)
+                || !tag.contains(z, Tag.TAG_ANY_NUMERIC)) return null;
+        Vec value = new Vec(tag.getDouble(x), tag.getDouble(y), tag.getDouble(z));
+        return CarriagePlayerProtocol.isFinite(value) ? value : null;
     }
 }

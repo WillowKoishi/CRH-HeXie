@@ -152,11 +152,22 @@ public final class RegionSync {
 
         public Optional<RegionSnapshot> page(RegionKey key) { return Optional.ofNullable(pages.get(key)); }
 
+        /** A delivered page can be empty or stale while its geometry is being repaired. */
+        public boolean hasGeometry(RegionKey network, EdgeGeometry edge) {
+            return shared.containsKey(new EdgeKey(network.dimensionId(), network.networkId(),
+                    edge.edgeId(), edge.geometryRevision()));
+        }
+
         public void receive(RegionSnapshot snapshot) {
             var page = snapshot.page();
             if (!wanted.contains(page.key())) return;
             var previous = pages.get(page.key());
-            if (previous == null || page.regionRevision() > previous.page().regionRevision()) {
+            // A missing page is initially represented by an empty revision-zero snapshot.
+            // Accept its first real contents even when the graph's initial revision is also zero.
+            boolean fillsMissingPage = previous != null && previous.page().regionRevision() == 0
+                    && previous.edges().isEmpty() && previous.page().boundary().isEmpty()
+                    && page.regionRevision() == 0 && (!snapshot.edges().isEmpty() || !page.boundary().isEmpty());
+            if (previous == null || fillsMissingPage || page.regionRevision() > previous.page().regionRevision()) {
                 if (previous != null) previous.edges().values().forEach(edge -> index(page.key(), edge, -1));
                 snapshot.edges().values().forEach(edge -> index(page.key(), edge, 1));
                 pages.put(page.key(), snapshot);

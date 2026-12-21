@@ -24,7 +24,7 @@ public final class CarriageNoPane implements ITrainsCategoryPane {
     public void build(ITrainsPaneContext ctx, int x, int y, int w) {
         ITrainsDraftState draft = ctx.draft();
         CarriageNoData cn = draft.carriageNo;
-        cnMsg = ctx.addBox(x, y + 12, w, 18, cn.message(), 64);
+        cnMsg = ctx.addTextBox(x, y + 12, w, 18, cn.message(), 64);
         cnColor = ctx.addBox(x, y + 46, 108, 16, ITrainsPresets.formatHexColor(cn.color()), 16);
         ctx.addColorSwatch(new ITrainsPaneContext.ColorSwatchSpot(
                 x + 112, y + 47, 14, 14, true,

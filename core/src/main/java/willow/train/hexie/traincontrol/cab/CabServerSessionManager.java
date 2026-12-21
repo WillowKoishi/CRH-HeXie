@@ -5,6 +5,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.EnumMap;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -13,6 +14,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.Function;
+import java.util.function.Predicate;
 import willow.train.hexie.base.picking.BlockControl;
 import willow.train.hexie.base.picking.CaptureSession;
 import willow.train.hexie.base.picking.ControlInput;
@@ -373,6 +375,10 @@ public final class CabServerSessionManager {
             return toConsoleCellData(state, pendingTimetableOpaque, inputSequence);
         }
 
+        HandleStateMsg handleState() {
+            return HandleStateMsg.fromCabState(trainId, key.targetId(), key.cell(), state, kind);
+        }
+
         boolean sameInstance(BlockId otherBlockId, long otherToken) {
             if (otherBlockId == null || !blockState.blockId().equals(otherBlockId)) {
                 return false;
@@ -393,40 +399,41 @@ public final class CabServerSessionManager {
         }
     }
 
-    private static final class ActiveSession {
+    private static boolean matchesAddress(ConsoleKey key, CaptureActionMsg msg) {
+        return key.inCarriage() == msg.inCarriage() && key.targetId().equals(msg.targetId())
+                && key.cell().equals(msg.cell());
+    }
+
+    private abstract static class ActiveInteraction {
         final UUID playerId;
         final ConsoleKey key;
         UUID trainId;
         final ConsoleKind kind;
         final BlockId blockId;
         final boolean seated;
-        final int entryKey;
-        final long requestId;
-        final Vec anchorPoint;
         final boolean offhand;
         final long targetInstanceToken;
         long lastInputTick;
 
-        ActiveSession(UUID playerId, ConsoleTarget target, CaptureActionMsg msg, long nowTick) {
+        ActiveInteraction(UUID playerId, ConsoleTarget target, CaptureActionMsg msg, long nowTick) {
             this.playerId = playerId;
             this.key = target.key();
             this.trainId = target.trainId();
             this.kind = target.kind();
             this.blockId = target.blockState().blockId();
             this.seated = msg.seated();
-            this.entryKey = msg.entryKey();
-            this.requestId = msg.requestId();
-            this.anchorPoint = msg.hitPoint();
             this.offhand = msg.offhand();
             this.targetInstanceToken = target.targetInstanceToken();
             this.lastInputTick = nowTick;
         }
 
         boolean matches(CaptureActionMsg msg) {
-            return key.inCarriage() == msg.inCarriage()
-                    && key.targetId().equals(msg.targetId())
-                    && key.cell().equals(msg.cell())
-                    && seated == msg.seated();
+            return matchesAddress(key, msg) && seated == msg.seated();
+        }
+
+        boolean valid(PlayerAuthContext auth, ConsoleTarget target, long nowTick) {
+            return matchesTarget(target) && usable(auth, target)
+                    && CaptureSession.isWithinTimeout(nowTick, lastInputTick);
         }
 
         boolean matchesTarget(ConsoleTarget target) {
@@ -434,6 +441,28 @@ public final class CabServerSessionManager {
                     && key.equals(target.key())
                     && blockId.equals(target.blockState().blockId())
                     && targetInstanceToken == target.targetInstanceToken();
+        }
+    }
+
+    private static final class ActiveSession extends ActiveInteraction {
+        final int entryKey;
+        final long requestId;
+        final Vec anchorPoint;
+
+        ActiveSession(UUID playerId, ConsoleTarget target, CaptureActionMsg msg, long nowTick) {
+            super(playerId, target, msg, nowTick);
+            this.entryKey = msg.entryKey();
+            this.requestId = msg.requestId();
+            this.anchorPoint = msg.hitPoint();
+        }
+
+        CaptureResultMsg revocation(boolean simple) {
+            return CaptureSession.shouldSendReleaseRejection(requestId)
+                    ? new CaptureResultMsg(key.targetId(), key.cell(), seated, requestId, false, simple) : null;
+        }
+
+        ReleaseEffect revoke(boolean dismount) {
+            return new ReleaseEffect(playerId, key, trainId, kind, revocation(false), null, null, null, dismount);
         }
 
         ActiveSessionView toView() {
@@ -443,45 +472,16 @@ public final class CabServerSessionManager {
         }
     }
 
-    private static final class ActiveDrag {
-        final UUID playerId;
-        final ConsoleKey key;
-        UUID trainId;
-        final ConsoleKind kind;
-        final BlockId blockId;
-        final boolean seated;
+    private static final class ActiveDrag extends ActiveInteraction {
         final String controlId;
-        final Vec hitPoint;
-        final boolean offhand;
-        final long targetInstanceToken;
-        long lastInputTick;
 
         ActiveDrag(UUID playerId, ConsoleTarget target, CaptureActionMsg msg, long nowTick) {
-            this.playerId = playerId;
-            this.key = target.key();
-            this.trainId = target.trainId();
-            this.kind = target.kind();
-            this.blockId = target.blockState().blockId();
-            this.seated = msg.seated();
+            super(playerId, target, msg, nowTick);
             this.controlId = msg.input().controlId();
-            this.hitPoint = msg.hitPoint();
-            this.offhand = msg.offhand();
-            this.targetInstanceToken = target.targetInstanceToken();
-            this.lastInputTick = nowTick;
         }
 
-        boolean matches(CaptureActionMsg msg) {
-            return key.inCarriage() == msg.inCarriage()
-                    && key.targetId().equals(msg.targetId())
-                    && key.cell().equals(msg.cell())
-                    && seated == msg.seated();
-        }
-
-        boolean matchesTarget(ConsoleTarget target) {
-            return target != null
-                    && key.equals(target.key())
-                    && blockId.equals(target.blockState().blockId())
-                    && targetInstanceToken == target.targetInstanceToken();
+        boolean matchesHandle(CaptureActionMsg msg) {
+            return matches(msg) && offhand == msg.offhand() && controlId.equals(msg.input().controlId());
         }
     }
 
@@ -631,235 +631,192 @@ public final class CabServerSessionManager {
         Objects.requireNonNull(auth, "auth");
         Objects.requireNonNull(msg, "msg");
         synchronized (lock) {
-            UUID playerId = auth.playerId();
-            ActionPhase phase = msg.actionPhase();
-            List<ReleaseEffect> releaseEffects = new ArrayList<>();
+            return new CaptureAction(auth, target, msg, nowTick).handle();
+        }
+    }
 
-            // 1. CLOSE / EXIT: release active capture session, release spring handles, optional dismount on explicit EXIT.
-            if (phase == ActionPhase.CLOSE || phase == ActionPhase.EXIT) {
-                ActiveSession session = activeSessions.get(playerId);
-                ReleaseEffect effect = null;
-                if (session != null && session.matches(msg)) {
-                    boolean explicit = phase == ActionPhase.EXIT && isCaptureValid(auth, session, target, nowTick);
-                    effect = releaseSessionInternal(session, target, explicit);
-                    releaseEffects.add(effect);
-                }
+    /** One packet under the manager lock. Releases are delivered even when its next command fails. */
+    private final class CaptureAction {
+        private final PlayerAuthContext auth;
+        private final UUID playerId;
+        private final ConsoleTarget target;
+        private final CaptureActionMsg msg;
+        private final long nowTick;
+        private final List<ReleaseEffect> releases = new ArrayList<>(2);
+
+        CaptureAction(PlayerAuthContext auth, ConsoleTarget target, CaptureActionMsg msg, long nowTick) {
+            this.auth = auth;
+            this.playerId = auth.playerId();
+            this.target = target;
+            this.msg = msg;
+            this.nowTick = nowTick;
+        }
+
+        ActionResult handle() {
+            return switch (msg.actionPhase()) {
+                case CLOSE, EXIT -> close();
+                case END -> endDrag();
+                case OPEN, OPERATE, BEGIN, UPDATE -> handleLiveTarget();
+            };
+        }
+
+        private ActionResult close() {
+            ActiveSession session = activeSessions.get(playerId);
+            if (session == null || !session.matches(msg)) {
                 ActiveDrag drag = activeDrags.get(playerId);
-                if (drag != null && drag.matches(msg)) {
-                    activeDrags.remove(playerId);
-                }
-                if (effect == null) {
-                    return ActionResult.rejected(null, releaseEffects);
-                }
-                List<HandleStateMsg> hs = effect.handleStatePacket() != null
-                        ? List.of(effect.handleStatePacket()) : List.of();
-                return new ActionResult(
-                        true,
-                        effect.revocationPacket(),
-                        null,
-                        effect.releasedState(),
-                        effect.updatedCellData(),
-                        hs,
-                        releaseEffects,
-                        effect.shouldDismount(),
-                        !effect.key().inCarriage());
+                if (drag != null && drag.matches(msg)) clearDrag(playerId, target, releases);
+                return reject();
             }
+            boolean explicit = msg.actionPhase() == ActionPhase.EXIT && isCaptureValid(auth, session, target, nowTick);
+            ReleaseEffect effect = releaseSessionInternal(session, target, explicit);
+            HandleStateMsg packet = effect.handleStatePacket();
+            return new ActionResult(true, effect.revocationPacket(), null, effect.releasedState(),
+                    effect.updatedCellData(), packet == null ? List.of() : List.of(packet),
+                    List.of(effect), effect.shouldDismount(), !effect.key().inCarriage());
+        }
 
-            // 2. END: finish active handle drag and release spring-return handle against authoritative server state.
-            if (phase == ActionPhase.END) {
-                ActiveDrag drag = activeDrags.get(playerId);
-                if (drag == null || !drag.matches(msg)
-                        || !drag.controlId.equals(msg.input().controlId())
-                        || drag.offhand != msg.offhand()) {
-                    return ActionResult.rejected(null, releaseEffects);
-                }
-                activeDrags.remove(playerId);
-                if (!isDragValid(auth, drag, target, nowTick)) {
-                    return ActionResult.acceptedNoChange(releaseEffects, !drag.key.inCarriage());
-                }
-                CabControlHost host = hostFor(target.kind());
-                BlockControl ctrl = host.control(target.blockState(), drag.controlId);
-                if (ctrl instanceof BlockControl.Handle handle && handle.hasSpringReturn()) {
-                    CabState currentState = peekState(target);
-                    Set<String> held = msg.input().held();
-                    ActiveSession session = activeSessions.get(playerId);
-                    ControlInputLayout layout = CabControlLayouts.forConsole(target.kind(), target.facing(), currentState.simple());
-                    if (!held.isEmpty() && (session == null || !session.matches(msg)
-                            || !isCaptureValid(auth, session, target, nowTick)
-                            || !layout.accepts(new ControlInput("", 0, ControlInput.Kind.NONE, held), drag.seated))) {
-                        held = Set.of();
-                    }
-                    ControlInput release = CabControlLayouts.normalizeInput(
-                            host, target.blockState(), currentState,
-                            new ControlInput(handle.id(), 0, ControlInput.Kind.RELEASE_HANDLE, held));
-                    if (release != null) {
-                        return executeNormalizedInput(auth, target, drag.seated, release, nowTick, releaseEffects);
-                    }
-                }
-                return ActionResult.acceptedNoChange(releaseEffects, !target.key().inCarriage());
+        private ActionResult endDrag() {
+            ActiveDrag drag = activeDrags.get(playerId);
+            if (drag == null || !drag.matchesHandle(msg)) return reject();
+
+            if (!isDragValid(auth, drag, target, nowTick)) {
+                // The END packet can arrive before tick() expires a lost or timed-out drag.
+                clearDrag(playerId, target, releases);
+                return noChange();
             }
-
-            // 3. Common authorization & target checks for OPEN, OPERATE, BEGIN, UPDATE (strictly side-effect-free!).
-            boolean isOpen = phase == ActionPhase.OPEN;
-            boolean validTarget = target != null
-                    && msg.inCarriage() == target.key().inCarriage()
-                    && msg.targetId().equals(target.key().targetId())
-                    && msg.cell().equals(target.key().cell())
-                    && isDrivingConsoleBlock(target.blockState());
-            if (!auth.basicAuthorized() || !isFiniteVec(msg.hitPoint()) || !validTarget
-                    || (!target.key().inCarriage() && !auth.chunkLoaded())) {
-                clearPlayerInternal(playerId, validTarget ? target : null, releaseEffects);
-                return isOpen
-                        ? ActionResult.openRejected(msg, false, releaseEffects)
-                        : ActionResult.rejected(null, releaseEffects);
-            }
-
+            activeDrags.remove(playerId);
             CabControlHost host = hostFor(target.kind());
-            CabState peekedState = peekState(target);
-            ControlInputLayout layout = CabControlLayouts.forConsole(target.kind(), target.facing(), peekedState.simple());
+            BlockControl control = host.control(target.blockState(), drag.controlId);
+            if (!(control instanceof BlockControl.Handle handle) || !handle.hasSpringReturn()) return noChange();
 
-            if (msg.seated()) {
-                if (!auth.seatedOnTargetConsole() || !auth.matchesSeatedTarget(target.key())
-                        || !layout.seatedCapture()) {
-                    clearPlayerInternal(playerId, target, releaseEffects);
-                    return isOpen
-                            ? ActionResult.openRejected(msg, peekedState.simple(), releaseEffects)
-                            : ActionResult.rejected(null, releaseEffects);
-                }
-            } else {
-                if (!host.allowsWorldControl() || !auth.mayBuild()) {
-                    clearPlayerInternal(playerId, target, releaseEffects);
-                    return isOpen
-                            ? ActionResult.openRejected(msg, peekedState.simple(), releaseEffects)
-                            : ActionResult.rejected(null, releaseEffects);
-                }
-                if (isOccupiedSeatedByOtherPlayer(target.key(), playerId, nowTick)) {
-                    return isOpen
-                            ? ActionResult.openRejected(msg, peekedState.simple(), releaseEffects)
-                            : ActionResult.rejected(null, releaseEffects);
-                }
+            CabState state = peekState(target);
+            Set<String> held = acceptsHeld(validSession(), layout(state)) ? msg.input().held() : Set.of();
+            ControlInput release = CabControlLayouts.normalizeInput(host, target.blockState(), state,
+                    new ControlInput(handle.id(), 0, ControlInput.Kind.RELEASE_HANDLE, held));
+            return release == null ? noChange() : execute(release, state);
+        }
+
+        private ActionResult handleLiveTarget() {
+            boolean matching = target != null && matchesAddress(target.key(), msg)
+                    && isDrivingConsoleBlock(target.blockState());
+            if (!matching || !usable(auth, target) || !isFiniteVec(msg.hitPoint())) {
+                clearPlayerInternal(playerId, matching ? target : null, releases);
+                return rejectEntry(false);
             }
+
+            CabState state = peekState(target);
+            ControlInputLayout layout = layout(state);
+            CabControlHost host = hostFor(target.kind());
+            boolean allowed = msg.seated() ? auth.matchesSeatedTarget(target.key()) && layout.seatedCapture()
+                    : host.allowsWorldControl() && auth.mayBuild();
+            if (!allowed) {
+                clearPlayerInternal(playerId, target, releases);
+                return rejectEntry(state.simple());
+            }
+            if (!msg.seated() && isOccupiedSeatedByOtherPlayer(target.key(), playerId, nowTick)) {
+                return rejectEntry(state.simple());
+            }
+            if (msg.actionPhase() == ActionPhase.OPEN) return open(layout);
 
             ActiveSession previous = activeSessions.get(playerId);
-            if (previous != null && !previous.matches(msg) && (isOpen || msg.seated())) {
-                ConsoleTarget prevLive = previous.key.equals(target.key()) ? target : null;
-                releaseEffects.add(releaseSessionInternal(previous, prevLive, false));
+            ActiveSession current = validSession();
+            if (previous != null && current == null && (previous.matches(msg) || msg.seated())) {
+                ConsoleTarget live = previous.key.equals(target.key()) ? target : null;
+                releases.add(releaseSessionInternal(previous, live, false));
+                state = peekState(target);
             }
+            return operate(host, state, current);
+        }
 
-            // The client picked the visible control in its displayed pose.
-            if (isOpen) {
-                ActiveSession stillOpen = activeSessions.get(playerId);
-                if (stillOpen != null) {
-                    ConsoleTarget openLive = stillOpen.key.equals(target.key()) ? target : null;
-                    releaseEffects.add(releaseSessionInternal(stillOpen, openLive, false));
-                }
-                ActiveDrag staleDrag = activeDrags.remove(playerId);
-                if (staleDrag != null && (!staleDrag.key.equals(target.key()) || staleDrag.matchesTarget(target))) {
-                    ReleaseEffect dragEffect = releaseDragSpringHandles(staleDrag);
-                    if (dragEffect != null) {
-                        releaseEffects.add(dragEffect);
-                    }
-                }
-                CabState postReleaseState = peekState(target);
-                if (!msg.seated() && !auth.interactionPermitted()) {
-                    return ActionResult.openRejected(msg, postReleaseState.simple(), releaseEffects);
-                }
-                ConsoleRecord rec = ensureRecord(target);
-                ActiveSession created = new ActiveSession(playerId, target, msg, nowTick);
-                activeSessions.put(playerId, created);
-                CaptureResultMsg acceptedReply = new CaptureResultMsg(
-                        msg.targetId(), msg.cell(), msg.seated(), msg.requestId(), true, rec.state.simple());
-                HandleStateMsg hsMsg = HandleStateMsg.fromCabState(
-                        target.trainId(), target.key().targetId(), target.key().cell(), rec.state, rec.kind);
-                return new ActionResult(
-                        true,
-                        acceptedReply,
-                        null,
-                        rec.state,
-                        rec.cellData(),
-                        List.of(hsMsg),
-                        releaseEffects,
-                        false,
-                        !target.key().inCarriage());
+        private ActionResult open(ControlInputLayout layout) {
+            clearPlayerInternal(playerId, target, releases);
+            if (!msg.seated() && (!auth.interactionPermitted()
+                    || !CabControlLayouts.canEnter(layout, msg.entryKey(), msg.cell(), msg.hitPoint()))) {
+                return rejectEntry(peekState(target).simple());
             }
+            ConsoleRecord record = ensureRecord(target);
+            activeSessions.put(playerId, new ActiveSession(playerId, target, msg, nowTick));
+            CaptureResultMsg reply = new CaptureResultMsg(
+                    msg.targetId(), msg.cell(), msg.seated(), msg.requestId(), true, record.state.simple());
+            return new ActionResult(true, reply, null, record.state, record.cellData(),
+                    List.of(record.handleState()), releases, false, !msg.inCarriage());
+        }
 
-            // 5. OPERATE / BEGIN / UPDATE: verify active capture (never silently recreate a refused/revoked capture).
-            ActiveSession captured = activeSessions.get(playerId);
-            boolean capture = captured != null && captured.matches(msg)
-                    && isCaptureValid(auth, captured, target, nowTick);
-            if (captured != null && captured.matches(msg) && !capture) {
-                releaseEffects.add(releaseSessionInternal(captured, target, false));
-                captured = null;
-            }
+        private ActionResult operate(CabControlHost host, CabState state, ActiveSession session) {
+            ActionPhase phase = msg.actionPhase();
+            ControlInput input = msg.input();
+            ControlInputLayout layout = layout(state);
+            boolean bound = phase == ActionPhase.OPERATE && session != null && layout.accepts(input, msg.seated());
+            if (!bound && (!acceptsHeld(session, layout) || !allowsPhysical(host))) return reject();
 
-            CabState currentState = peekState(target);
-            layout = CabControlLayouts.forConsole(target.kind(), target.facing(), currentState.simple());
-            boolean bound = phase == ActionPhase.OPERATE && capture && layout.accepts(msg.input(), msg.seated());
-            if (!bound) {
-                if (!msg.input().held().isEmpty() && !(capture && layout.accepts(
-                        new ControlInput("", 0, ControlInput.Kind.NONE, msg.input().held()), msg.seated()))) {
-                    return ActionResult.rejected(null, releaseEffects);
-                }
-                if (!msg.input().hasCommand()) {
-                    return ActionResult.rejected(null, releaseEffects);
-                }
-                BlockControl physical = host.control(target.blockState(), msg.input().controlId());
-                if (physical == null) {
-                    return ActionResult.rejected(null, releaseEffects);
-                }
-                if (phase == ActionPhase.UPDATE) {
-                    ActiveDrag drag = activeDrags.get(playerId);
-                    if (!(physical instanceof BlockControl.Handle)
-                            || drag == null
-                            || !drag.matches(msg)
-                            || !drag.controlId.equals(msg.input().controlId())
-                            || drag.offhand != msg.offhand()
-                            || !isDragValid(auth, drag, target, nowTick)) {
-                        return ActionResult.rejected(null, releaseEffects);
-                    }
-                } else {
-                    if (phase != ActionPhase.OPERATE && phase != ActionPhase.BEGIN) {
-                        return ActionResult.rejected(null, releaseEffects);
-                    }
-                    if (phase == ActionPhase.BEGIN && !(physical instanceof BlockControl.Handle)) {
-                        return ActionResult.rejected(null, releaseEffects);
-                    }
-                    if (!msg.seated() && !auth.interactionPermitted()) {
-                        return ActionResult.rejected(null, releaseEffects);
-                    }
-                    if (phase == ActionPhase.BEGIN
-                            && CabControlLayouts.normalizeInput(host, target.blockState(), currentState, msg.input()) == null) {
-                        return ActionResult.rejected(null, releaseEffects);
-                    }
-                    activeDrags.remove(playerId);
-                    if (phase == ActionPhase.BEGIN) {
-                        activeDrags.put(playerId, new ActiveDrag(playerId, target, msg, nowTick));
-                        if (capture && activeSessions.get(playerId) == captured) {
-                            captured.lastInputTick = nowTick;
-                        }
-                        return ActionResult.acceptedNoChange(releaseEffects, !target.key().inCarriage());
-                    }
+            ControlInput normalized = CabControlLayouts.normalizeInput(host, target.blockState(), state, input);
+            if (normalized == null) return reject();
+            if (!bound && phase != ActionPhase.UPDATE) {
+                int previousReleases = releases.size();
+                clearDrag(playerId, target, releases);
+                if (releases.size() != previousReleases) {
+                    state = peekState(target);
+                    normalized = CabControlLayouts.normalizeInput(host, target.blockState(), state, input);
+                    if (normalized == null) return reject();
                 }
             }
+            if (session != null) session.lastInputTick = nowTick;
+            if (phase == ActionPhase.BEGIN) {
+                activeDrags.put(playerId, new ActiveDrag(playerId, target, msg, nowTick));
+                return noChange();
+            }
+            if (phase == ActionPhase.UPDATE) activeDrags.get(playerId).lastInputTick = nowTick;
+            return execute(normalized, state);
+        }
 
-            // 6. Server-side normalize strictly against authoritative server surfaceState (never client state).
-            ControlInput normalized = CabControlLayouts.normalizeInput(
-                    host, target.blockState(), currentState, msg.input());
-            if (normalized == null) {
-                return ActionResult.rejected(null, releaseEffects);
-            }
-            ActionResult result = executeNormalizedInput(
-                    auth, target, msg.seated(), normalized, nowTick, releaseEffects);
-            if (phase == ActionPhase.UPDATE) {
+        private boolean allowsPhysical(CabControlHost host) {
+            if (!msg.input().hasCommand()) return false;
+            BlockControl control = host.control(target.blockState(), msg.input().controlId());
+            if (control == null) return false;
+            if (msg.actionPhase() == ActionPhase.UPDATE) {
                 ActiveDrag drag = activeDrags.get(playerId);
-                if (drag != null && drag.matches(msg)) {
-                    drag.lastInputTick = nowTick;
-                }
+                return control instanceof BlockControl.Handle && drag != null && drag.matchesHandle(msg)
+                        && isDragValid(auth, drag, target, nowTick);
             }
-            if (capture && activeSessions.get(playerId) == captured) {
-                captured.lastInputTick = nowTick;
+            return (msg.actionPhase() != ActionPhase.BEGIN || control instanceof BlockControl.Handle)
+                    && (msg.seated() || auth.interactionPermitted());
+        }
+
+        private ActiveSession validSession() {
+            ActiveSession session = activeSessions.get(playerId);
+            return session != null && session.matches(msg) && isCaptureValid(auth, session, target, nowTick)
+                    ? session : null;
+        }
+
+        private ControlInputLayout layout(CabState state) {
+            return CabControlLayouts.forConsole(target.kind(), target.facing(), state.simple());
+        }
+
+        private boolean acceptsHeld(ActiveSession session, ControlInputLayout layout) {
+            Set<String> held = msg.input().held();
+            return held.isEmpty() || (session != null
+                    && layout.accepts(new ControlInput("", 0, ControlInput.Kind.NONE, held), msg.seated()));
+        }
+
+        private ActionResult execute(ControlInput input, CabState before) {
+            CabInputChange change = new CabInputChange(target, before, msg.seated());
+            if (!change.apply(input)) return reject();
+            if (change.shuntingBlocked && !change.physical) {
+                return ActionResult.rejectedInput(target, before, change.notice, true, releases);
             }
-            return result;
+            return commit(change, nowTick, releases);
+        }
+
+        private ActionResult rejectEntry(boolean simple) {
+            return msg.actionPhase() == ActionPhase.OPEN ? ActionResult.openRejected(msg, simple, releases) : reject();
+        }
+
+        private ActionResult reject() {
+            return ActionResult.rejected(null, releases);
+        }
+
+        private ActionResult noChange() {
+            return ActionResult.acceptedNoChange(releases, !msg.inCarriage());
         }
     }
 
@@ -875,65 +832,12 @@ public final class CabServerSessionManager {
         synchronized (lock) {
             if (controlId == null || controlId.isEmpty()
                     || controlId.length() > CabInteractionProtocol.MAX_ID_LENGTH
-                    || target == null || !isDrivingConsoleBlock(target.blockState())
-                    || !auth.basicAuthorized()
-                    || !auth.seatedOnTargetConsole()
-                    || !auth.matchesSeatedTarget(target.key())
-                    || (!target.key().inCarriage() && !auth.chunkLoaded())) {
+                    || !usableSeated(auth, target)) {
                 return ActionResult.rejected(null, List.of());
             }
-            CabControlHost host = hostFor(target.kind());
-            BlockStateData block = target.blockState();
-            BlockControl control = host.control(block, controlId);
-            if (control == null || !control.accepts(value)) {
-                return ActionResult.rejected(null, List.of());
-            }
-            if (control instanceof BlockControl.Handle handle && !handle.validNotches().contains(value)) {
-                return ActionResult.rejected(null, List.of());
-            }
-            if (target.derailed() && !host.operatesWhenDerailed(block, control.id())) {
-                return ActionResult.rejected(null, List.of());
-            }
-
-            CabState before = peekState(target);
-            CabState operated = CabDeskControls.operateControls(
-                    host, block, control.id(), value, before, target.speedMps());
-            if (operated == null) {
-                return ActionResult.rejected(null, List.of());
-            }
-
-            ConsoleRecord rec = ensureRecord(target);
-            boolean modeChanged = before.automatic() != operated.automatic()
-                    || before.simple() != operated.simple();
-            if (modeChanged) {
-                operated = operated.withApproach(false);
-                rec.keyboardMask = 0;
-            }
-            rec.state = operated;
-            rec.inputSequence = ++inputSequenceCounter;
-
-            Set<CabTrainControl.Demand> operatedDemands = CabDeskControls.operatedDemands(host, block, control.id());
-            List<HandleStateMsg> broadcasts = new ArrayList<>();
-            broadcasts.add(HandleStateMsg.fromCabState(
-                    target.trainId(), target.key().targetId(), target.key().cell(), rec.state, rec.kind));
-            if (target.key().inCarriage()) {
-                synchronizeSiblingCabs(target.trainId(), rec, before, rec.state, operatedDemands, broadcasts);
-            }
-
-            ActiveSession session = activeSessions.get(auth.playerId());
-            if (session != null && session.matchesTarget(target)) {
-                session.lastInputTick = nowTick;
-            }
-            return new ActionResult(
-                    true,
-                    null,
-                    null,
-                    rec.state,
-                    rec.cellData(),
-                    broadcasts,
-                    List.of(),
-                    false,
-                    !target.key().inCarriage());
+            CabInputChange change = new CabInputChange(target, peekState(target), true);
+            if (!change.applyDirect(controlId, value)) return ActionResult.rejected(null, List.of());
+            return commitSeated(auth, change, nowTick);
         }
     }
 
@@ -948,73 +852,35 @@ public final class CabServerSessionManager {
         Objects.requireNonNull(auth, "auth");
         Objects.requireNonNull(msg, "msg");
         synchronized (lock) {
-            if (target == null || !isDrivingConsoleBlock(target.blockState())
-                    || target.derailed()
+            if (!usableSeated(auth, target) || target.derailed()
                     || msg.inCarriage() != target.key().inCarriage()
                     || !msg.targetId().equals(target.key().targetId())
                     || !msg.cell().equals(target.key().cell())
-                    || !auth.basicAuthorized()
-                    || !auth.seatedOnTargetConsole()
-                    || !auth.matchesSeatedTarget(target.key())
-                    || !SimpleCabControls.validMask(msg.keyboardMask())
-                    || (!target.key().inCarriage() && !auth.chunkLoaded())) {
+                    || !SimpleCabControls.validMask(msg.keyboardMask())) {
                 return ActionResult.rejected(null, List.of());
             }
-
-            CabControlHost host = hostFor(target.kind());
-            ConsoleRecord existing = findMatchingRecord(target);
-            CabState before = existing != null ? existing.state : readInitialState(target);
-            TextSpec[] notice = {null};
-            boolean[] blocked = {false};
-
-            CabState next = SimpleCabControls.applyBindings(
-                    host, target.blockState(), before, msg.toggleSimple(), msg.keyboardMask(),
-                    target.speedMps(), readiness -> {
-                        blocked[0] = true;
-                        notice[0] = CabModeNotifications.shuntingBlockedNotice(readiness);
-                    });
-
-            if (next == null) {
-                return ActionResult.rejectedInput(target, before, notice[0], blocked[0], List.of());
+            CabInputChange change = new CabInputChange(target, peekState(target), true);
+            change.updateKeyboard(msg.toggleSimple(), msg.keyboardMask());
+            if (!change.keyboardUpdated) {
+                return ActionResult.rejectedInput(target, change.before, change.notice, change.shuntingBlocked, List.of());
             }
-
-            ConsoleRecord rec = ensureRecord(target);
-            boolean modeFlipped = before.simple() != next.simple();
-            if (modeFlipped) {
-                notice[0] = CabModeNotifications.modeChangeNotice(before.simple(), next.simple()).orElse(null);
-            }
-            int effectiveMask = modeFlipped
-                    ? (msg.keyboardMask() & SimpleCabControls.APPROACH) : msg.keyboardMask();
-            boolean changed = !before.equals(next) || effectiveMask != rec.keyboardMask;
-            rec.state = next;
-            rec.keyboardMask = effectiveMask;
-            rec.lastKeyboardTick = nowTick;
-            if (changed) {
-                rec.inputSequence = ++inputSequenceCounter;
-            }
-
-            ActiveSession session = activeSessions.get(auth.playerId());
-            if (session != null && session.matchesTarget(target)) {
-                session.lastInputTick = nowTick;
-            }
-
-            List<HandleStateMsg> broadcasts = new ArrayList<>();
-            broadcasts.add(HandleStateMsg.fromCabState(
-                    target.trainId(), target.key().targetId(), target.key().cell(), next, rec.kind));
-            if (target.key().inCarriage()) {
-                synchronizeSiblingCabs(target.trainId(), rec, before, rec.state, Set.of(), broadcasts);
-            }
-            return new ActionResult(
-                    true,
-                    null,
-                    notice[0],
-                    next,
-                    rec.cellData(),
-                    broadcasts,
-                    List.of(),
-                    false,
-                    !target.key().inCarriage());
+            return commitSeated(auth, change, nowTick);
         }
+    }
+
+    private static boolean usable(PlayerAuthContext auth, ConsoleTarget target) {
+        return auth != null && auth.basicAuthorized() && (target.key().inCarriage() || auth.chunkLoaded());
+    }
+
+    private static boolean usableSeated(PlayerAuthContext auth, ConsoleTarget target) {
+        return target != null && isDrivingConsoleBlock(target.blockState()) && usable(auth, target)
+                && auth.matchesSeatedTarget(target.key());
+    }
+
+    private ActionResult commitSeated(PlayerAuthContext auth, CabInputChange change, long nowTick) {
+        ActiveSession session = activeSessions.get(auth.playerId());
+        if (session != null && session.matchesTarget(change.target)) session.lastInputTick = nowTick;
+        return commit(change, nowTick, List.of());
     }
 
     // =========================================================================
@@ -1039,42 +905,22 @@ public final class CabServerSessionManager {
             List<ReleaseEffect> effects = new ArrayList<>();
 
             // 1. Validate & expire active capture sessions.
-            List<ActiveSession> sessionsSnapshot = new ArrayList<>(activeSessions.values());
-            for (ActiveSession session : sessionsSnapshot) {
-                if (activeSessions.get(session.playerId) != session) {
-                    continue;
-                }
-                boolean timedOut = !CaptureSession.isWithinTimeout(nowTick, session.lastInputTick);
-                ConsoleTarget liveTarget = null;
-                boolean invalid = timedOut;
-                if (validator != null) {
-                    SessionTickCheck check = validator.apply(session.toView());
-                    liveTarget = check == null ? null : check.liveTarget();
-                    if (!invalid) {
-                        if (check == null || !check.valid()) {
-                            invalid = true;
-                        } else {
-                            invalid = !isCaptureValid(check.auth(), session, liveTarget, nowTick);
-                        }
-                    }
-                }
-                if (invalid) {
+            for (ActiveSession session : new ArrayList<>(activeSessions.values())) {
+                if (activeSessions.get(session.playerId) != session) continue;
+                SessionTickCheck check = validator == null ? null : validator.apply(session.toView());
+                ConsoleTarget liveTarget = check == null ? null : check.liveTarget();
+                boolean valid = validator == null
+                        ? CaptureSession.isWithinTimeout(nowTick, session.lastInputTick)
+                        : check != null && check.valid() && isCaptureValid(check.auth(), session, liveTarget, nowTick);
+                if (!valid && activeSessions.get(session.playerId) == session) {
                     effects.add(releaseSessionInternal(session, liveTarget, false));
                 }
             }
 
             // 2. Expire timed-out standalone handle drags (> 30 ticks) & release spring handles.
-            List<ActiveDrag> dragsSnapshot = new ArrayList<>(activeDrags.values());
-            for (ActiveDrag drag : dragsSnapshot) {
-                if (activeDrags.get(drag.playerId) != drag) {
-                    continue;
-                }
+            for (ActiveDrag drag : new ArrayList<>(activeDrags.values())) {
                 if (!CaptureSession.isWithinTimeout(nowTick, drag.lastInputTick)) {
-                    activeDrags.remove(drag.playerId);
-                    ReleaseEffect dragRelease = releaseDragSpringHandles(drag);
-                    if (dragRelease != null) {
-                        effects.add(dragRelease);
-                    }
+                    clearDrag(drag.playerId, null, effects);
                 }
             }
 
@@ -1107,16 +953,9 @@ public final class CabServerSessionManager {
             for (UUID playerId : players) {
                 clearPlayerInternal(playerId, null, effects);
             }
-            List<ActiveDrag> remainingDrags = new ArrayList<>(activeDrags.values());
-            activeDrags.clear();
-            for (ActiveDrag drag : remainingDrags) {
-                ReleaseEffect dragRelease = releaseDragSpringHandles(drag);
-                if (dragRelease != null) {
-                    effects.add(dragRelease);
-                }
+            for (UUID playerId : new ArrayList<>(activeDrags.keySet())) {
+                clearDrag(playerId, null, effects);
             }
-            activeSessions.clear();
-            activeDrags.clear();
             trainDesks.clear();
             benchRecords.clear();
             stopStates.clear();
@@ -1134,6 +973,46 @@ public final class CabServerSessionManager {
     // 4. Consist / Bench State Registry & Multi-Cab Arbitration Queries
     // =========================================================================
 
+    /** Drop the old handles even if a different console now occupies the same cell. */
+    public record DeskRefresh(Set<ConsoleKey> invalidated, List<ReleaseEffect> releases, boolean lostLastDesk) {
+        public DeskRefresh {
+            invalidated = Set.copyOf(invalidated);
+            releases = List.copyOf(releases);
+        }
+    }
+
+    /** Reconcile one complete consist after an edit. Unchanged desks keep their live controls and timetables. */
+    public DeskRefresh refreshCarriageDesks(UUID trainId, List<ConsoleTarget> current) {
+        Objects.requireNonNull(trainId, "trainId");
+        var keys = new HashSet<ConsoleKey>();
+        for (var target : current) {
+            if (!target.key().inCarriage() || !trainId.equals(target.trainId()) || !keys.add(target.key())) {
+                throw new IllegalArgumentException("Expected unique carriage consoles for " + trainId);
+            }
+        }
+        synchronized (lock) {
+            // Deskless trains can still have a station stop, so include them in removal notifications.
+            var desks = trainDesks.computeIfAbsent(trainId, id -> new LinkedHashMap<>());
+            boolean lostLastDesk = !desks.isEmpty() && keys.isEmpty();
+            var invalidated = new HashSet<ConsoleKey>();
+            for (var key : desks.keySet()) {
+                if (!keys.contains(key)) invalidated.add(key);
+            }
+            desks.keySet().removeAll(invalidated);
+            for (var target : current) {
+                var previous = desks.get(target.key());
+                var next = ensureRecord(target);
+                if (previous != null && previous != next) invalidated.add(target.key());
+            }
+            var released = revokeMatching(active -> {
+                if (!active.key.inCarriage() || !trainId.equals(active.trainId)) return false;
+                var desk = desks.get(active.key);
+                return desk == null || !desk.sameInstance(active.blockId, active.targetInstanceToken);
+            });
+            return new DeskRefresh(invalidated, released, lostLastDesk);
+        }
+    }
+
     /** Seeds or refreshes a carriage desk's persisted {@link ConsoleCellData} if not yet tracked in memory. */
     public CabState seedCarriageDesk(ConsoleTarget target, ConsoleCellData savedOrNull) {
         Objects.requireNonNull(target, "target");
@@ -1141,27 +1020,7 @@ public final class CabServerSessionManager {
             throw new IllegalArgumentException("Expected carriage console target");
         }
         synchronized (lock) {
-            LinkedHashMap<ConsoleKey, ConsoleRecord> desks =
-                    trainDesks.computeIfAbsent(target.trainId(), k -> new LinkedHashMap<>());
-            ConsoleRecord existing = desks.get(target.key());
-            ConsoleCellData effectiveData = savedOrNull != null
-                    ? savedOrNull : target.blockState().payloadAs(ConsoleCellData.class).orElse(null);
-            long savedSeq = effectiveData != null ? effectiveData.persistedInputSequence() : 0L;
-            if (savedSeq > inputSequenceCounter) {
-                inputSequenceCounter = savedSeq;
-            }
-            if (existing != null && existing.sameInstance(target.blockState().blockId(), target.targetInstanceToken())) {
-                existing.refreshMetadata(target);
-                if (existing.inputSequence == 0L && savedSeq > 0L) {
-                    existing.inputSequence = savedSeq;
-                }
-                return existing.state;
-            }
-            CabState initial = fromConsoleCellData(effectiveData, target.kind());
-            byte[] timetable = effectiveData == null ? new byte[0] : effectiveData.pendingTimetableOpaque();
-            ConsoleRecord created = new ConsoleRecord(target, initial, timetable, savedSeq);
-            desks.put(target.key(), created);
-            return created.state;
+            return ensureRecord(target, savedOrNull).state;
         }
     }
 
@@ -1172,23 +1031,12 @@ public final class CabServerSessionManager {
             throw new IllegalArgumentException("Expected static bench console target");
         }
         synchronized (lock) {
-            ConsoleRecord existing = benchRecords.get(target.key());
-            if (existing != null && existing.sameInstance(target.blockState().blockId(), target.targetInstanceToken())) {
-                existing.refreshMetadata(target);
-                return existing.state;
-            }
-            ConsoleCellData effectiveData = savedOrNull != null
-                    ? savedOrNull : target.blockState().payloadAs(ConsoleCellData.class).orElse(null);
-            CabState initial = fromConsoleCellData(effectiveData, target.kind());
-            byte[] timetable = effectiveData == null ? new byte[0] : effectiveData.pendingTimetableOpaque();
-            ConsoleRecord created = new ConsoleRecord(target, initial, timetable, 0L);
-            benchRecords.put(target.key(), created);
-            return created.state;
+            return ensureRecord(target, savedOrNull).state;
         }
     }
 
     /**
-     * Verbatim {@code H:\hexie} {@code AssembledVehicleCoupling.applyCouplingControlResets}:
+     * Legacy HeXie {@code AssembledVehicleCoupling.applyCouplingControlResets}:
      * synchronizes every driving console in a newly coupled consist to zero traction, neutral reverser,
      * and the strongest brake demand across all coupled cabs, clearing held keyboard &amp; approach state.
      *
@@ -1228,8 +1076,7 @@ public final class CabServerSessionManager {
                         hostFor(rec.kind), rec.blockState, prev, resetSource, 1).withApproach(false);
                 rec.state = synced;
                 rec.keyboardMask = 0;
-                broadcasts.add(HandleStateMsg.fromCabState(
-                        trainId, rec.key.targetId(), rec.key.cell(), synced, rec.kind));
+                broadcasts.add(rec.handleState());
             }
             return List.copyOf(broadcasts);
         }
@@ -1270,21 +1117,10 @@ public final class CabServerSessionManager {
             return List.of();
         }
         synchronized (lock) {
-            List<ReleaseEffect> effects = new ArrayList<>();
-            List<ActiveSession> toRelease = activeSessions.values().stream()
-                    .filter(s -> trainId.equals(s.trainId))
-                    .toList();
-            for (ActiveSession s : toRelease) {
-                activeSessions.remove(s.playerId);
-                CaptureResultMsg rev = CaptureSession.shouldSendReleaseRejection(s.requestId)
-                        ? new CaptureResultMsg(s.key.targetId(), s.key.cell(), s.seated, s.requestId, false, false)
-                        : null;
-                effects.add(new ReleaseEffect(s.playerId, s.key, s.trainId, s.kind, rev, null, null, null, false));
-            }
-            activeDrags.values().removeIf(d -> trainId.equals(d.trainId));
+            List<ReleaseEffect> effects = revokeMatching(active -> trainId.equals(active.trainId));
             trainDesks.remove(trainId);
             stopStates.remove(trainId);
-            return List.copyOf(effects);
+            return effects;
         }
     }
 
@@ -1294,21 +1130,21 @@ public final class CabServerSessionManager {
             return List.of();
         }
         synchronized (lock) {
-            List<ReleaseEffect> effects = new ArrayList<>();
-            List<ActiveSession> toRelease = activeSessions.values().stream()
-                    .filter(s -> benchKey.equals(s.key))
-                    .toList();
-            for (ActiveSession s : toRelease) {
-                activeSessions.remove(s.playerId);
-                CaptureResultMsg rev = CaptureSession.shouldSendReleaseRejection(s.requestId)
-                        ? new CaptureResultMsg(s.key.targetId(), s.key.cell(), s.seated, s.requestId, false, false)
-                        : null;
-                effects.add(new ReleaseEffect(s.playerId, s.key, s.trainId, s.kind, rev, null, null, null, false));
-            }
-            activeDrags.values().removeIf(d -> benchKey.equals(d.key));
+            List<ReleaseEffect> effects = revokeMatching(active -> benchKey.equals(active.key));
             benchRecords.remove(benchKey);
-            return List.copyOf(effects);
+            return effects;
         }
+    }
+
+    private List<ReleaseEffect> revokeMatching(Predicate<ActiveInteraction> removed) {
+        List<ReleaseEffect> effects = new ArrayList<>();
+        activeSessions.values().removeIf(session -> {
+            if (!removed.test(session)) return false;
+            effects.add(session.revoke(false));
+            return true;
+        });
+        activeDrags.values().removeIf(removed);
+        return List.copyOf(effects);
     }
 
     /** Builds oldest-to-most-recently-operated {@link TrainControlInput.DeskInput}s for {@code trainId}. */
@@ -1346,79 +1182,56 @@ public final class CabServerSessionManager {
                 return ((long) pos.x() << 38) | ((pos.z() & 0x3ffffffL) << 12) | (pos.y() & 0xfffL);
             });
 
-    private static ConsoleRecord activeDesk(Map<ConsoleKey, ConsoleRecord> desks) {
-        ConsoleRecord selected = null;
-        for (var desk : desks.values()) {
-            if (desk.state.enabled() && (selected == null || CAB_ORDER.compare(desk, selected) > 0))
-                selected = desk;
+    /** One consistent snapshot of the enabled desk, without serialized timetables for every cab. */
+    public record DeskActivity(CabControlArbitration.Selection selection, ConsoleKey key, CabState state,
+                               int keyboardMask, int directionRelativeToTrain) {
+        private static final DeskActivity NONE = new DeskActivity(
+                new CabControlArbitration.Selection(0, null), null, CabState.NEUTRAL, 0, 1);
+
+        public boolean approachingStation() {
+            return state.approachHeld() || (keyboardMask & SimpleCabControls.APPROACH) != 0;
         }
-        return selected;
+
+        public int travelDirection() {
+            int reverser = SimpleCabControls.effectiveInput(state, keyboardMask, 0.0).reverser();
+            return (reverser == 0 ? 1 : reverser) * directionRelativeToTrain;
+        }
+
+        public int manualSteer() {
+            if (state.drivingMode() == CabState.Mode.AUTOMATIC) return 0;
+            return SimpleCabControls.steering(keyboardMask) * directionRelativeToTrain;
+        }
     }
 
-    /** Returns the travel direction ({@code +1} or {@code -1}) of the most recently operated enabled desk on {@code trainId}. */
+    public DeskActivity deskActivity(UUID trainId) {
+        synchronized (lock) {
+            var desks = trainDesks.get(trainId);
+            if (desks == null || desks.isEmpty()) return DeskActivity.NONE;
+            int enabled = 0;
+            ConsoleRecord selected = null;
+            for (var desk : desks.values()) {
+                if (!desk.state.enabled()) continue;
+                enabled++;
+                if (selected == null || CAB_ORDER.compare(desk, selected) >= 0) selected = desk;
+            }
+            if (selected == null) return DeskActivity.NONE;
+            var selection = new CabControlArbitration.Selection(enabled, selected.state.drivingMode());
+            return new DeskActivity(selection, selected.key, selected.state, selected.keyboardMask,
+                    selected.directionRelativeToTrain);
+        }
+    }
+
     public int activeDeskDirectionForTrain(UUID trainId) {
-        if (trainId == null) {
-            return 1;
-        }
-        synchronized (lock) {
-            LinkedHashMap<ConsoleKey, ConsoleRecord> desks = trainDesks.get(trainId);
-            if (desks == null || desks.isEmpty()) {
-                return 1;
-            }
-            ConsoleRecord selected = activeDesk(desks);
-            return selected == null ? 1 : selected.directionRelativeToTrain;
-        }
+        return deskActivity(trainId).directionRelativeToTrain();
     }
 
-    /**
-     * Returns the cab's effective forward direction in the route coordinate frame when stationary,
-     * matching {@code H:\hexie}'s {@code AssembledVehicleCabControl.cabDirection}
-     * ({@code (reverser == 0 ? 1 : reverser) * directionRelativeToTrain}).
-     */
     public int activeTravelDirectionForTrain(UUID trainId) {
-        if (trainId == null) {
-            return 1;
-        }
-        synchronized (lock) {
-            LinkedHashMap<ConsoleKey, ConsoleRecord> desks = trainDesks.get(trainId);
-            if (desks == null || desks.isEmpty()) {
-                return 1;
-            }
-            ConsoleRecord selected = activeDesk(desks);
-            if (selected == null) {
-                return 1;
-            }
-            int reverser = SimpleCabControls.effectiveInput(selected.state, selected.keyboardMask, 0.0).reverser();
-            return (reverser == 0 ? 1 : reverser) * selected.directionRelativeToTrain;
-        }
+        return deskActivity(trainId).travelDirection();
     }
 
-    /**
-     * Returns the manual turnout steering input ({@code -1} = left, {@code 0} = straight, {@code +1} = right)
-     * expressed in the train's positive route direction from the most recently operated enabled desk.
-     * Returns {@code 0} when in automatic mode or when no manual steer key ({@code A}/{@code D}) is held.
-     */
     public int activeManualSteerForTrain(UUID trainId) {
-        if (trainId == null) {
-            return 0;
-        }
-        synchronized (lock) {
-            LinkedHashMap<ConsoleKey, ConsoleRecord> desks = trainDesks.get(trainId);
-            if (desks == null || desks.isEmpty()) {
-                return 0;
-            }
-            ConsoleRecord selected = activeDesk(desks);
-            if (selected == null || selected.state.drivingMode() == CabState.Mode.AUTOMATIC) {
-                return 0;
-            }
-            int rawSteer = SimpleCabControls.steering(selected.keyboardMask);
-            if (rawSteer == 0) {
-                return 0;
-            }
-            return rawSteer * selected.directionRelativeToTrain;
-        }
+        return deskActivity(trainId).manualSteer();
     }
-
     /** Builds authoritative S2C {@link HandleStateMsg} snapshots (with {@code boolean simple}) for every desk on {@code trainId}. */
     public List<HandleStateMsg> handleStatesForTrain(UUID trainId) {
         if (trainId == null) {
@@ -1431,7 +1244,7 @@ public final class CabServerSessionManager {
             }
             List<HandleStateMsg> out = new ArrayList<>(desks.size());
             for (ConsoleRecord r : desks.values()) {
-                out.add(HandleStateMsg.fromCabState(trainId, r.key.targetId(), r.key.cell(), r.state, r.kind));
+                out.add(r.handleState());
             }
             return List.copyOf(out);
         }
@@ -1478,17 +1291,8 @@ public final class CabServerSessionManager {
             List<ConsoleRecord> ordered = desks.values().stream()
                     .sorted(CAB_ORDER)
                     .toList();
-            List<CabState> states = ordered.stream().map(r -> r.state).toList();
-            CabControlArbitration.Selection selection = CabControlArbitration.select(states);
-            ConsoleKey selectedKey = null;
-            if (selection.hasEnabledCab() && !selection.conflicting()) {
-                for (int i = ordered.size() - 1; i >= 0; i--) {
-                    if (ordered.get(i).state.enabled()) {
-                        selectedKey = ordered.get(i).key;
-                        break;
-                    }
-                }
-            }
+            DeskActivity active = deskActivity(trainId);
+            ConsoleKey selectedKey = active.selection().conflicting() ? null : active.key();
             List<DeskTimetableView> out = new ArrayList<>(ordered.size());
             for (ConsoleRecord r : ordered) {
                 boolean approach = r.state.approachHeld()
@@ -1509,16 +1313,7 @@ public final class CabServerSessionManager {
 
     /** Returns {@code true} if {@code trainId} has conflicting enabled cab modes. */
     public boolean hasConflictingCabs(UUID trainId) {
-        if (trainId == null) return false;
-        synchronized (lock) {
-            LinkedHashMap<ConsoleKey, ConsoleRecord> desks = trainDesks.get(trainId);
-            if (desks == null || desks.isEmpty()) return false;
-            List<CabState> states = desks.values().stream()
-                    .sorted(CAB_ORDER)
-                    .map(r -> r.state)
-                    .toList();
-            return CabControlArbitration.select(states).conflicting();
-        }
+        return deskActivity(trainId).selection().conflicting();
     }
 
     /** Updates the opaque pending timetable payload stored on {@code key} and returns the updated cell data. */
@@ -1583,138 +1378,24 @@ public final class CabServerSessionManager {
     // 5. Internal Execution, Synchronization & Validation Helpers
     // =========================================================================
 
-    private ActionResult executeNormalizedInput(
-            PlayerAuthContext auth,
-            ConsoleTarget target,
-            boolean seated,
-            ControlInput normalized,
-            long nowTick,
-            List<ReleaseEffect> releaseEffects) {
-        CabControlHost host = hostFor(target.kind());
-        BlockStateData block = target.blockState();
-        ConsoleRecord existing = findMatchingRecord(target);
-        CabState before = existing != null ? existing.state : readInitialState(target);
-        int beforeMask = existing != null ? existing.keyboardMask : 0;
-        boolean occupied = seated && auth.seatedOnTargetConsole() && auth.matchesSeatedTarget(target.key());
-
-        CabState[] working = {before};
-        @SuppressWarnings("unchecked")
-        Set<CabTrainControl.Demand>[] operatedDemands = new Set[]{Set.of()};
-        TextSpec[] notice = {null};
-        boolean[] shuntingBlocked = {false};
-        boolean[] physicalOperated = {false};
-        int[] nextMask = {beforeMask};
-        boolean[] keyboardUpdated = {false};
-
-        CabControlLayouts.InputSink sink = new CabControlLayouts.InputSink() {
-            @Override
-            public CabState operateControl(BlockControl control, int value) {
-                if (target.derailed() && !host.operatesWhenDerailed(block, control.id())) {
-                    return null;
-                }
-                // Verbatim CabDeskControls.operateControls: resolves surface.owner(cid) so mounted
-                // Ctcs2Panel.Button.DISPLAY_SWITCH dispatches directly to Ctcs2Panel.INSTANCE!
-                CabState operated = CabDeskControls.operateControls(
-                        host, block, control.id(), value, working[0], target.speedMps());
-                if (operated == null) {
-                    return null;
-                }
-                if (!occupied) {
-                    operated = operated.withApproach(false);
-                }
-                operatedDemands[0] = CabDeskControls.operatedDemands(host, block, control.id());
-                working[0] = operated;
-                physicalOperated[0] = true;
-                return operated;
-            }
-
-            @Override
-            public void updateKeyboard(boolean toggleSimple, int keyboardMask) {
-                if (target.derailed()) {
-                    return;
-                }
-                if (occupied) {
-                    CabState applied = SimpleCabControls.applyBindings(
-                            host, block, working[0], toggleSimple, keyboardMask, target.speedMps(),
-                            readiness -> {
-                                shuntingBlocked[0] = true;
-                                notice[0] = CabModeNotifications.shuntingBlockedNotice(readiness);
-                            });
-                    if (applied != null) {
-                        boolean wasSimple = working[0].simple();
-                        working[0] = applied;
-                        if (wasSimple != applied.simple()) {
-                            notice[0] = CabModeNotifications.modeChangeNotice(wasSimple, applied.simple()).orElse(null);
-                        }
-                        nextMask[0] = (wasSimple != applied.simple())
-                                ? (keyboardMask & SimpleCabControls.APPROACH) : keyboardMask;
-                        keyboardUpdated[0] = true;
-                    }
-                } else if (!target.key().inCarriage()) {
-                    CabState applied = SimpleCabControls.applyBindings(host, block, working[0], false, 0, 0.0);
-                    if (applied != null) {
-                        working[0] = applied;
-                    }
-                    nextMask[0] = 0;
-                    keyboardUpdated[0] = true;
-                } else {
-                    working[0] = working[0].withApproach(false);
-                    nextMask[0] = 0;
-                    keyboardUpdated[0] = true;
-                }
-            }
-        };
-
-        boolean ok = CabControlLayouts.operateInput(host, block, before, occupied, normalized, sink);
-        if (!ok || (target.derailed() && !physicalOperated[0])) {
-            return ActionResult.rejected(null, releaseEffects);
+    private ActionResult commit(CabInputChange change, long nowTick, List<ReleaseEffect> releases) {
+        ConsoleRecord record = ensureRecord(change.target);
+        boolean changed = !change.before.equals(change.state)
+                || (change.keyboardUpdated && record.keyboardMask != change.mask);
+        record.state = change.state;
+        if (change.keyboardUpdated) {
+            record.keyboardMask = change.mask;
+            record.lastKeyboardTick = nowTick;
         }
-
-        boolean automaticFlipped = before.automatic() != working[0].automatic();
-        boolean simpleFlipped = before.simple() != working[0].simple();
-        if (!occupied || automaticFlipped) {
-            nextMask[0] = 0;
-            if (automaticFlipped) {
-                // The panel changes automatic control only. TOGGLE_SIMPLE selects keyboard or handles.
-                working[0] = working[0].withApproach(false);
-            }
-            keyboardUpdated[0] = true;
-        } else if (simpleFlipped) {
-            nextMask[0] &= SimpleCabControls.APPROACH;
-        }
-
-        if (shuntingBlocked[0] && !physicalOperated[0]) {
-            return ActionResult.rejectedInput(target, before, notice[0], true, releaseEffects);
-        }
-
-        ConsoleRecord rec = ensureRecord(target);
-        boolean changed = !before.equals(working[0]) || (keyboardUpdated[0] && nextMask[0] != beforeMask);
-        rec.state = working[0];
-        if (keyboardUpdated[0]) {
-            rec.keyboardMask = nextMask[0];
-            rec.lastKeyboardTick = nowTick;
-        }
-        if (changed || physicalOperated[0]) {
-            rec.inputSequence = ++inputSequenceCounter;
-        }
+        if (changed || change.physical) record.inputSequence = ++inputSequenceCounter;
 
         List<HandleStateMsg> broadcasts = new ArrayList<>();
-        broadcasts.add(HandleStateMsg.fromCabState(
-                target.trainId(), target.key().targetId(), target.key().cell(), rec.state, rec.kind));
-        if (target.key().inCarriage() && (physicalOperated[0] || keyboardUpdated[0])) {
-            synchronizeSiblingCabs(target.trainId(), rec, before, rec.state, operatedDemands[0], broadcasts);
+        broadcasts.add(record.handleState());
+        if (record.key.inCarriage() && (change.physical || change.keyboardUpdated)) {
+            synchronizeSiblingCabs(record.trainId, record, change.before, record.state, change.demands, broadcasts);
         }
-
-        return new ActionResult(
-                !shuntingBlocked[0],
-                null,
-                notice[0],
-                rec.state,
-                rec.cellData(),
-                broadcasts,
-                releaseEffects,
-                false,
-                !target.key().inCarriage());
+        return new ActionResult(!change.shuntingBlocked, null, change.notice, record.state, record.cellData(),
+                broadcasts, releases, false, !record.key.inCarriage());
     }
 
     /** Verbatim {@code AssembledVehicleCabControl.synchronizeCabDemands}: propagate changed demands to sibling desks. */
@@ -1753,8 +1434,7 @@ public final class CabServerSessionManager {
                 other.keyboardMask &= ~SimpleCabControls.APPROACH;
             }
             other.state = synced;
-            broadcasts.add(HandleStateMsg.fromCabState(
-                    trainId, other.key.targetId(), other.key.cell(), synced, other.kind));
+            broadcasts.add(other.handleState());
         }
     }
 
@@ -1767,23 +1447,12 @@ public final class CabServerSessionManager {
 
         // If the console block/BE was replaced, revoke capture without mutating the new block.
         if (liveTarget != null && !session.matchesTarget(liveTarget)) {
-            CaptureResultMsg rev = CaptureSession.shouldSendReleaseRejection(session.requestId)
-                    ? new CaptureResultMsg(session.key.targetId(), session.key.cell(), session.seated,
-                            session.requestId, false, false)
-                    : null;
-            return new ReleaseEffect(session.playerId, session.key, session.trainId, session.kind,
-                    rev, null, null, null, false);
+            return session.revoke(false);
         }
 
         ConsoleRecord rec = findRecord(session.key);
         if (rec == null || !rec.sameInstance(session.blockId, session.targetInstanceToken)) {
-            boolean replaced = rec != null;
-            CaptureResultMsg rev = CaptureSession.shouldSendReleaseRejection(session.requestId)
-                    ? new CaptureResultMsg(session.key.targetId(), session.key.cell(), session.seated,
-                            session.requestId, false, false)
-                    : null;
-            return new ReleaseEffect(session.playerId, session.key, session.trainId, session.kind,
-                    rev, null, null, null, !replaced && session.seated && explicit);
+            return session.revoke(rec == null && session.seated && explicit);
         }
 
         CabControlHost host = hostFor(rec.kind);
@@ -1800,48 +1469,37 @@ public final class CabServerSessionManager {
             rec.inputSequence = ++inputSequenceCounter;
         }
 
-        ConsoleCellData updatedCell = rec.cellData();
-        HandleStateMsg hsMsg = HandleStateMsg.fromCabState(
-                rec.trainId, rec.key.targetId(), rec.key.cell(), released, rec.kind);
-        List<HandleStateMsg> siblingBroadcasts = new ArrayList<>();
-        if (rec.key.inCarriage() && !before.equals(released)) {
-            synchronizeSiblingCabs(rec.trainId, rec, before, released, Set.of(), siblingBroadcasts);
-        }
-        CaptureResultMsg rev = CaptureSession.shouldSendReleaseRejection(session.requestId)
-                ? new CaptureResultMsg(session.key.targetId(), session.key.cell(), session.seated,
-                        session.requestId, false, released.simple())
-                : null;
-        return new ReleaseEffect(
-                session.playerId, session.key, rec.trainId, rec.kind,
-                rev, released, updatedCell, hsMsg, session.seated && explicit, siblingBroadcasts);
+        return releaseEffect(session, rec, before, session.revocation(released.simple()), session.seated && explicit);
     }
 
-    private ReleaseEffect releaseDragSpringHandles(ActiveDrag drag) {
+    private void clearDrag(UUID playerId, ConsoleTarget liveTarget, List<ReleaseEffect> effects) {
+        ActiveDrag drag = activeDrags.remove(playerId);
+        if (drag == null) return;
+        if (liveTarget != null && drag.key.equals(liveTarget.key()) && !drag.matchesTarget(liveTarget)) return;
         ConsoleRecord rec = findRecord(drag.key);
         if (rec == null || !rec.sameInstance(drag.blockId, drag.targetInstanceToken)) {
-            return null;
+            return;
         }
         CabControlHost host = hostFor(rec.kind);
         double speed = rec.key.inCarriage() ? rec.lastKnownSpeedMps : 0.0;
         CabState before = rec.state;
         CabState released = CabDeskControls.releaseSpringHandles(host, rec.blockState, before, speed);
         if (released == null || released.equals(before)) {
-            return null;
+            return;
         }
         rec.state = released;
         rec.inputSequence = ++inputSequenceCounter;
-        List<HandleStateMsg> siblingBroadcasts = new ArrayList<>();
-        if (rec.key.inCarriage()) {
-            synchronizeSiblingCabs(rec.trainId, rec, before, released, Set.of(), siblingBroadcasts);
+        effects.add(releaseEffect(drag, rec, before, null, false));
+    }
+
+    private ReleaseEffect releaseEffect(ActiveInteraction source, ConsoleRecord rec, CabState before,
+                                        CaptureResultMsg revocation, boolean dismount) {
+        List<HandleStateMsg> siblings = new ArrayList<>();
+        if (rec.key.inCarriage() && !before.equals(rec.state)) {
+            synchronizeSiblingCabs(rec.trainId, rec, before, rec.state, Set.of(), siblings);
         }
-        return new ReleaseEffect(
-                drag.playerId, drag.key, rec.trainId, rec.kind,
-                null,
-                released,
-                rec.cellData(),
-                HandleStateMsg.fromCabState(rec.trainId, rec.key.targetId(), rec.key.cell(), released, rec.kind),
-                false,
-                siblingBroadcasts);
+        return new ReleaseEffect(source.playerId, source.key, rec.trainId, rec.kind, revocation, rec.state,
+                rec.cellData(), rec.handleState(), dismount, siblings);
     }
 
     private void clearPlayerInternal(UUID playerId, ConsoleTarget liveTarget, List<ReleaseEffect> effects) {
@@ -1850,16 +1508,7 @@ public final class CabServerSessionManager {
             ConsoleTarget sessionTarget = liveTarget != null && session.key.equals(liveTarget.key()) ? liveTarget : null;
             effects.add(releaseSessionInternal(session, sessionTarget, false));
         }
-        ActiveDrag drag = activeDrags.remove(playerId);
-        if (drag != null) {
-            boolean replaced = liveTarget != null && drag.key.equals(liveTarget.key()) && !drag.matchesTarget(liveTarget);
-            if (!replaced) {
-                ReleaseEffect dragEffect = releaseDragSpringHandles(drag);
-                if (dragEffect != null) {
-                    effects.add(dragEffect);
-                }
-            }
-        }
+        clearDrag(playerId, liveTarget, effects);
     }
 
     private void expireIdleKeyboards(long nowTick) {
@@ -1885,37 +1534,18 @@ public final class CabServerSessionManager {
 
     private boolean isCaptureValid(PlayerAuthContext auth, ActiveSession session,
                                    ConsoleTarget target, long nowTick) {
-        if (auth == null || session == null || !session.matchesTarget(target)
-                || !auth.basicAuthorized()
-                || !CaptureSession.isWithinTimeout(nowTick, session.lastInputTick)
-                || (!target.key().inCarriage() && !auth.chunkLoaded())) {
-            return false;
-        }
-        ConsoleRecord rec = findMatchingRecord(target);
-        boolean simple = rec != null ? rec.state.simple() : readInitialState(target).simple();
-        ControlInputLayout layout = CabControlLayouts.forConsole(target.kind(), target.facing(), simple);
-        CabControlHost host = hostFor(target.kind());
-        if (session.seated) {
-            return auth.seatedOnTargetConsole()
-                    && auth.matchesSeatedTarget(target.key())
-                    && layout.seatedCapture();
-        }
+        if (session == null || !session.valid(auth, target, nowTick)) return false;
+        ControlInputLayout layout = CabControlLayouts.forConsole(target.kind(), target.facing(), peekState(target).simple());
+        if (session.seated) return auth.matchesSeatedTarget(target.key()) && layout.seatedCapture();
         return CaptureSession.allowsCapture(layout, false, auth.mayBuild(),
-                host.allowsWorldControl(), session.entryKey)
+                hostFor(target.kind()).allowsWorldControl(), session.entryKey)
                 && auth.interactionPermitted()
                 && !isOccupiedSeatedByOtherPlayer(target.key(), session.playerId, nowTick);
     }
 
     private boolean isDragValid(PlayerAuthContext auth, ActiveDrag drag, ConsoleTarget target, long nowTick) {
-        if (auth == null || drag == null || !drag.matchesTarget(target)
-                || !auth.basicAuthorized()
-                || !CaptureSession.isWithinTimeout(nowTick, drag.lastInputTick)
-                || (!target.key().inCarriage() && !auth.chunkLoaded())) {
-            return false;
-        }
-        if (drag.seated) {
-            return auth.seatedOnTargetConsole() && auth.matchesSeatedTarget(target.key());
-        }
+        if (!drag.valid(auth, target, nowTick)) return false;
+        if (drag.seated) return auth.matchesSeatedTarget(target.key());
         CabControlHost host = hostFor(target.kind());
         return host.allowsWorldControl() && auth.mayBuild() && auth.interactionPermitted()
                 && !isOccupiedSeatedByOtherPlayer(target.key(), drag.playerId, nowTick);
@@ -1933,50 +1563,40 @@ public final class CabServerSessionManager {
 
     /** Side-effect-free state read used during pre-auth checks so rejected packets never create records. */
     private CabState peekState(ConsoleTarget target) {
-        ConsoleRecord existing = findMatchingRecord(target);
-        return existing != null ? existing.state : readInitialState(target);
-    }
-
-    private static CabState readInitialState(ConsoleTarget target) {
-        ConsoleCellData saved = target.blockState().payloadAs(ConsoleCellData.class).orElse(null);
-        return fromConsoleCellData(saved, target.kind());
-    }
-
-    private ConsoleRecord findMatchingRecord(ConsoleTarget target) {
-        if (target == null) {
-            return null;
+        var desks = target.key().inCarriage() ? trainDesks.get(target.trainId()) : benchRecords;
+        ConsoleRecord record = desks == null ? null : desks.get(target.key());
+        if (record != null && record.sameInstance(target.blockState().blockId(), target.targetInstanceToken())) {
+            return record.state;
         }
-        ConsoleRecord existing = findRecord(target.key());
-        return existing != null && existing.sameInstance(target.blockState().blockId(), target.targetInstanceToken())
-                ? existing : null;
+        return fromConsoleCellData(target.blockState().payloadAs(ConsoleCellData.class).orElse(null), target.kind());
     }
 
     private ConsoleRecord ensureRecord(ConsoleTarget target) {
-        if (target.key().inCarriage()) {
-            LinkedHashMap<ConsoleKey, ConsoleRecord> desks =
-                    trainDesks.computeIfAbsent(target.trainId(), k -> new LinkedHashMap<>());
-            ConsoleRecord existing = desks.get(target.key());
-            if (existing != null && existing.sameInstance(target.blockState().blockId(), target.targetInstanceToken())) {
-                existing.refreshMetadata(target);
-                return existing;
-            }
-            ConsoleCellData saved = target.blockState().payloadAs(ConsoleCellData.class).orElse(null);
-            CabState initial = fromConsoleCellData(saved, target.kind());
-            byte[] timetable = saved == null ? new byte[0] : saved.pendingTimetableOpaque();
-            ConsoleRecord created = new ConsoleRecord(target, initial, timetable, 0L);
-            desks.put(target.key(), created);
-            return created;
+        return ensureRecord(target, null);
+    }
+
+    /** Seeding and the first packet can arrive in either order. Both must retain the saved desk priority. */
+    private ConsoleRecord ensureRecord(ConsoleTarget target, ConsoleCellData saved) {
+        boolean carriage = target.key().inCarriage();
+        Map<ConsoleKey, ConsoleRecord> desks = carriage
+                ? trainDesks.computeIfAbsent(target.trainId(), k -> new LinkedHashMap<>()) : benchRecords;
+        ConsoleRecord existing = desks.get(target.key());
+        boolean known = existing != null
+                && existing.sameInstance(target.blockState().blockId(), target.targetInstanceToken());
+        if (saved == null && (!known || (carriage && existing.inputSequence == 0L))) {
+            saved = target.blockState().payloadAs(ConsoleCellData.class).orElse(null);
         }
-        ConsoleRecord existing = benchRecords.get(target.key());
-        if (existing != null && existing.sameInstance(target.blockState().blockId(), target.targetInstanceToken())) {
+        long sequence = carriage && saved != null ? saved.persistedInputSequence() : 0L;
+        inputSequenceCounter = Math.max(inputSequenceCounter, sequence);
+        if (known) {
             existing.refreshMetadata(target);
+            if (existing.inputSequence == 0L) existing.inputSequence = sequence;
             return existing;
         }
-        ConsoleCellData saved = target.blockState().payloadAs(ConsoleCellData.class).orElse(null);
-        CabState initial = fromConsoleCellData(saved, target.kind());
-        byte[] timetable = saved == null ? new byte[0] : saved.pendingTimetableOpaque();
-        ConsoleRecord created = new ConsoleRecord(target, initial, timetable, 0L);
-        benchRecords.put(target.key(), created);
+
+        ConsoleRecord created = new ConsoleRecord(target, fromConsoleCellData(saved, target.kind()),
+                saved == null ? null : saved.pendingTimetableOpaque(), sequence);
+        desks.put(target.key(), created);
         return created;
     }
 

@@ -15,7 +15,7 @@ import net.neoforged.neoforge.event.entity.player.ItemTooltipEvent;
 import willow.train.hexie.HexieCore;
 
 /**
- * Pure-NeoForge client tooltip injector aligned 1:1 with original {@code H:\hexie}
+ * Pure-NeoForge client tooltip injector aligned 1:1 with legacy HeXie
  * {@code LocalizedItemTooltips}: renders {@code .tooltip.summary}, numbered
  * {@code .tooltip.conditionN}/{@code .behaviourN}, and numbered
  * {@code .tooltip.controlN}/{@code .actionN} with {@code _highlight_} formatting and

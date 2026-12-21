@@ -40,9 +40,13 @@ public record AssetHash(String hex) {
     }
 
     public static AssetHash ofFile(Path path) throws IOException {
+        return ofFile(path, 64 * 1024);
+    }
+
+    static AssetHash ofFile(Path path, int sizeHint) throws IOException {
         Objects.requireNonNull(path, "path");
         MessageDigest md = newSha256();
-        byte[] buf = new byte[64 * 1024];
+        byte[] buf = new byte[Math.max(1, Math.min(sizeHint, 64 * 1024))];
         try (InputStream in = Files.newInputStream(path)) {
             int n;
             while ((n = in.read(buf)) >= 0) {

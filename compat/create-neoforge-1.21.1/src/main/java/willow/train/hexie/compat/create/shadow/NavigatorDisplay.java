@@ -16,8 +16,8 @@ import org.apache.commons.lang3.tuple.MutablePair;
 import willow.train.hexie.base.space.BlockId;
 import willow.train.hexie.base.space.BlockStateData;
 import willow.train.hexie.consist.ConsistPickTarget;
-import willow.train.hexie.mc.neoforge1211.base.BlockEntityEditMenu;
 import willow.train.hexie.mc.neoforge1211.codec.BlockEntityPayloadCodec;
+import willow.train.hexie.mc.neoforge1211.codec.BlockStateCodec;
 
 /** CRN owns the settings window and its update packet. The carriage owns the target and saved cells. */
 public final class NavigatorDisplay {
@@ -71,7 +71,7 @@ public final class NavigatorDisplay {
     /** The editor updates its own virtual world. Other clients receive the ordinary carriage cell patch. */
     static boolean applySettings(MutablePair<StructureBlockInfo, MovementContext> actor, BlockStateData cell) {
         var ctx = actor.getRight();
-        var state = BlockEntityEditMenu.resolveBlockState(cell);
+        var state = BlockStateCodec.resolveOrAir(cell);
         if (!state.is(ctx.state.getBlock())) return false;
         var tag = BlockEntityPayloadCodec.toCompoundTag(cell.blockId(), cell.payload().orElseThrow(), state, ctx.localPos);
         if (!hasSettings(tag)) return false;

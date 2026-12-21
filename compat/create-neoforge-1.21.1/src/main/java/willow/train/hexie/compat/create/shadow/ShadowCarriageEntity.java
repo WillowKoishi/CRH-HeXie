@@ -76,8 +76,7 @@ public final class ShadowCarriageEntity extends CarriageContraptionEntity
     private boolean localAssembly;
     private int lastControlsTick;
 
-    private Pose prevServerPose;
-    private Pose currServerPose;
+    private Basis<Pose> previousServer, currentServer;
     private boolean boundsInitialized;
 
     public ShadowCarriageEntity(EntityType<?> type, Level level) {
@@ -128,13 +127,7 @@ public final class ShadowCarriageEntity extends CarriageContraptionEntity
     private void ensureInitializedAndBound() {
         Contraption c = getContraption();
         if (c != null) {
-            c.entity = this;
-            if (!this.initialized) {
-                this.initialized = true;
-            }
-            if (this.prevPosInvalid) {
-                this.prevPosInvalid = false;
-            }
+            bind(c);
             if (!this.boundsInitialized) {
                 updateBoundingBox();
                 this.boundsInitialized = true;
@@ -242,8 +235,11 @@ public final class ShadowCarriageEntity extends CarriageContraptionEntity
     private boolean canOperate(ServerPlayer player, CarriageBlockSpace space, BlockPos pos) {
         if (space == null || player == null || player.level() != level() || !player.isAlive()
                 || player.isSpectator() || player.isRemoved()) return false;
-        Vec world = space.worldPose().transform(new Vec(pos.getX() + .5, pos.getY() + .5, pos.getZ() + .5));
-        return player.getEyePosition().distanceToSqr(world.x(), world.y(), world.z()) <= 64;
+        Pose pose = space.worldPose();
+        var basis = currentServer != null && pose.equals(currentServer.pose())
+                ? currentServer : Basis.of(pose, pose.position(), pose.rotation());
+        if (basis == null) return false;
+        return player.getEyePosition().distanceToSqr(basis.transform(Vec3.atCenterOf(pos), false, true)) <= 64;
     }
 
     @Override
@@ -363,141 +359,137 @@ public final class ShadowCarriageEntity extends CarriageContraptionEntity
 
     @Override
     public void tick() {
-        // Keep base entity tickCount & prevPos/xo/yo/zo updated without running Create's carriage movement solver.
-        this.tickCount++;
-        this.xo = this.getX();
-        this.yo = this.getY();
-        this.zo = this.getZ();
-        this.xOld = this.getX();
-        this.yOld = this.getY();
-        this.zOld = this.getZ();
-        this.prevYaw = this.yaw;
-        this.prevPitch = this.pitch;
-        this.yRotO = this.getYRot();
-        this.xRotO = this.getXRot();
-        this.validForRender = true;
-        this.firstPositionUpdate = false;
+        // Level already advanced tickCount and saved the vanilla position and rotation.
+        // Only Create's own angles need a history here.
+        prevYaw = yaw;
+        prevPitch = pitch;
+        validForRender = true;
+        firstPositionUpdate = false;
+        if (level().isClientSide()) tickClient();
+        else tickServer();
+        if (!isRemoved() && isVehicle()) alignConductors();
+    }
 
-        if (!level().isClientSide()) {
-            Optional<UUID> cidOpt = hexieCarriageId();
-            TrainSimulationWorld sim = NeoForgeHexieServerState.simulationWorld();
-            if (cidOpt.isEmpty() || sim == null || sim.consists().consistOfCarriage(cidOpt.get()).isEmpty()) {
+    private void tickServer() {
+        var sim = NeoForgeHexieServerState.simulationWorld();
+        UUID id = hexieCarriageId().orElse(null);
+        var space = sim == null || id == null ? null : sim.consists().blockSpace(id).orElse(null);
+        if (space == null || sim.consists().consistOfCarriage(id).isEmpty()) {
+            discard();
+            return;
+        }
+
+        Pose pose = space.worldPose();
+        previousServer = currentServer;
+        boolean changed = currentServer == null || !pose.equals(currentServer.pose());
+        var next = changed ? Basis.of(pose, pose.position(), pose.rotation()) : currentServer;
+        if (next == null) {
+            // Retain the last usable transform without letting a stale driver keep accelerating.
+            releaseControls();
+            return;
+        }
+        Vec p = next.position();
+        if (level() instanceof ServerLevel server) {
+            checkControls(server, space);
+            if (!server.hasChunk(Mth.floor(p.x()) >> 4, Mth.floor(p.z()) >> 4)) {
                 discard();
                 return;
-            }
-            CarriageBlockSpace space = sim.consists().blockSpace(cidOpt.get()).orElse(null);
-            if (space == null) {
-                discard();
-                return;
-            }
-            if (remoteControls != null && level() instanceof ServerLevel server) {
-                if (NeoForgeCabBridge.manualInput(trainId) != manual
-                        || server.getServer().getTickCount() - lastControlsTick > 1
-                        || getContraption().getSeatOf(manual.driver()) == null) releaseRemote();
-            } else if (manual != null && level() instanceof ServerLevel server) {
-                BlockPos pos = entityData.get(CONTROLS_POS).orElseThrow();
-                var driver = server.getServer().getPlayerList().getPlayer(manual.driver());
-                if (NeoForgeCabBridge.manualInput(trainId) != manual || !canOperate(driver, space, pos)
-                        || server.getServer().getTickCount() - lastControlsTick > 40) {
-                    stopControlling(pos);
-                }
-            }
-            Pose pose = space.worldPose();
-            Vec p = pose.position();
-            if (Double.isFinite(p.x()) && Double.isFinite(p.y()) && Double.isFinite(p.z())) {
-                if (level() instanceof ServerLevel serverLevel
-                        && !serverLevel.hasChunk(((int) Math.floor(p.x())) >> 4, ((int) Math.floor(p.z())) >> 4)) {
-                    discard();
-                    return;
-                }
-            }
-            Contraption c = getContraption();
-            if (c != null) {
-                c.entity = this;
-                this.initialized = true;
-                this.prevPosInvalid = false;
-            }
-            if (c != null) c.tickStorage(this);
-            boolean hasActors = c != null && !c.getActors().isEmpty();
-            this.prevServerPose = (this.currServerPose != null) ? this.currServerPose : pose;
-            boolean poseChanged = !pose.equals(this.currServerPose) || !this.boundsInitialized;
-            this.currServerPose = pose;
-            if (poseChanged) {
-                if (Double.isFinite(p.x()) && Double.isFinite(p.y()) && Double.isFinite(p.z())) {
-                    Level prevChunkAccess = CarriageChunkAccess.enter(this);
-                    try {
-                        setPos(p.x(), p.y(), p.z());
-                        Vec fwd = pose.rotation().rotate(new Vec(0, 0, 1));
-                        this.yaw = (float) Math.toDegrees(Math.atan2(-fwd.x(), fwd.z()));
-                        this.pitch = (float) Math.toDegrees(Math.asin(Mth.clamp(fwd.y(), -1.0, 1.0)));
-                        setYRot(this.yaw);
-                        setXRot(this.pitch);
-                        updateBoundingBox();
-                        this.boundsInitialized = true;
-                    } finally {
-                        CarriageChunkAccess.exit(prevChunkAccess);
-                    }
-                }
-            }
-            if (c != null && hasActors) {
-                // Only railway equipment is registered as an actor on the shadow.
-                Level prevChunkAccess = CarriageChunkAccess.enter(this);
-                try {
-                    tickActors();
-                } finally {
-                    CarriageChunkAccess.exit(prevChunkAccess);
-                }
-            }
-        } else {
-            ensureInitializedAndBound();
-            // Client: mirror latest V3 client pose (position + yaw/pitch) so Flywheel ContraptionVisual,
-            // entity frustum/tracking, and client actors stay 100% frame-locked to V3.
-            hexieCarriageId().flatMap(id -> NeoForgeConsistClientBridge.interpolatedRenderPose(id, 1.0f))
-                    .ifPresent(rp -> {
-                        Vec p = rp.translation();
-                        if (Double.isFinite(p.x()) && Double.isFinite(p.y()) && Double.isFinite(p.z())) {
-                            if (Math.abs(p.x() - getX()) > 1e-5 || Math.abs(p.y() - getY()) > 1e-5 || Math.abs(p.z() - getZ()) > 1e-5
-                                    || !this.boundsInitialized) {
-                                setPos(p.x(), p.y(), p.z());
-                                updateBoundingBox();
-                                this.boundsInitialized = true;
-                            }
-                            Quat q = new Quat(rp.rotation().x(), rp.rotation().y(), rp.rotation().z(), rp.rotation().w());
-                            Vec fwd = q.rotate(new Vec(0.0, 0.0, 1.0));
-                            float nextYaw = (float) Math.toDegrees(Math.atan2(-fwd.x(), fwd.z()));
-                            float nextPitch = (float) Math.toDegrees(Math.asin(Mth.clamp(fwd.y(), -1.0, 1.0)));
-                            this.yaw = nextYaw;
-                            this.pitch = nextPitch;
-                            setYRot(nextYaw);
-                            setXRot(nextPitch);
-                            Carriage carriage = getCarriage();
-                            if (carriage != null) {
-                                Vec3 worldVec = new Vec3(p.x(), p.y(), p.z());
-                                Vec3 backVec = new Vec3(p.x() - fwd.x(), p.y() - fwd.y(), p.z() - fwd.z());
-                                var dce = carriage.getDimensional(level());
-                                dce.positionAnchor = worldVec;
-                                dce.rotationAnchors = Couple.create(worldVec, backVec);
-                            }
-                        }
-                    });
-            Contraption c = getContraption();
-            if (c != null) {
-                c.entity = this;
-                // Create normally runs this on both sides before ticking movement behaviours.
-                c.tickStorage(this);
-                if (getCarriage() != null && !c.getActors().isEmpty()) {
-                    syncActorSettings(c);
-                    tickActors();
-                }
             }
         }
-        // Our pose tick replaces the stock motion tick. Keep the native non-player conductor alignment.
-        if (isVehicle() && getContraption() instanceof CarriageContraption carriage) {
-            for (var passenger : getPassengers()) {
-                if (passenger instanceof Player) continue;
-                BlockPos seat = carriage.getSeatOf(passenger.getUUID());
-                if (seat != null && carriage.conductorSeats.containsKey(seat)) alignPassenger(passenger);
+
+        Contraption contraption = getContraption();
+        if (contraption != null) {
+            bind(contraption);
+            contraption.tickStorage(this);
+        }
+        currentServer = next;
+        if (previousServer == null) previousServer = next;
+        boolean move = changed || !boundsInitialized;
+        boolean actors = contraption != null && !contraption.getActors().isEmpty();
+        if (!move && !actors) return;
+        Level previous = CarriageChunkAccess.enter(this);
+        try {
+            if (move) applyPose(next, true);
+            if (actors) tickActors();
+        } finally {
+            CarriageChunkAccess.exit(previous);
+        }
+    }
+
+    private void checkControls(ServerLevel level, CarriageBlockSpace space) {
+        if (manual == null) return;
+        var server = level.getServer();
+        boolean released = NeoForgeCabBridge.manualInput(trainId) != manual;
+        int age = server.getTickCount() - lastControlsTick;
+        if (remoteControls != null) {
+            var contraption = getContraption();
+            if (released || age > 1 || contraption == null || contraption.getSeatOf(manual.driver()) == null) {
+                releaseRemote();
             }
+            return;
+        }
+        BlockPos pos = entityData.get(CONTROLS_POS).orElseThrow();
+        if (released || age > 40 || !canOperate(server.getPlayerList().getPlayer(manual.driver()), space, pos)) {
+            stopControlling(pos);
+        }
+    }
+
+    private void bind(Contraption contraption) {
+        contraption.entity = this;
+        initialized = true;
+        prevPosInvalid = false;
+    }
+
+    private void tickClient() {
+        ensureInitializedAndBound();
+        Carriage carriage = getCarriage();
+        var pose = clientBasis(1);
+        if (pose != null) {
+            Vec p = pose.position();
+            boolean moved = !boundsInitialized || Math.abs(p.x() - getX()) > 1e-5
+                    || Math.abs(p.y() - getY()) > 1e-5 || Math.abs(p.z() - getZ()) > 1e-5;
+            Vec3 forward = applyPose(pose, moved);
+            if (carriage != null) {
+                var anchor = new Vec3(p.x(), p.y(), p.z());
+                var dce = carriage.getDimensional(level());
+                dce.positionAnchor = anchor;
+                dce.rotationAnchors = Couple.create(anchor, anchor.subtract(forward));
+            }
+        }
+        var contraption = getContraption();
+        if (contraption == null) return;
+        contraption.tickStorage(this);
+        if (carriage != null && !contraption.getActors().isEmpty()) {
+            syncActorSettings(contraption);
+            tickActors();
+        }
+    }
+
+    private static final Vec3 FORWARD = new Vec3(0, 0, 1);
+
+    private Vec3 applyPose(Basis<?> pose, boolean move) {
+        if (move) {
+            var p = pose.position();
+            setPos(p.x(), p.y(), p.z());
+        }
+        Vec3 fwd = pose.transform(FORWARD, false, false);
+        yaw = (float) Math.toDegrees(Math.atan2(-fwd.x, fwd.z));
+        pitch = (float) Math.toDegrees(Math.asin(Mth.clamp(fwd.y, -1.0, 1.0)));
+        setYRot(yaw);
+        setXRot(pitch);
+        if (move) {
+            updateBoundingBox();
+            boundsInitialized = true;
+        }
+        return fwd;
+    }
+
+    private void alignConductors() {
+        if (!(getContraption() instanceof CarriageContraption carriage)) return;
+        for (var passenger : getPassengers()) {
+            if (passenger instanceof Player) continue;
+            BlockPos seat = carriage.getSeatOf(passenger.getUUID());
+            if (seat != null && carriage.conductorSeats.containsKey(seat)) alignPassenger(passenger);
         }
     }
 
@@ -584,17 +576,22 @@ public final class ShadowCarriageEntity extends CarriageContraptionEntity
 
     // The same immutable car pose is queried by many actors. Keep both endpoints so alternating
     // previous/current samples do not evict one another. Always ask playback for the live sample.
-    private ClientBasis previousBasis, currentBasis, frameBasis;
+    private Basis<RenderPose> previousBasis, currentBasis, frameBasis;
 
-    private record ClientBasis(RenderPose pose, Quat rotation) {
-        ClientBasis(RenderPose pose) {
-            this(pose, new Quat(pose.rotation().x(), pose.rotation().y(),
-                    pose.rotation().z(), pose.rotation().w()).normalized());
+    private record Basis<T>(T pose, Vec position, Quat rotation) {
+        static <T> Basis<T> of(T pose, Vec p, Quat q) {
+            if (p == null || q == null || !Double.isFinite(p.x()) || !Double.isFinite(p.y())
+                    || !Double.isFinite(p.z())) return null;
+            try {
+                return new Basis<>(pose, p, q.normalized());
+            } catch (IllegalArgumentException invalidRotation) {
+                return null;
+            }
         }
 
         // Quat.rotate with an already normalized rotation, preserving its arithmetic order.
         Vec3 transform(Vec3 v, boolean inverse, boolean point) {
-            Vec p = pose.translation();
+            Vec p = position;
             double x = v.x, y = v.y, z = v.z;
             if (point && inverse) {
                 x -= p.x();
@@ -615,43 +612,36 @@ public final class ShadowCarriageEntity extends CarriageContraptionEntity
         }
     }
 
-    private ClientBasis clientBasis(float fraction) {
+    private Basis<RenderPose> clientBasis(float fraction) {
         UUID id = hexieCarriageId().orElse(null);
         if (id == null) return null;
         RenderPose pose = NeoForgeConsistClientBridge.interpolatedRenderPose(id, fraction).orElse(null);
         if (pose == null) return null;
-        ClientBasis basis = fraction == 0 ? previousBasis : fraction == 1 ? currentBasis : frameBasis;
+        Basis<RenderPose> basis = fraction == 0 ? previousBasis : fraction == 1 ? currentBasis : frameBasis;
         if (basis != null && basis.pose() == pose) return basis;
-        basis = new ClientBasis(pose);
+        var q = pose.rotation();
+        basis = Basis.of(pose, pose.translation(), new Quat(q.x(), q.y(), q.z(), q.w()));
         if (fraction == 0) previousBasis = basis;
         else if (fraction == 1) currentBasis = basis;
         else frameBasis = basis;
         return basis;
     }
 
+    private Basis<?> basis(float partialTicks, boolean previous) {
+        if (level().isClientSide()) return clientBasis(previous ? 0 : partialTicks);
+        return previous ? previousServer : currentServer;
+    }
+
     @Override
     public Vec3 applyRotation(Vec3 direction, float partialTicks) {
-        if (level().isClientSide()) {
-            ClientBasis basis = clientBasis(partialTicks);
-            if (basis != null) return basis.transform(direction, false, false);
-        } else if (currServerPose != null) {
-            Vec world = currServerPose.rotation().rotate(new Vec(direction.x, direction.y, direction.z));
-            return new Vec3(world.x(), world.y(), world.z());
-        }
-        return super.applyRotation(direction, partialTicks);
+        var pose = basis(partialTicks, false);
+        return pose == null ? super.applyRotation(direction, partialTicks) : pose.transform(direction, false, false);
     }
 
     @Override
     public Vec3 reverseRotation(Vec3 direction, float partialTicks) {
-        if (level().isClientSide()) {
-            ClientBasis basis = clientBasis(partialTicks);
-            if (basis != null) return basis.transform(direction, true, false);
-        } else if (currServerPose != null) {
-            Quat q = currServerPose.rotation();
-            Vec local = new Quat(-q.x(), -q.y(), -q.z(), q.w()).rotate(new Vec(direction.x, direction.y, direction.z));
-            return new Vec3(local.x(), local.y(), local.z());
-        }
-        return super.reverseRotation(direction, partialTicks);
+        var pose = basis(partialTicks, false);
+        return pose == null ? super.reverseRotation(direction, partialTicks) : pose.transform(direction, true, false);
     }
 
     @Override
@@ -661,19 +651,9 @@ public final class ShadowCarriageEntity extends CarriageContraptionEntity
 
     @Override
     public Vec3 toGlobalVector(Vec3 localVec, float partialTicks, boolean prevAnchor) {
-        if (level().isClientSide()) {
-            ClientBasis basis = clientBasis(prevAnchor ? 0.0f : partialTicks);
-            if (basis != null) return basis.transform(localVec, false, true);
-        } else {
-            Pose p = prevAnchor
-                    ? (prevServerPose != null ? prevServerPose : currServerPose)
-                    : currServerPose;
-            if (p != null) {
-                Vec w = p.transform(new Vec(localVec.x, localVec.y, localVec.z));
-                return new Vec3(w.x(), w.y(), w.z());
-            }
-        }
-        return super.toGlobalVector(localVec, partialTicks, prevAnchor);
+        var pose = basis(partialTicks, prevAnchor);
+        return pose == null ? super.toGlobalVector(localVec, partialTicks, prevAnchor)
+                : pose.transform(localVec, false, true);
     }
 
     @Override
@@ -683,21 +663,9 @@ public final class ShadowCarriageEntity extends CarriageContraptionEntity
 
     @Override
     public Vec3 toLocalVector(Vec3 globalVec, float partialTicks, boolean prevAnchor) {
-        if (level().isClientSide()) {
-            ClientBasis basis = clientBasis(prevAnchor ? 0.0f : partialTicks);
-            if (basis != null) return basis.transform(globalVec, true, true);
-        } else {
-            Pose p = prevAnchor
-                    ? (prevServerPose != null ? prevServerPose : currServerPose)
-                    : currServerPose;
-            if (p != null) {
-                Quat q = p.rotation();
-                Quat inv = new Quat(-q.x(), -q.y(), -q.z(), q.w());
-                Vec local = inv.rotate(new Vec(globalVec.x, globalVec.y, globalVec.z).subtract(p.position()));
-                return new Vec3(local.x(), local.y(), local.z());
-            }
-        }
-        return super.toLocalVector(globalVec, partialTicks, prevAnchor);
+        var pose = basis(partialTicks, prevAnchor);
+        return pose == null ? super.toLocalVector(globalVec, partialTicks, prevAnchor)
+                : pose.transform(globalVec, true, true);
     }
 
     @Override
@@ -731,16 +699,20 @@ public final class ShadowCarriageEntity extends CarriageContraptionEntity
         }
     }
 
+    private void releaseControls() {
+        entityData.get(CONTROLS_POS).ifPresent(this::stopControlling);
+        releaseRemote();
+    }
+
     @Override
     public void remove(RemovalReason reason) {
+        if (!isRemoved() && level() instanceof ServerLevel) releaseControls();
         if (isRemoved() || !(level() instanceof ServerLevel server)
                 || !(getContraption() instanceof ShadowCarriageContraption shadow)) {
             super.remove(reason);
             return;
         }
         // A menu bound to an old handler must not survive a rebind of the same contraption.
-        entityData.get(CONTROLS_POS).ifPresent(this::stopControlling);
-        releaseRemote();
         shadow.closeStorageMenus();
         super.remove(reason); // Create runs stopMoving here. Flush after the actors have stopped.
         TrainSimulationWorld sim = NeoForgeHexieServerState.simulationWorld();

@@ -1,7 +1,9 @@
 package willow.train.hexie.mc.neoforge1211.flow;
 
 import org.lwjgl.glfw.GLFW;
+import willow.train.hexie.flow.CarriageFlowNavigationState;
 
+import static willow.train.hexie.flow.CarriageFlowNavigationState.PAN_DRAG_SLOP;
 import static willow.train.hexie.mc.neoforge1211.flow.CarriageFlowPanBounds.BOTTOM;
 import static willow.train.hexie.mc.neoforge1211.flow.CarriageFlowPanBounds.LEFT;
 import static willow.train.hexie.mc.neoforge1211.flow.CarriageFlowPanBounds.RIGHT;
@@ -9,8 +11,19 @@ import static willow.train.hexie.mc.neoforge1211.flow.CarriageFlowPanBounds.TOP;
 
 final class CarriageFlowGestures {
     private final CarriageFlowView view;
+    private final CarriageFlowNavigationState nav;
 
-    CarriageFlowGestures(CarriageFlowView view) { this.view = view; }
+    CarriageFlowGestures(CarriageFlowView view) {
+        this.view = view;
+        this.nav = view.navigation.state;
+    }
+
+    void cancel() {
+        nav.cancelInteractions();
+        carriagePress = null;
+        stripPress = null;
+        draggingStrip = false;
+    }
 
     private static final int STRIP_CLICK_SLOP = 3;
 
@@ -28,8 +41,8 @@ final class CarriageFlowGestures {
     }
 
     private boolean overCarriage(double x, double y) {
-        return view.layout != null && view.scene.selectedTransform != null && view.previews.get(view.layout.model(view.navigation.selected)).pick(
-                view.scene.selectedTransform, x + view.host.getGuiLeft(), y + view.host.getGuiTop(), view.navigation.shell > .5) != null;
+        return view.layout != null && view.scene.selectedTransform != null && view.previews.get(view.layout.model(nav.selected())).pick(
+                view.scene.selectedTransform, x + view.host.getGuiLeft(), y + view.host.getGuiTop(), nav.shell() > .5) != null;
     }
 
     private static boolean overStrip(double x, double y) {
@@ -40,10 +53,9 @@ final class CarriageFlowGestures {
         if (!draggingStrip && stripPress.withinClickSlop(x, y)) return;
         draggingStrip = true;
         double nextPosition = stripPress.position() - (x - stripPress.mouseX()) / view.scene.stripScale;
-        if (nextPosition != view.navigation.position) {
-            view.navigation.position = nextPosition;
-            stripSelection = view.layout.selectDuringDrag(stripSelection, view.navigation.position);
-            view.navigation.motion.restore(view.navigation.position, 0, view.navigation.targetPosition);
+        if (nextPosition != nav.position()) {
+            nav.setStripDragPosition(nextPosition);
+            stripSelection = view.layout.selectDuringDrag(stripSelection, nextPosition);
         }
         view.scene.hovered = null;
     }
@@ -53,22 +65,18 @@ final class CarriageFlowGestures {
         double delta = vertical != 0 ? vertical : horizontal;
         if (delta == 0) return false;
         int step = delta > 0 ? -1 : 1;
-        if (overStrip(x, y)) view.navigation.select(view.navigation.selected + step);
+        if (overStrip(x, y)) view.navigation.select(nav.selected() + step);
         else if (x >= LEFT && x < RIGHT && y >= TOP && y < BOTTOM && view.layout != null) {
             // Use the same block shapes as hover picking; empty gaps belong to camera panning.
             if (overCarriage(x, y)) view.navigation.cycle(step);
-            else {
-                view.navigation.panSnapPending = false;
-                view.navigation.panVelocity = 0;
-                view.navigation.panTarget = view.navigation.clampPan(view.navigation.panTarget + step * .5);
-            }
+            else nav.scrollPan(step);
         }
         else return false;
         return true;
     }
 
     public boolean mouseClicked(double x, double y, int button) {
-        if (button == GLFW.GLFW_MOUSE_BUTTON_LEFT) view.navigation.panSnapCaptured = false;
+        if (button == GLFW.GLFW_MOUSE_BUTTON_LEFT) nav.clearPanSnapCaptured();
         int control = view.scene.controlAt(x, y);
         if (control >= 0) {
             if (button == 0) view.navigation.activateControl(control);
@@ -86,31 +94,28 @@ final class CarriageFlowGestures {
                     break;
                 }
             }
-            double center = view.layout.center(view.navigation.selected);
-            double spacing = Math.min(center - view.layout.center(view.navigation.selected - 1), view.layout.center(view.navigation.selected + 1) - center);
+            double center = view.layout.center(nav.selected());
+            double spacing = Math.min(center - view.layout.center(nav.selected() - 1), view.layout.center(nav.selected() + 1) - center);
             double clickSlopX = Math.min(STRIP_CLICK_SLOP, spacing * view.scene.stripScale / 2);
-            view.navigation.panSnapPending = false;
             carriagePress = null;
-            view.navigation.animate();
-            view.navigation.holdPan();
-            view.navigation.manualPan = false;
-            stripPress = new StripPress(x, y, view.navigation.position, clickSlopX, clicked);
-            stripSelection = view.navigation.selected;
-            draggingStrip = view.navigation.draggingPan = false;
+            nav.beginStripPress(CarriageFlowNavigation.now());
+            stripPress = new StripPress(x, y, nav.position(), clickSlopX, clicked);
+            stripSelection = nav.selected();
+            draggingStrip = false;
             view.scene.hovered = null;
             return true;
         }
         if (button == GLFW.GLFW_MOUSE_BUTTON_LEFT && view.layout != null
                 && x >= LEFT && x < RIGHT && y >= TOP && y < BOTTOM) {
-            view.navigation.panSnapPending = false;
+            nav.setPanSnapPending(false);
             double pressedAt = CarriageFlowNavigation.now();
             if (view.scene.hovered != null) {
                 view.navigation.animate();
-                view.navigation.holdPan();
-                carriagePress = new CarriagePress(x, y, pressedAt, view.navigation.selected, view.scene.hovered);
+                nav.holdPan();
+                carriagePress = new CarriagePress(x, y, pressedAt, nav.selected(), view.scene.hovered);
             } else {
                 carriagePress = null;
-                view.navigation.startPan(x, y, pressedAt);
+                nav.startPan(x, y, pressedAt, CarriageFlowNavigation.now());
             }
             return true;
         }
@@ -119,32 +124,27 @@ final class CarriageFlowGestures {
 
     public boolean mouseDragged(double x, double y, int button, double dragX, double dragY) {
         if (button != GLFW.GLFW_MOUSE_BUTTON_LEFT) return false;
-        if (view.navigation.panSnapCaptured) return true;
+        if (nav.panSnapCaptured()) return true;
         if (view.layout == null) return false;
         if (stripPress != null) {
             dragStrip(x, y);
             return true;
         }
-        if (carriagePress != null) {
-            double pressDeltaX = x - carriagePress.mouseX();
-            double pressDeltaY = y - carriagePress.mouseY();
-            if (!view.navigation.draggingPan) {
-                if (Math.abs(pressDeltaX) <= CarriageFlowNavigation.PAN_DRAG_SLOP && Math.abs(pressDeltaY) <= CarriageFlowNavigation.PAN_DRAG_SLOP)
-                    return true;
-                view.navigation.startPan(carriagePress.mouseX(), carriagePress.mouseY(), carriagePress.pressedAt());
-            }
-            view.navigation.updatePanDrag(x, y);
-            return true;
+        if (!nav.draggingPan()) {
+            if (carriagePress == null) return false;
+            if (Math.abs(x - carriagePress.mouseX()) <= PAN_DRAG_SLOP
+                    && Math.abs(y - carriagePress.mouseY()) <= PAN_DRAG_SLOP) return true;
+            nav.startPan(carriagePress.mouseX(), carriagePress.mouseY(), carriagePress.pressedAt(),
+                    CarriageFlowNavigation.now());
         }
-        if (!view.navigation.draggingPan) return false;
         view.navigation.updatePanDrag(x, y);
         return true;
     }
 
     public boolean mouseReleased(double x, double y, int button) {
         if (button != GLFW.GLFW_MOUSE_BUTTON_LEFT) return false;
-        if (view.navigation.panSnapCaptured) {
-            view.navigation.panSnapCaptured = false;
+        if (nav.panSnapCaptured()) {
+            nav.clearPanSnapCaptured();
             return true;
         }
         if (stripPress != null) {
@@ -160,11 +160,10 @@ final class CarriageFlowGestures {
         if (carriagePress != null) {
             CarriagePress press = carriagePress;
             carriagePress = null;
-            if (view.navigation.draggingPan) {
-                view.navigation.draggingPan = false;
-                view.navigation.panSnapPending = true;
-            } else if (Math.abs(x - press.mouseX()) <= CarriageFlowNavigation.PAN_DRAG_SLOP
-                    && Math.abs(y - press.mouseY()) <= CarriageFlowNavigation.PAN_DRAG_SLOP) {
+            if (nav.draggingPan()) {
+                nav.releasePan();
+            } else if (Math.abs(x - press.mouseX()) <= PAN_DRAG_SLOP
+                    && Math.abs(y - press.mouseY()) <= PAN_DRAG_SLOP) {
                 var model = view.catalog.models().get(view.layout.model(press.index()));
                 var items = view.catalog.variants(model, press.hit().cell());
                 if (!items.isEmpty()) {
@@ -175,15 +174,14 @@ final class CarriageFlowGestures {
             }
             return true;
         }
-        if (!view.navigation.draggingPan) return false;
-        view.navigation.draggingPan = false;
-        view.navigation.panSnapPending = true;
+        if (!nav.draggingPan()) return false;
+        nav.releasePan();
         return true;
     }
 
     public boolean keyPressed(int key, int scan, int modifiers) {
         if (key == GLFW.GLFW_KEY_LEFT || key == GLFW.GLFW_KEY_RIGHT) {
-            if (stripPress == null) view.navigation.select(view.navigation.selected + (key == GLFW.GLFW_KEY_LEFT ? -1 : 1));
+            if (stripPress == null) view.navigation.select(nav.selected() + (key == GLFW.GLFW_KEY_LEFT ? -1 : 1));
             return true;
         }
         if (key == GLFW.GLFW_KEY_SPACE) { view.navigation.cycle(1); return true; }

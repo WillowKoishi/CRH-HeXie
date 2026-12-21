@@ -45,7 +45,7 @@ import willow.train.hexie.mc.neoforge1211.packs.shared.PackCollisionShapes;
  * Thin MC 1.21.1 OBJ-rendered carriage end-face block delegating closed (9-box) and open (18-box)
  * shapes to {@code :core} {@code PackShapeCatalog} via {@link PackCollisionShapes}.
  * Faithfully omits {@code SimpleWaterloggedBlock} and returns {@code state} unchanged in
- * {@link #updateShape} to match original {@code H:\hexie}.
+ * {@link #updateShape} to match legacy HeXie.
  */
 public class OBJRenderableEndFaceBlock extends BaseEntityBlock implements HexieWrenchable {
     public static final EnumProperty<Direction> FACING = BlockStateProperties.HORIZONTAL_FACING;

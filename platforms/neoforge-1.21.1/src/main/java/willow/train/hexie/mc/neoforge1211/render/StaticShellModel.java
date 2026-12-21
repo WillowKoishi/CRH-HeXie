@@ -14,7 +14,7 @@ import net.neoforged.neoforge.client.model.data.ModelData;
 import net.neoforged.neoforge.client.model.data.ModelProperty;
 
 /**
- * Verbatim {@code H:\hexie} {@code StaticShellModel} wrapper:
+ * Legacy HeXie {@code StaticShellModel} wrapper:
  * suppresses terrain chunk meshing ({@code ClientLevel}, {@code RenderChunkRegion}, Sodium {@code LevelSlice})
  * so world vehicle shells render exclusively through {@link dev.hexie.renderer.mc.HexieRenderEngine} via
  * {@link willow.train.hexie.mc.neoforge1211.host.NeoForgeWorldRenderBridge}, while preserving the original

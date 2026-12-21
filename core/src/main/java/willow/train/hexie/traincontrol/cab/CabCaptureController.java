@@ -556,7 +556,7 @@ public final class CabCaptureController {
     }
 
     // =========================================================================
-    // 1. Exact Perspective Zoom Math & Camera Ray Projection (Override #5)
+    // Perspective zoom and camera ray projection
     // =========================================================================
 
     /** Verbatim {@code SurfaceInputView.adjustZoom}: {@code clamp(zoom * 1.12^steps, 0.5, 4.0)}. */
@@ -908,7 +908,7 @@ public final class CabCaptureController {
     // =========================================================================
 
     /**
-     * Single {@code HIGHEST}-priority mouse button entrypoint ({@code P1-10}):
+     * Single {@code HIGHEST}-priority mouse button entrypoint:
      * routes strictly through {@link CaptureSession#onMouseButton}, whose
      * {@link CaptureSession.Callbacks#onRawMouseButton} finishes active handle drags (both captured AND
      * unseated {@code directClick} drags) BEFORE any {@code INTERACT} or vanilla cancellation runs.
@@ -1140,7 +1140,7 @@ public final class CabCaptureController {
     }
 
     // =========================================================================
-    // 5. Authoritative Server Sync & Visual Handle Animation (P1-11)
+    // 5. Authoritative Server Sync & Visual Handle Animation
     // =========================================================================
 
     /**
@@ -1520,7 +1520,7 @@ public final class CabCaptureController {
 
     /**
      * Resets all client-session capture, drag, zoom, key-hint, and handle-cache state cleanly on disconnect.
-     * MUST NOT be called on chunk unload (Override #3).
+     * Call only at session teardown.
      */
     public void reset() {
         finishDrag(false);

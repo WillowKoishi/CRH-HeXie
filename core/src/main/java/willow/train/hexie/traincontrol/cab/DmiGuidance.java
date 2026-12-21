@@ -1,8 +1,8 @@
 package willow.train.hexie.traincontrol.cab;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
-import java.util.TreeSet;
 
 /** Advisory safety constraints. Automatic running plans never enter this calculation. */
 public record DmiGuidance(boolean available, double speedKmh, double brakingDistanceM,
@@ -15,6 +15,7 @@ public record DmiGuidance(boolean available, double speedKmh, double brakingDist
         private final DmiState data;
         private final DmiState.Target target;
         private final DmiGuidance guidance;
+        private final List<CtcsProfile.SpeedTarget> targets;
         private static final double[] SAMPLE_GRID = sampleGrid();
 
         private static double[] sampleGrid() {
@@ -30,9 +31,10 @@ public record DmiGuidance(boolean available, double speedKmh, double brakingDist
             this.data = data;
             this.target = target;
             this.guidance = guidance;
+            this.targets = constraints(data);
             double firstDescent = Double.POSITIVE_INFINITY;
             if (canBrake(data)) {
-                for (var point : constraints(data)) firstDescent = Math.min(firstDescent, descentAt(point));
+                for (var point : targets) firstDescent = Math.min(firstDescent, descentAt(point));
             }
             descentStart = firstDescent;
         }
@@ -46,6 +48,9 @@ public record DmiGuidance(boolean available, double speedKmh, double brakingDist
         public DmiState.Target target() { return target; }
         public DmiGuidance guidance() { return guidance; }
         public boolean hasTargetCurve() { return target != null && canBrake(data); }
+        public boolean targetMonitoring() {
+            return hasTargetCurve() && (data.lineLimitKmh() < 0 || guidance.speedKmh() < data.lineLimitKmh());
+        }
         public double descentStartDistance() { return descentStart; }
 
         public double speedAtDistance(double aheadM) {
@@ -55,26 +60,28 @@ public record DmiGuidance(boolean available, double speedKmh, double brakingDist
         public List<CurvePoint> plotPoints(double rangeM) {
             if (!Double.isFinite(rangeM) || rangeM <= 0) throw new IllegalArgumentException("Invalid display range");
             double end = Math.min(rangeM, MAX_DISTANCE);
-            var targets = constraints(data);
             for (var point : targets) if (point.speedKmh() == 0) end = Math.min(end, point.distanceM());
 
-            // Keep the exact sample grid and breakpoints. Only evaluate the visible interval,
-            // and only when a caller actually requests the plot.
-            var distances = new TreeSet<Double>();
-            for (double distance : SAMPLE_GRID) {
-                if (distance >= end) break;
-                distances.add(distance);
-            }
+            // Retain the exact grid, target and descent breakpoints without a tree node per sample.
+            int n = 0;
+            while (n < SAMPLE_GRID.length && SAMPLE_GRID[n] < end) n++;
+            double[] distances = Arrays.copyOf(SAMPLE_GRID, n + targets.size() * 2 + 1);
             for (var point : targets) {
-                if (point.distanceM() < end) distances.add(point.distanceM());
+                if (point.distanceM() < end) distances[n++] = point.distanceM();
                 if (canBrake(data)) {
                     double start = descentAt(point);
-                    if (start < end) distances.add(start);
+                    if (start < end) distances[n++] = start;
                 }
             }
-            distances.add(end);
-            var points = new ArrayList<CurvePoint>(distances.size());
-            for (double distance : distances) points.add(new CurvePoint(distance, speedAtDistance(distance)));
+            distances[n++] = end;
+            Arrays.sort(distances, 0, n);
+            var points = new ArrayList<CurvePoint>(n);
+            for (int i = 0; i < n; i++) {
+                double distance = distances[i];
+                if (i == 0 || Double.compare(distance, distances[i - 1]) != 0) {
+                    points.add(new CurvePoint(distance, speedAtDistance(distance)));
+                }
+            }
             return List.copyOf(points);
         }
     }
@@ -102,7 +109,8 @@ public record DmiGuidance(boolean available, double speedKmh, double brakingDist
     private static DmiState.Target selectTarget(DmiState data) {
         var best = data.target();
         double reference = Math.max(0, data.lineLimitKmh()) / 3.6;
-        for (var target : constraints(data)) reference = Math.max(reference, target.speedKmh() / 3.6);
+        if (best != null) reference = Math.max(reference, best.speedKmh() / 3.6);
+        for (var point : data.ctcs().targets()) reference = Math.max(reference, point.speedKmh() / 3.6);
         double bound = best == null ? Double.POSITIVE_INFINITY
                 : best.distanceM() - brakingDistance(data, reference, best.speedKmh() / 3.6);
         for (var point : data.ctcs().targets()) {
@@ -151,10 +159,9 @@ public record DmiGuidance(boolean available, double speedKmh, double brakingDist
     }
 
     private static List<CtcsProfile.SpeedTarget> constraints(DmiState data) {
+        if (data.target() == null) return data.ctcs().targets();
         var targets = new ArrayList<>(data.ctcs().targets());
-        if (data.target() != null) {
-            targets.add(new CtcsProfile.SpeedTarget(data.target().distanceM(), data.target().speedKmh()));
-        }
+        targets.add(new CtcsProfile.SpeedTarget(data.target().distanceM(), data.target().speedKmh()));
         return targets;
     }
 }

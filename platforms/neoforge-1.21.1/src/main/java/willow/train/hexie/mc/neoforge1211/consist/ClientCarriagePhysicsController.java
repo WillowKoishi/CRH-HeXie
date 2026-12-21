@@ -28,8 +28,8 @@ import willow.train.hexie.mc.neoforge1211.consist.client.CarriagePlayerRenderPos
 import willow.train.hexie.running.runtime.TrainSimulationWorld.ClientCarriagePose;
 
 /**
- * Pure-client carriage collision and player follow controller, directly following original
- * {@code H:\hexie}'s {@code CarriagePlayerSupport} / {@code CarriageClientPlacement} /
+ * Client-side collision and player movement aboard trains. Based on the legacy
+ * {@code CarriagePlayerSupport} / {@code CarriageClientPlacement} /
  * {@code CarriageStandingClient} / {@code MixinCarriageLocalPlayer} model:
  * <ul>
  *   <li>Carriage collision and carry use the carbody's true rigid-body {@code renderedPose};</li>
@@ -104,7 +104,7 @@ public final class ClientCarriagePhysicsController {
         }
     }
 
-    /** Exact H:\hexie Standing record: one support owner, last frame, current & previous carriage-local feet. */
+    /** Support owner, previous frame, and successive carriage-local foot positions. */
     private static final int SUPPORT_GRACE_TICKS = 6;
 
     private static final class Standing {
@@ -468,7 +468,7 @@ public final class ClientCarriagePhysicsController {
             UUID ownedId = owned != null ? owned.carriageId : null;
 
             // Resolve owned carriage first (zero relative motion), then any other overlapping carriages
-            // using exact (carMotion - ownedMotion) relative sweep matching H:\hexie MixinCarriagePlayerCollision.
+            // using exact (carMotion - ownedMotion) relative sweep matching legacy HeXie MixinCarriagePlayerCollision.
             if (owned != null) {
                 var step = resolveAgainstSingleCarriage(owned, null, start, target, colW, colH, true, preGround, entity.maxUpStep());
                 if (step.collided()) {
@@ -611,7 +611,7 @@ public final class ClientCarriagePhysicsController {
     }
 
     // =========================================================================
-    // Tick Lifecycle (Exact H:\hexie Order)
+    // Tick lifecycle
     // =========================================================================
 
     private static void onLevelUnload(LevelEvent.Unload event) {
@@ -744,7 +744,7 @@ public final class ClientCarriagePhysicsController {
     }
 
     // =========================================================================
-    // Core H:\hexie Carry Operations
+    // Standing and carry motion
     // =========================================================================
 
     /** Verbatim {@code CarriagePlayerSupport.attachedCarriage}: ownership/eligibility lookup without terrain query. */

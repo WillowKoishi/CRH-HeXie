@@ -232,10 +232,7 @@ public sealed interface HeadCellData extends CellPayload permits
 
         public static boolean validUnit(String value) {
             return value != null
-                    && value.length() <= MAX_UNIT_LENGTH
-                    && value.codePoints().noneMatch(c -> Character.isISOControl(c)
-                            || Character.getType(c) == Character.FORMAT
-                            || c == 0xA7);
+                    && value.equals(PayloadUtil.cleanControlAndFormat(value, MAX_UNIT_LENGTH));
         }
 
         public static boolean hasSidePlates(String value) {

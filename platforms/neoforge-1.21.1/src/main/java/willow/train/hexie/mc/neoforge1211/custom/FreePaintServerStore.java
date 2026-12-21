@@ -212,7 +212,7 @@ public final class FreePaintServerStore {
         return hasVerifiedPaintBlob(hash);
     }
 
-    // ---- Idempotent Owner-Keyed Lease Management (ADAPT-08 / Turn 89-92) ----
+    // Owner-keyed leases are idempotent.
 
     public static Set<String> upsertWorldPanel(Level level, BlockPos pos, PanelConfig config) {
         return upsertWorldPaint(level, pos, config);

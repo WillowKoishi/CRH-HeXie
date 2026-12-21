@@ -40,12 +40,12 @@ public final class LacqueredBoardPane implements ITrainsCategoryPane {
         int presetY = colY + boxH + (compact ? 2 : 4);
         int offY = presetY + (compact ? 16 : 19);
 
-        lbLeftChs = ctx.addBox(x, y1, half, boxH, lb.leftChs(), 64);
-        lbRightChs = ctx.addBox(x + half + 6, y1, half, boxH, lb.rightChs(), 64);
-        lbLeftPy = ctx.addBox(x, y2, half, boxH, lb.leftPinyin(), 64);
-        lbRightPy = ctx.addBox(x + half + 6, y2, half, boxH, lb.rightPinyin(), 64);
-        lbType = ctx.addBox(x, y3, half, boxH, lb.trainType(), 64);
-        lbNo = ctx.addBox(x + half + 6, y3, half, boxH, lb.trainNo(), 64);
+        lbLeftChs = ctx.addTextBox(x, y1, half, boxH, lb.leftChs(), 64);
+        lbRightChs = ctx.addTextBox(x + half + 6, y1, half, boxH, lb.rightChs(), 64);
+        lbLeftPy = ctx.addTextBox(x, y2, half, boxH, lb.leftPinyin(), 64);
+        lbRightPy = ctx.addTextBox(x + half + 6, y2, half, boxH, lb.rightPinyin(), 64);
+        lbType = ctx.addTextBox(x, y3, half, boxH, lb.trainType(), 64);
+        lbNo = ctx.addTextBox(x + half + 6, y3, half, boxH, lb.trainNo(), 64);
 
         int third = (w - 12) / 3;
         lbBeltCol = ctx.addBox(x, colY, third - 18, boxH, ITrainsPresets.formatHexColor(lb.beltColor()), 16);

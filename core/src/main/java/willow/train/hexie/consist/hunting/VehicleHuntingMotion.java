@@ -22,7 +22,7 @@ import willow.train.hexie.consist.model.CouplingFacing;
 import willow.train.hexie.track.graph.TrackGeometry.Vector;
 
 /**
- * Pure-Java suspension &amp; hunting animation solver (ported from {@code H:\CRH-HeXie} 9495a724),
+ * Suspension and hunting animation based on the model in revision {@code 9495a724},
  * driven locally on the client via {@link ClientHuntingController}.
  *
  * <p>Deliberately presentation-only (does not alter authoritative wheel/rail kinematics). All forces

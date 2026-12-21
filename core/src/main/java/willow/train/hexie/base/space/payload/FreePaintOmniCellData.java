@@ -4,7 +4,6 @@ import java.util.Collections;
 import java.util.LinkedHashSet;
 import java.util.Set;
 import willow.train.hexie.base.asset.AssetHash;
-import willow.train.hexie.base.math.MathClamp;
 import willow.train.hexie.base.space.payload.FreePaintPanelCellData.LocalFace;
 import willow.train.hexie.base.space.payload.FreePaintPanelCellData.Resolution;
 
@@ -34,7 +33,8 @@ public record FreePaintOmniCellData(
         int edgeColorRgb,
         String presetId,
         String presetName
-) implements CellPayload {
+) implements CellPayload, PaintedFaces {
+    private static final LocalFace[] FACES = LocalFace.values();
 
     public static final float MIN_SIZE = 1.0f;
     public static final float MAX_SIZE = 32.0f;
@@ -139,23 +139,15 @@ public record FreePaintOmniCellData(
     }
 
     public static float clampSize(float v) {
-        return FreePaintPanelCellData.quantizeTenth(MathClamp.clamp(v, MIN_SIZE, MAX_SIZE));
+        return FreePaintPanelCellData.dimension(v, MIN_SIZE, MAX_SIZE, DEFAULT_SIZE);
     }
 
     public static float clampOffset(float v) {
-        return FreePaintPanelCellData.quantizeTenth(MathClamp.clamp(v, MIN_OFFSET, MAX_OFFSET));
+        return FreePaintPanelCellData.dimension(v, MIN_OFFSET, MAX_OFFSET, DEFAULT_OFFSET);
     }
 
     public String rawHash(LocalFace face) {
-        if (face == null) return "";
-        return switch (face) {
-            case FRONT -> frontHash;
-            case BACK -> backHash;
-            case TOP -> topHash;
-            case BOTTOM -> bottomHash;
-            case LEFT -> leftHash;
-            case RIGHT -> rightHash;
-        };
+        return storedHash(face);
     }
 
     public String effectiveHash(LocalFace face) {
@@ -163,7 +155,7 @@ public record FreePaintOmniCellData(
     }
 
     public boolean hasAnyTexture() {
-        for (LocalFace f : LocalFace.values()) {
+        for (LocalFace f : FACES) {
             if (!effectiveHash(f).isEmpty()) return true;
         }
         return false;
@@ -172,7 +164,7 @@ public record FreePaintOmniCellData(
     @Override
     public Set<AssetHash> referencedAssets() {
         Set<AssetHash> out = new LinkedHashSet<>(6);
-        for (LocalFace f : LocalFace.values()) {
+        for (LocalFace f : FACES) {
             String hex = effectiveHash(f);
             if (!hex.isEmpty() && AssetHash.isValidHex(hex)) {
                 out.add(new AssetHash(hex));

@@ -52,7 +52,6 @@ import willow.train.hexie.carbody.geometry.HeadLayoutMath;
 import willow.train.hexie.carbody.geometry.PackHeadGeometryCatalog.HeadShellKind;
 import willow.train.hexie.mc.neoforge1211.base.HexieBlockEntity;
 import willow.train.hexie.mc.neoforge1211.carbody.PartInstallation;
-import willow.train.hexie.mc.neoforge1211.carbody.PartStructure;
 import willow.train.hexie.mc.neoforge1211.codec.BlockEntityPayloadCodec;
 import willow.train.hexie.mc.neoforge1211.host.NeoForgeRayPickBridge;
 import willow.train.hexie.mc.neoforge1211.packs.NeoForgePacksRegistries;
@@ -74,26 +73,16 @@ import willow.train.hexie.packs.ss7d.Ss7dPack;
 public final class Crh1aAndSs7dHeadBlocks {
     private Crh1aAndSs7dHeadBlocks() {}
 
-    /**
-     * Complete 6-part CRH1A EMU head with animated nose covers and telescoping Scharfenberg
-     * coupling point (1:1 to original {@code CRH1HeadBlock}).
-     */
-    @EventBusSubscriber(modid = HexieCore.MOD_ID)
-    public static final class Crh1aHeadBlock extends Block
-            implements EntityBlock, PartStructure, StaticPlayerShellBlock {
-        public static final DirectionProperty FACING = PackBlockProperties.FACING;
-        public static final BooleanProperty OPEN = PackBlockProperties.OPEN;
-        public static final String COUPLER_MODEL = CouplerAdapterRules.SCHARFENBERG_MODEL;
-        public static final int ROOT_PART = HeadLayoutMath.HEAD6_ROOT_PART;
-        public static final int LEGACY_BOGEY_PART = HeadLayoutMath.CRH1A_LEGACY_BOGEY_PART;
+    /** Both six-cell heads use the same ordered footprint and placement direction. */
+    public abstract static sealed class SixPartHead extends Block
+            implements EntityBlock, HeadFloorBlock.Owner, StaticPlayerShellBlock
+            permits Crh1aHeadBlock, Ss7dHeadBlock {
+        private static final DirectionProperty FACING = PackBlockProperties.FACING;
+        private static final BooleanProperty OPEN = PackBlockProperties.OPEN;
 
-        private static final Map<ServerLevel, Map<BlockPos, Map<BlockPos, BlockState>>> MOVED = new WeakHashMap<>();
-
-        public Crh1aHeadBlock(BlockBehaviour.Properties properties) {
-            super(properties.dynamicShape());
-            registerDefaultState(stateDefinition.any()
-                    .setValue(FACING, Direction.NORTH)
-                    .setValue(OPEN, false));
+        SixPartHead(BlockBehaviour.Properties properties, boolean open) {
+            super(properties);
+            registerDefaultState(stateDefinition.any().setValue(FACING, Direction.NORTH).setValue(OPEN, open));
         }
 
         @Override
@@ -118,14 +107,6 @@ public final class Crh1aAndSs7dHeadBlocks {
             return rotate(state, mirror.getRotation(state.getValue(FACING)));
         }
 
-        public static BlockPos offset(int part, Direction facing) {
-            return PackHeadCollisionGeometry.offset6(part, facing);
-        }
-
-        public Block floorBlock() {
-            return Crh1aPackRegistries.CRH1A_HEAD_FLOOR.get();
-        }
-
         @Override
         public BlockPos partRoot(BlockGetter level, BlockPos pos, BlockState state) {
             return pos;
@@ -137,10 +118,43 @@ public final class Crh1aAndSs7dHeadBlocks {
             BlockState floorBase = floorBlock().defaultBlockState().setValue(HeadFloor6Block.FACING, facing);
             Map<BlockPos, BlockState> cells = new LinkedHashMap<>(HeadLayoutMath.HEAD6_PARTS);
             for (int i = 0; i < HeadLayoutMath.HEAD6_PARTS; i++) {
-                BlockPos pos = root.offset(offset(i, facing));
-                cells.put(pos, i == ROOT_PART ? state : floorBase.setValue(HeadFloor6Block.PART, i));
+                BlockPos pos = root.offset(PackHeadCollisionGeometry.offset6(i, facing));
+                cells.put(pos, i == HeadLayoutMath.HEAD6_ROOT_PART
+                        ? state : floorBase.setValue(HeadFloor6Block.PART, i));
             }
             return cells;
+        }
+
+        public Direction facing(BlockState state) {
+            return state.getValue(FACING);
+        }
+    }
+
+    /**
+     * Complete 6-part CRH1A EMU head with animated nose covers and telescoping Scharfenberg
+     * coupling point (1:1 to original {@code CRH1HeadBlock}).
+     */
+    @EventBusSubscriber(modid = HexieCore.MOD_ID)
+    public static final class Crh1aHeadBlock extends SixPartHead {
+        public static final DirectionProperty FACING = PackBlockProperties.FACING;
+        public static final BooleanProperty OPEN = PackBlockProperties.OPEN;
+        public static final String COUPLER_MODEL = CouplerAdapterRules.SCHARFENBERG_MODEL;
+        public static final int ROOT_PART = HeadLayoutMath.HEAD6_ROOT_PART;
+        public static final int LEGACY_BOGEY_PART = HeadLayoutMath.CRH1A_LEGACY_BOGEY_PART;
+
+        private static final Map<ServerLevel, Map<BlockPos, Map<BlockPos, BlockState>>> MOVED = new WeakHashMap<>();
+
+        public Crh1aHeadBlock(BlockBehaviour.Properties properties) {
+            super(properties.dynamicShape(), false);
+        }
+
+        public static BlockPos offset(int part, Direction facing) {
+            return PackHeadCollisionGeometry.offset6(part, facing);
+        }
+
+        @Override
+        public Block floorBlock() {
+            return Crh1aPackRegistries.CRH1A_HEAD_FLOOR.get();
         }
 
         @Override
@@ -268,10 +282,6 @@ public final class Crh1aAndSs7dHeadBlocks {
             return PackHeadCollisionGeometry.controlBounds(HeadShellKind.CRH1A_HEAD, state.getValue(FACING));
         }
 
-        public Direction facing(BlockState state) {
-            return state.getValue(FACING);
-        }
-
         public String couplerModel() {
             return COUPLER_MODEL;
         }
@@ -383,64 +393,27 @@ public final class Crh1aAndSs7dHeadBlocks {
      * rain-sensing wipers, and ColoredBrush-only number/depot plate editing (1:1 to original
      * {@code SS7DHeadBlock}; ZERO bare-hand plate editing, ZERO dead {@code neighborChanged} tick).
      */
-    public static final class Ss7dHeadBlock extends Block
-            implements EntityBlock, PartStructure, StaticPlayerShellBlock {
+    public static final class Ss7dHeadBlock extends SixPartHead {
         public static final DirectionProperty FACING = PackBlockProperties.FACING;
         public static final BooleanProperty OPEN = PackBlockProperties.OPEN;
         public static final int ROOT = HeadLayoutMath.HEAD6_ROOT_PART;
 
         public Ss7dHeadBlock(BlockBehaviour.Properties properties) {
-            super(properties);
-            registerDefaultState(defaultBlockState()
-                    .setValue(FACING, Direction.NORTH)
-                    .setValue(OPEN, true));
-        }
-
-        @Override
-        protected void createBlockStateDefinition(StateDefinition.Builder<Block, BlockState> builder) {
-            builder.add(FACING, OPEN);
-        }
-
-        @Override
-        public BlockState getStateForPlacement(BlockPlaceContext context) {
-            Direction side = context.getClickedFace();
-            return defaultBlockState().setValue(FACING,
-                    side.getAxis().isHorizontal() ? side : context.getHorizontalDirection());
-        }
-
-        @Override
-        public BlockState rotate(BlockState state, Rotation rotation) {
-            return state.setValue(FACING, rotation.rotate(facing(state)));
-        }
-
-        @Override
-        public BlockState mirror(BlockState state, Mirror mirror) {
-            return rotate(state, mirror.getRotation(facing(state)));
+            super(properties, true);
         }
 
         public static BlockPos offset(int part, Direction facing) {
             return PackHeadCollisionGeometry.offset6(part, facing);
         }
 
+        @Override
         public Block floorBlock() {
             return Ss7dPackRegistries.SS7D_HEAD_FLOOR.get();
         }
 
         @Override
-        public BlockPos partRoot(BlockGetter level, BlockPos pos, BlockState state) {
-            return pos;
-        }
-
-        @Override
-        public Map<BlockPos, BlockState> partCells(BlockGetter level, BlockPos root, BlockState state) {
-            Direction facing = facing(state);
-            BlockState floorBase = floorBlock().defaultBlockState().setValue(HeadFloor6Block.FACING, facing);
-            Map<BlockPos, BlockState> cells = new LinkedHashMap<>(HeadLayoutMath.HEAD6_PARTS);
-            for (int i = 0; i < HeadLayoutMath.HEAD6_PARTS; i++) {
-                BlockPos position = root.offset(offset(i, facing));
-                cells.put(position, i == ROOT ? state : floorBase.setValue(HeadFloor6Block.PART, i));
-            }
-            return cells;
+        public boolean dropsFromFloor() {
+            return false;
         }
 
         @Override
@@ -463,7 +436,7 @@ public final class Crh1aAndSs7dHeadBlocks {
             return Shapes.block();
         }
 
-        /** P1-21 &amp; Batch 4 Dir #8: Plate editing is strictly ColoredBrush-only (zero bare-hand shortcuts). */
+        /** Only the colored brush starts plate editing. */
         @Override
         protected ItemInteractionResult useItemOn(ItemStack stack, BlockState state, Level level, BlockPos pos,
                                                   Player player, InteractionHand hand, BlockHitResult hit) {
@@ -505,10 +478,6 @@ public final class Crh1aAndSs7dHeadBlocks {
 
         public AABB controlBounds(BlockState state) {
             return PackHeadCollisionGeometry.controlBounds(HeadShellKind.SS7D_HEAD, facing(state));
-        }
-
-        public Direction facing(BlockState state) {
-            return state.getValue(FACING);
         }
 
         public String couplerModel() {

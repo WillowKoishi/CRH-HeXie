@@ -18,9 +18,8 @@ import willow.train.hexie.signage.SignTypography;
  * <ul>
  *   <li>45-part multi-block head layout delegated to {@link HeadLayoutMath#offset45}
  *       ({@code PARTS=45, ROOT_PART=42, BOGEY_PART=17}), with zero Simurail {@code PhysicalHead} blocks.</li>
- *   <li>CRH2A automatic tightlock coupler, semi-automatic end-face coupler (both {@code allowsAdapters=true}
- *       per Batch 4 Dir #5), and reversible rescue coupler adapter targeting canonical {@code "hexie:knuckle"}
- *       (Batch 4 Dir #4).</li>
+ *   <li>The automatic and end-face couplers accept adapters. The reversible rescue adapter
+ *       targets {@code hexie:knuckle}.</li>
  * </ul>
  */
 public final class Crh2aPack implements RollingStockPack {
@@ -34,7 +33,7 @@ public final class Crh2aPack implements RollingStockPack {
     public static final double RESCUE_ADAPTER_THICKNESS = CouplerAdapterRules.RESCUE_ADAPTER_THICKNESS;
     public static final double RESCUE_ADAPTER_VERTICAL_OFFSET = CouplerAdapterRules.RESCUE_ADAPTER_OFFSET_Y;
 
-    /** Pure-Java coupler behavior descriptor verbatim to {@code ModelCouplerBlock} / {@code CRH2EndFaceBlock} (Dir #5). */
+    /** Pure-Java coupler behavior descriptor verbatim to {@code ModelCouplerBlock} / {@code CRH2EndFaceBlock}. */
     public record CouplerPolicy(
             BlockId blockId,
             String model,
@@ -45,11 +44,11 @@ public final class Crh2aPack implements RollingStockPack {
             double maxExtension
     ) {}
 
-    /** {@code crh2a_auto_coupler}: {@code allowsAdapters=true} (Batch 4 Dir #5). */
+    /** {@code crh2a_auto_coupler}: {@code allowsAdapters=true}. */
     public static final CouplerPolicy AUTO_COUPLER_POLICY = new CouplerPolicy(
             AUTO_COUPLER_ID, CouplerAdapterRules.AUTO_MODEL, true, false, false, false, 0.5);
 
-    /** {@code crh2a_endface}: {@code allowsAdapters=true} (Batch 4 Dir #5, inherits {@code CouplerBlock.allowsAdapters}). */
+    /** The end face inherits adapter support from {@code CouplerBlock}. */
     public static final CouplerPolicy ENDFACE_COUPLER_POLICY = new CouplerPolicy(
             ENDFACE_ID, CouplerAdapterRules.CRH2_SEMIAUTO_MODEL, true, false, false, false, 0.125);
 
@@ -69,7 +68,7 @@ public final class Crh2aPack implements RollingStockPack {
         return HeadLayoutMath.offset45(index, facing);
     }
 
-    /** P1-22 horizontal mirror for CRH2A 45-part head floor, delegated to {@link HeadLayoutMath#mirrorPart45}. */
+    /** Mirrors the CRH2A head floor using {@link HeadLayoutMath#mirrorPart45}. */
     public static int mirrorHeadPart(int index) {
         return HeadLayoutMath.mirrorPart45(index);
     }

@@ -26,7 +26,7 @@ import willow.train.hexie.HexieCore;
 
 /**
  * MC 1.21.1 NeoForge native registries for Z8 Signage &amp; PIS blocks, items, BlockEntities, and menus.
- * All registry paths preserve 100% save compatibility with original {@code H:\hexie}.
+ * All registry paths preserve 100% save compatibility with legacy HeXie.
  */
 public final class NeoForgeSignageRegistries {
     public static final DeferredRegister.Blocks BLOCKS = DeferredRegister.createBlocks(HexieCore.MOD_ID);
@@ -70,7 +70,7 @@ public final class NeoForgeSignageRegistries {
                     BlockBehaviour.Properties.of().mapColor(MapColor.METAL).strength(1.5f, 3.0f)
                             .sound(SoundType.COPPER).noOcclusion()));
 
-    // --- Electronic Passenger Display Blocks (P0-4: strictly omit requiresCorrectToolForDrops per H:\hexie BlockInit:250-254) ---
+    // Electronic passenger displays drop without a specific tool.
     public static final DeferredBlock<Block> CRH2A_ELECTRONIC_SIGNAGE =
             BLOCKS.register("crh2a_electronic_signage", () -> new Block(
                     BlockBehaviour.Properties.of().mapColor(MapColor.METAL)

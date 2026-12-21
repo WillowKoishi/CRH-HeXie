@@ -3,9 +3,11 @@ package willow.train.hexie.base.space.payload;
 import willow.train.hexie.base.asset.AssetHash;
 import willow.train.hexie.base.math.Mat4;
 import willow.train.hexie.base.math.MathClamp;
+import willow.train.hexie.base.spatial.StickerFootprint;
 import willow.train.hexie.base.spatial.model.Cell;
 import willow.train.hexie.base.spatial.model.Face;
 import willow.train.hexie.base.spatial.model.Vec;
+import willow.train.hexie.base.text.DisplayText;
 
 /**
  * Package-private pure-Java math, rotation, and text sanitization helpers shared by Z0 payload records.
@@ -79,51 +81,12 @@ final class PayloadUtil {
         return Math.max(current - absStep, target);
     }
 
-    /**
-     * Exact pure-Java port of {@code CRH2HeadEntity.clean} / {@code GroundStationSignEntity.clean}:
-     * filters ISO control chars, Unicode FORMAT characters, and legacy section sign {@code 0xA7},
-     * capping at {@code maxCodePoints}.
-     */
     static String cleanControlAndFormat(String raw, int maxCodePoints) {
-        if (raw == null || raw.isEmpty() || maxCodePoints <= 0) return "";
-        StringBuilder out = new StringBuilder(Math.min(raw.length(), maxCodePoints));
-        raw.codePoints()
-                .filter(c -> !Character.isISOControl(c) && c != 0xA7 && Character.getType(c) != Character.FORMAT)
-                .limit(maxCodePoints)
-                .forEach(out::appendCodePoint);
-        return out.toString();
+        return DisplayText.clean(raw, maxCodePoints);
     }
 
-    /** Validates a lowercase Minecraft-compatible resource identifier ({@code namespace:path} or {@code path}). */
     static boolean isValidResourceLocation(String raw, int maxLength) {
-        if (raw == null || raw.isEmpty() || raw.length() > maxLength) return false;
-        int colon = raw.indexOf(':');
-        if (colon == 0 || colon == raw.length() - 1) return false;
-        if (colon > 0) {
-            if (raw.indexOf(':', colon + 1) >= 0) return false;
-            return isValidNamespace(raw, 0, colon) && isValidPath(raw, colon + 1, raw.length());
-        }
-        return isValidPath(raw, 0, raw.length());
-    }
-
-    private static boolean isValidNamespace(String s, int start, int end) {
-        for (int i = start; i < end; i++) {
-            char c = s.charAt(i);
-            boolean ok = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
-                    || c == '_' || c == '-' || c == '.';
-            if (!ok) return false;
-        }
-        return end > start;
-    }
-
-    private static boolean isValidPath(String s, int start, int end) {
-        for (int i = start; i < end; i++) {
-            char c = s.charAt(i);
-            boolean ok = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
-                    || c == '_' || c == '-' || c == '.' || c == '/';
-            if (!ok) return false;
-        }
-        return end > start;
+        return DisplayText.isValidResourceLocation(raw, maxLength);
     }
 
     static String validSha256OrEmpty(String hash) {
@@ -184,8 +147,16 @@ final class PayloadUtil {
      */
     static float[] conjugateZyxEulerCW(float rxDeg, float ryDeg, float rzDeg, int cwSteps) {
         int s = CellPayload.normalizeQuarterTurns(cwSteps);
-        if (s == 0 || (Math.abs(rxDeg) < 1e-6f && Math.abs(rzDeg) < 1e-6f)) {
-            return new float[]{rxDeg, ryDeg, rzDeg};
+        if (s == 0) return new float[]{rxDeg, ryDeg, rzDeg};
+        // A matrix round trip wraps angles to a principal range. Preserve full turns
+        // for single-axis animations, whose intermediate poses depend on the sweep.
+        boolean zeroX = Math.abs(rxDeg) < 1e-6f;
+        boolean zeroY = Math.abs(ryDeg) < 1e-6f;
+        boolean zeroZ = Math.abs(rzDeg) < 1e-6f;
+        if (zeroX && zeroZ) return new float[]{0f, ryDeg == 0f ? 0f : ryDeg, 0f};
+        if (zeroY && (zeroX || zeroZ)) {
+            Vec axis = rotateVecHorizontalCW(new Vec(zeroX ? 0f : rxDeg, 0f, zeroZ ? 0f : rzDeg), s);
+            return new float[]{axis.x() == 0 ? 0f : (float) axis.x(), 0f, axis.z() == 0 ? 0f : (float) axis.z()};
         }
         Mat4 local = Mat4.rotationZ(Math.toRadians(rzDeg))
                 .mul(Mat4.rotationY(Math.toRadians(ryDeg)))
@@ -221,21 +192,10 @@ final class PayloadUtil {
 
     /** Exact planar U axis for a block face, matching {@code StickerPlaneMath.axisU}. */
     static Vec stickerAxisU(Face face) {
-        return switch (face) {
-            case NORTH -> new Vec(-1, 0, 0);
-            case SOUTH -> new Vec(1, 0, 0);
-            case EAST -> new Vec(0, 0, -1);
-            case WEST -> new Vec(0, 0, 1);
-            case UP, DOWN -> new Vec(1, 0, 0);
-        };
+        return StickerFootprint.axisU(face);
     }
 
-    /** Exact planar V axis for a block face, matching {@code StickerPlaneMath.axisV}. */
     static Vec stickerAxisV(Face face) {
-        return switch (face) {
-            case UP -> new Vec(0, 0, -1);
-            case DOWN -> new Vec(0, 0, 1);
-            default -> new Vec(0, 1, 0);
-        };
+        return StickerFootprint.axisV(face);
     }
 }

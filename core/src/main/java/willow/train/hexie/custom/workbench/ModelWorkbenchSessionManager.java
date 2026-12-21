@@ -359,7 +359,7 @@ public final class ModelWorkbenchSessionManager {
         if (hash == null || hash.isEmpty() || bytes == null || bytes.length == 0) {
             return false;
         }
-        AssetKind kind = isPngBytes(bytes) ? AssetKind.WORKBENCH_PNG : AssetKind.WORKBENCH_MESH;
+        AssetKind kind = AssetKind.workbenchKind(bytes);
         return assetManager.putBlob(kind, hash, bytes, true);
     }
 
@@ -383,7 +383,7 @@ public final class ModelWorkbenchSessionManager {
                 continue;
             }
             String normalizedHash = hash.trim().toLowerCase(Locale.ROOT);
-            AssetKind kind = isPngBytes(bytes) ? AssetKind.WORKBENCH_PNG : AssetKind.WORKBENCH_MESH;
+            AssetKind kind = AssetKind.workbenchKind(bytes);
             if (!assetManager.putBlob(kind, normalizedHash, bytes, true)) {
                 continue;
             }
@@ -701,7 +701,7 @@ public final class ModelWorkbenchSessionManager {
     }
 
     /**
-     * Pure-Java port of {@code ModelWorkbenchDoorInteraction.handlePlayerInteraction} (Dir #6):
+     * Pure-Java port of {@code ModelWorkbenchDoorInteraction.handlePlayerInteraction}:
      * resolves right-clicking either a workbench anchor cell or any of its cross-block collider proxies,
      * toggles door open state if {@link SceneConfig#hasDoorRoots()}, and lists all linked collider cells
      * whose open state must be synchronized alongside collider invalidation.
@@ -715,44 +715,33 @@ public final class ModelWorkbenchSessionManager {
         if (clickedCell == null || anchors == null || anchors.isEmpty()) {
             return Optional.empty();
         }
-        Cell anchorLocal = clickedCell;
-        if (!anchors.containsKey(anchorLocal)) {
-            if (colliders == null || !colliders.containsKey(clickedCell)) {
-                return Optional.empty();
-            }
-            WorkbenchColliderCellData proxy = colliders.get(clickedCell);
-            Optional<Cell> resolved = WorkbenchColliderPlanner.resolveAnchorCell(clickedCell, proxy);
-            if (resolved.isPresent() && anchors.containsKey(resolved.get())) {
-                anchorLocal = resolved.get();
-            } else {
-                Optional<Cell> nearest = findNearestAnchorForCollider(clickedCell, anchors.keySet());
-                if (nearest.isEmpty()) return Optional.empty();
-                anchorLocal = nearest.get();
+        // The clicked proxy and the other proxies must use the same owner. A missing
+        // explicit owner is an orphan, even when a different door happens to be nearby.
+        List<Cell> doors = new ArrayList<>();
+        anchors.forEach((cell, scene) -> {
+            if (cell != null && scene != null && scene.hasDoorRoots()) doors.add(cell);
+        });
+        Cell anchor = clickedCell;
+        if (!anchors.containsKey(clickedCell)) {
+            if (colliders == null || !colliders.containsKey(clickedCell)) return Optional.empty();
+            anchor = doorOwner(clickedCell, colliders.get(clickedCell), doors);
+        }
+        if (anchor == null || !doors.contains(anchor)) return Optional.empty();
+        boolean open = anchorOpenStates != null && Boolean.TRUE.equals(anchorOpenStates.get(anchor));
+        List<Cell> linked = new ArrayList<>();
+        if (colliders != null) {
+            for (var entry : colliders.entrySet()) {
+                Cell cell = entry.getKey();
+                if (cell != null && anchor.equals(doorOwner(cell, entry.getValue(), doors))) linked.add(cell);
             }
         }
-        SceneConfig cfg = anchors.get(anchorLocal);
-        if (cfg == null || !cfg.hasDoorRoots()) {
-            return Optional.empty();
-        }
-        boolean currentOpen = anchorOpenStates != null && Boolean.TRUE.equals(anchorOpenStates.get(anchorLocal));
-        boolean nextOpen = !currentOpen;
+        return Optional.of(new DoorTogglePlan(anchor, !open, linked, true));
+    }
 
-        List<Cell> linkedColliders = new ArrayList<>();
-        if (colliders != null && !colliders.isEmpty()) {
-            for (Map.Entry<Cell, WorkbenchColliderCellData> entry : colliders.entrySet()) {
-                Cell bp = entry.getKey();
-                WorkbenchColliderCellData cd = entry.getValue();
-                if (bp == null) continue;
-                Optional<Cell> owner = WorkbenchColliderPlanner.resolveAnchorCell(bp, cd);
-                boolean belongs = owner.isPresent()
-                        ? owner.get().equals(anchorLocal)
-                        : manhattanDistance(bp, anchorLocal) <= MAX_COLLIDER_SEARCH_MANHATTAN;
-                if (belongs) {
-                    linkedColliders.add(bp);
-                }
-            }
-        }
-        return Optional.of(new DoorTogglePlan(anchorLocal, nextOpen, linkedColliders, true));
+    private static Cell doorOwner(Cell cell, WorkbenchColliderCellData proxy, List<Cell> doors) {
+        return proxy != null && proxy.hasAnchor()
+                ? WorkbenchColliderPlanner.resolveAnchorCell(cell, proxy).orElse(null)
+                : findNearestAnchorForCollider(cell, doors).orElse(null);
     }
 
     /** Fallback nearest-anchor search within Manhattan distance {@value #MAX_COLLIDER_SEARCH_MANHATTAN} (verbatim to {@code ModelWorkbenchDoorInteraction}). */
@@ -761,10 +750,10 @@ public final class ModelWorkbenchSessionManager {
             return Optional.empty();
         }
         Cell best = null;
-        int bestDist = Integer.MAX_VALUE;
+        long bestDist = Long.MAX_VALUE;
         for (Cell candidate : anchorCells) {
             if (candidate == null) continue;
-            int d = manhattanDistance(candidate, colliderCell);
+            long d = manhattanDistance(candidate, colliderCell);
             if (d < bestDist && d <= MAX_COLLIDER_SEARCH_MANHATTAN) {
                 bestDist = d;
                 best = candidate;
@@ -773,8 +762,8 @@ public final class ModelWorkbenchSessionManager {
         return Optional.ofNullable(best);
     }
 
-    private static int manhattanDistance(Cell a, Cell b) {
-        return Math.abs(a.x() - b.x()) + Math.abs(a.y() - b.y()) + Math.abs(a.z() - b.z());
+    private static long manhattanDistance(Cell a, Cell b) {
+        return Math.abs((long) a.x() - b.x()) + Math.abs((long) a.y() - b.y()) + Math.abs((long) a.z() - b.z());
     }
 
     private static int clampDuration(int ticks) {
@@ -785,13 +774,5 @@ public final class ModelWorkbenchSessionManager {
     private static float clamp01(float v) {
         if (!Float.isFinite(v)) return 0.0f;
         return Math.max(0.0f, Math.min(1.0f, v));
-    }
-
-    private static boolean isPngBytes(byte[] bytes) {
-        return bytes != null && bytes.length >= 8
-                && (bytes[0] & 0xFF) == 0x89
-                && bytes[1] == 'P'
-                && bytes[2] == 'N'
-                && bytes[3] == 'G';
     }
 }

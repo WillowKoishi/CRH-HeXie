@@ -1,7 +1,6 @@
 package willow.train.hexie.custom.sticker;
 
 import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -9,6 +8,7 @@ import java.util.Set;
 import java.util.UUID;
 import willow.train.hexie.base.asset.AssetHash;
 import willow.train.hexie.base.space.payload.StickerAttachmentPayload;
+import willow.train.hexie.base.spatial.StickerFootprint;
 import willow.train.hexie.base.spatial.model.Cell;
 import willow.train.hexie.base.spatial.model.Face;
 import willow.train.hexie.base.spatial.model.Vec;
@@ -22,7 +22,7 @@ import willow.train.hexie.render.RenderPose;
  */
 public final class StickerData {
     /** Maximum planar offset magnitude in blocks (shared by windows and decals). */
-    public static final float MAX_OFFSET = 16f;
+    public static final float MAX_OFFSET = StickerFootprint.MAX_OFFSET;
 
     /**
      * Maximum block distance any sticker footprint can reach from its anchor cell:
@@ -98,7 +98,7 @@ public final class StickerData {
             float offsetV
     ) {
         public static final float MIN_SIZE = 1f / 16f;
-        public static final float MAX_SIZE = 16f;
+        public static final float MAX_SIZE = StickerFootprint.MAX_SIZE;
         public static final float MAX_OFFSET = StickerData.MAX_OFFSET;
 
         public static final WindowParams DEFAULT = new WindowParams(
@@ -157,7 +157,7 @@ public final class StickerData {
             float offsetV
     ) {
         public static final float MIN_SIZE = 1f / 16f;
-        public static final float MAX_SIZE = 16f;
+        public static final float MAX_SIZE = StickerFootprint.MAX_SIZE;
         public static final float MAX_OFFSET = StickerData.MAX_OFFSET;
         public static final int MAX_HASH_LENGTH = 128;
 
@@ -278,37 +278,16 @@ public final class StickerData {
             };
         }
 
-        /** Computes all coplanar block cells overlapped by this sticker's 2D footprint verbatim to legacy StickerEntry. */
+        public StickerFootprint footprint() {
+            return mode == StickerMode.WINDOW
+                    ? new StickerFootprint(anchorCell, facing, window.width(), window.height(),
+                            window.offsetU(), window.offsetV(), 0)
+                    : new StickerFootprint(anchorCell, facing, decal.width(), decal.height(),
+                            decal.offsetU(), decal.offsetV(), decal.rotationDegrees());
+        }
+
         public Set<Cell> affectedCells() {
-            float offU, offV, hw, hh;
-            if (mode == StickerMode.WINDOW) {
-                offU = window.offsetU();
-                offV = window.offsetV();
-                hw = window.width() * 0.5f;
-                hh = window.height() * 0.5f;
-            } else {
-                offU = decal.offsetU();
-                offV = decal.offsetV();
-                double rad = Math.toRadians(decal.rotationDegrees());
-                double c = Math.abs(Math.cos(rad)), s = Math.abs(Math.sin(rad));
-                hw = (float) ((decal.width() * c + decal.height() * s) * 0.5);
-                hh = (float) ((decal.width() * s + decal.height() * c) * 0.5);
-            }
-            Set<Cell> out = new LinkedHashSet<>();
-            Vec u = axisU(facing);
-            Vec v = axisV(facing);
-            Vec center = new Vec(anchorCell.x() + 0.5, anchorCell.y() + 0.5, anchorCell.z() + 0.5);
-            int uMin = (int) Math.floor(offU - hw + 0.5 - 1e-4);
-            int uMax = (int) Math.floor(offU + hw + 0.5 - 1e-4);
-            int vMin = (int) Math.floor(offV - hh + 0.5 - 1e-4);
-            int vMax = (int) Math.floor(offV + hh + 0.5 - 1e-4);
-            for (int du = uMin; du <= uMax; du++) {
-                for (int dv = vMin; dv <= vMax; dv++) {
-                    Vec p = center.add(u.scale(du)).add(v.scale(dv));
-                    out.add(new Cell((int) Math.floor(p.x()), (int) Math.floor(p.y()), (int) Math.floor(p.z())));
-                }
-            }
-            return out;
+            return footprint().cells();
         }
 
         /** Lossless conversion to Z0 {@link StickerAttachmentPayload}. */
@@ -380,34 +359,15 @@ public final class StickerData {
 
     public static Vec faceNormal(Face f) {
         Objects.requireNonNull(f, "facing");
-        return switch (f) {
-            case UP -> new Vec(0, 1, 0);
-            case DOWN -> new Vec(0, -1, 0);
-            case NORTH -> new Vec(0, 0, -1);
-            case SOUTH -> new Vec(0, 0, 1);
-            case WEST -> new Vec(-1, 0, 0);
-            case EAST -> new Vec(1, 0, 0);
-        };
+        return new Vec(f.dx(), f.dy(), f.dz());
     }
 
     public static Vec axisU(Face f) {
-        Objects.requireNonNull(f, "facing");
-        return switch (f) {
-            case NORTH -> new Vec(-1, 0, 0);
-            case SOUTH -> new Vec(1, 0, 0);
-            case EAST -> new Vec(0, 0, -1);
-            case WEST -> new Vec(0, 0, 1);
-            case UP, DOWN -> new Vec(1, 0, 0);
-        };
+        return StickerFootprint.axisU(f);
     }
 
     public static Vec axisV(Face f) {
-        Objects.requireNonNull(f, "facing");
-        return switch (f) {
-            case UP -> new Vec(0, 0, -1);
-            case DOWN -> new Vec(0, 0, 1);
-            default -> new Vec(0, 1, 0);
-        };
+        return StickerFootprint.axisV(f);
     }
 
     private static float clampFinite(float v, float lo, float hi, float fallback) {

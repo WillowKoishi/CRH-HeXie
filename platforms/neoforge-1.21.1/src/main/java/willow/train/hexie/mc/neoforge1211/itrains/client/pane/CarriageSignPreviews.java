@@ -11,7 +11,7 @@ import willow.train.hexie.mc.neoforge1211.base.client.AquaTheme;
  * Live Chinese Railway sign graphic previews (Carriage Type lettering &amp; Lacquered Route Board / 水牌),
  * shared across editing panes and the Carriage Overview dashboard.
  *
- * <p>Pure 2D {@link GuiGraphics} + {@link AquaTheme} Heiti rendering verbatim from original {@code H:\hexie}.
+ * <p>Pure 2D {@link GuiGraphics} + {@link AquaTheme} Heiti rendering from legacy HeXie.
  */
 public final class CarriageSignPreviews {
     private static final ResourceLocation LACQUERED_LOGO_TEXTURE =

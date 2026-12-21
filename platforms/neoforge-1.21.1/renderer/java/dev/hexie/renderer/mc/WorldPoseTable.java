@@ -16,6 +16,7 @@ public final class WorldPoseTable extends AbstractMap<Long, Pose> {
     private static final int MISSING = -2; // Row -1 is a real world-space root.
     private final Long2IntOpenHashMap rows = new Long2IntOpenHashMap();
     private List<GroupPose> inputs = List.of();
+    private Object layoutKey = new Object();
     private float partial;
     private int[] parent = new int[0], order = new int[0];
     private byte[] visited = new byte[0];
@@ -25,6 +26,11 @@ public final class WorldPoseTable extends AbstractMap<Long, Pose> {
 
     WorldPoseTable() {
         rows.defaultReturnValue(-1);
+    }
+
+    /** Identity shared between buffers while the attachment layout and inherited styles stay unchanged. */
+    public Object layoutKey() {
+        return layoutKey;
     }
 
     public int row(long id, int hint) {
@@ -152,12 +158,14 @@ public final class WorldPoseTable extends AbstractMap<Long, Pose> {
         int n = next.size();
         boolean sameGraph = inputs.size() == n;
         boolean sameStyle = previous != null && previous.size() == n;
+        boolean sharedLayout = sameStyle && layoutKey == previous.layoutKey;
         for (int i = 0; i < n && (sameGraph || sameStyle); i++) {
             GroupPose p = next.get(i);
             if (sameGraph) sameGraph = sameLink(p, inputs.get(i));
             if (sameStyle) {
                 GroupPose old = previous.inputs.get(i);
-                sameStyle = sameLink(p, old) && (p.style() == old.style() || p.style().equals(old.style()));
+                sameStyle = (sharedLayout ? sameGraph : sameLink(p, old))
+                        && (p.style() == old.style() || p.style().equals(old.style()));
             }
         }
         if ((!sameGraph || rows.size() != n) && !rebuild(next)) {
@@ -192,6 +200,7 @@ public final class WorldPoseTable extends AbstractMap<Long, Pose> {
                 }
             }
         }
+        layoutKey = sameStyle ? previous.layoutKey : new Object();
         overrides = sameStyle ? previous.overrides : (changed == null ? Map.of() : changed);
         inputs = next;
         return frame;
