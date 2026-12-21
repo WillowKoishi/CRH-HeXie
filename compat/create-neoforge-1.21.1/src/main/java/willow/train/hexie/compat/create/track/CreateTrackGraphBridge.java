@@ -18,6 +18,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import net.minecraft.resources.ResourceKey;
@@ -103,7 +104,7 @@ public final class CreateTrackGraphBridge {
 
     private static int tickCounter = 0;
     private static int lastObservedRailwaysVersion = Integer.MIN_VALUE;
-    private static long lastGraphDigest = Long.MIN_VALUE;
+    private static final Map<UUID, GraphScan> GRAPH_SCANS = new HashMap<>();
     private static volatile long syncGeneration = 0L;
 
     public static long syncGeneration() {
@@ -215,11 +216,6 @@ public final class CreateTrackGraphBridge {
 
     private static void onServerStarted(ServerStartedEvent event) {
         clearState();
-        GlobalRailwayManager railways = Create.RAILWAYS;
-        if (railways != null && railways.trackNetworks != null) {
-            lastObservedRailwaysVersion = railways.version;
-            lastGraphDigest = computeGraphDigest(railways);
-        }
         syncAllDimensions(event.getServer(), true);
         syncGeneration++;
     }
@@ -233,19 +229,8 @@ public final class CreateTrackGraphBridge {
         if (railways == null || railways.trackNetworks == null) {
             return;
         }
-        tickCounter++;
-        int currentVersion = railways.version;
-        boolean versionChanged = (currentVersion != lastObservedRailwaysVersion);
-        if (!versionChanged && lastGraphDigest != Long.MIN_VALUE && (tickCounter % DIGEST_CHECK_INTERVAL_TICKS) != 0) {
-            return;
-        }
-        long currentDigest = computeGraphDigest(railways);
-        boolean changed = versionChanged || (currentDigest != lastGraphDigest);
-        if (!changed) {
-            return;
-        }
-        lastObservedRailwaysVersion = currentVersion;
-        lastGraphDigest = currentDigest;
+        tickCounter = (tickCounter + 1) % DIGEST_CHECK_INTERVAL_TICKS;
+        if (railways.version == lastObservedRailwaysVersion && !graphChanged(railways, tickCounter)) return;
         syncAllDimensions(event.getServer(), false);
         syncGeneration++;
     }
@@ -257,34 +242,42 @@ public final class CreateTrackGraphBridge {
         INITIALIZED_DIMS.clear();
         tickCounter = 0;
         lastObservedRailwaysVersion = Integer.MIN_VALUE;
-        lastGraphDigest = Long.MIN_VALUE;
+        GRAPH_SCANS.clear();
         syncGeneration = 0L;
     }
 
-    /**
-     * This change detector lives only for the duration of the server. Include object identity
-     * because signals and switches retain live Create references even when positions match.
-     * Persisted node and edge ids continue to depend only on the dimension and coordinates.
-     */
-    private static long computeGraphDigest(GlobalRailwayManager railways) {
-        long digest = 0x1000_0000_01B3L;
+    // Create's checksum covers node IDs only. Rewiring, changes to curves and RailX
+    // splits still need inspection. Keep the same five-tick coverage without putting
+    // every connection lookup on the same server tick.
+    private record GraphScan(TrackGraph graph, UUID graphId, TrackNodeLocation[] locations, long[] nodes,
+                             int phase) {}
+
+    private static boolean graphChanged(GlobalRailwayManager railways, int slice) {
         boolean railx = RailxCompat.isLoaded();
-        for (TrackGraph graph : railways.trackNetworks.values()) {
+        int seen = 0;
+        for (var entry : railways.trackNetworks.entrySet()) {
+            TrackGraph graph = entry.getValue();
             if (graph == null) continue;
-            long graphHash = graph.id.getMostSignificantBits() ^ graph.id.getLeastSignificantBits();
-            graphHash = mix64(graphHash ^ System.identityHashCode(graph));
-            for (TrackNodeLocation loc : graph.getNodes()) {
-                TrackNode node = graph.locateNode(loc);
-                if (node != null) graphHash += nodeDigest(graph, node, loc, railx);
+            seen++;
+            var scan = GRAPH_SCANS.get(entry.getKey());
+            if (scan == null || scan.graph != graph || !scan.graphId.equals(graph.id)
+                    || scan.locations.length != graph.getNodes().size()) return true;
+            int first = (slice + scan.phase) % DIGEST_CHECK_INTERVAL_TICKS;
+            for (int i = first; i < scan.locations.length; i += DIGEST_CHECK_INTERVAL_TICKS) {
+                TrackNodeLocation loc = scan.locations[i];
+                var node = graph.locateNode(loc);
+                if (node == null || nodeDigest(node, loc, graph.getConnectionsFrom(node), railx) != scan.nodes[i]) {
+                    return true;
+                }
             }
-            digest += mix64(graphHash);
         }
-        return mix64(digest);
+        return seen != GRAPH_SCANS.size();
     }
 
-    private static long nodeDigest(TrackGraph graph, TrackNode node, TrackNodeLocation loc, boolean railx) {
+    private static long nodeDigest(TrackNode node, TrackNodeLocation loc,
+                                   Map<TrackNode, TrackEdge> connections, boolean railx) {
         long h = mix64(System.identityHashCode(node) ^ ((long) node.getNetId() << 32));
-        h = mix64(h ^ Objects.hashCode(loc.getDimension()));
+        h = mix64(h ^ System.identityHashCode(loc.getDimension()));
         h = mixVec(h, loc.getLocation());
         h = mixVec(h, node.getNormal());
         if (railx) {
@@ -294,15 +287,14 @@ public final class CreateTrackGraphBridge {
 
         // Combine per node before adding to the graph. Equal-length rewiring must change the
         // result, while reordering a map's entries must leave it unchanged.
-        Map<TrackNode, TrackEdge> connections = graph.getConnectionsFrom(node);
         if (connections == null || connections.isEmpty()) return h;
         long outgoing = 0L;
         for (TrackEdge edge : connections.values()) {
             if (edge == null) continue;
             long e = mix64(System.identityHashCode(edge) ^ ((long) System.identityHashCode(edge.node2) << 32));
             e = mix64(e ^ Double.doubleToLongBits(edge.getLength()));
-            TrackMaterial material = edge.getTrackMaterial();
-            if (material != null) e = mix64(e ^ Objects.hashCode(material.id));
+            // Material IDs are immutable. This signature is session-local, like the node IDs above.
+            e = mix64(e ^ System.identityHashCode(edge.getTrackMaterial()));
             if (edge.isTurn()) e = mix64(e ^ hashBezierConnection(edge.getTurn()));
             outgoing += e;
         }
@@ -337,24 +329,36 @@ public final class CreateTrackGraphBridge {
         }
         if (levels.isEmpty()) return;
 
-        for (TrackGraph graph : railways.trackNetworks.values()) {
-            if (graph == null || graph.isEmpty()) continue;
-            for (TrackNodeLocation loc : graph.getNodes()) {
-                TrackNode node = graph.locateNode(loc);
-                if (node != null) collectNode(levels, graph, loc, node);
+        lastObservedRailwaysVersion = railways.version;
+        GRAPH_SCANS.clear();
+        boolean railx = RailxCompat.isLoaded();
+        for (var entry : railways.trackNetworks.entrySet()) {
+            var graph = entry.getValue();
+            if (graph == null) continue;
+            var locations = graph.getNodes().toArray(TrackNodeLocation[]::new);
+            long[] nodes = new long[locations.length];
+            for (int i = 0; i < locations.length; i++) {
+                var loc = locations[i];
+                var node = graph.locateNode(loc);
+                if (node == null) continue;
+                var connections = graph.getConnectionsFrom(node);
+                nodes[i] = nodeDigest(node, loc, connections, railx);
+                collectNode(levels, graph, loc, node, connections);
             }
+            // Offset small graphs as well, independently of subsequent map iteration order.
+            int phase = GRAPH_SCANS.size() % DIGEST_CHECK_INTERVAL_TICKS;
+            GRAPH_SCANS.put(entry.getKey(), new GraphScan(graph, graph.id, locations, nodes, phase));
         }
         levels.forEach((dim, tracks) -> tracks.reconcile(dim, forceFull));
     }
 
     private static void collectNode(Map<String, DimensionTracks> levels, TrackGraph graph,
-                                    TrackNodeLocation loc, TrackNode node) {
+                                    TrackNodeLocation loc, TrackNode node, Map<TrackNode, TrackEdge> connections) {
         String dim = dimensionIdOf(loc);
         long id = nodeId(dim, loc);
         DimensionTracks tracks = levels.get(dim);
         if (tracks != null) tracks.nodes.put(id, new CreateNodeRef(graph, node));
 
-        var connections = graph.getConnectionsFrom(node);
         if (connections == null) return;
         for (var entry : connections.entrySet()) {
             TrackNode other = entry.getKey();

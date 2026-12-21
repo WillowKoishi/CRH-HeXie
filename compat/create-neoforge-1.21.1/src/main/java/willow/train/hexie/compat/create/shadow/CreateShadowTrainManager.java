@@ -102,7 +102,6 @@ import willow.train.hexie.track.spi.AutomationBackend;
 import willow.train.hexie.track.spi.StationDirectoryFeed;
 import willow.train.hexie.traincontrol.cab.CabServerSessionManager.ConsoleKey;
 import willow.train.hexie.traincontrol.cab.StationStopControl;
-import willow.train.hexie.traincontrol.cab.TrainControl;
 
 /**
  * Central passive Create shadow-train manager driven strictly one-way by HeXie Z2/Z3.
@@ -227,9 +226,6 @@ public final class CreateShadowTrainManager implements TrainMotionFeedbackSink, 
         ConsoleRevision[] consoleRevisions;
         long lastEntityCargoSyncTick = Long.MIN_VALUE;
         boolean pointsSnapped = false;
-        long lastSpeedLimitMetaRev = Long.MIN_VALUE;
-        double lastSpeedLimitThrottle = Double.NaN;
-        double cachedResolvedLimitKmh = Double.NaN;
         RoutePlan plan;
         List<DirectedEdge> publishedPlan = List.of();
         long lastReserveTick = Long.MIN_VALUE;
@@ -341,28 +337,12 @@ public final class CreateShadowTrainManager implements TrainMotionFeedbackSink, 
         return rec == null ? Optional.empty() : Optional.of(rec.train);
     }
 
-    /** Returns the cached CTCS power-fraction speed limit (km/h) for {@code trainId}, avoiding 20 Hz solver loops. */
-    public static double cachedSpeedLimitKmh(
-            UUID trainId, HexieShadowTrain shadow, TrainSimulationWorld sim) {
-        if (shadow == null || sim == null || shadow.effectiveThrottle >= 0.999) {
-            return TrainControl.LINE_SPEED_LIMIT_KMH;
-        }
-        ShadowRecord rec = trainId != null ? SHADOWS.get(trainId) : null;
-        if (rec != null && Double.isFinite(rec.cachedResolvedLimitKmh)
-                && Double.compare(rec.lastSpeedLimitThrottle, shadow.effectiveThrottle) == 0) {
-            return rec.cachedResolvedLimitKmh;
-        }
-        return sim.resolvePowerFractionSpeedLimitKmh(
-                trainId, shadow.effectiveThrottle,
-                TrainControl.LINE_SPEED_LIMIT_KMH);
-    }
-
     /** Checks whether a Create {@link SignalEdgeGroup} is occupied by any train other than {@code selfTrainId}. */
     public static boolean isGroupOccupiedByOther(SignalEdgeGroup group, UUID selfTrainId) {
         if (group == null) return false;
         ShadowRecord rec = selfTrainId != null ? SHADOWS.get(selfTrainId) : null;
         Train self = rec != null ? rec.train : null;
-        return group.isOccupiedUnless(self);
+        return CreateOccupancyBridge.isOccupiedUnless(group, self);
     }
 
     /** Called by {@link CreateConsoleTimetableBridge} when a new shared ScheduleItem replaces all consist consoles. */
@@ -570,6 +550,8 @@ public final class CreateShadowTrainManager implements TrainMotionFeedbackSink, 
         TrainSimulationWorld sim = NeoForgeHexieServerState.simulationWorld();
         if (server == null || sim == null) return;
 
+        if (!CreateOccupancyBridge.finishRailwayUpdate(true)) return;
+
         // Prune shadows for consists that no longer exist in Z2.
         for (UUID trainId : List.copyOf(SHADOWS.keySet())) {
             if (sim.consists().consist(trainId).isEmpty()) {
@@ -612,6 +594,7 @@ public final class CreateShadowTrainManager implements TrainMotionFeedbackSink, 
         if (level == null || level.isClientSide() || level.dimension() != Level.OVERWORLD) {
             return;
         }
+        if (SHADOWS.isEmpty() || !CreateOccupancyBridge.finishRailwayUpdate(true)) return;
         for (ShadowRecord rec : SHADOWS.values()) {
             var train = rec.train;
             if (!train.invalid && train.graph != null) train.syncSignalGroups(true);
@@ -656,7 +639,6 @@ public final class CreateShadowTrainManager implements TrainMotionFeedbackSink, 
             setCreateSlidingDoorsOpen(sim, rec, false, null);
         }
         followNavigation(server.getTickCount(), sim, topo, rec);
-        updateSpeedLimit(sim, state, rec);
         refreshPassengerDisplay(rec);
     }
 
@@ -786,23 +768,6 @@ public final class CreateShadowTrainManager implements TrainMotionFeedbackSink, 
             rec.lastReserveDest = nav.destination;
             reserveAheadSignalBlocks(train, Math.abs(topo.speedMps()));
         }
-    }
-
-    private static void updateSpeedLimit(TrainSimulationWorld sim,
-                                         TrainSimulationWorld.ConsistState state, ShadowRecord rec) {
-        var train = rec.train;
-        train.effectiveThrottle = train.throttle > 0 ? Math.clamp(train.throttle, 0.05, 1.0) : 1.0;
-        if (rec.lastSpeedLimitMetaRev != state.metaRevision()
-                || Double.compare(rec.lastSpeedLimitThrottle, train.effectiveThrottle) != 0
-                || !Double.isFinite(rec.cachedResolvedLimitKmh)) {
-            rec.cachedResolvedLimitKmh = sim.resolvePowerFractionSpeedLimitKmh(
-                    rec.trainId, train.effectiveThrottle, TrainControl.LINE_SPEED_LIMIT_KMH);
-            rec.lastSpeedLimitMetaRev = state.metaRevision();
-            rec.lastSpeedLimitThrottle = train.effectiveThrottle;
-        }
-        double resolvedBpt = (rec.cachedResolvedLimitKmh / 3.6) / 20.0;
-        double throttleDiv = train.throttle > 0.05 ? train.throttle : 1.0;
-        train.resolvedMaxSpeedBpt = resolvedBpt > 0.05 ? (resolvedBpt / throttleDiv) : 0.0;
     }
 
     private static void refreshPassengerDisplay(ShadowRecord rec) {
@@ -1303,7 +1268,7 @@ public final class CreateShadowTrainManager implements TrainMotionFeedbackSink, 
             }
             UUID groupId = signal.getGroup(entering);
             SignalEdgeGroup group = groupId == null ? null : Create.RAILWAYS.signalEdgeGroups.get(groupId);
-            if (signal.isForcedRed(entering) || group == null || group.isOccupiedUnless(train)) {
+            if (signal.isForcedRed(entering) || group == null || CreateOccupancyBridge.isOccupiedUnless(group, train)) {
                 // A blocked exit stops the train at the entrance, without reserving a partial chain.
                 blocked = chainStart != null ? chainStart : new SignalStop(Pair.of(signal.id, primary), distance);
                 return true;

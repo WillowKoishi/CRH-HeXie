@@ -66,7 +66,9 @@ final class IrisInstancedGeometry {
     static final String CULL_COMPUTE_SHADER = PLAIN_CULL.source;
     static final String CULL_STYLED_COMPUTE_SHADER = STYLED_CULL.source;
 
-    private record BucketKey(RenderType type, boolean mirrored, boolean styled, boolean fixedBucket) {}
+    // The main translucent pass also draws tinted solid/cutout parts. Shadows already
+    // drew those parts, so keep them separate from the group's actual glass.
+    private record BucketKey(RenderType type, boolean mirrored, boolean styled, boolean fixedBucket, boolean mainOnly) {}
 
     private static final class SharedSlot {
         IndexedLodMesh.UploadKey temporaryKey;
@@ -902,6 +904,7 @@ final class IrisInstancedGeometry {
         final boolean mirrored;
         final boolean styled;
         final boolean fixedBucket;
+        final boolean mainOnly;
         final ArrayList<CompiledGroup> groups = new ArrayList<>();
         final Map<IrisArena, ArenaUploadState> arenaStates = new IdentityHashMap<>(2);
         int liveGroupCount;
@@ -913,11 +916,12 @@ final class IrisInstancedGeometry {
         final BucketPoses poses = new BucketPoses();
         VertexFormat passFormat;
 
-        RenderTypeBucket(RenderType type, boolean mirrored, boolean styled, boolean fixedBucket) {
-            this.type = type;
-            this.mirrored = mirrored;
-            this.styled = styled;
-            this.fixedBucket = fixedBucket;
+        RenderTypeBucket(BucketKey key) {
+            type = key.type();
+            mirrored = key.mirrored();
+            styled = key.styled();
+            fixedBucket = key.fixedBucket();
+            mainOnly = key.mainOnly();
         }
 
         void addGroup(CompiledGroup cg) {
@@ -977,18 +981,18 @@ final class IrisInstancedGeometry {
     private static final class GroupContribution extends InstanceLayer.Contribution {
         final CompiledGroup[] groups;
         final boolean hasEntityLight;
-        final boolean includesTranslucentTintOpaque;
+        final int mainOnlyEntries;
 
         GroupContribution(RendererBackend.Section section,
                           CompiledGroup[] groups,
                           int entryCount,
                           boolean hasEntityLight,
                           boolean hasDecal,
-                          boolean includesTranslucentTintOpaque) {
+                          int mainOnlyEntries) {
             super(section, entryCount, hasDecal);
             this.groups = groups;
             this.hasEntityLight = hasEntityLight;
-            this.includesTranslucentTintOpaque = includesTranslucentTintOpaque;
+            this.mainOnlyEntries = mainOnlyEntries;
         }
     }
 
@@ -1013,6 +1017,18 @@ final class IrisInstancedGeometry {
         }
         String[] dynamicDecalMaterials = new String[0];
         int entityLightGroupCount;
+        boolean samplesVolume;
+
+        int shadowGlassSubmissions(RendererBackend.Snapshot scene, Set<Long> fallback) {
+            int count = submissions(scene, false, fallback);
+            for (Long id : materials.translucent) {
+                var part = liveGroups.get(id);
+                if (part != null && part.mainOnlyEntries > 0 && !fallback.contains(id) && scene.world().containsKey(id)) {
+                    count -= part.mainOnlyEntries;
+                }
+            }
+            return count;
+        }
         final Map<BucketKey, RenderTypeBucket> bucketMap = new LinkedHashMap<>();
         RenderTypeBucket[] buckets = new RenderTypeBucket[0];
         boolean bucketsArrayDirty;
@@ -1300,7 +1316,7 @@ final class IrisInstancedGeometry {
         Map<BucketKey, List<ResolvedPart>> byBucket = new LinkedHashMap<>(4);
         boolean hasEntityLight = false;
         boolean hasDecal = false;
-        int validEntries = 0;
+        int validEntries = 0, mainOnlyEntries = 0;
 
         boolean isStaticWorld = gbc.section.revision().host() instanceof dev.hexie.renderer.StructureRevision.SurfaceHostId.World;
         boolean fixedWorld = gbc.section.revision().fixedWorldPose()
@@ -1325,7 +1341,9 @@ final class IrisInstancedGeometry {
                 boolean localMirrored = lp != Pose.IDENTITY && lp.flipsWinding();
                 InstanceStyle partStyle = pe.mesh.style();
                 boolean partStyled = groupHasStyle || !partStyle.isDefault();
-                BucketKey bk = new BucketKey(rt, localMirrored, partStyled, fixedWorld);
+                boolean mainOnly = includeOpaque && l != 2;
+                if (mainOnly) mainOnlyEntries++;
+                BucketKey bk = new BucketKey(rt, localMirrored, partStyled, fixedWorld, mainOnly);
 
                 byBucket.computeIfAbsent(bk, k -> new ArrayList<>(4)).add(new ResolvedPart(pe, cm, partStyle));
             }
@@ -1343,14 +1361,14 @@ final class IrisInstancedGeometry {
             groups[index++] = cg;
             RenderTypeBucket bucket = cache.bucketMap.get(bk);
             if (bucket == null) {
-                bucket = new RenderTypeBucket(bk.type(), bk.mirrored(), bk.styled(), bk.fixedBucket());
+                bucket = new RenderTypeBucket(bk);
                 cache.bucketMap.put(bk, bucket);
                 cache.bucketsArrayDirty = true;
             }
             bucket.addGroup(cg);
         }
         if (hasEntityLight) cache.entityLightGroupCount++;
-        return new GroupContribution(gbc.section, groups, validEntries, hasEntityLight, hasDecal, includeOpaque);
+        return new GroupContribution(gbc.section, groups, validEntries, hasEntityLight, hasDecal, mainOnlyEntries);
     }
 
     private static void pruneEmptyBucketsAndRefresh(CompiledPassCache cache) {
@@ -1427,7 +1445,7 @@ final class IrisInstancedGeometry {
                 if (!e.getValue().hasDecal) continue;
                 var gbc = groupBuckets.get(e.getKey());
                 if (gbc == null) continue;
-                collectDecals(gbc, layerIdx, e.getValue().includesTranslucentTintOpaque, allDecals);
+                collectDecals(gbc, layerIdx, e.getValue().mainOnlyEntries > 0, allDecals);
             }
             cache.dynamicDecalMaterials = allDecals.isEmpty() ? new String[0] : allDecals.toArray(String[]::new);
         }
@@ -1440,8 +1458,9 @@ final class IrisInstancedGeometry {
         RenderType checkedType = null;
         Object checkedShader = null;
         VertexFormat format = null;
+        cache.samplesVolume = false;
         for (RenderTypeBucket bucket : cache.buckets) {
-            if (bucket.livePartCount <= 0) continue;
+            if (bucket.livePartCount <= 0 || (shadow && bucket.mainOnly)) continue;
             if (bucket.styled && !STYLED_CULL.ensure()) return false;
             RenderType type = PanelGlassRenderType.forPass(bucket.type, shadow);
             if (type != checkedType) {
@@ -1455,7 +1474,10 @@ final class IrisInstancedGeometry {
                     type.setupRenderState();
                     try {
                         ShaderInstance shader = RenderSystem.getShader();
-                        if (shader == null || getProgLocs(shader).locInstanced < 0) return false;
+                        if (shader == null) return false;
+                        ProgLocs locs = getProgLocs(shader);
+                        if (locs.locInstanced < 0) return false;
+                        cache.samplesVolume |= locs.locLightVol >= 0;
                         format = shader.getVertexFormat();
                     } finally {
                         type.clearRenderState();
@@ -1485,7 +1507,7 @@ final class IrisInstancedGeometry {
             ClientRenderState.timings.volumeNs += System.nanoTime() - vStart;
         }
 
-        if (cachedVolUnit < 0) {
+        if (volume != null && cachedVolUnit < 0) {
             int maxUnits = glGetInteger(GL_MAX_TEXTURE_IMAGE_UNITS);
             cachedVolUnit = Math.max(8, Math.min(31, maxUnits - 1));
         }
@@ -1510,10 +1532,8 @@ final class IrisInstancedGeometry {
         Map<Long, InstanceStyle> groupStyles = scene.groupStyles();
         CompiledPassCache cache = ensurePassCache(pass, groupBuckets, groupStyles, scene.deformedNormals().keySet());
         if (cache.buckets.length == 0) return true;
-        // Tinted solids also appear in the main translucent cache. Their shadows have
-        // already been emitted by the solid/cutout passes. Use the original glass ranges.
-        if (pass == Pass.SHADOW_TRANSLUCENT && !cache.materials.translucent.isEmpty()) return false;
         if (!resolveFormats(cache, shadow)) return false;
+        if (!cache.samplesVolume) volume = null;
 
         var pos = camera.getPosition();
         Vec eye = new Vec(pos.x, pos.y, pos.z);
@@ -1523,7 +1543,10 @@ final class IrisInstancedGeometry {
         try {
             work.prepare(cache, frame);
             if (work.activeCount > 0 && !work.drawLayers(modelView, projection, volume)) return false;
-            engine().ownership().recordFastHexieSubmitted(cache.submissions(scene, work.opaque, outDeformedFallback));
+            int submitted = pass == Pass.SHADOW_TRANSLUCENT
+                    ? cache.shadowGlassSubmissions(scene, outDeformedFallback)
+                    : cache.submissions(scene, work.opaque, outDeformedFallback);
+            engine().ownership().recordFastHexieSubmitted(submitted);
             return true;
         } finally {
             work.finish();
@@ -1535,7 +1558,7 @@ final class IrisInstancedGeometry {
         private final RendererBackend.Snapshot scene;
         private final Vec eye;
         private final float[] planes;
-        private final boolean shadow, opaque, forceNoCull;
+        private final boolean shadow, opaque, translucent, forceNoCull;
         private final Set<Long> fallback;
         private final boolean dsa = GL.getCapabilities().OpenGL45;
         private final boolean current;
@@ -1551,7 +1574,8 @@ final class IrisInstancedGeometry {
             this.eye = eye;
             this.planes = planes;
             this.shadow = shadow;
-            opaque = !shadow && layerIndex(pass) != 2;
+            translucent = layerIndex(pass) == 2;
+            opaque = !shadow && !translucent;
             forceNoCull = pass == Pass.CUTOUT || pass == Pass.SHADOW_CUTOUT;
             this.fallback = fallback;
             var renderer = engine();
@@ -1573,7 +1597,7 @@ final class IrisInstancedGeometry {
             ensureActiveScratch(cache.buckets.length);
             try (var cull = new CullPass(eye, planes, shadow, dsa)) {
                 for (RenderTypeBucket bucket : cache.buckets) {
-                    if (bucket.livePartCount <= 0) continue;
+                    if (bucket.livePartCount <= 0 || (shadow && bucket.mainOnly)) continue;
                     if (bucket.shouldCompact()) bucket.compact();
                     if (bucket.groups.isEmpty()) continue;
                     IrisArena arena = ARENAS.computeIfAbsent(bucket.passFormat, f -> new IrisArena(f, dsa));
@@ -1657,7 +1681,7 @@ final class IrisInstancedGeometry {
                 }
                 InstanceStyle style = current ? source.submittedStyle
                         : (opaque || bucket.styled) ? scene.groupStyles().get(group.boxedGroupId) : null;
-                if (style != null && style.isTranslucentTint()) {
+                if (!translucent && style != null && style.isTranslucentTint()) {
                     share = false;
                     if (opaque) {
                         inputs.hide(i);

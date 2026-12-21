@@ -11,16 +11,23 @@ import net.minecraft.core.Direction;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.level.BlockGetter;
+import net.minecraft.world.phys.Vec3;
 
 public final class PantographMounting {
     static final ResourceLocation CEE_PANTOGRAPH = ResourceLocation.parse("electroenergetics:pantograph");
     // Stored only on the shadow. The native contraption omits HeXie roof blocks.
     public static final String OFFSET = "HeXieMountY";
     public static final String EXPANDABLE = "IsExpandable";
+    // Absent until the first manual command. CEE normally follows the wire automatically.
+    public static final String CEE_RAISED = "HeXiePantographRaised";
 
     public interface PawMount {
         double hexie$offset();
         void hexie$setExpandable(boolean expanded);
+    }
+
+    public interface CeeWireProbe {
+        Vec3 hexie$checkCatenary(Vec3 start, Vec3 end, Vec3 center, MovementContext context, float halfReach);
     }
 
     private PantographMounting() {}
@@ -29,9 +36,17 @@ public final class PantographMounting {
         return "pantographsandwires".equals(id.namespace()) && "pantograph".equals(id.path());
     }
 
+    public static boolean isCee(BlockId id) {
+        return CEE_PANTOGRAPH.getNamespace().equals(id.namespace()) && CEE_PANTOGRAPH.getPath().equals(id.path());
+    }
+
     public static boolean isSupported(BlockId id) {
-        return isPaw(id) || (CEE_PANTOGRAPH.getNamespace().equals(id.namespace())
-                && CEE_PANTOGRAPH.getPath().equals(id.path()));
+        return isPaw(id) || isCee(id);
+    }
+
+    public static void copyCeeSwitch(CompoundTag from, CompoundTag to) {
+        if (from.contains(CEE_RAISED)) to.putBoolean(CEE_RAISED, from.getBoolean(CEE_RAISED));
+        else to.remove(CEE_RAISED);
     }
 
     public static double renderOffset(BlockEntity entity) {

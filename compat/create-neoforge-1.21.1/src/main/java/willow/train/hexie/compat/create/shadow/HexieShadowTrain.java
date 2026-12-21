@@ -24,6 +24,7 @@ import net.minecraft.resources.ResourceKey;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.phys.Vec3;
 import willow.train.hexie.traincontrol.cab.StationStopControl;
+import willow.train.hexie.traincontrol.cab.TrainControl;
 
 /**
  * Pure passive shadow {@link Train} registered in {@code Create.RAILWAYS.trains} so Create and all
@@ -83,12 +84,6 @@ public final class HexieShadowTrain extends Train {
     public void railways$setStrictSignals(boolean enabled) {
         strictSignals = enabled;
     }
-
-    /** Latest Create schedule throttle multiplier (1.0 = full line speed). */
-    public double effectiveThrottle = 1.0;
-
-    /** Resolved consist cruise speed in blocks/tick for Create & CRN first-lap ETA predictions. */
-    public volatile double resolvedMaxSpeedBpt = 0.0;
 
     /** Mail transfer ticker matching Create's 20-tick station mail cadence. */
     public int shadowMailTransferTicks = 0;
@@ -230,10 +225,18 @@ public final class HexieShadowTrain extends Train {
         navigation.cancelNavigation();
     }
 
+    /** Create stores its integer speed percentage as a float fraction. It never scales traction. */
+    public double lineSpeedLimitKmh() {
+        if (runtime.getSchedule() == null) return TrainControl.LINE_SPEED_LIMIT_KMH;
+        long percent = throttle > 0 ? Math.round(Math.clamp(throttle, 0.05, 1.0) * 100) : 100;
+        return TrainControl.MAX_LINE_SPEED_KMH * percent / 100.0;
+    }
+
     @Override
     public float maxSpeed() {
-        double bpt = resolvedMaxSpeedBpt;
-        return Double.isFinite(bpt) && bpt > 0.05 ? (float) bpt : super.maxSpeed();
+        // Create multiplies this blocks/tick value by throttle when predicting arrival times.
+        double baseKmh = runtime.getSchedule() == null ? TrainControl.LINE_SPEED_LIMIT_KMH : TrainControl.MAX_LINE_SPEED_KMH;
+        return (float) (baseKmh / 3.6 / 20.0);
     }
 
     @Override

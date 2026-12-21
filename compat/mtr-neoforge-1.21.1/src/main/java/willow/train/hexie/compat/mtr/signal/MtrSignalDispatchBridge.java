@@ -55,6 +55,7 @@ import willow.train.hexie.track.spi.StationDirectoryFeed.StationAnchor;
 import willow.train.hexie.traincontrol.cab.CtcsProfile;
 import willow.train.hexie.traincontrol.cab.DmiState;
 import willow.train.hexie.traincontrol.cab.StationStopControl;
+import willow.train.hexie.traincontrol.cab.TrainControl;
 import willow.train.hexie.traincontrol.ctcs2.CtcsControl;
 import willow.train.hexie.traincontrol.spi.ExternalDispatchFeed;
 
@@ -304,7 +305,8 @@ public final class MtrSignalDispatchBridge implements ExternalDispatchFeed, Exte
             String label = nearby != null ? nearby.stationName() : next != null ? next.name() : "";
             if (label.isEmpty() && display != null) label = display.destination();
             return new RouteObservation(next, label, "MTR", display == null ? "" : display.trainNumber(),
-                    "", "", sections, restrictions, next != null, false, true, nearby, true, lineLimit, view.direction);
+                    "", "", sections, restrictions, next != null, false, true, nearby, true,
+                    Math.min(lineLimit, TrainControl.LINE_SPEED_LIMIT_KMH), view.direction);
         }
 
         private void scan() {

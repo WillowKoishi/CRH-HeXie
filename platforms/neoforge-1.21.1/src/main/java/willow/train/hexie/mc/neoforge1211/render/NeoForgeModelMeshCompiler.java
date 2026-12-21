@@ -149,6 +149,7 @@ public final class NeoForgeModelMeshCompiler implements PartTriangleSource {
     }
 
     private final Map<String, ExplicitMesh> explicitMeshes = new ConcurrentHashMap<>();
+    private final Set<String> pendingWorkbench = ConcurrentHashMap.newKeySet();
     private static final String[] MODEL_LAYERS = {"", "|layer=cutout", "|layer=solid", "|layer=translucent"};
     private final Set<String> replacedParts = new HashSet<>();
     private final Map<String, CompiledMesh> resolvedModelCache = new ConcurrentHashMap<>();
@@ -257,6 +258,10 @@ public final class NeoForgeModelMeshCompiler implements PartTriangleSource {
             old = explicitMeshes.put(id, new ExplicitMesh(mesh, revision, modelGeneration(), session));
             if (old != null && old.mesh == mesh) return;
             IndexedLodMesh.prewarmAsync(mesh);
+        }
+        if (id.startsWith("hexie:wb_") && id.contains("~pending")) {
+            if (mesh == null || mesh.isEmpty()) pendingWorkbench.remove(id);
+            else pendingWorkbench.add(id);
         }
         // Initial registration needs no scene walk unless this name was previously resolved (even to EMPTY).
         boolean replaced = invalidateLayers(id, null) || old != null;
@@ -557,7 +562,28 @@ public final class NeoForgeModelMeshCompiler implements PartTriangleSource {
         activePanels.clear();
     }
 
+    /** Only legacy / preview producers can still submit partial scenes. Never evict a shared complete part. */
+    void retireUnusedWorkbench(Iterable<willow.train.hexie.render.RenderSubmission> sources,
+                                java.util.function.Consumer<String> unregister) {
+        if (pendingWorkbench.isEmpty()) return;
+        Set<String> unused = new HashSet<>(pendingWorkbench);
+        for (var source : sources) {
+            for (var group : source.groups()) {
+                for (var part : group.parts()) unused.remove(part.geometryId());
+                if (unused.isEmpty()) return;
+            }
+        }
+        for (String id : unused) {
+            ExplicitMesh entry = explicitMeshes.get(id);
+            if (entry != null && entry.session && explicitMeshes.remove(id, entry)) {
+                pendingWorkbench.remove(id);
+                invalidateLayers(id, unregister);
+            }
+        }
+    }
+
     public void clearSessionProceduralMeshes(java.util.function.Consumer<String> unregister) {
+        pendingWorkbench.clear();
         explicitMeshes.forEach((id, entry) -> {
             if (entry.session && explicitMeshes.remove(id, entry)) invalidateLayers(id, unregister);
         });

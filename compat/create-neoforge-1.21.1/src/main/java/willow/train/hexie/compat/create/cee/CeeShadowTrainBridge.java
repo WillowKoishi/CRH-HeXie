@@ -124,15 +124,16 @@ final class CeeShadowTrainBridge {
             BlockPos rotated = pos.rotate(V3_TO_CEE_ROTATION);
             PantographType type = pantograph.getPantographType(state);
             boolean forward = facing == V3_FORWARD;
-            TrainPantographEntry existing = previous.get(pos);
-            if (existing != null
-                    && existing.rotatedPos.equals(rotated)
-                    && existing.type == type
-                    && existing.facingForward == forward) {
-                pantographs.add(existing);
-            } else {
-                pantographs.add(new TrainPantographEntry(pos, rotated, type, true, forward));
+            TrainPantographEntry entry = previous.get(pos);
+            if (entry == null || !entry.rotatedPos.equals(rotated)
+                    || entry.type != type || entry.facingForward != forward) {
+                entry = new TrainPantographEntry(pos, rotated, type, true, forward);
             }
+            // CEE can build a circuit before the carriage's first actor tick.
+            if (info.nbt() != null && info.nbt().contains(PantographMounting.CEE_RAISED)) {
+                entry.active = info.nbt().getBoolean(PantographMounting.CEE_RAISED);
+            }
+            pantographs.add(entry);
         }
 
         equipment.electroEnergetics$setElectricMotor(hasMotor);

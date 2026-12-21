@@ -550,12 +550,18 @@ public final class ShadowCarriageEntity extends CarriageContraptionEntity
             var ctx = actor.getRight();
             if (ctx == null || ctx.blockEntityData == null
                     || !(ctx.blockEntityData.contains(PantographMounting.EXPANDABLE)
+                    || ctx.blockEntityData.contains("ExtensionState")
                     || ctx.blockEntityData.contains("DisplaySettings"))) continue;
             BlockPos pos = ctx.localPos;
             var data = body.cells().get(new Cell(pos.getX(), pos.getY(), pos.getZ()));
             if (data == null || data.payload().isEmpty()) continue;
             if (NavigatorDisplay.isDisplay(data.blockId())) {
                 displaysChanged |= NavigatorDisplay.applySettings(actor, data);
+                continue;
+            }
+            if (PantographMounting.isCee(data.blockId())) {
+                var tag = BlockEntityPayloadCodec.toCompoundTag(data.blockId(), data.payload().get(), ctx.state, pos);
+                PantographMounting.copyCeeSwitch(tag, ctx.blockEntityData);
                 continue;
             }
             if (!PantographMounting.isPaw(data.blockId())) continue;

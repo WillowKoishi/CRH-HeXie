@@ -1,7 +1,7 @@
 package willow.train.hexie.compat.create.signal;
 
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
+import it.unimi.dsi.fastutil.longs.Long2ObjectLinkedOpenHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -19,7 +19,7 @@ final class CreateLookahead {
 
     private final Version version;
     private final DirectedEdge tail;
-    private final Map<Long, Leg> path = new LinkedHashMap<>();
+    private final Long2ObjectLinkedOpenHashMap<Leg> path = new Long2ObjectLinkedOpenHashMap<>();
     private final List<Leg> points = new ArrayList<>();
     private double length;
     private boolean reachedEnd;

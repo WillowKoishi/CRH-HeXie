@@ -468,6 +468,7 @@ public final class Crh2aHeadBlocks {
 
         private HeadCellData.Crh2Head cellData;
         private CompoundTag physicalBogeyData = new CompoundTag();
+        private long physicalBogeyRevision;
         private boolean carriageView;
 
         public Crh2aHeadBlockEntity(BlockPos pos, BlockState state) {
@@ -530,19 +531,23 @@ public final class Crh2aHeadBlocks {
 
         /** Exports a defensive copy of the normalized nested {@code BogeyData} compound via {@link BlockEntityPayloadCodec}. */
         public CompoundTag bogeyData() {
-            CompoundTag root = new CompoundTag();
-            BlockEntityPayloadCodec.writeCrh2Head(root, cellData, getBlockState());
-            return root.getCompound(BOGEY_DATA_TAG).copy();
+            CompoundTag data = new CompoundTag();
+            BlockEntityPayloadCodec.writeCrh2HeadBogey(data, cellData);
+            return data;
         }
 
         public CompoundTag physicalBogeyData() {
             return physicalBogeyData.copy();
         }
 
+        public long physicalBogeyRevision() {
+            return physicalBogeyRevision;
+        }
+
         public void updatePhysicalBogeyData(CompoundTag data) {
-            CompoundTag copy = data == null ? new CompoundTag() : data.copy();
-            if (copy.equals(this.physicalBogeyData)) return;
-            this.physicalBogeyData = copy;
+            if (data == null ? physicalBogeyData.isEmpty() : physicalBogeyData.equals(data)) return;
+            this.physicalBogeyData = data == null ? new CompoundTag() : data.copy();
+            physicalBogeyRevision++;
             setChanged();
             if (level instanceof ServerLevel && level.getBlockEntity(worldPosition) == this) {
                 sendData();
@@ -611,6 +616,7 @@ public final class Crh2aHeadBlocks {
             this.physicalBogeyData = tag.contains(PHYSICAL_BOGEY_DATA_KEY)
                     ? tag.getCompound(PHYSICAL_BOGEY_DATA_KEY).copy()
                     : new CompoundTag();
+            physicalBogeyRevision++;
         }
 
         @Override

@@ -32,11 +32,12 @@ public final class PhysicalHeadBogeyBlockEntity extends PhysicsBogeyBlockEntity
     private static final String MANUAL_ENABLED = "HexieManualEnabled";
 
     private CompoundTag headData;
-    private CompoundTag copiedSettings = new CompoundTag();
+    private BogeyCellData syncedBogey;
+    private Crh2aHeadBlocks.Crh2aHeadBlockEntity syncedHead;
+    private long syncedSettingsRevision;
     private boolean headEnabled;
     private boolean manualEnabled = true;
     private boolean syncingHead;
-    private boolean headSettingsRead;
     private boolean carriageView;
 
     public PhysicalHeadBogeyBlockEntity(BlockPos pos, BlockState state) {
@@ -110,11 +111,14 @@ public final class PhysicalHeadBogeyBlockEntity extends PhysicsBogeyBlockEntity
     }
 
     private Crh2aHeadBlocks.Crh2aHeadBlockEntity head() {
-        if (level == null || !level.isLoaded(headRoot())) return null;
-        BlockState state = level.getBlockState(headRoot());
+        if (level == null) return null;
+        Direction facing = getFacing();
+        BlockPos root = getBlockPos().relative(facing);
+        if (!level.isLoaded(root)) return null;
+        BlockState state = level.getBlockState(root);
         return state.getBlock() instanceof PhysicalHeadBlock
-                && state.getValue(Crh2aHeadBlocks.Crh2aHeadBlock.FACING) == getFacing()
-                && level.getBlockEntity(headRoot()) instanceof Crh2aHeadBlocks.Crh2aHeadBlockEntity head
+                && state.getValue(Crh2aHeadBlocks.Crh2aHeadBlock.FACING) == facing
+                && level.getBlockEntity(root) instanceof Crh2aHeadBlocks.Crh2aHeadBlockEntity head
                 ? head : null;
     }
 
@@ -124,12 +128,22 @@ public final class PhysicalHeadBogeyBlockEntity extends PhysicsBogeyBlockEntity
                 || !head.getBlockPos().equals(headRoot())) {
             return;
         }
+        // SimuRail also calls init on physics substeps. Head settings are copied on
+        // publication, so an unchanged owner and revision require no NBT traversal.
+        BogeyCellData bogey = head.bogey();
+        boolean settingsChanged = head != syncedHead || syncedSettingsRevision != head.physicalBogeyRevision();
+        if (!settingsChanged && syncedBogey == bogey && headEnabled == head.bogeyEnabled()) return;
+
         syncingHead = true;
         try {
-            CompoundTag settings = head.physicalBogeyData();
-            boolean restored = !settings.isEmpty() && !settings.equals(copiedSettings);
-            if (restored) restoreSettings(settings);
-            headSettingsRead = true;
+            boolean restored = false;
+            if (settingsChanged) {
+                CompoundTag settings = head.physicalBogeyData();
+                if (!settings.isEmpty()) {
+                    restoreSettings(settings);
+                    restored = true;
+                }
+            }
             CompoundTag data = head.bogeyData();
             boolean heightChanged = floorHeightFromTag(data) != floorHeightFromTag(headData);
             boolean changed = restored || headEnabled != head.bogeyEnabled() || !data.equals(headData);
@@ -153,6 +167,8 @@ public final class PhysicalHeadBogeyBlockEntity extends PhysicsBogeyBlockEntity
                 setChanged();
                 sendData();
             }
+            syncedHead = head;
+            syncedBogey = bogey;
             pushSettings(head);
         } finally {
             syncingHead = false;
@@ -193,9 +209,9 @@ public final class PhysicalHeadBogeyBlockEntity extends PhysicsBogeyBlockEntity
     @Override
     public void init() {
         if (carriageView) return;
-        Crh2aHeadBlocks.Crh2aHeadBlockEntity owner = head();
-        if (owner != null && !syncingHead && level != null && !level.isClientSide) {
-            syncFromHead(owner);
+        if (!syncingHead && level != null && !level.isClientSide) {
+            Crh2aHeadBlocks.Crh2aHeadBlockEntity owner = head();
+            if (owner != null) syncFromHead(owner);
         }
         super.init();
     }
@@ -231,13 +247,13 @@ public final class PhysicalHeadBogeyBlockEntity extends PhysicsBogeyBlockEntity
 
     @Override
     public void setChanged() {
-        if (headSettingsRead && !syncingHead && headData != null && options != null
+        if (syncedHead != null && !syncingHead
                 && options.enabled != (manualEnabled && headEnabled)) {
             manualEnabled = options.enabled;
             options.enabled = manualEnabled && headEnabled;
         }
         super.setChanged();
-        if (headSettingsRead && !syncingHead && !carriageView && level != null && !level.isClientSide) {
+        if (syncedHead != null && !syncingHead && !carriageView && level != null && !level.isClientSide) {
             Crh2aHeadBlocks.Crh2aHeadBlockEntity owner = head();
             if (owner != null) pushSettings(owner);
         }
@@ -292,21 +308,17 @@ public final class PhysicalHeadBogeyBlockEntity extends PhysicsBogeyBlockEntity
                     : null;
         }
         bogeyData = null;
-        copiedSettings = data.copy();
     }
 
     private void pushSettings(Crh2aHeadBlocks.Crh2aHeadBlockEntity owner) {
-        if (!headSettingsRead || carriageView || level == null || level.isClientSide) return;
-        CompoundTag data = safeSettings();
-        copiedSettings = data.copy();
-        if (!data.equals(owner.physicalBogeyData())) {
-            owner.updatePhysicalBogeyData(data);
-        }
+        if (owner != syncedHead || carriageView || level == null || level.isClientSide) return;
+        owner.updatePhysicalBogeyData(safeSettings());
+        syncedSettingsRevision = owner.physicalBogeyRevision();
     }
 
     private Crh2aHeadBlocks.Crh2aHeadBlockEntity ensureHeadSettings() {
         Crh2aHeadBlocks.Crh2aHeadBlockEntity owner = head();
-        if (owner != null && !headSettingsRead && !syncingHead) {
+        if (owner != null && owner != syncedHead && !syncingHead) {
             syncFromHead(owner);
         }
         return owner;
@@ -332,8 +344,8 @@ public final class PhysicalHeadBogeyBlockEntity extends PhysicsBogeyBlockEntity
 
     @Override
     protected void read(CompoundTag tag, HolderLookup.Provider registries, boolean clientPacket) {
-        headSettingsRead = false;
-        copiedSettings = new CompoundTag();
+        syncedHead = null;
+        syncedBogey = null;
         super.read(tag, registries, clientPacket);
         headData = tag.contains(HEAD_DATA) ? tag.getCompound(HEAD_DATA).copy() : defaultHeadData(getFacing());
         headEnabled = tag.getBoolean(HEAD_ENABLED);

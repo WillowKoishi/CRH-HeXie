@@ -19,8 +19,11 @@ import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.state.BlockBehaviour;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.BlockHitResult;
+import net.minecraft.world.phys.Vec3;
 import net.minecraft.world.phys.shapes.CollisionContext;
 import net.minecraft.world.phys.shapes.VoxelShape;
+import willow.train.hexie.compat.create.client.TrackOverlay;
+import willow.train.hexie.compat.create.track.TrackRailSurface;
 
 /** HeXie standard-gauge Create track block with elevated rail surface and paintable ballast support. */
 public class StandardTrackBlock extends TrackBlock {
@@ -41,21 +44,34 @@ public class StandardTrackBlock extends TrackBlock {
             Affine<Self> transform, BlockGetter world, BlockPos pos, BlockState state,
             BezierTrackPointLocation curvePoint, Direction.AxisDirection direction,
             TrackTargetingBehaviour.RenderedTrackOverlayType type) {
-        TrackMaterial material = getMaterial();
-        if (curvePoint != null && world.getBlockEntity(pos) instanceof TrackBlockEntity track) {
-            var curve = track.getConnections().get(curvePoint.curveTarget());
-            if (curve != null) {
-                material = curve.getMaterial();
+        var track = world.getBlockEntity(pos) instanceof TrackBlockEntity entity ? entity : null;
+        if (curvePoint != null) {
+            var curve = track == null ? null : track.getConnections().get(curvePoint.curveTarget());
+            if (curve != null && CreateTrackRegistries.supports(curve.getMaterial())) {
+                return TrackOverlay.curve(transform, pos, curve, curvePoint.segment(), direction, type);
             }
+            return super.prepareTrackOverlay(transform, world, pos, state, curvePoint, direction, type);
         }
-        transform.translate(0, (float) heightIncrease(material), 0);
-        return super.prepareTrackOverlay(transform, world, pos, state, curvePoint, direction, type);
+        Vec3 axis = state.getValue(SHAPE).getAxes().getFirst();
+        double height = TrackRailSurface.surfaceHeight(getMaterial());
+        if (track != null && track.isTilted()) {
+            TrackOverlay.tilt(transform, axis, track.tilt.smoothingAngle.orElseThrow());
+            return TrackOverlay.marker(transform, new Vec3(0.5, height, 0.5), axis,
+                    getUpNormal(world, pos, state), direction, type);
+        }
+        if (axis.y != 0) {
+            // Ascending models rise one block and use vertical cuts at both ends.
+            return TrackOverlay.marker(transform, new Vec3(0.5, 0.5 + height, 0.5), axis,
+                    getUpNormal(world, pos, state), direction, type);
+        }
+        transform.translate(0, height - TrackOverlay.MARKER_TOP, 0);
+        return super.prepareTrackOverlay(transform, world, pos, state, null, direction, type);
     }
 
     @Override
     public PartialModel prepareAssemblyOverlay(BlockGetter world, BlockPos pos, BlockState state,
                                                Direction direction, PoseStack pose) {
-        pose.translate(0, heightIncrease(getMaterial()), 0);
+        pose.translate(0, TrackOverlay.lift(getMaterial(), TrackOverlay.ASSEMBLY_TOP), 0);
         return super.prepareAssemblyOverlay(world, pos, state, direction, pose);
     }
 

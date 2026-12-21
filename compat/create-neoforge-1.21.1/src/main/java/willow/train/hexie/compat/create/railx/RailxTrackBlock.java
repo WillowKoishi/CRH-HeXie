@@ -22,6 +22,8 @@ import net.minecraft.world.phys.shapes.VoxelShape;
 import org.joml.Vector3d;
 import willow.train.hexie.compat.create.blocks.CreateTrackRegistries;
 import willow.train.hexie.compat.create.blocks.TrackBallast;
+import willow.train.hexie.compat.create.client.TrackOverlay;
+import willow.train.hexie.compat.create.track.TrackRailSurface;
 
 /** RailX owns flexible placement and connections; the original HeXie material owns the rail models. */
 public final class RailxTrackBlock extends FlexiTrackBlock {
@@ -60,20 +62,23 @@ public final class RailxTrackBlock extends FlexiTrackBlock {
             Affine<Self> transform,
             BlockGetter world, BlockPos pos, BlockState state, BezierTrackPointLocation curvePoint,
             Direction.AxisDirection direction, RenderedTrackOverlayType type) {
-        Vec3 offset = heightOffset(world, pos, state);
         var track = blockEntity(world, pos);
         if (curvePoint != null && track != null) {
             var curve = track.getConnections().get(curvePoint.curveTarget());
-            if (curve != null) {
-                offset = curve.getNormal(curve.getSegmentT(curvePoint.segment() + 1))
-                        .scale(heightIncrease(curve.getMaterial()));
+            if (curve != null && CreateTrackRegistries.supports(curve.getMaterial())) {
+                return TrackOverlay.curve(transform, pos, curve, curvePoint.segment(), direction, type);
             }
+        } else if (track != null) {
+            var section = RailxCompat.flexibleSection(new Vec3(0.5, 0, 0.5),
+                    track.getShape().getAxis1().getTangent(), getUpNormal(world, pos, state),
+                    0, TrackRailSurface.surfaceHeight(getMaterial()));
+            return TrackOverlay.marker(transform, section.center(), section.side().cross(section.heightAxis()),
+                    section.heightAxis(), direction, type);
         }
-        transform.translate(offset);
         return super.prepareTrackOverlay(transform, world, pos, state, curvePoint, direction, type);
     }
 
-    /** Shared by the selection shape, overlays, and RailX's rotation settings box. */
+    /** Shared by the selection shape and RailX's rotation settings box. */
     public Vec3 heightOffset(BlockGetter world, BlockPos pos, BlockState state) {
         var track = blockEntity(world, pos);
         if (track != null && !track.getState().getShapeCache().isEmpty()) {

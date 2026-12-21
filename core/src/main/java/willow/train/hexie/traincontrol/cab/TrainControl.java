@@ -5,8 +5,11 @@ import willow.train.hexie.consist.model.TrainCommand;
 
 /** Shared actuator limits. Does not perform ATP intervention or own route navigation. */
 public final class TrainControl {
+    /** Default for routes without an explicit speed limit. */
     public static final double LINE_SPEED_LIMIT_KMH = 300;
     public static final double LINE_SPEED_LIMIT_MPS = LINE_SPEED_LIMIT_KMH / 3.6;
+    /** Upper bound for explicit route limits supplied by dispatch. */
+    public static final double MAX_LINE_SPEED_KMH = 500;
 
     public enum Source {
         CAB_MANUAL(1, .9),

@@ -13,6 +13,7 @@ import org.lwjgl.opengl.GL;
 
 import static org.lwjgl.opengl.GL11C.*;
 import static org.lwjgl.opengl.GL12C.*;
+import static org.lwjgl.opengl.GL14C.GL_TEXTURE_LOD_BIAS;
 import static org.lwjgl.opengl.GL30C.glGenerateMipmap;
 
 /**
@@ -25,7 +26,7 @@ public final class BakedPaintTextureCache {
 
     // A paint's RGBA bytes already belong to DynamicTextureSpec. Keep only the GPU
     // texture here. Entity render types request unfiltered sampling on every draw,
-    // which would otherwise disable mipmaps and the imported model's smooth filter.
+    // which would otherwise disable mipmaps and the imported model's minification filter.
     private static final class PaintTexture extends AbstractTexture {
         @Override public void load(ResourceManager manager) {}
         @Override public void setFilter(boolean blur, boolean mipmap) { bind(); }
@@ -43,6 +44,9 @@ public final class BakedPaintTextureCache {
                 glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, smooth ? GL_REPEAT : GL_CLAMP_TO_EDGE);
                 glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, smooth ? GL_REPEAT : GL_CLAMP_TO_EDGE);
                 super.setFilter(smooth, levels > 0);
+                // Keep workbench pixels sharp up close and use the decal mip bias for distant details.
+                if (smooth) glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+                glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_LOD_BIAS, smooth && levels > 0 ? -0.35f : 0f);
                 if (levels > 0) glGenerateMipmap(GL_TEXTURE_2D);
                 if (GL.getCapabilities().GL_EXT_texture_filter_anisotropic) {
                     float maxAniso = glGetFloat(0x84FF);
@@ -88,8 +92,8 @@ public final class BakedPaintTextureCache {
     }
 
     /**
-     * Bakes and uploads an RGBA top-down texture for imported high-res 3D models using smooth
-     * {@code GL_LINEAR_MIPMAP_LINEAR} / {@code GL_LINEAR} filtering, {@code GL_REPEAT} wrap, and 8x anisotropy.
+     * Uploads imported model textures with nearest magnification, trilinear minification when
+     * mipmaps are available, {@code GL_REPEAT} wrap, and up to 8x anisotropy.
      */
     public static ResourceLocation putOrUpdateSmooth(String paintId, int width, int height, ByteBuffer rgbaTopDown, long contentRevision) {
         return putOrUpdateInternal(paintId, width, height, rgbaTopDown, contentRevision, true);

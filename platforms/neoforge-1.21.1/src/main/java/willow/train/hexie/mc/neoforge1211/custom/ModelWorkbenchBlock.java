@@ -27,6 +27,7 @@ import net.minecraft.world.level.block.state.properties.BooleanProperty;
 import net.minecraft.world.level.block.state.properties.DirectionProperty;
 import net.minecraft.world.level.block.state.properties.EnumProperty;
 import net.minecraft.world.level.block.state.properties.Half;
+import net.minecraft.world.level.material.FluidState;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.shapes.CollisionContext;
@@ -96,12 +97,26 @@ public class ModelWorkbenchBlock extends Block implements EntityBlock {
 
     @Override
     public ItemStack getCloneItemStack(BlockState state, HitResult target, LevelReader level, BlockPos pos, Player player) {
-        if (level.getBlockEntity(pos) instanceof ModelWorkbenchBlockEntity be && !be.config().isEmpty()) {
-            Direction facing = state.hasProperty(FACING) ? state.getValue(FACING) : Direction.NORTH;
-            Half half = state.hasProperty(HALF) ? state.getValue(HALF) : Half.BOTTOM;
-            return ModelWorkbenchItem.withConfig(asItem(), be.config(), facing, half);
+        ItemStack model = configuredStack(state, level, pos);
+        return model.isEmpty() ? super.getCloneItemStack(state, target, level, pos, player) : model;
+    }
+
+    ItemStack configuredStack(BlockState state, LevelReader level, BlockPos pos) {
+        if (!(level.getBlockEntity(pos) instanceof ModelWorkbenchBlockEntity be) || be.config().isEmpty()) {
+            return ItemStack.EMPTY;
         }
-        return super.getCloneItemStack(state, target, level, pos, player);
+        return ModelWorkbenchItem.withConfig(asItem(), be.config(), state.getValue(FACING), state.getValue(HALF));
+    }
+
+    @Override
+    public boolean onDestroyedByPlayer(BlockState state, Level level, BlockPos pos, Player player,
+                                       boolean willHarvest, FluidState fluid) {
+        // Capture the scene before removal clears the block entity and its colliders.
+        ItemStack drop = level instanceof ServerLevel && player.isCreative()
+                ? configuredStack(state, level, pos) : ItemStack.EMPTY;
+        boolean removed = super.onDestroyedByPlayer(state, level, pos, player, willHarvest, fluid);
+        if (removed && !drop.isEmpty()) popResource(level, pos, drop);
+        return removed;
     }
 
     public static int facingToCwIndex(Direction dir) {

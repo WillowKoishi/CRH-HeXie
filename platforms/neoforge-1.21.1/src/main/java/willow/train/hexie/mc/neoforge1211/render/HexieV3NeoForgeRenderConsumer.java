@@ -793,6 +793,8 @@ public final class HexieV3NeoForgeRenderConsumer implements RenderConsumer, Part
         var version = new SourceVersion(clearGen, modelGeneration(), basic, skipLights, carriageBodyPartsProvider);
         new SourceFrame(engine, version, partialTick, outPoses, outDeforms, outLights).collect();
 
+        // All source replacements and removals have been applied, including shared train parts.
+        if ((frameId & 15L) == 0L) compiler.retireUnusedWorkbench(submissionsBySource.values(), engine::unregisterModel);
         syncWorldCutClusters(engine, outPoses, frameLiveGroups, clearGen);
         var parts = externalCarriageParts;
         if (parts != null) parts.collect(engine, partialTick, frameLiveGroups::contains, outPoses);
@@ -914,13 +916,11 @@ public final class HexieV3NeoForgeRenderConsumer implements RenderConsumer, Part
         }
 
         private boolean reuse(CachedSourceOutput cache, RenderSubmission sub) {
-            if (cache.lastSub == null || !version.equals(cache.version)
-                    || !cache.poses.tryClaim(frameLiveGroups, uploads.ids())) return false;
-            if (cache.lastSub != sub && !cache.advanceTrain(sub)) {
-                cache.poses.release(frameLiveGroups);
-                return false;
-            }
-            return true;
+            if (cache.lastSub == null || !version.equals(cache.version)) return false;
+            // A new static or animated source already needs a rebuild. Do not claim
+            // every old group and then undo those claims before processing it.
+            if (cache.lastSub != sub && !cache.advanceTrain(sub)) return false;
+            return cache.poses.tryClaim(frameLiveGroups, uploads.ids());
         }
 
         private void append(String sourceId, CachedSourceOutput cache) {
@@ -959,8 +959,12 @@ public final class HexieV3NeoForgeRenderConsumer implements RenderConsumer, Part
             cache.ceilingLights.clear();
 
             var deforms = sub.deformedMeshes();
-            boolean train = !deforms.isEmpty() && (sourceId.startsWith(ConsistVisualOrchestrator.SOURCE_CONSIST_PREFIX)
-                    || RenderSubmission.SOURCE_CONSIST.equals(sourceId));
+            // Plot roots and shells also use CARRIAGE_BODY to inherit a moving pose.
+            // Only consist sources have a network body that can arrive later.
+            boolean consist = sourceId.startsWith(ConsistVisualOrchestrator.SOURCE_CONSIST_PREFIX)
+                    || RenderSubmission.SOURCE_CONSIST.equals(sourceId);
+            var bodyProvider = consist ? version.provider : null;
+            boolean train = consist && !deforms.isEmpty();
             boolean moving = train && hasMovingBody(sub);
             Map<Long, CarriageDeform> prior = train && version.sameResources(cache.version)
                     ? cache.carriageDeforms : Map.of();
@@ -993,7 +997,7 @@ public final class HexieV3NeoForgeRenderConsumer implements RenderConsumer, Part
                     }
                     boolean streaming = track != null && track.from() != null;
                     var uploaded = uploads.ensure(engine, batch, group, openings, streaming ? null : deformation,
-                            fixed, version.provider);
+                            fixed, bodyProvider);
                     if (track != null && uploaded.triangles() == deformation.triangleCount()) {
                         next.put(gid, track);
                     }

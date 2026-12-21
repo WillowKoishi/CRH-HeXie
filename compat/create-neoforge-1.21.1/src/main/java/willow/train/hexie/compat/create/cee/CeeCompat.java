@@ -1,5 +1,6 @@
 package willow.train.hexie.compat.create.cee;
 
+import com.simibubi.create.api.behaviour.interaction.MovingInteractionBehaviour;
 import com.simibubi.create.content.contraptions.Contraption;
 import com.simibubi.create.content.trains.entity.Carriage;
 import com.simibubi.create.content.trains.entity.Train;
@@ -38,6 +39,10 @@ public final class CeeCompat {
     /** A train sound or power tag alone must never opt a block into world interactions. */
     public static boolean isMovingEquipment(BlockState state) {
         return state != null && isLoaded() && CeeShadowTrainBridge.isMovingEquipment(state);
+    }
+
+    public static MovingInteractionBehaviour pantographInteraction() {
+        return isLoaded() ? CeePantographInteraction.INSTANCE : null;
     }
 
     /** Mirrors CEE equipment and sound-modifier blocks from a shadow/client contraption onto the carriage &amp; train. */

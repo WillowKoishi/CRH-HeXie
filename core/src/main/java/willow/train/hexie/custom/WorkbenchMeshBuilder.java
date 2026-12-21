@@ -139,6 +139,7 @@ final class WorkbenchMeshBuilder {
     }
 
     private WorkbenchMeshData resolve(String hash) {
+        if (lookup instanceof CustomSceneEmitter.WorkbenchAsset) return lookup.apply(hash);
         return Node.BUILTIN_CUBE_HASH.equals(hash) ? WorkbenchMeshData.BUILTIN_CUBE : lookup.apply(hash);
     }
 

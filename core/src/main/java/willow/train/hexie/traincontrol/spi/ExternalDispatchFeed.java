@@ -79,7 +79,8 @@ public interface ExternalDispatchFeed {
         }
 
         public TrainDisplayReadings.Route toDisplayRoute(StationStopControl.State stationStop) {
-            if (stationTarget == null && sections.isEmpty() && speedRestrictions.isEmpty() && !navigating) {
+            if (stationTarget == null && sections.isEmpty() && speedRestrictions.isEmpty() && !navigating
+                    && (!Double.isFinite(lineLimitKmh) || lineLimitKmh < 0)) {
                 return TrainDisplayReadings.Route.unavailable().withStationStop(stationStop);
             }
             return TrainDisplayReadings.Route.observed(

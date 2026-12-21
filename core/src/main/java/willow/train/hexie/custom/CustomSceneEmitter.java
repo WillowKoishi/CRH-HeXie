@@ -875,6 +875,13 @@ public final class CustomSceneEmitter {
                 normalizeWorkbenchSmoothRgba(rawRgba, width, height, translucent));
     }
 
+    /** Restrict a scene traversal to one immutable mesh, including all its transformed instances. */
+    public record WorkbenchAsset(String hash, WorkbenchMeshData data) implements Function<String, WorkbenchMeshData> {
+        @Override public WorkbenchMeshData apply(String key) {
+            return hash.equals(key) ? data : WorkbenchMeshData.EMPTY;
+        }
+    }
+
     /** Emissive lamp triangle bucket grouped by {@link WorkbenchModels.LampMode} and quantized HDR intensity. */
     public record WorkbenchLampBucket(
             WorkbenchModels.LampMode mode,

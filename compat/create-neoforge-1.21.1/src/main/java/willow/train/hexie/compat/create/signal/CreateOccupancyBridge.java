@@ -11,6 +11,7 @@ import com.simibubi.create.content.trains.graph.TrackNode;
 import com.simibubi.create.content.trains.signal.SignalBoundary;
 import com.simibubi.create.content.trains.signal.SignalEdgeGroup;
 import com.simibubi.create.content.trains.signal.TrackEdgePoint;
+import java.util.ConcurrentModificationException;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -18,7 +19,10 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicBoolean;
 import net.minecraft.network.chat.Component;
 import net.minecraft.world.level.Level;
@@ -26,6 +30,7 @@ import net.neoforged.bus.api.EventPriority;
 import net.neoforged.neoforge.common.NeoForge;
 import net.neoforged.neoforge.event.server.ServerStoppingEvent;
 import net.neoforged.neoforge.event.tick.LevelTickEvent;
+import net.neoforged.neoforge.event.tick.ServerTickEvent;
 import willow.train.hexie.compat.create.railx.RailxCompat;
 import willow.train.hexie.compat.create.shadow.CreateShadowTrainManager;
 import willow.train.hexie.compat.create.shadow.RailwaysCompat;
@@ -77,6 +82,11 @@ public final class CreateOccupancyBridge {
             new ConcurrentHashMap<>();
     private static final MotionSink MOTION_SINK = new MotionSink();
 
+    // CTT submits from tickServer HEAD and joins at TAIL, after NeoForge's Post event.
+    // Only the submitting thread may join. A railway worker must never wait on itself.
+    private static final ThreadLocal<Future<?>> RAILWAY_UPDATE = new ThreadLocal<>();
+    private static final Set<SignalEdgeGroup> INVALID_INTERSECTIONS = ConcurrentHashMap.newKeySet();
+
     private static volatile boolean hadActiveMarkersLastTick = false;
 
     private CreateOccupancyBridge() {}
@@ -96,8 +106,55 @@ public final class CreateOccupancyBridge {
                 CreateSignalDispatchBridge::isCreateSignal,
                 CreateOccupancyBridge::backendHostForDimension);
         NeoForgeHexieServerState.addMotionFeedbackSink(MOTION_SINK);
+        NeoForge.EVENT_BUS.addListener(EventPriority.HIGHEST, CreateOccupancyBridge::beforeServerPost);
         NeoForge.EVENT_BUS.addListener(EventPriority.LOW, CreateOccupancyBridge::onOverworldTickPost);
         NeoForge.EVENT_BUS.addListener(CreateOccupancyBridge::onServerStopping);
+    }
+
+    public static void trackRailwayUpdate(Future<?> update) {
+        RAILWAY_UPDATE.set(update);
+    }
+
+    private static void beforeServerPost(ServerTickEvent.Post event) {
+        // Cab lookahead runs at NORMAL priority. The level may already have joined for markers.
+        if (!finishRailwayUpdate(true) || INVALID_INTERSECTIONS.isEmpty()) return;
+        // Create adds groups as it walks. A failed walk may leave a non-empty partial
+        // cache, which would otherwise suppress rebuilding on the next query.
+        for (SignalEdgeGroup group : INVALID_INTERSECTIONS) {
+            group.intersectingResolved.clear();
+            INVALID_INTERSECTIONS.remove(group);
+        }
+    }
+
+    /** Wait only at tick boundaries. Earlier reads stay closed while the railway worker is busy. */
+    public static boolean finishRailwayUpdate(boolean wait) {
+        Future<?> update = RAILWAY_UPDATE.get();
+        if (update == null) return true;
+        if (!wait && !update.isDone()) return false;
+        try {
+            update.get();
+            RAILWAY_UPDATE.remove();
+            return true;
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            return false;
+        } catch (ExecutionException | CancellationException failed) {
+            // CTT reports the worker failure at tick tail. Keep this tick closed.
+            return false;
+        }
+    }
+
+    /** Keep Create's complete intersection, reservation and addon checks, including SimuRail. */
+    public static boolean isOccupiedUnless(SignalEdgeGroup group, Train self) {
+        if (!finishRailwayUpdate(false) || INVALID_INTERSECTIONS.contains(group)) return true;
+        try {
+            return group.isOccupiedUnless(self);
+        } catch (ConcurrentModificationException topologyChanged) {
+            // Both lazy walkIntersecting and traversal of the resolved set can race a graph edit.
+            // A failed read must never grant a turnout change or a signal reservation.
+            INVALID_INTERSECTIONS.add(group);
+            return true;
+        }
     }
 
     /**
@@ -110,10 +167,10 @@ public final class CreateOccupancyBridge {
         }
         var shadowOpt = CreateShadowTrainManager.shadowTrain(selfTrainId);
         if (shadowOpt.isPresent()) {
-            return group.isOccupiedUnless(shadowOpt.get());
+            return isOccupiedUnless(group, shadowOpt.get());
         }
         Train selfMarker = selfTrainId != null ? VIRTUAL_MARKERS.get(selfTrainId) : null;
-        return group.isOccupiedUnless(selfMarker);
+        return isOccupiedUnless(group, selfMarker);
     }
 
     private static RailwayBackendHost backendHostForDimension(String dimensionId) {
@@ -181,6 +238,8 @@ public final class CreateOccupancyBridge {
     }
 
     private static void applyGroupDiff(UUID trainId, Set<UUID> prevGroups, Set<UUID> nextGroups) {
+        // The level-post pass reapplies the current marker set after Create clears it.
+        if (!finishRailwayUpdate(false)) return;
         GlobalRailwayManager railways = Create.RAILWAYS;
         if (railways == null || railways.signalEdgeGroups == null) {
             return;
@@ -220,7 +279,7 @@ public final class CreateOccupancyBridge {
         OCCUPIED_GROUPS_BY_TRAIN.remove(trainId);
         RESERVED_GROUPS_BY_TRAIN.remove(trainId);
         Train marker = VIRTUAL_MARKERS.remove(trainId);
-        if (marker == null || prev.isEmpty()) {
+        if (marker == null || prev.isEmpty() || !finishRailwayUpdate(false)) {
             return;
         }
         GlobalRailwayManager railways = Create.RAILWAYS;
@@ -268,6 +327,7 @@ public final class CreateOccupancyBridge {
         if (OCCUPIED_GROUPS_BY_TRAIN.isEmpty() && RESERVED_GROUPS_BY_TRAIN.isEmpty() && !hadActiveMarkersLastTick) {
             return;
         }
+        if (!finishRailwayUpdate(true)) return;
         GlobalRailwayManager railways = Create.RAILWAYS;
         if (railways == null || railways.signalEdgeGroups == null) {
             return;
@@ -318,6 +378,8 @@ public final class CreateOccupancyBridge {
     }
 
     private static void onServerStopping(ServerStoppingEvent event) {
+        RAILWAY_UPDATE.remove();
+        INVALID_INTERSECTIONS.clear();
         releaseAll();
     }
 
@@ -634,7 +696,7 @@ public final class CreateOccupancyBridge {
         @Override
         public boolean requestSwitch(
                 long nodeId, DirectedEdge incoming, DirectedEdge desiredOutgoing, UUID trainId) {
-            if (!isTurnAllowed(nodeId, incoming, desiredOutgoing)) {
+            if (!finishRailwayUpdate(false) || !isTurnAllowed(nodeId, incoming, desiredOutgoing)) {
                 return false;
             }
             Optional<CreateNodeRef> nodeRefOpt = CreateTrackGraphBridge.lookupNode(dimensionId, nodeId);
@@ -653,10 +715,12 @@ public final class CreateOccupancyBridge {
         }
 
         private static boolean isJunctionOccupied(TrackGraph graph, Map<TrackNode, TrackEdge> conns) {
+            if (!finishRailwayUpdate(false)) return true;
             GlobalRailwayManager railways = Create.RAILWAYS;
             if (railways == null || railways.signalEdgeGroups == null) {
                 return false;
             }
+            UUID previousGroup = null;
             for (TrackEdge edge : conns.values()) {
                 if (edge == null || edge.getEdgeData() == null) {
                     continue;
@@ -665,9 +729,10 @@ public final class CreateOccupancyBridge {
                 if (groupId == null) {
                     groupId = edge.getEdgeData().getEffectiveEdgeGroupId(graph);
                 }
-                if (groupId != null) {
+                if (groupId != null && !groupId.equals(previousGroup)) {
+                    previousGroup = groupId;
                     SignalEdgeGroup group = railways.signalEdgeGroups.get(groupId);
-                    if (group != null && group.isOccupiedUnless((Train) null)) {
+                    if (group != null && isOccupiedUnless(group, null)) {
                         return true;
                     }
                 }

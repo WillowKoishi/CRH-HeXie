@@ -556,7 +556,11 @@ public final class CustomClientAssetCache {
                 return p != null && p.base().equals(base);
             }
 
+            @Override public boolean streamWorkbenchMeshes() { return train; }
+
             @Override public boolean hasWorkbenchTexture(String hash) {
+                // The hash already identifies the final material. The queued image may still be a placeholder.
+                if (train && AssetHash.isValidHex(hash)) return true;
                 return textureSpec(CustomSceneEmitter.workbenchSmoothTextureId(hash, false), hash) != null
                         && textureSpec(CustomSceneEmitter.workbenchSmoothTextureId(hash, true), hash) != null;
             }
@@ -570,6 +574,17 @@ public final class CustomClientAssetCache {
                 if (spec != null && id.startsWith("paint:") && id.length() == 70) PENDING_PAINT.remove(hash);
                 if (spec == null) {
                     onMissing.accept(hash);
+                    if (train && id != null && id.startsWith(CustomSceneEmitter.WORKBENCH_SMOOTH_OPAQUE_PREFIX)
+                            && AssetHash.isValidHex(hash) && id.endsWith(hash)) {
+                        var retained = retainedPaintTextures();
+                        var previous = retained == null ? null : retained.get(id);
+                        if (previous != null) return previous;
+                        // White preserves vertex tint. Keep it out of the verified content cache.
+                        byte alpha = id.startsWith(CustomSceneEmitter.WORKBENCH_SMOOTH_TRANSLUCENT_PREFIX)
+                                ? (byte) 96 : (byte) 255;
+                        return DynamicTextureSpec.tightTopDown(id, Long.MIN_VALUE, 1, 1,
+                                new byte[] { -1, -1, -1, alpha });
+                    }
                     if (train && id != null && id.startsWith("paint:") && hash != null
                             && id.length() == 70 && id.endsWith(hash)) {
                         var p = PENDING_PAINT.get(hash);
@@ -636,10 +651,20 @@ public final class CustomClientAssetCache {
                 && cached.width() == img.width() && cached.height() == img.height()) {
             return cached;
         }
-        DynamicTextureSpec built = CustomSceneEmitter.buildWorkbenchSmoothTextureSpec(
-                hash, img.revision(), img.width(), img.height(), img.rgbaTopDown(), translucent);
-        CACHED_TEXTURE_SPECS.put(textureId, built);
-        return built;
+        // Cache the original alpha first. Most workbench PNGs already have binary alpha.
+        String originalId = CustomSceneEmitter.workbenchSmoothTextureId(hash, true);
+        DynamicTextureSpec original = CACHED_TEXTURE_SPECS.get(originalId);
+        if (original == null || original.revision() != img.revision()
+                || original.width() != img.width() || original.height() != img.height()) {
+            original = CustomSceneEmitter.buildWorkbenchSmoothTextureSpec(
+                    hash, img.revision(), img.width(), img.height(), img.rgbaTopDown(), true);
+            CACHED_TEXTURE_SPECS.put(originalId, original);
+        }
+        if (translucent) return original;
+        int threshold = CustomSceneEmitter.workbenchCutoutThreshold(img.rgbaTopDown(), img.width(), img.height());
+        DynamicTextureSpec cutout = original.cutoutAs(textureId, threshold);
+        CACHED_TEXTURE_SPECS.put(textureId, cutout);
+        return cutout;
     }
 
     public static Map<String, DynamicTextureSpec> cachedBuiltinDefaultTextureSpecs() {

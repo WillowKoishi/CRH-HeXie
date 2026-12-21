@@ -48,7 +48,7 @@ public final class TrainDisplayReadings {
                 }
             }
             double effectiveLimit = Double.isFinite(lineLimitKmh) && lineLimitKmh >= 0
-                    ? Math.min(TrainControl.LINE_SPEED_LIMIT_KMH, lineLimitKmh)
+                    ? Math.min(TrainControl.MAX_LINE_SPEED_KMH, lineLimitKmh)
                     : TrainControl.LINE_SPEED_LIMIT_KMH;
             return new Route(target, station == null ? stationLabel : station.name(),
                     effectiveLimit, status, profile);

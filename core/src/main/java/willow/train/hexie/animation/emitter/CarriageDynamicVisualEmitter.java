@@ -180,6 +180,9 @@ public final class CarriageDynamicVisualEmitter {
 
         default boolean hasWorkbenchTexture(String hash) { return hasTexture(hash); }
 
+        /** Can bind a material before its image is present and update the pixels independently. */
+        default boolean streamWorkbenchMeshes() { return false; }
+
         default boolean hasDecalTexture(String hash) { return hasTexture(hash); }
 
         default boolean bindPaintFallback(PaintModelCache.Key key, String hash) { return false; }
@@ -682,6 +685,7 @@ public final class CarriageDynamicVisualEmitter {
             boolean complete = requested.size() == expected;
             for (var spec : requested.values()) {
                 var current = retained.get(spec.textureId());
+                if (spec.revision() == Long.MIN_VALUE) complete = false;
                 if (current != null && current.revision() == spec.revision()) continue;
                 sink.putIfAbsent(spec.textureId(), spec);
                 complete = false;
@@ -1030,18 +1034,58 @@ public final class CarriageDynamicVisualEmitter {
         return h;
     }
 
+    @FunctionalInterface
+    private interface WorkbenchBuild {
+        CustomSceneEmitter.WorkbenchSplitMeshes build(String id, Function<String, WorkbenchMeshData> lookup);
+    }
+
+    // Keep a block's action group intact. Only the immutable pieces inside it arrive independently.
+    private List<ModelPartRef> workbenchParts(
+            RenderSubmission.Builder builder, AssetAvailability assets, WorkbenchAssets wb,
+            String kind, long signature, WorkbenchModels.Node root, boolean includeCouplers,
+            RenderPose pose, boolean carriage, boolean leading, WorkbenchBuild build) {
+        if (!assets.streamWorkbenchMeshes()) {
+            String id = wb.geometryId(kind, signature, includeCouplers);
+            var meta = resolveWorkbenchSplitMeta(builder, id, assets, () -> build.build(id, wb::meshForHash));
+            return buildWorkbenchPartRefs(id, meta, pose, carriage, leading);
+        }
+        // The role and scene signature include node transforms, style, lamp mode and pivot.
+        // A late window, coupler or texture must never recompile the already visible body.
+        Set<String> hashes = root == null ? wb.staticMeshes : wb.meshesByRoot.getOrDefault(root.id(), Set.of());
+        String prefix = "hexie:wb_" + kind + ":" + Long.toHexString(signature) + "_part_";
+        var parts = new ArrayList<ModelPartRef>(hashes.size());
+        for (String hash : hashes) {
+            var mesh = WorkbenchModels.Node.BUILTIN_CUBE_HASH.equals(hash)
+                    ? WorkbenchMeshData.BUILTIN_CUBE : wb.meshForHash(hash);
+            if (mesh.isEmpty()) continue;
+            String id = prefix + hash;
+            var meta = workbenchSplitMetaCache.get(id);
+            if (meta == null) {
+                // An ordinary part has exactly one bucket. Restore it before generating any triangles.
+                if (!wb.lampMeshes.contains(hash) && assets.hasCompiledGeometry(id, 1L)) {
+                    meta = new WorkbenchSplitMeta(true, List.of());
+                    workbenchSplitMetaCache.put(id, meta);
+                } else {
+                    meta = resolveWorkbenchSplitMeta(builder, id, assets,
+                            () -> build.build(id, new CustomSceneEmitter.WorkbenchAsset(hash, mesh)));
+                }
+            }
+            parts.addAll(buildWorkbenchPartRefs(id, meta, pose, carriage, leading));
+        }
+        return List.copyOf(parts);
+    }
+
     private WorkbenchSplitMeta resolveWorkbenchSplitMeta(
             RenderSubmission.Builder builder,
             String baseGeomId,
             AssetAvailability assets,
             java.util.function.Supplier<CustomSceneEmitter.WorkbenchSplitMeshes> supplier) {
+        boolean temporary = baseGeomId.contains("~pending");
         WorkbenchSplitMeta cached = workbenchSplitMetaCache.get(baseGeomId);
-        if (cached != null) {
-            return cached;
-        }
+        if (cached != null) return cached;
         CustomSceneEmitter.WorkbenchSplitMeshes split = supplier.get();
         boolean hasNormal = split.normalMesh() != null && !split.normalMesh().isEmpty();
-        if (hasNormal && emittedSharedProceduralGeomIds.add(baseGeomId)
+        if (hasNormal && (temporary || emittedSharedProceduralGeomIds.add(baseGeomId))
                 && !assets.hasCompiledGeometry(baseGeomId, 1L)) {
             builder.addProceduralMesh(split.normalMesh());
         }
@@ -1055,7 +1099,7 @@ public final class CarriageDynamicVisualEmitter {
                 CustomSceneEmitter.WorkbenchLampBucket b = buckets.get(i);
                 if (b == null || b.mesh() == null || b.mesh().isEmpty()) continue;
                 String lampGeomId = b.mesh().geometryId();
-                if (emittedSharedProceduralGeomIds.add(lampGeomId)
+                if ((temporary || emittedSharedProceduralGeomIds.add(lampGeomId))
                         && !assets.hasCompiledGeometry(lampGeomId, 1L)) {
                     builder.addProceduralMesh(b.mesh());
                 }
@@ -1064,7 +1108,8 @@ public final class CarriageDynamicVisualEmitter {
             lampMetas = list.isEmpty() ? List.of() : List.copyOf(list);
         }
         WorkbenchSplitMeta meta = new WorkbenchSplitMeta(hasNormal, lampMetas);
-        workbenchSplitMetaCache.put(baseGeomId, meta);
+        // A partial preview can be reclaimed as soon as its last source is replaced.
+        if (!temporary) workbenchSplitMetaCache.put(baseGeomId, meta);
         return meta;
     }
 
@@ -1126,6 +1171,9 @@ public final class CarriageDynamicVisualEmitter {
     public static final class WorkbenchAssets {
         private final Map<String, WorkbenchMeshData> meshes = new LinkedHashMap<>();
         private final Map<String, Boolean> textures = new LinkedHashMap<>();
+        private final Map<String, Set<String>> meshesByRoot = new LinkedHashMap<>();
+        private final Set<String> staticMeshes = new java.util.LinkedHashSet<>();
+        private final Set<String> lampMeshes = new HashSet<>();
         final List<String> textureHashes;
         final long readyMask;
         final boolean complete;
@@ -1137,7 +1185,13 @@ public final class CarriageDynamicVisualEmitter {
 
         public WorkbenchAssets(WorkbenchModels.SceneConfig cfg, AssetAvailability assets, boolean staticOnly) {
             for (var root : cfg.roots()) {
-                if (!staticOnly || root.nodeType() == WorkbenchModels.NodeType.STATIC) collect(root, 0, assets);
+                if (staticOnly && root.nodeType() != WorkbenchModels.NodeType.STATIC) continue;
+                Set<String> hashes = null;
+                if (assets.streamWorkbenchMeshes()) {
+                    hashes = root.nodeType() == WorkbenchModels.NodeType.STATIC ? staticMeshes
+                            : meshesByRoot.computeIfAbsent(root.id(), ignored -> new java.util.LinkedHashSet<>());
+                }
+                collect(root, 0, assets, hashes, false);
             }
             textureHashes = List.copyOf(textures.keySet());
             // Distinguish the old mixed image/mesh keys, which could contain incomplete geometry.
@@ -1157,9 +1211,15 @@ public final class CarriageDynamicVisualEmitter {
             complete = ready;
         }
 
-        private void collect(WorkbenchModels.Node node, int depth, AssetAvailability assets) {
+        private void collect(WorkbenchModels.Node node, int depth, AssetAvailability assets,
+                             Set<String> hashes, boolean lamp) {
             if (node == null || !node.visible() || depth > WorkbenchModels.Node.MAX_DEPTH) return;
             String hash = node.meshHash();
+            lamp |= node.lampSpec().isEnabled();
+            if (hashes != null && !node.group() && !hash.isEmpty()) {
+                hashes.add(hash);
+                if (lamp) lampMeshes.add(hash);
+            }
             if (!node.group() && !hash.isEmpty() && !WorkbenchModels.Node.BUILTIN_CUBE_HASH.equals(hash)
                     && !meshes.containsKey(hash)) {
                 WorkbenchMeshData mesh = assets.meshForHash(hash);
@@ -1171,7 +1231,7 @@ public final class CarriageDynamicVisualEmitter {
                 }
             }
             if (!node.textureHash().isEmpty()) textures.computeIfAbsent(node.textureHash(), assets::hasWorkbenchTexture);
-            for (var child : node.children()) collect(child, depth + 1, assets);
+            for (var child : node.children()) collect(child, depth + 1, assets, hashes, lamp);
         }
 
         public List<String> textureHashes() { return textureHashes; }
@@ -2509,11 +2569,9 @@ public final class CarriageDynamicVisualEmitter {
                 var cfg = cached.wbCfg;
                 var wb = cached.wbAssets;
                 long sig = cfg.renderSignature();
-                String id = wb.geometryId("cfg", sig, false);
-                var meta = resolveWorkbenchSplitMeta(builder, id, assets,
-                        () -> CustomSceneEmitter.buildWorkbenchSplitMeshes(
-                                id, 1L, cfg, 0.0f, wb::meshForHash, wb::hasTexture));
-                var parts = buildWorkbenchPartRefs(id, meta, RenderPose.IDENTITY, mergeRigid, leading);
+                var parts = workbenchParts(builder, assets, wb, "cfg", sig, null, false,
+                        RenderPose.IDENTITY, mergeRigid, leading, (id, lookup) ->
+                        CustomSceneEmitter.buildWorkbenchSplitMeshes(id, 1L, cfg, 0.0f, lookup, wb::hasTexture));
                 cached.bodyGid = bodyGid;
                 cached.lastLeading = leading;
                 cached.frame = new ActionGroupFrame(group, bodyGid, attachmentKind(),
@@ -2536,11 +2594,10 @@ public final class CarriageDynamicVisualEmitter {
                 builder.addGroup(frames.frames[0]);
                 return;
             }
-            String id = wb.geometryId("st", sig, !mergeRigid);
-            var meta = resolveWorkbenchSplitMeta(builder, id, assets,
-                    () -> CustomSceneEmitter.buildWorkbenchStaticSplitMeshes(
-                            id, 1L, cfg, true, false, !mergeRigid, 0.5, 0, 0.5, wb::meshForHash, wb::hasTexture));
-            var parts = buildWorkbenchPartRefs(id, meta, RenderPose.IDENTITY, mergeRigid, leading);
+            var parts = workbenchParts(builder, assets, wb, "st", sig, null, !mergeRigid,
+                    RenderPose.IDENTITY, mergeRigid, leading, (id, lookup) ->
+                    CustomSceneEmitter.buildWorkbenchStaticSplitMeshes(
+                            id, 1L, cfg, true, false, !mergeRigid, 0.5, 0, 0.5, lookup, wb::hasTexture));
             Cell cell = entry.cell();
             var frame = new ActionGroupFrame(group, bodyGid, attachmentKind(), nextRev(group, stateSig),
                     RenderPose.translated(cell.x(), cell.y(), cell.z()), Optional.empty(), parts, InstanceParams.DEFAULT);
@@ -2563,11 +2620,10 @@ public final class CarriageDynamicVisualEmitter {
             }
 
             // Bind pose geometry stays constant. Only the pose changes while the door moves.
-            String id = wb.geometryId("dr", sig, false);
-            var meta = resolveWorkbenchSplitMeta(builder, id, assets,
-                    () -> CustomSceneEmitter.buildWorkbenchRootSplitMeshes(
-                            id, 1L, root, 0, 0, 0, wb::meshForHash, wb::hasTexture));
-            var parts = buildWorkbenchPartRefs(id, meta, RenderPose.IDENTITY, mergeRigid, leading);
+            var parts = workbenchParts(builder, assets, wb, "dr", sig, root, false,
+                    RenderPose.IDENTITY, mergeRigid, leading, (id, lookup) ->
+                    CustomSceneEmitter.buildWorkbenchRootSplitMeshes(
+                            id, 1L, root, 0, 0, 0, lookup, wb::hasTexture));
             Cell cell = entry.cell();
             RenderPose pose = CustomSceneEmitter.emitWorkbenchDoorPose(
                     cell.x() + 0.5, cell.y(), cell.z() + 0.5, root, progress);
@@ -2597,14 +2653,10 @@ public final class CarriageDynamicVisualEmitter {
             double smoothYaw = armYaw(couplerGid, pivot, restYaw, cp);
             double deltaYaw = Math.atan2(Math.sin(smoothYaw - restYaw), Math.cos(smoothYaw - restYaw));
             long rSig = root.renderSignature();
-            String couplerGeomId = wb.geometryId("cp", rSig, false);
-            WorkbenchSplitMeta meta = resolveWorkbenchSplitMeta(builder, couplerGeomId, assets,
-                    () -> CustomSceneEmitter.buildWorkbenchRootSplitMeshes(
-                            couplerGeomId, 1L, root,
-                            -cs.pivotX(), -cs.pivotY(), -cs.pivotZ(),
-                            wb::meshForHash, wb::hasTexture));
-            List<ModelPartRef> parts = buildWorkbenchPartRefs(
-                    couplerGeomId, meta, RenderPose.IDENTITY, mergeRigid, isLeading);
+            var parts = workbenchParts(builder, assets, wb, "cp", rSig, root, false,
+                    RenderPose.IDENTITY, mergeRigid, isLeading, (id, lookup) ->
+                    CustomSceneEmitter.buildWorkbenchRootSplitMeshes(id, 1L, root,
+                            -cs.pivotX(), -cs.pivotY(), -cs.pivotZ(), lookup, wb::hasTexture));
             long structSig = (rSig * 31L + wb.readyMask) * 7L + leadBit;
             RenderPose couplerPose = RenderPose.rigid(pivot, Quat.rotationY(deltaYaw));
             emitRigidMovingGroupCached(builder, couplerGid, bodyGid, ActionGroupFrame.GroupKind.COUPLER,
@@ -2980,13 +3032,12 @@ public final class CarriageDynamicVisualEmitter {
                 wbHashes.addAll(wb.textureHashes);
             }
             long signature = split ? workbenchStaticSignature(cfg, false) : cfg.renderSignature();
-            String id = wb.geometryId(split ? "st" : "cfg", signature, false);
-            var meta = resolveWorkbenchSplitMeta(builder, id, assets, () -> split
-                    ? CustomSceneEmitter.buildWorkbenchStaticSplitMeshes(id, 1L, cfg, true, false, false,
-                            0.5, 0.0, 0.5, wb::meshForHash, wb::hasTexture)
-                    : CustomSceneEmitter.buildWorkbenchSplitMeshes(id, 1L, cfg, 0.0f, wb::meshForHash, wb::hasTexture));
             Cell cell = entry.cell();
-            rigidParts.addAll(buildWorkbenchPartRefs(id, meta, translation(cell), true, true));
+            rigidParts.addAll(workbenchParts(builder, assets, wb, split ? "st" : "cfg", signature, null, false,
+                    translation(cell), true, true, (id, lookup) -> split
+                    ? CustomSceneEmitter.buildWorkbenchStaticSplitMeshes(id, 1L, cfg, true, false, false,
+                            0.5, 0.0, 0.5, lookup, wb::hasTexture)
+                    : CustomSceneEmitter.buildWorkbenchSplitMeshes(id, 1L, cfg, 0.0f, lookup, wb::hasTexture)));
             rigidSig = (rigidSig * 31L + (signature * 31L + wb.readyMask)) ^ cell.hashCode();
         }
 

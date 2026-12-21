@@ -51,10 +51,19 @@ public final class CurveRailModel extends BakedModelWrapper<BakedModel> {
         return CreateTrackRegistries.supports(curve.getMaterial());
     }
 
-    public static synchronized CurveRailModel get(BezierConnection curve, int index, boolean first) {
+    private static Pieces pieces(BezierConnection curve) {
         var angles = curve.getBakedSegments();
-        var pieces = CACHE.get(true).computeIfAbsent(angles,
+        return CACHE.get(true).computeIfAbsent(angles,
                 unused -> new Pieces(new TrackRailSurface(curve), new CurveRailModel[2 * angles.length]));
+    }
+
+    /** Overlay anchors must use the same segment parameters and endpoint corrections as the rails. */
+    public static synchronized TrackRailSurface surface(BezierConnection curve) {
+        return pieces(curve).surface();
+    }
+
+    public static synchronized CurveRailModel get(BezierConnection curve, int index, boolean first) {
+        var pieces = pieces(curve);
         int key = 2 * index + (first ? 0 : 1);
         if (pieces.models[key] == null) {
             pieces.models[key] = new CurveRailModel(curve, index, first, pieces.surface);

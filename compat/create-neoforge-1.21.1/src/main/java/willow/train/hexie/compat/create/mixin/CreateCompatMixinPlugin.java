@@ -41,6 +41,7 @@ public final class CreateCompatMixinPlugin implements IMixinConfigPlugin {
         }
         if (mixinClassName != null) {
             String mod = mixinClassName.contains("MixinGecko") ? "geckolib"
+                    : mixinClassName.contains("MixinCreateThreadedTrains") ? "createthreadedtrains"
                     : mixinClassName.contains("MixinCrn") ? "createrailwaysnavigator"
                     : mixinClassName.contains("MixinSnr") ? "railways"
                     : mixinClassName.contains("MixinCee") ? "electroenergetics"

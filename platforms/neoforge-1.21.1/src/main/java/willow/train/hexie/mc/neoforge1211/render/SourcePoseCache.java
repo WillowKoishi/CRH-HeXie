@@ -105,10 +105,6 @@ final class SourcePoseCache {
         return true;
     }
 
-    void release(LongSet claimed) {
-        release(claimed, poses.size());
-    }
-
     private void release(LongSet claimed, int count) {
         for (int i = 0; i < count; i++) claimed.remove(groupId(i));
     }

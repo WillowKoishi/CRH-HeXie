@@ -18,11 +18,8 @@ public interface DynamicsSolver {
 
     /**
      * Resolves the steady-state balancing speed limit (m/s) achievable under a power-percentage
-     * cap {@code powerFraction} in {@code (0, 1]} (e.g. Create's {@code ChangeThrottleInstruction}),
-     * clamped to {@code lineLimitMps}.
-     *
-     * <p>Defined directly on {@link DynamicsSolver} so replacing the active dynamics solver via
-     * {@link DynamicsSolverRegistry} automatically swaps the power-to-CTCS speed limit calculation.</p>
+     * cap {@code powerFraction} in {@code (0, 1]}, clamped to {@code lineLimitMps}.
+     * Dispatch speed limits are independent of this physical estimate.
      */
     default double resolvePowerFractionSpeedLimitMps(
             List<CarriageDefinition> definitions,

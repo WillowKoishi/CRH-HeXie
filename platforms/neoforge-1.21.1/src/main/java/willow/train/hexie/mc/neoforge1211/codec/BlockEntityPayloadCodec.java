@@ -598,6 +598,16 @@ public final class BlockEntityPayloadCodec {
         return new HeadCellData.Crh2Head(number, bogeyEnabled, bogey, physicalOpaque);
     }
 
+    /** Exports only the settings consumed by the head-mounted bogey. */
+    public static void writeCrh2HeadBogey(CompoundTag bogeyTag, HeadCellData.Crh2Head d) {
+        bogeyTag.putString(KEY_BOGEY_STYLE, d.bogeyStyle());
+        bogeyTag.putBoolean(KEY_UPSIDE_DOWN, d.upsideDown());
+        bogeyTag.putInt(KEY_FLOOR_HEIGHT, d.bogey().floorHeight());
+        bogeyTag.remove(KEY_LEGACY_FLOOR_MODE);
+        bogeyTag.putInt(KEY_LONGITUDINAL, d.bogey().longitudinal());
+        bogeyTag.putBoolean(KEY_REVERSED, d.bogey().reversed());
+    }
+
     /** Writes {@link HeadCellData.Crh2Head} using exact original {@code CRH2HeadEntity} / {@code HeadBogey} keys. */
     public static void writeCrh2Head(
             CompoundTag target, HeadCellData.Crh2Head data, @Nullable BlockState state) {
@@ -610,12 +620,7 @@ public final class BlockEntityPayloadCodec {
         CompoundTag bogeyTag = target.contains(KEY_BOGEY_DATA, Tag.TAG_COMPOUND)
                 ? target.getCompound(KEY_BOGEY_DATA).copy()
                 : new CompoundTag();
-        bogeyTag.putString(KEY_BOGEY_STYLE, d.bogeyStyle());
-        bogeyTag.putBoolean(KEY_UPSIDE_DOWN, d.upsideDown());
-        bogeyTag.putInt(KEY_FLOOR_HEIGHT, d.bogey().floorHeight());
-        bogeyTag.remove(KEY_LEGACY_FLOOR_MODE);
-        bogeyTag.putInt(KEY_LONGITUDINAL, d.bogey().longitudinal());
-        bogeyTag.putBoolean(KEY_REVERSED, d.bogey().reversed());
+        writeCrh2HeadBogey(bogeyTag, d);
         target.put(KEY_BOGEY_DATA, bogeyTag);
 
         if (d.hasPhysicalBogeyOpaque()) {

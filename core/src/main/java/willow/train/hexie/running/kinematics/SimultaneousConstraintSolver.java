@@ -82,6 +82,7 @@ final class SimultaneousConstraintSolver {
         final FixedEndpoint fixedEndpoint;
         final BodyPose[] bodyPoses;
         final BogeyPosition[] bogeyPositions;
+        final Map<UUID, BodyPose> poses = new LinkedHashMap<>();
         final double[] values;
         final boolean[] angular;
         int variables;
@@ -98,10 +99,9 @@ final class SimultaneousConstraintSolver {
             values = new double[6 * definitions.size() + 3 * supportCount];
             angular = new boolean[values.length];
 
-            var knownBodies = new HashSet<UUID>();
             var knownSupports = new HashSet<UUID>();
             for (var definition : definitions) {
-                if (!knownBodies.add(definition.id())) throw new IllegalArgumentException("Duplicate carriage");
+                if (poses.containsKey(definition.id())) throw new IllegalArgumentException("Duplicate carriage");
                 for (var bogey : definition.bogeys()) {
                     if (!knownSupports.add(bogey.id())) throw new IllegalArgumentException("Duplicate support");
                     Double distance = proposed.get(bogey.id());
@@ -143,6 +143,8 @@ final class SimultaneousConstraintSolver {
         }
 
         private Body addBody(CarriageDefinition definition, BodyPose pose) {
+            // Seed the result map in definition order. Only accepted poses are published.
+            poses.put(definition.id(), pose);
             Body body = new Body(definition, variables, bodies.size());
             bodies.add(body);
             variable(pose.position().x());
@@ -386,7 +388,6 @@ final class SimultaneousConstraintSolver {
         }
 
         Solution solution() {
-            var poses = new LinkedHashMap<UUID, BodyPose>();
             var positions = new LinkedHashMap<UUID, BogeyPosition>();
             var endpointPoses = new LinkedHashMap<UUID, EndpointPose>();
             if (fixedEndpoint != null) {

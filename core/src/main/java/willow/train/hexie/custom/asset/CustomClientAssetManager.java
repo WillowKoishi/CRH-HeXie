@@ -1721,21 +1721,32 @@ public final class CustomClientAssetManager {
         if (image.getType() == BufferedImage.TYPE_4BYTE_ABGR && image.getColorModel().getColorSpace().isCS_sRGB()) {
             return (byte[]) image.getRaster().getDataElements(0, 0, width, height, null);
         }
-        return argbToRgba(image.getRGB(0, 0, width, height, null, 0, width));
+        // Convert indexed, RGB and premultiplied inputs without another full-size ARGB raster.
+        int[] row = new int[width];
+        byte[] rgba = new byte[Math.multiplyExact(Math.multiplyExact(width, height), 4)];
+        for (int y = 0; y < height; y++) {
+            image.getRGB(0, y, width, 1, row, 0, width);
+            writeRgba(row, rgba, y * width * 4);
+        }
+        return rgba;
     }
 
     public static byte[] argbToRgba(int[] argb) {
         Objects.requireNonNull(argb, "argb");
         byte[] rgba = new byte[argb.length * 4];
+        writeRgba(argb, rgba, 0);
+        return rgba;
+    }
+
+    private static void writeRgba(int[] argb, byte[] rgba, int offset) {
         for (int i = 0; i < argb.length; i++) {
             int c = argb[i];
-            int o = i * 4;
+            int o = offset + i * 4;
             rgba[o] = (byte) ((c >>> 16) & 0xFF);
             rgba[o + 1] = (byte) ((c >>> 8) & 0xFF);
             rgba[o + 2] = (byte) (c & 0xFF);
             rgba[o + 3] = (byte) ((c >>> 24) & 0xFF);
         }
-        return rgba;
     }
 
     // ---- Append-Only Disk Persistence Helpers (MiniJson index.json, ZERO blob deletion) ----

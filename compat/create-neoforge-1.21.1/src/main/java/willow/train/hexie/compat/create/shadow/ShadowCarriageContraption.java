@@ -98,6 +98,9 @@ public final class ShadowCarriageContraption extends CarriageContraption {
             Block block = state.getBlock();
             MovementBehaviour movement = MovementBehaviour.REGISTRY.get(block);
             MovingInteractionBehaviour interaction = MovingInteractionBehaviour.REGISTRY.get(block);
+            if (interaction == null && movement != null && PantographMounting.isCee(id)) {
+                interaction = CeeCompat.pantographInteraction();
+            }
             boolean equipment = AllBlocks.TRAIN_CONTROLS.has(state) || AllBlocks.CONTRAPTION_CONTROLS.has(state)
                     || block instanceof SeatBlock || block instanceof SlidingDoorBlock
                     || block instanceof BlazeBurnerBlock || block instanceof PortableStorageInterfaceBlock
@@ -320,6 +323,15 @@ public final class ShadowCarriageContraption extends CarriageContraption {
         }
     }
 
+    /** The movement context shares this block's NBT. New trackers also need the spawn update tag. */
+    public void setCeePantograph(StructureBlockInfo block, Boolean raised) {
+        CompoundTag tag = block.nbt();
+        if (raised == null) tag.remove(PantographMounting.CEE_RAISED);
+        else tag.putBoolean(PantographMounting.CEE_RAISED, raised);
+        PantographMounting.copyCeeSwitch(tag, updateTags.computeIfAbsent(block.pos(), ignored -> new CompoundTag()));
+        changedBlocks.add(block.pos());
+    }
+
     // Create normally writes Disabled on disassembly. A shadow may be saved or rebuilt while moving.
     void captureSwitches(BlockPos pos) {
         var info = blocks.get(pos);
@@ -374,13 +386,15 @@ public final class ShadowCarriageContraption extends CarriageContraption {
                 }
                 String switchKey = controls ? DISABLED
                         : PantographMounting.isPaw(current.blockId()) ? PantographMounting.EXPANDABLE : null;
+                boolean cee = PantographMounting.isCee(current.blockId());
                 if (NavigatorDisplay.isDisplay(current.blockId())) {
                     next = NavigatorDisplay.saveSettings(next, info);
-                } else if (switchKey != null && info.nbt() != null && info.nbt().contains(switchKey)) {
+                } else if (info.nbt() != null && (cee || switchKey != null && info.nbt().contains(switchKey))) {
                     CompoundTag tag = current.payload().map(payload -> BlockEntityPayloadCodec.toCompoundTag(
                             current.blockId(), payload, original, pos)).orElseGet(CompoundTag::new);
                     if (!tag.contains("id")) tag.putString("id", info.nbt().getString("id"));
-                    tag.putBoolean(switchKey, info.nbt().getBoolean(switchKey));
+                    if (cee) PantographMounting.copyCeeSwitch(info.nbt(), tag);
+                    else tag.putBoolean(switchKey, info.nbt().getBoolean(switchKey));
                     var payload = BlockEntityPayloadCodec.fromCompoundTag(current.blockId(), tag, original, pos);
                     if (payload.isPresent()) next = next.withPayload(payload.get());
                 }
@@ -506,6 +520,7 @@ public final class ShadowCarriageContraption extends CarriageContraption {
                 double offset = PantographMounting.offset(local, info.pos());
                 info.nbt().putDouble(PantographMounting.OFFSET, offset);
                 update.putDouble(PantographMounting.OFFSET, offset);
+                if (PantographMounting.isCee(id)) PantographMounting.copyCeeSwitch(info.nbt(), update);
             }
             // Even an empty update tag selects Create's normal client path over legacy full NBT.
             updateTags.put(info.pos(), update);

@@ -28,7 +28,7 @@ public final class WorldPoseTable extends AbstractMap<Long, Pose> {
         rows.defaultReturnValue(-1);
     }
 
-    /** Identity shared between buffers while the attachment layout and inherited styles stay unchanged. */
+    /** Attachment identity for draw counts. Tint or lamp changes do not detach any group. */
     public Object layoutKey() {
         return layoutKey;
     }
@@ -157,15 +157,16 @@ public final class WorldPoseTable extends AbstractMap<Long, Pose> {
         List<GroupPose> next = frame.poses();
         int n = next.size();
         boolean sameGraph = inputs.size() == n;
-        boolean sameStyle = previous != null && previous.size() == n;
-        boolean sharedLayout = sameStyle && layoutKey == previous.layoutKey;
-        for (int i = 0; i < n && (sameGraph || sameStyle); i++) {
+        boolean sameLayout = previous != null && previous.size() == n;
+        boolean sameStyle = sameLayout;
+        boolean sharedLayout = sameLayout && layoutKey == previous.layoutKey;
+        for (int i = 0; i < n && (sameGraph || sameLayout); i++) {
             GroupPose p = next.get(i);
             if (sameGraph) sameGraph = sameLink(p, inputs.get(i));
-            if (sameStyle) {
+            if (sameLayout) {
                 GroupPose old = previous.inputs.get(i);
-                sameStyle = (sharedLayout ? sameGraph : sameLink(p, old))
-                        && (p.style() == old.style() || p.style().equals(old.style()));
+                sameLayout = sharedLayout ? sameGraph : sameLink(p, old);
+                sameStyle = sameStyle && sameLayout && (p.style() == old.style() || p.style().equals(old.style()));
             }
         }
         if ((!sameGraph || rows.size() != n) && !rebuild(next)) {
@@ -174,7 +175,7 @@ public final class WorldPoseTable extends AbstractMap<Long, Pose> {
             n = next.size();
             // Compact row hints and inherited styles in the original submission order.
             rebuild(next);
-            sameStyle = false;
+            sameLayout = sameStyle = false;
         }
         partial = frame.partialTick();
         Long2ObjectOpenHashMap<InstanceStyle> changed = null;
@@ -183,7 +184,8 @@ public final class WorldPoseTable extends AbstractMap<Long, Pose> {
             GroupPose p = next.get(i);
             Pose base = up < 0 ? Pose.IDENTITY : world[up];
             GroupPose old = previous == null || i >= previous.size() ? null : previous.inputs.get(i);
-            boolean reusable = old != null && sameLink(p, old) && p.evaluatedOrCurr() == old.evaluatedOrCurr()
+            boolean reusable = (sameLayout || old != null && sameLink(p, old))
+                    && p.evaluatedOrCurr() == old.evaluatedOrCurr()
                     && (p.prevForInterp().isEmpty() ? old.prevForInterp().isEmpty()
                             : partial == previous.partial && p.prevForInterp() == old.prevForInterp())
                     && (up < 0 || previous.world[previous.parent[i]] == base);
@@ -192,15 +194,19 @@ public final class WorldPoseTable extends AbstractMap<Long, Pose> {
                 styles[i] = previous.styles[i];
             } else {
                 InstanceStyle inherited = up < 0 ? null : styles[up];
-                InstanceStyle style = inherited == null ? p.style() : inherited.compose(p.style());
-                styles[i] = style.isDefault() ? null : style;
+                if (sameLayout && p.style() == old.style() && (up < 0 || inherited == previous.styles[up])) {
+                    styles[i] = previous.styles[i];
+                } else {
+                    InstanceStyle style = inherited == null ? p.style() : inherited.compose(p.style());
+                    styles[i] = style.isDefault() ? null : style;
+                }
                 if (styles[i] != null) {
                     if (changed == null) changed = new Long2ObjectOpenHashMap<>();
-                    changed.put(p.groupId(), style);
+                    changed.put(p.groupId(), styles[i]);
                 }
             }
         }
-        layoutKey = sameStyle ? previous.layoutKey : new Object();
+        layoutKey = sameLayout ? previous.layoutKey : new Object();
         overrides = sameStyle ? previous.overrides : (changed == null ? Map.of() : changed);
         inputs = next;
         return frame;

@@ -2,7 +2,6 @@ package willow.train.hexie.mc.neoforge1211.custom;
 
 import javax.annotation.Nullable;
 import net.minecraft.core.BlockPos;
-import net.minecraft.core.Direction;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResult;
@@ -21,7 +20,6 @@ import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.StateDefinition;
 import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 import net.minecraft.world.level.block.state.properties.BooleanProperty;
-import net.minecraft.world.level.block.state.properties.Half;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.shapes.CollisionContext;
@@ -57,15 +55,11 @@ public class ModelWorkbenchColliderBlock extends Block implements EntityBlock {
     public ItemStack getCloneItemStack(BlockState state, HitResult target, LevelReader level, BlockPos pos, Player player) {
         if (level.getBlockEntity(pos) instanceof ModelWorkbenchColliderBlockEntity proxy) {
             BlockPos anchor = proxy.anchorPos();
-            if (anchor != null && level.getBlockEntity(anchor) instanceof ModelWorkbenchBlockEntity be
-                    && !be.config().isEmpty()) {
-                BlockState aState = level.getBlockState(anchor);
-                Direction facing = aState.hasProperty(ModelWorkbenchBlock.FACING)
-                        ? aState.getValue(ModelWorkbenchBlock.FACING) : Direction.NORTH;
-                Half half = aState.hasProperty(ModelWorkbenchBlock.HALF)
-                        ? aState.getValue(ModelWorkbenchBlock.HALF) : Half.BOTTOM;
-                return ModelWorkbenchItem.withConfig(
-                        NeoForgeCustomRegistries.MODEL_WORKBENCH_ITEM.get(), be.config(), facing, half);
+            if (anchor != null) {
+                BlockState anchorState = level.getBlockState(anchor);
+                if (anchorState.getBlock() instanceof ModelWorkbenchBlock block) {
+                    return block.getCloneItemStack(anchorState, target, level, anchor, player);
+                }
             }
         }
         return new ItemStack(NeoForgeCustomRegistries.MODEL_WORKBENCH_ITEM.get());
@@ -156,7 +150,7 @@ public class ModelWorkbenchColliderBlock extends Block implements EntityBlock {
     @Override
     public BlockState playerWillDestroy(Level level, BlockPos pos, BlockState state, Player player) {
         if (level instanceof ServerLevel sl && !ModelWorkbenchBlockEntity.isInternalColliderMutation()) {
-            destroyOwningAnchor(sl, pos, !player.isCreative(), player);
+            destroyOwningAnchor(sl, pos, player);
         }
         return super.playerWillDestroy(level, pos, state, player);
     }
@@ -167,21 +161,22 @@ public class ModelWorkbenchColliderBlock extends Block implements EntityBlock {
                 && !movedByPiston
                 && level instanceof ServerLevel sl
                 && !ModelWorkbenchBlockEntity.isInternalColliderMutation()) {
-            destroyOwningAnchor(sl, pos, true, null);
+            destroyOwningAnchor(sl, pos, null);
         }
         super.onRemove(state, level, pos, newState, movedByPiston);
     }
 
-    private static void destroyOwningAnchor(ServerLevel sl, BlockPos colliderPos, boolean dropAnchor, @Nullable Player breaker) {
+    private static void destroyOwningAnchor(ServerLevel sl, BlockPos colliderPos, @Nullable Player breaker) {
         if (!(sl.getBlockEntity(colliderPos) instanceof ModelWorkbenchColliderBlockEntity proxy)) return;
         BlockPos anchor = proxy.anchorPos();
         if (anchor == null || anchor.equals(colliderPos) || !sl.isLoaded(anchor)) return;
         BlockState anchorState = sl.getBlockState(anchor);
-        if (!(anchorState.getBlock() instanceof ModelWorkbenchBlock)) return;
-        if (breaker != null) {
-            sl.destroyBlock(anchor, dropAnchor, breaker);
-        } else {
-            sl.destroyBlock(anchor, dropAnchor);
+        if (!(anchorState.getBlock() instanceof ModelWorkbenchBlock block)) return;
+        // destroyBlock bypasses the anchor's onDestroyedByPlayer. Drop at the cell the player hit.
+        boolean creative = breaker != null && breaker.isCreative();
+        ItemStack drop = creative ? block.configuredStack(anchorState, sl, anchor) : ItemStack.EMPTY;
+        if (sl.destroyBlock(anchor, !creative, breaker) && !drop.isEmpty()) {
+            popResource(sl, colliderPos, drop);
         }
     }
 }

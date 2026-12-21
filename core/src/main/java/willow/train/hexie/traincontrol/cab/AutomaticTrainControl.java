@@ -32,6 +32,12 @@ public final class AutomaticTrainControl {
             }
             Objects.requireNonNull(constraints);
         }
+
+        private double ceilingMps() {
+            return Double.isFinite(speedLimitMps)
+                    ? Math.min(TrainControl.MAX_LINE_SPEED_KMH / 3.6, speedLimitMps)
+                    : TrainControl.LINE_SPEED_LIMIT_MPS;
+        }
     }
 
     /** Daily driving policy only. Neither these parameters nor their results are display inputs. */
@@ -59,8 +65,10 @@ public final class AutomaticTrainControl {
                                    boolean waypointTransition, double speed, TrainControlLimits limits) {
         Objects.requireNonNull(route);
         if (!Double.isFinite(speed)) throw new IllegalArgumentException("Non-finite speed");
+        double limitMps = route.lineLimitKmh() < 0 ? TrainControl.LINE_SPEED_LIMIT_MPS : route.lineLimitKmh() / 3.6;
         if (!navigating) {
-            return waypointTransition ? new Target(direction, 0, Math.abs(speed), false, false, route.ctcs(), limits) : null;
+            return waypointTransition ? new Target(direction, 0, Math.min(Math.abs(speed), limitMps),
+                    false, false, route.ctcs(), limits) : null;
         }
         var endpoint = route.target();
         var constraints = route.ctcs();
@@ -72,8 +80,7 @@ public final class AutomaticTrainControl {
                 constraints = new CtcsProfile.Profile(constraints.code(), points);
             }
         }
-        return new Target(direction, endpoint == null ? 0 : endpoint.distanceM(),
-                route.lineLimitKmh() < 0 ? Double.POSITIVE_INFINITY : route.lineLimitKmh() / 3.6,
+        return new Target(direction, endpoint == null ? 0 : endpoint.distanceM(), limitMps,
                 endpoint != null && endpoint.kind() == DmiState.TargetKind.STATION,
                 endpoint != null && endpoint.speedKmh() == 0, constraints, limits);
     }
@@ -118,7 +125,7 @@ public final class AutomaticTrainControl {
         double plannedDeceleration = curve.deceleration(serviceDeceleration);
         double desired = Math.min(guidanceSpeed(anticipated, serviceDeceleration, curve), permittedSpeed(target));
         double error = desired - directedSpeed;
-        double ceiling = Math.min(TrainControl.LINE_SPEED_LIMIT_MPS, target.speedLimitMps());
+        double ceiling = target.ceilingMps();
         boolean descending = desired < ceiling - .02 && desired > 0
                 && descendingAt(anticipated, desired, plannedDeceleration);
         double feedForward = descending ? plannedDeceleration
@@ -141,7 +148,7 @@ public final class AutomaticTrainControl {
     }
 
     public static double guidanceSpeed(Target target, double serviceDeceleration, PlanningCurve curve) {
-        double desired = Math.min(TrainControl.LINE_SPEED_LIMIT_MPS, target.speedLimitMps());
+        double desired = target.ceilingMps();
         double deceleration = curve.deceleration(serviceDeceleration);
         if (target.stop()) desired = Math.min(desired, BrakingCurve.speed(0, stopDistance(target), deceleration));
         for (var point : target.constraints().targets()) {
@@ -153,7 +160,7 @@ public final class AutomaticTrainControl {
 
     private static double permittedSpeed(Target target) {
         if (target.limits() == null) return Double.POSITIVE_INFINITY;
-        double ceiling = Math.min(TrainControl.LINE_SPEED_LIMIT_MPS, target.speedLimitMps());
+        double ceiling = target.ceilingMps();
         double permitted = target.constraints().speedAt(0, target.limits(), ceiling * 3.6) / 3.6;
         if (target.stop()) {
             permitted = Math.min(permitted,

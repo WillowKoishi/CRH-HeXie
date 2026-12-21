@@ -248,7 +248,8 @@ public final class NeoForgeWorldRenderBridge {
     private final Set<Long> dirtyCellsChunks = new LinkedHashSet<>();
     private final Set<Long> urgentDirtyCellsChunks = new HashSet<>();
     private final Set<Long> urgentDirtyFpChunks = new HashSet<>();
-    private final Set<Long> tickSableDirtyChunksScratch = new HashSet<>();
+    private final it.unimi.dsi.fastutil.longs.LongOpenHashSet tickSableDirtyChunksScratch =
+            new it.unimi.dsi.fastutil.longs.LongOpenHashSet();
     private final it.unimi.dsi.fastutil.longs.LongOpenHashSet trackedBePositions =
             new it.unimi.dsi.fastutil.longs.LongOpenHashSet();
     private final Set<BlockPos> trackedWorkbenchPositions = new LinkedHashSet<>();

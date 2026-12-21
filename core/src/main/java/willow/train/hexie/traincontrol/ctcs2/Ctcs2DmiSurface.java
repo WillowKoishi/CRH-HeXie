@@ -22,6 +22,7 @@ import willow.train.hexie.traincontrol.cab.CtcsProfile;
 import willow.train.hexie.traincontrol.cab.DmiGuidance;
 import willow.train.hexie.traincontrol.cab.DmiSpeedReadings;
 import willow.train.hexie.traincontrol.cab.DmiState;
+import willow.train.hexie.traincontrol.cab.TrainControl;
 
 /**
  * Pure-Java Channel B / Channel D emitter for the 800x600 CTCS2-200H Driver Machine Interface (DMI).
@@ -58,10 +59,7 @@ public final class Ctcs2DmiSurface {
     private static final float DIAL_X = 240f, DIAL_Y = 184f, DIAL_RADIUS = 155f;
 
     // Only immutable primitives are shared. Their insertion order within each channel controls overlap.
-    private static final Layer DIAL = layer(Ctcs2DmiSurface::dialTicks);
     private static final Layer STATUS = layer(Ctcs2DmiSurface::statusFrame);
-    private static final Layer GRID_8KM = layer(d -> planningGrid(d, RANGE_8KM));
-    private static final Layer GRID_16KM = layer(d -> planningGrid(d, RANGE_16KM));
     private static final Layer SOFT_KEYS = layer(Ctcs2DmiSurface::softKeys);
     private static final Map<CtcsProfile.Code, Layer> SIGNALS = signalLayers();
     private static final Map<Integer, Layer> HUBS = Map.of(
@@ -69,6 +67,32 @@ public final class Ctcs2DmiSurface {
 
     private record Layer(List<RectPrimitive> rects, List<LinePrimitive> lines, List<TextRun> runs,
                          List<ImagePrimitive> images, List<QuadPrimitive> quads) {}
+
+    private enum SpeedScale {
+        STANDARD(400, TrainControl.LINE_SPEED_LIMIT_KMH, 50),
+        EXTENDED(TrainControl.MAX_LINE_SPEED_KMH, TrainControl.MAX_LINE_SPEED_KMH, 100);
+
+        final double dialMax, plotMax;
+        final Layer dial, grid8, grid16;
+
+        SpeedScale(double dialMax, double plotMax, int gridStep) {
+            this.dialMax = dialMax;
+            this.plotMax = plotMax;
+            dial = layer(d -> dialTicks(d, this));
+            grid8 = layer(d -> planningGrid(d, RANGE_8KM, this, gridStep));
+            grid16 = layer(d -> planningGrid(d, RANGE_16KM, this, gridStep));
+        }
+
+        double angle(double speed) {
+            double v = MathClamp.clamp(speed, 0.0, dialMax);
+            // The first half of the dial always spans 0–150 km/h.
+            return Math.toRadians(v <= 150 ? 135 + v * .9 : 270 + (v - 150) * (135 / (dialMax - 150)));
+        }
+
+        float y(double speed) {
+            return 246f - (float) MathClamp.clamp(speed / plotMax, 0.0, 1.0) * 145f;
+        }
+    }
 
     private static Layer layer(Consumer<Builder> render) {
         Builder b = new Builder();
@@ -137,11 +161,13 @@ public final class Ctcs2DmiSurface {
         DmiSpeedReadings speeds = data.speedReadings() == null
                 ? DmiSpeedReadings.fromGuidance(resolved) : data.speedReadings();
         int pointer = pointerColor(speeds, state.speedKmh());
+        SpeedScale scale = data.lineLimitKmh() > TrainControl.LINE_SPEED_LIMIT_KMH
+                ? SpeedScale.EXTENDED : SpeedScale.STANDARD;
 
         renderBraking(d, resolved, pointer);
-        renderSpeedometer(d, state.speedKmh(), speeds, pointer);
+        renderSpeedometer(d, state.speedKmh(), speeds, pointer, scale);
         renderStatus(d, data, resolved.target());
-        renderPlanning(d, resolved, range);
+        renderPlanning(d, resolved, range, scale);
         renderTrainInfo(d, data, resolved.target(), range);
         d.add(SOFT_KEYS);
     }
@@ -196,11 +222,11 @@ public final class Ctcs2DmiSurface {
         }
     }
 
-    private static void renderPlanning(Builder d, DmiGuidance.Resolved resolved, int range) {
+    private static void renderPlanning(Builder d, DmiGuidance.Resolved resolved, int range, SpeedScale scale) {
         d.add(SIGNALS.get(resolved.data().ctcs().code()));
         d.quadRect(416f, 64f, 304f, 182f, PLOT);
-        if (resolved.guidance().available()) plotCurve(d, resolved, range);
-        d.add(range == RANGE_8KM ? GRID_8KM : GRID_16KM);
+        if (resolved.guidance().available()) plotCurve(d, resolved, range, scale);
+        d.add(range == RANGE_8KM ? scale.grid8 : scale.grid16);
         var target = resolved.target();
         if (target != null && target.distanceM() <= range) {
             float x = Math.min(696f, distanceX(target.distanceM(), range));
@@ -211,14 +237,14 @@ public final class Ctcs2DmiSurface {
         }
     }
 
-    private static void plotCurve(Builder d, DmiGuidance.Resolved resolved, int range) {
+    private static void plotCurve(Builder d, DmiGuidance.Resolved resolved, int range, SpeedScale scale) {
         List<DmiGuidance.CurvePoint> points = resolved.plotPoints(range);
         float px = distanceX(0.0, range);
-        float py = speedY(resolved.guidance().speedKmh());
+        float py = scale.y(resolved.guidance().speedKmh());
         for (int i = 1; i < points.size(); i++) {
             DmiGuidance.CurvePoint pt = points.get(i);
             float x = distanceX(pt.distanceM(), range);
-            float y = speedY(pt.speedKmh());
+            float y = scale.y(pt.speedKmh());
             d.quad(px, py, x, y, x, 246f, px, 246f, BLUE);
             px = x;
             py = y;
@@ -235,9 +261,9 @@ public final class Ctcs2DmiSurface {
         }
     }
 
-    private static void planningGrid(Builder d, int range) {
-        for (int v = 0; v <= 300; v += 50) {
-            float y = speedY(v);
+    private static void planningGrid(Builder d, int range, SpeedScale scale, int gridStep) {
+        for (int v = 0; v <= scale.plotMax; v += gridStep) {
+            float y = scale.y(v);
             d.line(416f, y, 720f, y, 1f, DARK);
             d.text(Integer.toString(v), 418f, y - 12f, 1.2f, WHITE);
         }
@@ -294,10 +320,10 @@ public final class Ctcs2DmiSurface {
         }
     }
 
-    private static void dialTicks(Builder d) {
+    private static void dialTicks(Builder d, SpeedScale scale) {
         float cx = DIAL_X, cy = DIAL_Y, r = DIAL_RADIUS;
-        for (int v = 0; v <= 400; v += 10) {
-            double a = speedAngle(v);
+        for (int v = 0; v <= scale.dialMax; v += 10) {
+            double a = scale.angle(v);
             radialQuad(d, cx, cy, r - (v % 50 == 0 ? 22f : 13f), r - 3f, a, v % 50 == 0 ? 2f : 1f, WHITE);
             if (v % 50 == 0) {
                 d.center(Integer.toString(v),
@@ -307,35 +333,35 @@ public final class Ctcs2DmiSurface {
         }
     }
 
-    private static void renderSpeedometer(Builder d, double speed, DmiSpeedReadings data, int pointer) {
+    private static void renderSpeedometer(Builder d, double speed, DmiSpeedReadings data, int pointer, SpeedScale scale) {
         float cx = DIAL_X, cy = DIAL_Y, r = DIAL_RADIUS, outer = 164f, band = 9f;
-        d.add(DIAL);
+        d.add(scale.dial);
         DmiSpeedReadings.Status status = data.status(speed);
         if (data.hasPermittedSpeed()) {
             double permitted = data.permittedKmh();
             double intervention = data.displayedInterventionKmh(speed);
             if (data.fullMonitoring()) {
                 double target = data.targetKmh() < 0 ? 0.0 : Math.min(data.targetKmh(), permitted);
-                ring(d, cx, cy, outer, band, speedAngle(0), speedAngle(target), DARK);
+                ring(d, cx, cy, outer, band, scale.angle(0), scale.angle(target), DARK);
                 int permittedColor = (data.monitor() == DmiSpeedReadings.Monitor.TSM
                         || status != DmiSpeedReadings.Status.NORMAL) ? YELLOW : GREY;
-                ring(d, cx, cy, outer, band, speedAngle(target), speedAngle(permitted), permittedColor);
-                ring(d, cx, cy, outer, band * 2f, speedAngle(permitted) - Math.toRadians(3.0),
-                        speedAngle(permitted), permittedColor);
+                ring(d, cx, cy, outer, band, scale.angle(target), scale.angle(permitted), permittedColor);
+                ring(d, cx, cy, outer, band * 2f, scale.angle(permitted) - Math.toRadians(3.0),
+                        scale.angle(permitted), permittedColor);
                 if (intervention >= 0) {
-                    ring(d, cx, cy, outer, band * 2f, speedAngle(permitted), speedAngle(intervention),
+                    ring(d, cx, cy, outer, band * 2f, scale.angle(permitted), scale.angle(intervention),
                             status == DmiSpeedReadings.Status.INTERVENTION ? RED : ORANGE);
                 }
             } else {
-                radialQuad(d, cx, cy, r - 10f, r + 6f, speedAngle(permitted), 7f, GREY);
+                radialQuad(d, cx, cy, r - 10f, r + 6f, scale.angle(permitted), 7f, GREY);
                 if (intervention >= 0) {
-                    radialQuad(d, cx, cy, r - 10f, r + 6f, speedAngle(intervention), 7f,
+                    radialQuad(d, cx, cy, r - 10f, r + 6f, scale.angle(intervention), 7f,
                             status == DmiSpeedReadings.Status.INTERVENTION ? RED : ORANGE);
                 }
             }
         }
 
-        double a = speedAngle(speed);
+        double a = scale.angle(speed);
         float dx = (float) Math.cos(a), dy = (float) Math.sin(a);
         float shoulder = r - 42f, tip = r - 12f;
         d.quad(cx - dy * 7f, cy + dx * 7f,
@@ -391,15 +417,6 @@ public final class Ctcs2DmiSurface {
 
     private static String serviceBrakeIcon(double brake) {
         return brake <= 0.3 ? "brake_weak" : (brake <= 0.6 ? "brake_medium" : "brake_service");
-    }
-
-    private static double speedAngle(double v) {
-        double clamped = MathClamp.clamp(v, 0.0, 400.0);
-        return Math.toRadians(135.0 + (clamped <= 150.0 ? clamped * 0.9 : 135.0 + (clamped - 150.0) * 0.54));
-    }
-
-    private static float speedY(double v) {
-        return 246f - (float) MathClamp.clamp(v / 300.0, 0.0, 1.0) * 145f;
     }
 
     private static float distanceX(double m, int range) {

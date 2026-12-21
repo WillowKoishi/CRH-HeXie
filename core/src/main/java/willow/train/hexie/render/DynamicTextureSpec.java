@@ -51,6 +51,35 @@ public final class DynamicTextureSpec {
         this.rgbaPixels = rgbaPixels.clone();
     }
 
+    private DynamicTextureSpec(String id, DynamicTextureSpec source, byte[] immutablePixels) {
+        if (id == null || id.isBlank()) throw new IllegalArgumentException("Blank textureId");
+        textureId = id;
+        revision = source.revision;
+        width = source.width;
+        height = source.height;
+        strideBytes = source.strideBytes;
+        rowOrder = source.rowOrder;
+        format = source.format;
+        rgbaPixels = immutablePixels;
+    }
+
+    /** Share immutable storage until alpha normalization actually changes a pixel. */
+    public DynamicTextureSpec cutoutAs(String id, int threshold) {
+        if (threshold < 0 || threshold > 255) throw new IllegalArgumentException("Invalid alpha threshold");
+        byte[] pixels = rgbaPixels;
+        for (int y = 0; y < height; y++) {
+            int row = y * strideBytes;
+            for (int x = 0; x < width; x++) {
+                int i = row + x * 4 + 3;
+                byte alpha = (byte) ((pixels[i] & 255) < threshold ? 0 : 255);
+                if (pixels[i] == alpha) continue;
+                if (pixels == rgbaPixels) pixels = pixels.clone();
+                pixels[i] = alpha;
+            }
+        }
+        return new DynamicTextureSpec(id, this, pixels);
+    }
+
     public static DynamicTextureSpec tightTopDown(String textureId, long revision, int width, int height, byte[] rgba) {
         return new DynamicTextureSpec(textureId, revision, width, height, width * 4,
                 RowOrder.TOP_DOWN, Format.SRGB8_ALPHA8, rgba);
