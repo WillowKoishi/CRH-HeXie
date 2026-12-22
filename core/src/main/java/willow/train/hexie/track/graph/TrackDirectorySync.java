@@ -18,22 +18,26 @@ public final class TrackDirectorySync {
     private Map<String, LineMetadata> lines = Map.of();
 
     public void signals(SignalAnchorFeed feed, Map<Long, SignalAnchor> desired, LongConsumer onRemoval) {
-        signals = publish(signals, desired, ids -> {
+        if (publishChanges(signals, desired, ids -> {
             ids.forEach(onRemoval::accept);
             feed.removeSignalAnchors(ids);
-        }, feed::updateSignalAnchors);
+        }, feed::updateSignalAnchors)) signals = Map.copyOf(desired);
     }
 
     public void stations(StationDirectoryFeed feed, Map<String, StationAnchor> desired) {
-        stations = publish(stations, desired, feed::removeStations, feed::updateStations);
+        if (publishChanges(stations, desired, feed::removeStations, feed::updateStations)) {
+            stations = Map.copyOf(desired);
+        }
     }
 
     public void lines(StationDirectoryFeed feed, Map<String, LineMetadata> desired) {
-        lines = publish(lines, desired, feed::removeLines, feed::updateLines);
+        if (publishChanges(lines, desired, feed::removeLines, feed::updateLines)) lines = Map.copyOf(desired);
     }
 
-    private static <K, V> Map<K, V> publish(Map<K, V> previous, Map<K, V> desired,
-                                            Consumer<Collection<K>> remove, Consumer<Collection<V>> update) {
+    /** Compare a complete directory or just the union of owners involved in one edit. */
+    public static <K, V> boolean publishChanges(Map<K, V> previous, Map<K, V> desired,
+                                                Consumer<Collection<K>> remove, Consumer<Collection<V>> update) {
+        if (previous.isEmpty() && desired.isEmpty()) return false;
         var removed = new ArrayList<K>();
         var changed = new ArrayList<V>();
         for (K key : previous.keySet()) {
@@ -42,9 +46,9 @@ public final class TrackDirectorySync {
         desired.forEach((key, value) -> {
             if (!value.equals(previous.get(key))) changed.add(value);
         });
-        if (removed.isEmpty() && changed.isEmpty()) return previous;
+        if (removed.isEmpty() && changed.isEmpty()) return false;
         if (!removed.isEmpty()) remove.accept(removed);
         if (!changed.isEmpty()) update.accept(changed);
-        return Map.copyOf(desired);
+        return true;
     }
 }

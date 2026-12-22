@@ -19,6 +19,9 @@ final class SlabTrackMesh {
     private static final double CROSS_FALL = 1.0 / 512;
     private static final double FOOT_CENTER = 13.0 / 16;
     private static final double EPSILON = 1e-9;
+    // A retained span is shorter than one slab. It can cross the two recess edges and
+    // one texture seam, so the whole mesh has at most 6 * 4 * (retained - 1) + 4 quads.
+    private static final int PARTS_PER_SPAN = 4;
 
     private SlabTrackMesh() {}
 
@@ -45,8 +48,11 @@ final class SlabTrackMesh {
 
     static List<Quad> build(List<Frame> frames, TrackBedSampling.Sample sample, double startDistance,
                             double startHeight, double endHeight) {
-        List<Quad> mesh = new ArrayList<>();
         int[] retained = sample.indices();
+        if (retained.length < 2 || !Double.isFinite(startDistance)) {
+            return List.of();
+        }
+        List<Quad> mesh = new ArrayList<>(6 * (retained.length - 1) + 4);
         for (int i = 1; i < retained.length; i++) {
             int first = retained[i - 1];
             int last = retained[i];
@@ -54,17 +60,24 @@ final class SlabTrackMesh {
             Frame b = frames.get(last);
             double distance = startDistance + sample.stations()[first];
             double length = sample.stations()[last] - sample.stations()[first];
+            if (!(length >= 0 && length < LENGTH)) {
+                return List.of();
+            }
+            if (length <= EPSILON) continue;
             double h0 = first == 0 ? startHeight : HEIGHT;
             double h1 = last == frames.size() - 1 ? endHeight : HEIGHT;
-            for (double along = 0; along < length - EPSILON;) {
-                double from = phase(distance + along);
+            double along = 0;
+            double from = phase(distance);
+            Rim r = rim(a, b, 0, from, h0);
+            for (int part = 0; part < PARTS_PER_SPAN && along < length - EPSILON; part++) {
                 double boundary = from < JOINT_EDGE - EPSILON ? JOINT_EDGE
                         : from < LENGTH - JOINT_EDGE - EPSILON ? LENGTH - JOINT_EDGE : LENGTH;
-                double step = Math.min(boundary - from, length - along);
-                double to = from + step;
-                double t0 = along / length;
-                double t1 = (along + step) / length;
-                Rim r = rim(a, b, t0, from, h0 + (h1 - h0) * t0);
+                double next = Math.min(length, along + (boundary - from));
+                if (!(next > along)) {
+                    return List.of();
+                }
+                double to = next == length ? from + (next - along) : boundary;
+                double t1 = next / length;
                 Rim s = rim(a, b, t1, to, h0 + (h1 - h0) * t1);
                 double v0 = from / LENGTH;
                 double v1 = to / LENGTH;
@@ -83,10 +96,16 @@ final class SlabTrackMesh {
                 if (i == 1 && along == 0) {
                     cap(mesh, r, true);
                 }
-                if (i == retained.length - 1 && along + step >= length - EPSILON) {
+                if (i == retained.length - 1 && next >= length - EPSILON) {
                     cap(mesh, s, false);
                 }
-                along += step;
+                along = next;
+                // Only the UV wraps at the seam. Adjacent pieces share the same cross-section.
+                r = s;
+                from = boundary == LENGTH ? 0 : boundary;
+            }
+            if (along < length - EPSILON) {
+                return List.of();
             }
         }
         return mesh;

@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
+import willow.train.hexie.track.engine.DirectedEdge;
 import willow.train.hexie.track.graph.TrackArcLength.ArcMap;
 
 /**
@@ -158,6 +159,20 @@ public final class TrackRoute implements TrackPath {
             throw new IndexOutOfBoundsException("Invalid route segment window");
         return firstSegment == 0 && endSegment == spans.size() ? this
                 : new TrackRoute(spans.subList(firstSegment, endSegment), true);
+    }
+
+    /** Refresh edited graph spans in place in the chosen order, preserving both direction flags. */
+    public TrackRoute refreshGeometry(TrackNetwork network, List<DirectedEdge> edges) {
+        List<Span> updated = null;
+        for (int i = 0; i < spans.size(); i++) {
+            Span span = spans.get(i);
+            if (!(span.map().geometry instanceof GraphTrackGeometry held)) continue;
+            long id = edges.get(i).edgeId();
+            if (held.table().matches(network.graph().geometry(id))) continue;
+            if (updated == null) updated = new ArrayList<>(spans);
+            updated.set(i, new Span(new ArcMap(network.arcLength(id)), span.reverse(), span.parameterReversed()));
+        }
+        return updated == null ? this : new TrackRoute(updated, true);
     }
 
     /** Reuses the distance maps; reversing changes tangent and signed cant, not the reference up. */

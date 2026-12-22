@@ -394,7 +394,12 @@ public final class ConsistManager {
         return trainId == null ? Optional.empty() : consist(trainId);
     }
 
+    public boolean hasConsists() {
+        return !consists.isEmpty();
+    }
+
     public Collection<ConsistTopology> allConsists() {
+        if (consists.isEmpty()) return List.of();
         List<ConsistTopology> list = new ArrayList<>(consists.size());
         for (Entry e : consists.values()) list.add(snapshot(e));
         return Collections.unmodifiableList(list);

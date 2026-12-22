@@ -189,6 +189,8 @@ public final class RailwayGraph {
 
     Set<DirectedEdge> exits(long node) { return exits.getOrDefault(node, Set.of()); }
 
+    public int exitCount(long node) { return exits(node).size(); }
+
     /** Public read-only view of all directed edges exiting {@code node}. */
     public Set<DirectedEdge> exitsFrom(long node) {
         Set<DirectedEdge> set = exits.get(node);

@@ -74,6 +74,7 @@ import willow.train.hexie.consist.sync.CarriageInteractionProtocol.InteractMsg;
 import willow.train.hexie.consist.sync.CarriageInteractionProtocol;
 import willow.train.hexie.consist.sync.CarriagePoseInterpolation;
 import willow.train.hexie.consist.sync.ConsistSyncProtocol;
+import willow.train.hexie.consist.sync.L1MapTransfer;
 import willow.train.hexie.consist.sync.SyncClientCache;
 import willow.train.hexie.consist.sync.SyncMessage;
 import willow.train.hexie.consist.sync.TrainComposition;
@@ -137,7 +138,7 @@ public final class NeoForgeConsistClientBridge {
     private static final AtomicLong SESSION_GENERATION = new AtomicLong(0L);
     private static final ClientTrackMotionSolver MOTION_SOLVER = new ClientTrackMotionSolver();
     private static final Object MOTION_SOLVER_LOCK = new Object();
-    private static final AtomicReference<ConsistSyncProtocol.L1MapSnapshotMsg> LATEST_L1_MAP = new AtomicReference<>(null);
+    private static final L1MapTransfer.Receiver L1_MAP = new L1MapTransfer.Receiver();
     private static volatile boolean hasScalarMotionStream = false;
 
     private static final Map<UUID, CarriageAttachmentsMsg> SESSION_ATTACHMENTS = new ConcurrentHashMap<>();
@@ -234,7 +235,10 @@ public final class NeoForgeConsistClientBridge {
                 NeoForgeConsistClientBridge::onTrainMeta);
         listen(TrainMotionProtocol.TRAIN_MOTION_S2C, TrainMotionProtocol.TRAIN_MOTION_CODEC,
                 NeoForgeConsistClientBridge::onTrainMotion);
-        listen(ConsistSyncProtocol.L1_MAP_SNAPSHOT_S2C, ConsistSyncProtocol.L1_MAP_SNAPSHOT_CODEC, LATEST_L1_MAP::set);
+        HexieCore.network().register(PacketDirection.S2C, ConsistSyncProtocol.L1_MAP_FRAME_S2C,
+                (ctx, payload) -> L1_MAP.accept(payload));
+        listen(ConsistSyncProtocol.L1_MAP_SNAPSHOT_S2C, ConsistSyncProtocol.L1_MAP_SNAPSHOT_CODEC, L1_MAP::snapshot);
+        listen(ConsistSyncProtocol.L1_MAP_TRAINS_S2C, ConsistSyncProtocol.L1_MAP_TRAINS_CODEC, L1_MAP::markers);
         listen(ConsistSyncProtocol.COMPOSITION, ConsistSyncProtocol.COMPOSITION_CODEC,
                 NeoForgeConsistClientBridge::onComposition);
         listen(ConsistSyncProtocol.INTEREST, ConsistSyncProtocol.INTEREST_CODEC, NeoForgeConsistClientBridge::onInterest);
@@ -557,7 +561,7 @@ public final class NeoForgeConsistClientBridge {
         synchronized (MOTION_SOLVER_LOCK) {
             MOTION_SOLVER.clearSession();
         }
-        LATEST_L1_MAP.set(null);
+        L1_MAP.disconnect();
         hasScalarMotionStream = false;
         SESSION_ATTACHMENTS.clear();
         COMPOSITIONS_BY_TRAIN.clear();
@@ -597,15 +601,19 @@ public final class NeoForgeConsistClientBridge {
     }
 
     public static void setL1MapSubscribed(boolean subscribe, String dimensionId) {
-        String dim = dimensionId != null ? dimensionId : "";
+        String dim = dimensionId == null ? "" : dimensionId.trim();
+        if (subscribe && dim.isEmpty() && Minecraft.getInstance().level != null) {
+            dim = Minecraft.getInstance().level.dimension().location().toString();
+        }
+        L1_MAP.subscribe(subscribe ? dim : null);
         HexieCore.network().sendToServer(
                 ConsistSyncProtocol.L1_MAP_SUBSCRIBE_C2S,
                 ConsistSyncProtocol.L1_MAP_SUBSCRIBE_CODEC.encode(
-                        new ConsistSyncProtocol.L1MapSubscribeMsg(subscribe, dim)));
+                        new ConsistSyncProtocol.L1MapSubscribeMsg(subscribe, dim, true, true)));
     }
 
     public static Optional<ConsistSyncProtocol.L1MapSnapshotMsg> latestL1MapSnapshot() {
-        return Optional.ofNullable(LATEST_L1_MAP.get());
+        return Optional.ofNullable(L1_MAP.current());
     }
 
     public static ClientTrackMotionSolver motionSolver() {

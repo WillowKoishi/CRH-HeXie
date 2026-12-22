@@ -1,6 +1,7 @@
 package willow.train.hexie.mc.neoforge1211.consist;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -23,6 +24,7 @@ import net.neoforged.neoforge.event.tick.ServerTickEvent;
 import net.neoforged.neoforge.server.ServerLifecycleHooks;
 import willow.train.hexie.HexieCore;
 import willow.train.hexie.base.math.Point3;
+import willow.train.hexie.base.network.NetworkChannel;
 import willow.train.hexie.base.network.PacketDirection;
 import willow.train.hexie.base.space.AttachmentData;
 import willow.train.hexie.base.space.BlockStateData;
@@ -35,6 +37,7 @@ import willow.train.hexie.consist.sync.CarriageInteractionProtocol;
 import willow.train.hexie.consist.sync.CarriageInteractionProtocol.CarriageAttachmentsMsg;
 import willow.train.hexie.consist.sync.CarriageInteractionProtocol.InteractMsg;
 import willow.train.hexie.consist.sync.ConsistSyncProtocol;
+import willow.train.hexie.consist.sync.L1MapTransfer;
 import willow.train.hexie.consist.sync.SyncMessage;
 import willow.train.hexie.consist.sync.SyncServerTracker;
 import willow.train.hexie.mc.neoforge1211.base.HexieSeatEntity;
@@ -146,7 +149,7 @@ public final class NeoForgeConsistRuntimeBridge {
             if (player == null) return;
             ensureConsistListenerBound(sim.consists());
             SyncServerTracker tracker = sim.consists().syncTracker();
-            SyncPeer peer = ensurePeer(player, tracker, !sim.consists().allConsists().isEmpty());
+            SyncPeer peer = ensurePeer(player, tracker, sim.consists().hasConsists());
             peer.client.tracking(msg.carriageId(), msg.tracking()).ifPresent(ack -> {
                 ctx.reply(ConsistSyncProtocol.INTEREST, ConsistSyncProtocol.INTEREST_CODEC.encode(ack));
                 if (ack.tracking()) {
@@ -198,14 +201,26 @@ public final class NeoForgeConsistRuntimeBridge {
                     ? player.serverLevel().dimension().location().toString()
                     : msg.dimensionId().trim();
             if (!isKnownServerDimension(player.getServer(), dim)) return;
-            SYNC_SCHEDULER.setL1MapSubscription(playerId, true, dim);
             TrackNetwork net = NeoForgeHexieServerState.trackNetwork(dim);
             if (net == null) return;
             ensurePatchListenerBound(net);
             TrainSimulationWorld sim = NeoForgeHexieServerState.simulationWorld();
-            ConsistSyncProtocol.L1MapSnapshotMsg snapshot = buildL1MapSnapshot(dim, net, sim);
-            ctx.reply(ConsistSyncProtocol.L1_MAP_SNAPSHOT_S2C,
-                    ConsistSyncProtocol.L1_MAP_SNAPSHOT_CODEC.encode(snapshot));
+            var frame = l1TrainMarkers(dim, net, sim, sim == null ? List.of() : sim.consists().consistsInDimension(dim));
+            if (msg.framed()) {
+                for (byte[] part : L1MapTransfer.snapshot(net, frame)) {
+                    ctx.reply(ConsistSyncProtocol.L1_MAP_FRAME_S2C, part);
+                }
+                SYNC_SCHEDULER.subscribeFramedMap(playerId, dim, net);
+            } else {
+                byte[] snapshot = encodeL1Map(net, frame);
+                if (!legacyMapFits(player, snapshot)) {
+                    SYNC_SCHEDULER.setL1MapSubscription(playerId, false, "");
+                    return;
+                }
+                ctx.reply(ConsistSyncProtocol.L1_MAP_SNAPSHOT_S2C, snapshot);
+                SYNC_SCHEDULER.setL1MapSubscription(playerId, true, dim, msg.trainUpdates());
+            }
+            SYNC_SCHEDULER.mapSent(playerId, frame);
         });
 
         HexieCore.network().register(PacketDirection.C2S, CarriageInteractionProtocol.INTERACT_C2S, (ctx, payload) -> {
@@ -241,8 +256,8 @@ public final class NeoForgeConsistRuntimeBridge {
             return;
         }
         ensureConsistListenerBound(sim.consists());
-        ensurePeer(player, sim.consists().syncTracker(), !sim.consists().allConsists().isEmpty());
-        syncPlayerNow(player, sim, resolveServerTick(player.getServer()));
+        ensurePeer(player, sim.consists().syncTracker(), sim.consists().hasConsists());
+        syncPlayerNow(player, sim, resolveServerTick(player.getServer()), sim.consists().allConsists());
     }
 
     private static void onPlayerLoggedOut(PlayerEvent.PlayerLoggedOutEvent event) {
@@ -271,7 +286,7 @@ public final class NeoForgeConsistRuntimeBridge {
         ensureConsistListenerBound(sim.consists());
         SyncServerTracker tracker = sim.consists().syncTracker();
         SyncPeer peer = active
-                ? ensurePeer(player, tracker, !sim.consists().allConsists().isEmpty())
+                ? ensurePeer(player, tracker, sim.consists().hasConsists())
                 : activePeer(player, tracker);
         if (peer == null) return;
         peer.client.tracking(carriageId, active).ifPresent(interest -> {
@@ -395,7 +410,7 @@ public final class NeoForgeConsistRuntimeBridge {
             }
         }
 
-        if (mgr.allConsists().isEmpty()) {
+        if (!mgr.hasConsists()) {
             boolean clearedAny = !ENTITIES_BY_CARRIAGE.isEmpty();
             if (clearedAny) {
                 for (var entry : ENTITIES_BY_CARRIAGE.entrySet()) {
@@ -406,12 +421,7 @@ public final class NeoForgeConsistRuntimeBridge {
                 }
                 ENTITIES_BY_CARRIAGE.clear();
             }
-            if (hasPlayers) {
-                syncAllPlayersNow(server, sim);
-                if (resolveServerTick(server) % L1_MAP_SYNC_INTERVAL_TICKS == 0L) {
-                    syncL1MapSubscribers(server, sim);
-                }
-            }
+            if (hasPlayers) syncAllPlayersNow(server, sim, true);
             return;
         }
 
@@ -443,10 +453,7 @@ public final class NeoForgeConsistRuntimeBridge {
                 HexieCore.network().sendToAll(ConsistSyncProtocol.COMPOSITION,
                         ConsistSyncProtocol.COMPOSITION_CODEC.encode(comp));
             }
-            syncAllPlayersNow(server, sim);
-            if (resolveServerTick(server) % L1_MAP_SYNC_INTERVAL_TICKS == 0L) {
-                syncL1MapSubscribers(server, sim);
-            }
+            syncAllPlayersNow(server, sim, true);
         }
     }
 
@@ -455,12 +462,19 @@ public final class NeoForgeConsistRuntimeBridge {
      * updates for every online player immediately.
      */
     public static void syncAllPlayersNow(MinecraftServer server, TrainSimulationWorld sim) {
-        if (server == null || sim == null) return;
+        if (server != null && sim != null) syncAllPlayersNow(server, sim, false);
+    }
+
+    private static void syncAllPlayersNow(MinecraftServer server, TrainSimulationWorld sim, boolean periodic) {
         List<ServerPlayer> players = server.getPlayerList().getPlayers();
         if (players.isEmpty()) return;
         long serverTick = resolveServerTick(server);
+        var consists = sim.consists().allConsists();
         for (ServerPlayer sp : players) {
-            syncPlayerNow(sp, sim, serverTick);
+            syncPlayerNow(sp, sim, serverTick, consists);
+        }
+        if (periodic && serverTick % L1_MAP_SYNC_INTERVAL_TICKS == 0L) {
+            syncL1MapSubscribers(server, sim, consists);
         }
     }
 
@@ -481,11 +495,12 @@ public final class NeoForgeConsistRuntimeBridge {
         TrainSimulationWorld sim = NeoForgeHexieServerState.simulationWorld();
         if (sim == null) return;
         ensureConsistListenerBound(sim.consists());
-        ensurePeer(player, sim.consists().syncTracker(), !sim.consists().allConsists().isEmpty());
-        syncPlayerNow(player, sim, resolveServerTick(player.getServer()));
+        ensurePeer(player, sim.consists().syncTracker(), sim.consists().hasConsists());
+        syncPlayerNow(player, sim, resolveServerTick(player.getServer()), sim.consists().allConsists());
     }
 
-    private static void syncPlayerNow(ServerPlayer sp, TrainSimulationWorld sim, long serverTick) {
+    private static void syncPlayerNow(ServerPlayer sp, TrainSimulationWorld sim, long serverTick,
+            Collection<ConsistTopology> consists) {
         if (sp == null || sim == null) return;
         ServerLevel level = sp.serverLevel();
         if (level == null) return;
@@ -498,7 +513,7 @@ public final class NeoForgeConsistRuntimeBridge {
                 dimId,
                 new Point3(sp.getX(), sp.getY(), sp.getZ()),
                 sim,
-                forceVisible);
+                forceVisible, consists);
         for (byte[] payload : out.regionPayloads()) {
             HexieCore.network().sendToPlayer(sp.getUUID(), ConsistSyncProtocol.REGION, payload);
         }
@@ -529,45 +544,95 @@ public final class NeoForgeConsistRuntimeBridge {
         }
     }
 
-    private static void syncL1MapSubscribers(MinecraftServer server, TrainSimulationWorld sim) {
-        if (server == null) return;
-        for (ServerLevel level : server.getAllLevels()) {
-            String dim = level.dimension().location().toString();
-            Set<UUID> subscribers = SYNC_SCHEDULER.l1MapSubscribers(dim);
-            if (subscribers.isEmpty()) continue;
-            TrackNetwork net = NeoForgeHexieServerState.trackNetwork(level);
+    private static void syncL1MapSubscribers(MinecraftServer server, TrainSimulationWorld sim,
+            Collection<ConsistTopology> consists) {
+        if (SYNC_SCHEDULER.l1MapDimensions().isEmpty()) return;
+        List<UUID> incompatible = null;
+        for (String dim : SYNC_SCHEDULER.l1MapDimensions()) {
+            if (!isKnownServerDimension(server, dim)) continue;
+            TrackNetwork net = NeoForgeHexieServerState.trackNetwork(dim);
             if (net == null) continue;
-            ensurePatchListenerBound(net);
-            byte[] encoded = ConsistSyncProtocol.L1_MAP_SNAPSHOT_CODEC.encode(
-                    buildL1MapSnapshot(dim, net, sim));
-            for (UUID playerId : subscribers) {
-                HexieCore.network().sendToPlayer(playerId, ConsistSyncProtocol.L1_MAP_SNAPSHOT_S2C, encoded);
+            var frame = l1TrainMarkers(dim, net, sim, consists);
+            var batch = SYNC_SCHEDULER.mapBatch(frame);
+            byte[] full = null;
+            byte[] markers = null;
+            List<byte[]> staticUpdate = null;
+            List<byte[]> trainUpdate = null;
+            for (UUID playerId : SYNC_SCHEDULER.l1MapSubscribers(dim)) {
+                switch (batch.update(playerId)) {
+                    case NONE -> {}
+                    case FRAMED_CHANGES -> {
+                        if (staticUpdate == null) staticUpdate = L1MapTransfer.changes(net, frame, net.watchL1Map());
+                        sendMapFrames(playerId, staticUpdate);
+                    }
+                    case FRAMED_TRAINS -> {
+                        if (trainUpdate == null) trainUpdate = L1MapTransfer.markers(frame);
+                        sendMapFrames(playerId, trainUpdate);
+                    }
+                    case TRAINS -> {
+                        if (markers == null) markers = ConsistSyncProtocol.L1_MAP_TRAINS_CODEC.encode(frame);
+                        if (!legacyMapFits(server.getPlayerList().getPlayer(playerId), markers)) {
+                            if (incompatible == null) incompatible = new ArrayList<>();
+                            incompatible.add(playerId);
+                            continue;
+                        }
+                        HexieCore.network().sendToPlayer(playerId, ConsistSyncProtocol.L1_MAP_TRAINS_S2C, markers);
+                    }
+                    case FULL -> {
+                        if (full == null) full = encodeL1Map(net, frame);
+                        if (!legacyMapFits(server.getPlayerList().getPlayer(playerId), full)) {
+                            if (incompatible == null) incompatible = new ArrayList<>();
+                            incompatible.add(playerId);
+                            continue;
+                        }
+                        HexieCore.network().sendToPlayer(playerId, ConsistSyncProtocol.L1_MAP_SNAPSHOT_S2C, full);
+                    }
+                }
+                SYNC_SCHEDULER.mapSent(playerId, frame);
             }
+            if (staticUpdate != null) net.watchL1Map().clear();
+        }
+        if (incompatible != null) {
+            for (UUID id : incompatible) SYNC_SCHEDULER.setL1MapSubscription(id, false, "");
         }
     }
 
-    private static ConsistSyncProtocol.L1MapSnapshotMsg buildL1MapSnapshot(
-            String dimensionId, TrackNetwork net, TrainSimulationWorld sim) {
-        List<ConsistSyncProtocol.L1TrainBlip> blips = new ArrayList<>();
-        if (sim != null) {
-            for (ConsistTopology topo : sim.consists().allConsists()) {
-                if (!topo.isInDimension(dimensionId)) continue;
-                Point3 headPos = resolveTrainHeadPos(sim, topo);
-                if (headPos == null) continue;
-                double speed = sim.runtimeState(topo.trainId())
-                        .map(TrainSimulationWorld.ConsistState::lastSpeedMps)
-                        .orElse(topo.speedMps());
-                if (!Double.isFinite(speed)) speed = 0.0;
-                blips.add(new ConsistSyncProtocol.L1TrainBlip(
-                        topo.trainId(), headPos, speed, topo.derailState().isDerailed()));
-            }
+    private static void sendMapFrames(UUID playerId, List<byte[]> frames) {
+        for (byte[] part : frames) {
+            HexieCore.network().sendToPlayer(playerId, ConsistSyncProtocol.L1_MAP_FRAME_S2C, part);
         }
-        return new ConsistSyncProtocol.L1MapSnapshotMsg(
-                dimensionId,
-                net.topologyRevision(),
-                net.l1TopologySummary(),
-                List.copyOf(net.allStations()),
-                blips);
+    }
+
+    private static boolean legacyMapFits(ServerPlayer player, byte[] payload) {
+        if (payload.length <= NetworkChannel.MAX_PAYLOAD_BYTES) return true;
+        if (player != null) {
+            player.sendSystemMessage(net.minecraft.network.chat.Component.literal(
+                    "HeXie 线路图需要分片传输。请更新客户端后重新打开线路图。"));
+        }
+        return false;
+    }
+
+    private static byte[] encodeL1Map(TrackNetwork net, ConsistSyncProtocol.L1MapTrainsMsg frame) {
+        return ConsistSyncProtocol.L1_MAP_SNAPSHOT_CODEC.encode(new ConsistSyncProtocol.L1MapSnapshotMsg(
+                frame.dimensionId(), frame.topologyRevision(), net.l1TopologySummary(),
+                List.copyOf(net.allStations()), frame.trains()));
+    }
+
+    private static ConsistSyncProtocol.L1MapTrainsMsg l1TrainMarkers(
+            String dimensionId, TrackNetwork net, TrainSimulationWorld sim, Collection<ConsistTopology> consists) {
+        List<ConsistSyncProtocol.L1TrainBlip> blips = new ArrayList<>();
+        for (ConsistTopology topo : consists) {
+            if (!topo.isInDimension(dimensionId)) continue;
+            Point3 headPos = resolveTrainHeadPos(sim, topo);
+            if (headPos == null) continue;
+            double speed = sim.runtimeState(topo.trainId())
+                    .map(TrainSimulationWorld.ConsistState::lastSpeedMps)
+                    .orElse(topo.speedMps());
+            if (!Double.isFinite(speed)) speed = 0.0;
+            blips.add(new ConsistSyncProtocol.L1TrainBlip(
+                    topo.trainId(), headPos, speed, topo.derailState().isDerailed()));
+        }
+        return new ConsistSyncProtocol.L1MapTrainsMsg(dimensionId, net.l1MapRevision(), blips);
     }
 
     private static Point3 resolveTrainHeadPos(TrainSimulationWorld sim, ConsistTopology topo) {

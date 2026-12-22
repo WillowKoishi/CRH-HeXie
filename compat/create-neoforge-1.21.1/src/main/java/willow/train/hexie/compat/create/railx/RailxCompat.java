@@ -16,6 +16,7 @@ import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.Vec3;
 import net.neoforged.bus.api.IEventBus;
 import net.neoforged.fml.ModList;
+import willow.train.hexie.compat.create.track.CreateTrackGeometry;
 import willow.train.hexie.compat.create.track.TrackRailSurface;
 
 /**
@@ -57,8 +58,12 @@ public final class RailxCompat {
     }
 
     public static Vec3 straightEndpoint(TrackGraph graph, TrackEdge edge, boolean first) {
+        return straightEndpoint(graph, physicalGraph(graph, edge), edge, first);
+    }
+
+    public static Vec3 straightEndpoint(TrackGraph graph, TrackGraph owner, TrackEdge edge, boolean first) {
         return isLoaded()
-                ? RailxTrackCompatibility.straightEndpoint(graph, edge, first)
+                ? CreateTrackGeometry.straightEndpoint(graph, owner, edge, first)
                 : edge.getPosition(graph, first ? 0.0 : 1.0);
     }
 

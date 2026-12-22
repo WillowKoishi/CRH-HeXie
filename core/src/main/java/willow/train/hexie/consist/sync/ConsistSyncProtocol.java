@@ -45,6 +45,7 @@ import willow.train.hexie.track.engine.RegionPatch;
 import willow.train.hexie.track.engine.RegionSnapshot;
 import willow.train.hexie.track.graph.TrackNetwork;
 import willow.train.hexie.track.spi.EdgeAttributes;
+import willow.train.hexie.track.spi.PortalLink;
 import willow.train.hexie.track.spi.StationDirectoryFeed;
 
 /**
@@ -68,11 +69,6 @@ public final class ConsistSyncProtocol {
             new BodyCells.BlockStateLimits(MAX_ID_BYTES, MAX_PROPERTY_BYTES);
     public static final int MAX_REGION_EDGES = 65_536;
     public static final int MAX_REGION_BOUNDARY_PORTS = 65_536;
-    public static final int MAX_EDGE_SAMPLES = 16_384;
-    public static final int MAX_L1_EDGES = 65_536;
-    public static final int MAX_L1_STATIONS = 4_096;
-    public static final int MAX_L1_TRAINS = 4_096;
-    public static final int MAX_L1_ATTRIBUTES_SET = 256;
 
     private ConsistSyncProtocol() {}
 
@@ -85,11 +81,22 @@ public final class ConsistSyncProtocol {
     public static final PacketId GET_REGION = PacketId.hexie("consist_get_region");
     public static final PacketId L1_MAP_SUBSCRIBE_C2S = PacketId.hexie("track_l1_map_subscribe");
     public static final PacketId L1_MAP_SNAPSHOT_S2C = PacketId.hexie("track_l1_map_snapshot");
+    public static final PacketId L1_MAP_TRAINS_S2C = PacketId.hexie("track_l1_map_trains");
+    public static final PacketId L1_MAP_FRAME_S2C = PacketId.hexie("track_l1_map_frame");
 
     /** Channel 3 C2S subscription toggle for L1 macro-network maps and dispatcher views. */
-    public record L1MapSubscribeMsg(boolean subscribe, String dimensionId) {
+    public record L1MapSubscribeMsg(boolean subscribe, String dimensionId, boolean trainUpdates, boolean framed) {
+        public L1MapSubscribeMsg(boolean subscribe, String dimensionId, boolean trainUpdates) {
+            this(subscribe, dimensionId, trainUpdates, false);
+        }
+
+        public L1MapSubscribeMsg(boolean subscribe, String dimensionId) {
+            this(subscribe, dimensionId, false);
+        }
+
         public L1MapSubscribeMsg {
             Objects.requireNonNull(dimensionId, "dimensionId");
+            if (!subscribe) trainUpdates = framed = false;
         }
     }
 
@@ -107,17 +114,41 @@ public final class ConsistSyncProtocol {
         }
     }
 
+    /** Replaces all markers on a previously delivered map. An empty list removes the last train. */
+    public record L1MapTrainsMsg(String dimensionId, long topologyRevision, List<L1TrainBlip> trains) {
+        public L1MapTrainsMsg {
+            Objects.requireNonNull(dimensionId, "dimensionId");
+            trains = List.copyOf(trains);
+        }
+
+        public L1MapSnapshotMsg applyTo(L1MapSnapshotMsg map) {
+            if (map == null || topologyRevision != map.topologyRevision()
+                    || !dimensionId.equals(map.dimensionId())) return map;
+            return new L1MapSnapshotMsg(dimensionId, topologyRevision, map.edges(), map.stations(), trains,
+                    map.lines(), map.portalLinks());
+        }
+    }
+
     /** Channel 3 S2C snapshot of dimension-wide L1 edges, stations, and live train markers. */
     public record L1MapSnapshotMsg(
             String dimensionId,
             long topologyRevision,
             List<TrackNetwork.L1EdgeSummary> edges,
             List<StationDirectoryFeed.StationAnchor> stations,
-            List<L1TrainBlip> trains) {
+            List<L1TrainBlip> trains,
+            List<StationDirectoryFeed.LineMetadata> lines,
+            List<PortalLink> portalLinks) {
+        public L1MapSnapshotMsg(String dimensionId, long topologyRevision, List<TrackNetwork.L1EdgeSummary> edges,
+                                List<StationDirectoryFeed.StationAnchor> stations, List<L1TrainBlip> trains) {
+            this(dimensionId, topologyRevision, edges, stations, trains, List.of(), List.of());
+        }
+
         public L1MapSnapshotMsg {
             Objects.requireNonNull(dimensionId, "dimensionId");
             edges = List.copyOf(edges);
             stations = List.copyOf(stations);
+            lines = List.copyOf(lines);
+            portalLinks = List.copyOf(portalLinks);
             trains = List.copyOf(trains);
         }
     }
@@ -420,7 +451,8 @@ public final class ConsistSyncProtocol {
         @Override
         protected void write(DataOutputStream out, L1MapSubscribeMsg msg) throws IOException {
             out.writeByte(FORMAT_V2);
-            out.writeBoolean(msg.subscribe());
+            // The low bit stays compatible with the original boolean subscription.
+            out.writeByte(msg.subscribe() ? 1 | (msg.trainUpdates() ? 2 : 0) | (msg.framed() ? 4 : 0) : 0);
             writeString(out, msg.dimensionId(), MAX_ID_BYTES);
         }
 
@@ -430,18 +462,15 @@ public final class ConsistSyncProtocol {
             if (version != FORMAT_V2) {
                 throw new IOException("Unsupported L1MapSubscribeMsg format version: " + version);
             }
-            boolean subscribe = in.readBoolean();
+            int flags = in.readUnsignedByte();
             String dimensionId = readString(in, MAX_ID_BYTES);
-            return new L1MapSubscribeMsg(subscribe, dimensionId);
+            return new L1MapSubscribeMsg((flags & 1) != 0, dimensionId, (flags & 2) != 0, (flags & 4) != 0);
         }
     };
 
     public static final PacketCodec<L1MapSnapshotMsg> L1_MAP_SNAPSHOT_CODEC = new StreamPacketCodec<>("consist sync packet") {
         @Override
         protected void write(DataOutputStream out, L1MapSnapshotMsg msg) throws IOException {
-            requireEncodeCount(msg.edges().size(), MAX_L1_EDGES, "l1EdgeCount");
-            requireEncodeCount(msg.stations().size(), MAX_L1_STATIONS, "l1StationCount");
-            requireEncodeCount(msg.trains().size(), MAX_L1_TRAINS, "l1TrainCount");
             out.writeByte(FORMAT_V2);
             writeString(out, msg.dimensionId(), MAX_ID_BYTES);
             out.writeLong(msg.topologyRevision());
@@ -456,13 +485,7 @@ public final class ConsistSyncProtocol {
                 writeStationAnchor(out, station);
             }
 
-            out.writeInt(msg.trains().size());
-            for (L1TrainBlip train : msg.trains()) {
-                writeUuid(out, train.trainId());
-                writePoint3(out, train.headPos());
-                out.writeDouble(train.speedMps());
-                out.writeBoolean(train.derailed());
-            }
+            writeL1Trains(out, msg.trains());
         }
 
         @Override
@@ -474,33 +497,63 @@ public final class ConsistSyncProtocol {
             String dimensionId = readString(in, MAX_ID_BYTES);
             long topologyRev = in.readLong();
 
-            int edgeCount = requireBounded(in.readInt(), MAX_L1_EDGES, "l1EdgeCount");
+            int edgeCount = requireBounded(in.readInt(), in.available(), "l1EdgeCount");
             List<TrackNetwork.L1EdgeSummary> edges = new ArrayList<>(Math.min(edgeCount, 64));
             for (int i = 0; i < edgeCount; i++) {
                 edges.add(readL1EdgeSummary(in));
             }
 
-            int stationCount = requireBounded(in.readInt(), MAX_L1_STATIONS, "l1StationCount");
+            int stationCount = requireBounded(in.readInt(), in.available(), "l1StationCount");
             List<StationDirectoryFeed.StationAnchor> stations = new ArrayList<>(Math.min(stationCount, 64));
             for (int i = 0; i < stationCount; i++) {
                 stations.add(readStationAnchor(in));
             }
 
-            int trainCount = requireBounded(in.readInt(), MAX_L1_TRAINS, "l1TrainCount");
-            List<L1TrainBlip> trains = new ArrayList<>(Math.min(trainCount, 64));
-            for (int i = 0; i < trainCount; i++) {
-                UUID trainId = readUuid(in);
-                Point3 headPos = readPoint3(in);
-                double speedMps = in.readDouble();
-                if (!Double.isFinite(speedMps)) {
-                    throw new IOException("Non-finite L1TrainBlip speedMps: " + speedMps);
-                }
-                boolean derailed = in.readBoolean();
-                trains.add(new L1TrainBlip(trainId, headPos, speedMps, derailed));
-            }
-            return new L1MapSnapshotMsg(dimensionId, topologyRev, edges, stations, trains);
+            return new L1MapSnapshotMsg(dimensionId, topologyRev, edges, stations, readL1Trains(in));
         }
     };
+
+    public static final PacketCodec<L1MapTrainsMsg> L1_MAP_TRAINS_CODEC = new StreamPacketCodec<>("L1 map trains") {
+        @Override
+        protected void write(DataOutputStream out, L1MapTrainsMsg msg) throws IOException {
+            out.writeByte(FORMAT_V2);
+            writeString(out, msg.dimensionId(), MAX_ID_BYTES);
+            out.writeLong(msg.topologyRevision());
+            writeL1Trains(out, msg.trains());
+        }
+
+        @Override
+        protected L1MapTrainsMsg read(DataInputStream in) throws IOException {
+            if (in.readUnsignedByte() != FORMAT_V2) throw new IOException("Unsupported L1 train marker format");
+            return new L1MapTrainsMsg(readString(in, MAX_ID_BYTES), in.readLong(), readL1Trains(in));
+        }
+    };
+
+    static void writeL1Trains(DataOutputStream out, List<L1TrainBlip> trains) throws IOException {
+        out.writeInt(trains.size());
+        for (L1TrainBlip train : trains) {
+            writeUuid(out, train.trainId());
+            writePoint3(out, train.headPos());
+            out.writeDouble(train.speedMps());
+            out.writeBoolean(train.derailed());
+        }
+    }
+
+    static List<L1TrainBlip> readL1Trains(DataInputStream in) throws IOException {
+        int trainCount = requireBounded(in.readInt(), in.available(), "l1TrainCount");
+        List<L1TrainBlip> trains = new ArrayList<>(Math.min(trainCount, 64));
+        for (int i = 0; i < trainCount; i++) {
+            UUID trainId = readUuid(in);
+            Point3 headPos = readPoint3(in);
+            double speedMps = in.readDouble();
+            if (!Double.isFinite(speedMps)) {
+                throw new IOException("Non-finite L1TrainBlip speedMps: " + speedMps);
+            }
+            boolean derailed = in.readBoolean();
+            trains.add(new L1TrainBlip(trainId, headPos, speedMps, derailed));
+        }
+        return trains;
+    }
 
     private static void writeRegionKey(DataOutputStream out, RegionKey key) throws IOException {
         Objects.requireNonNull(key, "key");
@@ -578,7 +631,6 @@ public final class ConsistSyncProtocol {
         out.writeLong(edge.toNode());
         out.writeLong(edge.geometryRevision());
         List<Point3> samples = edge.samples();
-        requireEncodeCount(samples.size(), MAX_EDGE_SAMPLES, "edgeSampleCount");
         out.writeInt(samples.size());
         for (Point3 p : samples) {
             out.writeDouble(p.x());
@@ -586,7 +638,6 @@ public final class ConsistSyncProtocol {
             out.writeDouble(p.z());
         }
         List<Float> rollRad = edge.rollRad();
-        requireEncodeCount(rollRad.size(), MAX_EDGE_SAMPLES, "edgeRollCount");
         out.writeInt(rollRad.size());
         for (float r : rollRad) {
             out.writeFloat(r);
@@ -598,11 +649,11 @@ public final class ConsistSyncProtocol {
         long fromNode = in.readLong();
         long toNode = in.readLong();
         long geomRev = in.readLong();
-        int sampleCount = requireBounded(in.readInt(), MAX_EDGE_SAMPLES, "edgeSampleCount");
+        int sampleCount = requireBounded(in.readInt(), in.available() / (3 * Double.BYTES), "edgeSampleCount");
         if (sampleCount < 2) {
             throw new IOException("EdgeGeometry needs at least two samples: " + sampleCount);
         }
-        List<Point3> samples = new ArrayList<>(Math.min(sampleCount, 64));
+        List<Point3> samples = new ArrayList<>(sampleCount);
         for (int i = 0; i < sampleCount; i++) {
             double x = in.readDouble();
             double y = in.readDouble();
@@ -612,7 +663,7 @@ public final class ConsistSyncProtocol {
             }
             samples.add(new Point3(x, y, z));
         }
-        int rollCount = requireBounded(in.readInt(), MAX_EDGE_SAMPLES, "edgeRollCount");
+        int rollCount = requireBounded(in.readInt(), in.available() / Float.BYTES, "edgeRollCount");
         if (rollCount != 0 && rollCount != sampleCount) {
             throw new IOException("EdgeGeometry rollRad count (" + rollCount
                     + ") must be 0 or match sampleCount (" + sampleCount + ")");
@@ -633,7 +684,7 @@ public final class ConsistSyncProtocol {
         return new EdgeGeometry(edgeId, fromNode, toNode, geomRev, samples, rollRad);
     }
 
-    private static void writeL1EdgeSummary(DataOutputStream out, TrackNetwork.L1EdgeSummary edge) throws IOException {
+    static void writeL1EdgeSummary(DataOutputStream out, TrackNetwork.L1EdgeSummary edge) throws IOException {
         Objects.requireNonNull(edge, "edge");
         out.writeLong(edge.edgeId());
         out.writeLong(edge.fromNode());
@@ -647,7 +698,7 @@ public final class ConsistSyncProtocol {
         writeEdgeAttributes(out, edge.attributes() == null ? EdgeAttributes.DEFAULT : edge.attributes());
     }
 
-    private static TrackNetwork.L1EdgeSummary readL1EdgeSummary(DataInputStream in) throws IOException {
+    static TrackNetwork.L1EdgeSummary readL1EdgeSummary(DataInputStream in) throws IOException {
         long edgeId = in.readLong();
         long fromNode = in.readLong();
         long toNode = in.readLong();
@@ -667,16 +718,14 @@ public final class ConsistSyncProtocol {
         out.writeByte(attrs.electrification().ordinal());
         out.writeDouble(attrs.overheadWireHeightM());
         out.writeInt(attrs.gaugeMm());
-        writeString(out, attrs.lineId(), MAX_ID_BYTES);
-        requireEncodeCount(attrs.conflictGroupIds().size(), MAX_L1_ATTRIBUTES_SET, "conflictGroupCount");
+        writeString(out, attrs.lineId(), Integer.MAX_VALUE);
         out.writeInt(attrs.conflictGroupIds().size());
         for (long groupId : attrs.conflictGroupIds()) {
             out.writeLong(groupId);
         }
-        requireEncodeCount(attrs.tags().size(), MAX_L1_ATTRIBUTES_SET, "edgeTagCount");
         out.writeInt(attrs.tags().size());
         for (String tag : attrs.tags()) {
-            writeString(out, tag, MAX_PROPERTY_BYTES);
+            writeString(out, tag, Integer.MAX_VALUE);
         }
     }
 
@@ -703,31 +752,30 @@ public final class ConsistSyncProtocol {
         if (gaugeMm <= 0) {
             throw new IOException("Invalid EdgeAttributes gaugeMm: " + gaugeMm);
         }
-        String lineId = readString(in, MAX_ID_BYTES);
-        int conflictCount = requireBounded(in.readInt(), MAX_L1_ATTRIBUTES_SET, "conflictGroupCount");
+        String lineId = readString(in, in.available());
+        int conflictCount = requireBounded(in.readInt(), in.available(), "conflictGroupCount");
         Set<Long> conflictGroups = new LinkedHashSet<>(Math.min(conflictCount, 16));
         for (int i = 0; i < conflictCount; i++) {
             conflictGroups.add(in.readLong());
         }
-        int tagCount = requireBounded(in.readInt(), MAX_L1_ATTRIBUTES_SET, "edgeTagCount");
+        int tagCount = requireBounded(in.readInt(), in.available(), "edgeTagCount");
         Set<String> tags = new LinkedHashSet<>(Math.min(tagCount, 16));
         for (int i = 0; i < tagCount; i++) {
-            tags.add(readString(in, MAX_PROPERTY_BYTES));
+            tags.add(readString(in, in.available()));
         }
         return new EdgeAttributes(maxSpeedMps, rules[ruleOrd], elecs[elecOrd], wireHeightM,
                 gaugeMm, lineId, conflictGroups, tags);
     }
 
-    private static void writeStationAnchor(DataOutputStream out, StationDirectoryFeed.StationAnchor s)
+    static void writeStationAnchor(DataOutputStream out, StationDirectoryFeed.StationAnchor s)
             throws IOException {
         Objects.requireNonNull(s, "stationAnchor");
-        writeString(out, s.stationId(), MAX_ID_BYTES);
-        writeString(out, s.displayName(), MAX_PROPERTY_BYTES);
-        writeString(out, s.platformId(), MAX_ID_BYTES);
-        requireEncodeCount(s.lineIds().size(), MAX_L1_ATTRIBUTES_SET, "stationLineIdCount");
+        writeString(out, s.stationId(), Integer.MAX_VALUE);
+        writeString(out, s.displayName(), Integer.MAX_VALUE);
+        writeString(out, s.platformId(), Integer.MAX_VALUE);
         out.writeInt(s.lineIds().size());
         for (String lineId : s.lineIds()) {
-            writeString(out, lineId, MAX_ID_BYTES);
+            writeString(out, lineId, Integer.MAX_VALUE);
         }
         out.writeLong(s.edgeId());
         out.writeDouble(s.startS());
@@ -737,14 +785,14 @@ public final class ConsistSyncProtocol {
         out.writeByte(s.doorSide().ordinal());
     }
 
-    private static StationDirectoryFeed.StationAnchor readStationAnchor(DataInputStream in) throws IOException {
-        String stationId = readString(in, MAX_ID_BYTES);
-        String displayName = readString(in, MAX_PROPERTY_BYTES);
-        String platformId = readString(in, MAX_ID_BYTES);
-        int lineCount = requireBounded(in.readInt(), MAX_L1_ATTRIBUTES_SET, "stationLineIdCount");
+    static StationDirectoryFeed.StationAnchor readStationAnchor(DataInputStream in) throws IOException {
+        String stationId = readString(in, in.available());
+        String displayName = readString(in, in.available());
+        String platformId = readString(in, in.available());
+        int lineCount = requireBounded(in.readInt(), in.available(), "stationLineIdCount");
         Set<String> lineIds = new LinkedHashSet<>(Math.min(lineCount, 16));
         for (int i = 0; i < lineCount; i++) {
-            lineIds.add(readString(in, MAX_ID_BYTES));
+            lineIds.add(readString(in, in.available()));
         }
         long edgeId = in.readLong();
         double startS = in.readDouble();
@@ -770,13 +818,13 @@ public final class ConsistSyncProtocol {
                 dirs[dirOrd], sides[sideOrd]);
     }
 
-    private static void writePoint3(DataOutputStream out, Point3 p) throws IOException {
+    static void writePoint3(DataOutputStream out, Point3 p) throws IOException {
         out.writeDouble(p.x());
         out.writeDouble(p.y());
         out.writeDouble(p.z());
     }
 
-    private static Point3 readPoint3(DataInputStream in) throws IOException {
+    static Point3 readPoint3(DataInputStream in) throws IOException {
         double x = in.readDouble();
         double y = in.readDouble();
         double z = in.readDouble();

@@ -3,6 +3,8 @@ package willow.train.hexie.compat.mtr.track;
 import com.mojang.logging.LogUtils;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -13,10 +15,10 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicLong;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.neoforged.neoforge.common.NeoForge;
+import net.neoforged.neoforge.event.level.LevelEvent;
 import net.neoforged.neoforge.event.server.ServerStartedEvent;
 import net.neoforged.neoforge.event.server.ServerStoppingEvent;
 import net.neoforged.neoforge.event.tick.ServerTickEvent;
@@ -28,13 +30,18 @@ import org.mtr.core.data.Route;
 import org.mtr.core.data.RoutePlatformData;
 import org.mtr.core.data.Station;
 import org.mtr.core.data.TransportMode;
+import org.mtr.core.data.TwoPositionsBase;
 import org.mtr.core.simulation.Simulator;
-import org.mtr.libraries.it.unimi.dsi.fastutil.longs.Long2LongAVLTreeMap;
-import org.mtr.libraries.it.unimi.dsi.fastutil.longs.Long2LongMap;
+import org.mtr.core.tool.Angle;
 import org.slf4j.Logger;
+import willow.train.hexie.compat.mtr.mixin.RailColorsAccessor;
 import willow.train.hexie.compat.mtr.mixin.RailSignalAccessor;
+import willow.train.hexie.compat.mtr.mixin.MtrPlatformAccessor;
+import willow.train.hexie.compat.mtr.mixin.MtrRouteStopAccessor;
+import willow.train.hexie.compat.mtr.track.MtrSimulatorFeed.Frame;
 import willow.train.hexie.mc.neoforge1211.world.NeoForgeHexieServerState;
 import willow.train.hexie.track.graph.TrackEdgeUpdates;
+import willow.train.hexie.track.graph.TrackSampleRetries;
 import willow.train.hexie.track.graph.TrackNetwork;
 import willow.train.hexie.track.spi.EdgeAttributes;
 import willow.train.hexie.track.spi.ExternalTrackSink;
@@ -70,6 +77,8 @@ public final class MtrTrackGraphBridge {
             String railHexId,
             Position pos1,
             Position pos2,
+            Angle angle1,
+            Angle angle2,
             RailMath railMath,
             double lengthM,
             double speedLimit1Mps,
@@ -79,16 +88,22 @@ public final class MtrTrackGraphBridge {
             boolean canTurnBack,
             boolean canAccelerate,
             int[] signalColors,
-            Map<Long, Long> blockedColorToVehicleId,
             long geometryDigest) {
         public RailSnapshot {
             signalColors = signalColors.clone();
-            blockedColorToVehicleId = Map.copyOf(blockedColorToVehicleId);
         }
 
         @Override public int[] signalColors() { return signalColors.clone(); }
 
         public boolean hasSignals() { return signalColors.length != 0; }
+
+        public int signalColorCount() { return signalColors.length; }
+
+        public int signalColor(int index) { return signalColors[index]; }
+
+        public boolean sameSignalColors(RailSnapshot other) {
+            return Arrays.equals(signalColors, other.signalColors);
+        }
 
         @Override
         public boolean equals(Object obj) {
@@ -97,33 +112,29 @@ public final class MtrTrackGraphBridge {
             return geometryDigest == other.geometryDigest
                     && Objects.equals(railHexId, other.railHexId)
                     && Objects.equals(pos1, other.pos1) && Objects.equals(pos2, other.pos2)
-                    && Objects.equals(railMath, other.railMath)
+                    && angle1 == other.angle1 && angle2 == other.angle2
                     && Double.compare(lengthM, other.lengthM) == 0
                     && Double.compare(speedLimit1Mps, other.speedLimit1Mps) == 0
                     && Double.compare(speedLimit2Mps, other.speedLimit2Mps) == 0
                     && isPlatform == other.isPlatform && isSiding == other.isSiding
                     && canTurnBack == other.canTurnBack && canAccelerate == other.canAccelerate
-                    && Arrays.equals(signalColors, other.signalColors)
-                    && blockedColorToVehicleId.equals(other.blockedColorToVehicleId);
+                    && sameSignalColors(other);
         }
 
         @Override
         public int hashCode() {
-            return Objects.hash(railHexId, pos1, pos2, railMath, lengthM, speedLimit1Mps, speedLimit2Mps,
+            return Objects.hash(railHexId, pos1, pos2, angle1, angle2, lengthM, speedLimit1Mps, speedLimit2Mps,
                     isPlatform, isSiding, canTurnBack, canAccelerate, Arrays.hashCode(signalColors),
-                    blockedColorToVehicleId, geometryDigest);
+                    geometryDigest);
         }
 
-        /** Operational changes refresh the directory and attributes, occupancy alone does not. */
-        private long topologyDigest() {
-            long h = mixString(geometryDigest, railHexId);
-            h = mix64(h ^ Double.doubleToLongBits(speedLimit1Mps));
-            h = mix64(h ^ Double.doubleToLongBits(speedLimit2Mps));
-            long flags = (isPlatform ? 1L : 0L) | (isSiding ? 2L : 0L)
-                    | (canTurnBack ? 4L : 0L) | (canAccelerate ? 8L : 0L);
-            h = mix64(h ^ flags);
-            for (int color : signalColors) h = mix64(h ^ color);
-            return mix64(h ^ signalColors.length);
+        private boolean sameColors(RailColorsAccessor rail) {
+            var colors = rail.hexie$signalColors();
+            if (signalColors.length != colors.size()) return false;
+            for (int i = 0; i < signalColors.length; i++) {
+                if (signalColors[i] != (int) colors.getLong(i)) return false;
+            }
+            return true;
         }
     }
 
@@ -158,18 +169,12 @@ public final class MtrTrackGraphBridge {
             String mcDimensionId,
             long sequence,
             long currentMillis,
-            long railTopologyDigest,
+            Set<String> editedRails,
             Map<String, RailSnapshot> railsByHexId,
+            Map<String, RailSnapshot> signalRails,
             Map<Long, StationSnapshot> stationsById,
             Map<Long, PlatformSnapshot> platformsById,
-            Map<Long, RouteSnapshot> routesById) {
-        public boolean sameDirectory(SimulatorSnapshot other) {
-            return other != null && railTopologyDigest == other.railTopologyDigest
-                    && stationsById.equals(other.stationsById)
-                    && platformsById.equals(other.platformsById)
-                    && routesById.equals(other.routesById);
-        }
-    }
+            Map<Long, RouteSnapshot> routesById) {}
 
     /** Canonical HeXie-side reference for an active MTR edge in Z1 {@link TrackNetwork}. */
     public record MtrEdgeRef(
@@ -200,16 +205,20 @@ public final class MtrTrackGraphBridge {
         }
     }
 
-    private record SyncedEdge(long geometryDigest, MtrEdgeRef ref) {}
+    private record SyncedEdge(RailSnapshot source, MtrEdgeRef ref) {}
 
     private static final AtomicBoolean REGISTERED = new AtomicBoolean(false);
-    private static final AtomicLong SNAPSHOT_SEQ = new AtomicLong(0L);
-    private static final Map<String, AtomicBoolean> POLL_IN_FLIGHT_BY_DIM = new ConcurrentHashMap<>();
-    private static final Map<String, SimulatorSnapshot> LATEST_SNAPSHOTS_BY_DIM = new ConcurrentHashMap<>();
-    private static final Map<String, Long> APPLIED_RAIL_DIGEST_BY_DIM = new ConcurrentHashMap<>();
+    private static final Map<String, Frame> APPLIED = new ConcurrentHashMap<>();
+    private static final Map<String, SimulatorSnapshot> RECEIVED = new HashMap<>();
+    private static final Map<String, TrackSampleRetries<RailSnapshot>> RETRIES = new HashMap<>();
+    @FunctionalInterface
+    public interface DirectoryListener {
+        void sync(TrackNetwork network, SimulatorSnapshot previous, SimulatorSnapshot current);
+    }
+
+    private static DirectoryListener directoryListener;
     private static final Map<String, Map<Long, SyncedEdge>> SYNCED_EDGES_BY_DIM = new ConcurrentHashMap<>();
     private static final Map<String, Map<String, Long>> RAIL_HEX_TO_EDGE_ID_BY_DIM = new ConcurrentHashMap<>();
-    private static final Set<String> INITIALIZED_DIMS = ConcurrentHashMap.newKeySet();
 
     private static int tickCounter = 0;
     private static volatile long syncGeneration = 0L;
@@ -217,12 +226,14 @@ public final class MtrTrackGraphBridge {
     private MtrTrackGraphBridge() {}
 
     /** Registers NeoForge server lifecycle and tick hooks (idempotent). */
-    public static void register() {
+    public static void register(DirectoryListener onDirectoryChanged) {
         if (!REGISTERED.compareAndSet(false, true)) {
             return;
         }
+        directoryListener = onDirectoryChanged;
         NeoForge.EVENT_BUS.addListener(MtrTrackGraphBridge::onServerStarted);
         NeoForge.EVENT_BUS.addListener(MtrTrackGraphBridge::onServerStopping);
+        NeoForge.EVENT_BUS.addListener(MtrTrackGraphBridge::onLevelLoad);
         NeoForge.EVENT_BUS.addListener(MtrTrackGraphBridge::onServerTickPost);
     }
 
@@ -277,7 +288,20 @@ public final class MtrTrackGraphBridge {
     }
 
     public static Optional<SimulatorSnapshot> latestSnapshot(String mcDimensionId) {
-        return Optional.ofNullable(LATEST_SNAPSHOTS_BY_DIM.get(MtrSimulatorAccess.normalizeMcDimension(mcDimensionId)));
+        Frame frame = APPLIED.get(MtrSimulatorAccess.normalizeMcDimension(mcDimensionId));
+        return frame == null ? Optional.empty() : Optional.of(frame.tracks());
+    }
+
+    /** Current and reserved signal colors, published independently of static track snapshots. */
+    public static Map<Long, Long> blockedColors(String dimension, String railHexId) {
+        Frame frame = APPLIED.get(dimension);
+        return frame == null ? Map.of() : frame.occupied().getOrDefault(railHexId, Map.of());
+    }
+
+    static RailSnapshot rail(String dimension, long id) {
+        var map = SYNCED_EDGES_BY_DIM.get(dimension);
+        SyncedEdge edge = map == null ? null : map.get(id);
+        return edge == null ? null : edge.source;
     }
 
     public static Optional<MtrEdgeRef> lookupEdge(String mcDimensionId, long hexieEdgeId) {
@@ -306,7 +330,7 @@ public final class MtrTrackGraphBridge {
 
     private static void onServerStarted(ServerStartedEvent event) {
         clearState();
-        scheduleSnapshotPolls(event.getServer());
+        MtrSimulatorFeed.schedule();
     }
 
     private static void onServerStopping(ServerStoppingEvent event) {
@@ -314,79 +338,114 @@ public final class MtrTrackGraphBridge {
     }
 
     private static void clearState() {
-        POLL_IN_FLIGHT_BY_DIM.clear();
-        LATEST_SNAPSHOTS_BY_DIM.clear();
-        APPLIED_RAIL_DIGEST_BY_DIM.clear();
+        MtrSimulatorFeed.clear();
+        APPLIED.clear();
+        RECEIVED.clear();
+        RETRIES.clear();
+        syncGeneration = 0L;
         SYNCED_EDGES_BY_DIM.clear();
         RAIL_HEX_TO_EDGE_ID_BY_DIM.clear();
-        INITIALIZED_DIMS.clear();
         tickCounter = 0;
     }
 
-    private static void onServerTickPost(ServerTickEvent.Post event) {
-        MinecraftServer server = event.getServer();
-        if (server == null) return;
-        tickCounter++;
-        if (tickCounter == 1 || (tickCounter % SNAPSHOT_POLL_INTERVAL_TICKS) == 0) {
-            scheduleSnapshotPolls(server);
-        }
-        applyPendingSnapshots(server);
+    private static void onLevelLoad(LevelEvent.Load event) {
+        if (event.getLevel() instanceof ServerLevel) MtrSimulatorFeed.levelAvailable();
     }
 
-    private static void scheduleSnapshotPolls(MinecraftServer server) {
-        if (server == null) return;
-        for (Simulator simulator : MtrSimulatorAccess.activeSimulators()) {
-            if (simulator == null) continue;
-            String mcDim = MtrSimulatorAccess.toMcDimensionId(simulator.dimension);
-            AtomicBoolean inFlight = POLL_IN_FLIGHT_BY_DIM.computeIfAbsent(mcDim, k -> new AtomicBoolean(false));
-            if (!inFlight.compareAndSet(false, true)) {
-                continue;
-            }
-            simulator.run(() -> {
-                try {
-                    SimulatorSnapshot snap = captureSnapshotOnSimulatorThread(mcDim, simulator);
-                    LATEST_SNAPSHOTS_BY_DIM.put(mcDim, snap);
-                } catch (Throwable t) {
-                    LOGGER.debug("HeXie MTR snapshot capture failed for {}", mcDim, t);
-                } finally {
-                    inFlight.set(false);
-                }
-            });
+    private static void onServerTickPost(ServerTickEvent.Post event) {
+        boolean retry = false;
+        if (++tickCounter == SNAPSHOT_POLL_INTERVAL_TICKS) {
+            tickCounter = 0;
+            MtrSimulatorFeed.schedule();
+            retry = !RETRIES.isEmpty();
         }
+        if (MtrSimulatorFeed.takeChanges() || retry) applyPendingSnapshots(event.getServer(), retry);
+    }
+
+    private static boolean isTrainRail(Rail rail) {
+        if (rail == null || rail.getTransportMode() != TransportMode.TRAIN || !rail.isValid()) return false;
+        double length = rail.railMath.getLength();
+        return Double.isFinite(length) && length > 1e-4;
     }
 
     /** Executes strictly on the TSC {@link Simulator} thread; never touches Minecraft {@link ServerLevel}. */
-    private static SimulatorSnapshot captureSnapshotOnSimulatorThread(String mcDim, Simulator sim) {
-        Map<String, RailSnapshot> railsByHexId = new LinkedHashMap<>();
-        long railDigest = 1469598103934665603L;
+    private static RailSnapshot snapshotRail(Rail rail, RailSnapshot old) {
+        if (!isTrainRail(rail)) return null;
+        RailMath math = rail.railMath;
+        RailSignalAccessor acc = (RailSignalAccessor) (Object) rail;
+        String hexId = rail.getHexId();
+        // MTR replaces RailMath for geometry/limit edits, but can edit the colors in place.
+        if (old != null && old.railMath == math && old.sameColors((RailColorsAccessor) (Object) rail)) {
+            return old;
+        }
+        Position p1 = acc.hexie$getPosition1();
+        Position p2 = acc.hexie$getPosition2();
+        if (p1 == null || p2 == null || p1.equals(p2)) return null;
+        double len = math.getLength();
 
-        for (Rail rail : sim.rails) {
-            if (rail == null || !rail.isValid() || rail.getTransportMode() != TransportMode.TRAIN) {
-                continue;
+        // RailMath and both boolean speed queries already use Position.compareTo order.
+        // The raw saved endpoints can be reversed independently of that canonical direction.
+        if (comparePositions(p1, p2) > 0) {
+            Position swap = p1;
+            p1 = p2;
+            p2 = swap;
+        }
+        double v1 = rail.getSpeedLimitMetersPerMillisecond(false) * 1000.0;
+        double v2 = rail.getSpeedLimitMetersPerMillisecond(true) * 1000.0;
+        int[] signalColors = MtrTrackGeometry.copySignalColors(rail);
+
+        long geometry = old != null && old.railMath == math
+                ? old.geometryDigest : computeRailGeomDigest(p1, p2, len, rail);
+        return new RailSnapshot(hexId, p1, p2, rail.getStartAngle(false),
+                rail.getStartAngle(true), math, len, v1, v2,
+                rail.isPlatform(), rail.isSiding(), rail.canTurnBack(), rail.canAccelerate(),
+                signalColors, geometry);
+    }
+
+    static SimulatorSnapshot captureSnapshotOnSimulatorThread(String mcDim, Simulator sim, SimulatorSnapshot prev,
+            Map<String, RailSignalAccessor> signals, Map<String, Rail> edits, boolean directoryDirty) {
+        Map<String, RailSnapshot> prior = prev == null ? Map.of() : prev.railsByHexId;
+        Map<String, RailSnapshot> rails = prior;
+        if (edits == null) {
+            signals.clear();
+            rails = HashMap.newHashMap(sim.rails.size());
+            for (Rail rail : sim.rails) {
+                String id = rail.getHexId();
+                var item = snapshotRail(rail, prior.get(id));
+                if (item == null) continue;
+                rails.put(id, item);
+                if (item.hasSignals()) signals.put(id, (RailSignalAccessor) (Object) rail);
             }
-            RailMath math = rail.railMath;
-            if (math == null) continue;
-            double len = math.getLength();
-            if (!Double.isFinite(len) || len <= 1e-4) continue;
+            if (rails.isEmpty() && prior.isEmpty()) rails = prior;
+        } else {
+            for (var edit : edits.entrySet()) {
+                String id = edit.getKey();
+                Rail rail = edit.getValue();
+                var old = prior.get(id);
+                var item = snapshotRail(rail, old);
+                if (item != null && item.hasSignals()) signals.put(id, (RailSignalAccessor) (Object) rail);
+                else signals.remove(id);
+                if (item == old) continue;
+                if (rails == prior) rails = new HashMap<>(prior);
+                if (item == null) rails.remove(id);
+                else rails.put(id, item);
+            }
+        }
 
-            RailSignalAccessor acc = (RailSignalAccessor) (Object) rail;
-            Position p1 = acc.hexie$getPosition1();
-            Position p2 = acc.hexie$getPosition2();
-            if (p1 == null || p2 == null || p1.equals(p2)) continue;
-
-            String hexId = rail.getHexId();
-            double v1 = rail.getSpeedLimitMetersPerMillisecond(false) * 1000.0;
-            double v2 = rail.getSpeedLimitMetersPerMillisecond(true) * 1000.0;
-            int[] signalColors = MtrTrackGeometry.copySignalColors(rail);
-
-            // Capture live blocked signal color -> occupying vehicleId map from both Current & Old tables.
-            Map<Long, Long> blockedMap = captureBlockedColors(acc);
-
-            RailSnapshot snapshot = new RailSnapshot(hexId, p1, p2, math, len, v1, v2,
-                    rail.isPlatform(), rail.isSiding(), rail.canTurnBack(), rail.canAccelerate(),
-                    signalColors, blockedMap, computeRailGeomDigest(p1, p2, len, math));
-            railDigest += snapshot.topologyDigest();
-            railsByHexId.put(hexId, snapshot);
+        boolean sameRails = prev != null && rails == prior;
+        Map<String, RailSnapshot> signalRails;
+        if (sameRails) {
+            signalRails = prev.signalRails;
+        } else {
+            var signalled = new LinkedHashMap<String, RailSnapshot>();
+            for (String id : signals.keySet()) signalled.put(id, rails.get(id));
+            signalRails = prev != null && prev.signalRails.equals(signalled) ? prev.signalRails : Map.copyOf(signalled);
+            rails = Collections.unmodifiableMap(rails);
+        }
+        Set<String> editedRails = sameRails || edits == null ? Set.of() : Set.copyOf(edits.keySet());
+        if (!directoryDirty) {
+            return sameRails ? prev : new SimulatorSnapshot(mcDim, prev.sequence + 1, sim.getCurrentMillis(),
+                    editedRails, rails, signalRails, prev.stationsById, prev.platformsById, prev.routesById);
         }
 
         Map<Long, StationSnapshot> stationsById = new LinkedHashMap<>();
@@ -395,37 +454,16 @@ public final class MtrTrackGraphBridge {
             stationsById.put(st.getId(), new StationSnapshot(st.getId(), safeStr(st.getName()), st.getColor()));
         }
 
-        Map<Long, PlatformSnapshot> platformsById = new LinkedHashMap<>();
-        for (Platform pf : sim.platforms) {
-            if (pf == null || !pf.isValid() || pf.getTransportMode() != TransportMode.TRAIN) continue;
-            String railHexId = pf.rail != null ? pf.rail.getHexId() : "";
-            long stationId = pf.area != null ? pf.area.getId() : 0L;
-            String stationName = pf.area != null ? safeStr(pf.area.getName()) : safeStr(pf.getStationName());
-            Set<Long> routeIds = new LinkedHashSet<>();
-            if (pf.routes != null) {
-                for (Route r : pf.routes) {
-                    if (r != null) routeIds.add(r.getId());
-                }
-            }
-            platformsById.put(pf.getId(), new PlatformSnapshot(
-                    pf.getId(),
-                    safeStr(pf.getName()),
-                    stationId,
-                    stationName,
-                    railHexId,
-                    pf.getDwellTime(),
-                    Set.copyOf(routeIds)));
-        }
-
+        Map<Long, Set<Long>> services = new HashMap<>();
         Map<Long, RouteSnapshot> routesById = new LinkedHashMap<>();
         for (Route route : sim.routes) {
             if (route == null || !route.isValid() || route.getTransportMode() != TransportMode.TRAIN) continue;
             List<RouteStopSnapshot> stops = new ArrayList<>();
             for (RoutePlatformData rpd : route.getRoutePlatforms()) {
                 if (rpd == null) continue;
-                Platform p = rpd.getPlatform();
-                if (p == null) continue;
-                stops.add(new RouteStopSnapshot(p.getId(), safeStr(rpd.getCustomDestination())));
+                long platformId = ((MtrRouteStopAccessor) (Object) rpd).hexie$platformId();
+                stops.add(new RouteStopSnapshot(platformId, safeStr(rpd.getCustomDestination())));
+                if (!route.getHidden()) services.computeIfAbsent(platformId, id -> new LinkedHashSet<>()).add(route.getId());
             }
             routesById.put(route.getId(), new RouteSnapshot(
                     route.getId(),
@@ -437,91 +475,150 @@ public final class MtrTrackGraphBridge {
                     List.copyOf(stops)));
         }
 
-        SimulatorSnapshot prev = LATEST_SNAPSHOTS_BY_DIM.get(mcDim);
-        if (prev != null && prev.railTopologyDigest() == railDigest
-                && prev.railsByHexId().equals(railsByHexId)
-                && prev.stationsById().equals(stationsById)
-                && prev.platformsById().equals(platformsById)
-                && prev.routesById().equals(routesById)) {
-            return prev;
+        Map<Long, PlatformSnapshot> platformsById = new LinkedHashMap<>();
+        for (Platform pf : sim.platforms) {
+            if (pf == null || !pf.isValid() || pf.getTransportMode() != TransportMode.TRAIN) continue;
+            MtrPlatformAccessor ends = (MtrPlatformAccessor) (Object) pf;
+            String railHexId = pf.rail == null
+                    ? TwoPositionsBase.getHexId(ends.hexie$position1(), ends.hexie$position2()) : pf.rail.getHexId();
+            StationSnapshot area = pf.area == null ? null : stationsById.get(pf.area.getId());
+            long stationId = area == null ? 0L : area.stationId();
+            String stationName = area == null ? "" : area.name();
+            Set<Long> routeIds = services.getOrDefault(pf.getId(), Set.of());
+            platformsById.put(pf.getId(), new PlatformSnapshot(
+                    pf.getId(),
+                    safeStr(pf.getName()),
+                    stationId,
+                    stationName,
+                    railHexId,
+                    pf.getDwellTime(),
+                    Set.copyOf(routeIds)));
         }
-        return new SimulatorSnapshot(mcDim, SNAPSHOT_SEQ.incrementAndGet(), sim.getCurrentMillis(), railDigest,
-                Map.copyOf(railsByHexId), Map.copyOf(stationsById), Map.copyOf(platformsById), Map.copyOf(routesById));
+
+        boolean sameStations = prev != null && prev.stationsById.equals(stationsById);
+        boolean samePlatforms = prev != null && prev.platformsById.equals(platformsById);
+        boolean sameRoutes = prev != null && prev.routesById.equals(routesById);
+        if (sameRails && sameStations && samePlatforms && sameRoutes) return prev;
+
+        return new SimulatorSnapshot(mcDim, prev == null ? 1L : prev.sequence + 1, sim.getCurrentMillis(),
+                editedRails, rails, signalRails,
+                sameStations ? prev.stationsById : Map.copyOf(stationsById),
+                samePlatforms ? prev.platformsById : Map.copyOf(platformsById),
+                sameRoutes ? prev.routesById : Map.copyOf(routesById));
     }
 
-    private static Map<Long, Long> captureBlockedColors(RailSignalAccessor acc) {
-        Long2LongAVLTreeMap cur = acc.hexie$getCurrentlyBlockedVehicleIds();
-        Long2LongAVLTreeMap curOld = acc.hexie$getCurrentlyBlockedVehicleIdsOld();
-        Long2LongAVLTreeMap pre = acc.hexie$getPreBlockedVehicleIds();
-        Long2LongAVLTreeMap preOld = acc.hexie$getPreBlockedVehicleIdsOld();
-        int size = sizeOf(cur) + sizeOf(curOld) + sizeOf(pre) + sizeOf(preOld);
-        if (size == 0) {
-            return Map.of();
-        }
-        Map<Long, Long> out = new HashMap<>(size);
-        // Priority: current occupancy overrides old/pre-reserved entries.
-        putAllColorEntries(out, preOld);
-        putAllColorEntries(out, pre);
-        putAllColorEntries(out, curOld);
-        putAllColorEntries(out, cur);
-        return out; // RailSnapshot makes the immutable copy.
-    }
-
-    private static int sizeOf(Long2LongAVLTreeMap m) {
-        return m == null ? 0 : m.size();
-    }
-
-    private static void putAllColorEntries(Map<Long, Long> dest, Long2LongAVLTreeMap src) {
-        if (src == null || src.isEmpty()) return;
-        for (Long2LongMap.Entry e : src.long2LongEntrySet()) {
-            dest.put(e.getLongKey(), e.getLongValue());
-        }
-    }
-
-    /** Directory publication may observe a newer simulator snapshot before its edges are installed. */
-    public static boolean railsApplied(SimulatorSnapshot snapshot) {
-        Long applied = APPLIED_RAIL_DIGEST_BY_DIM.get(snapshot.mcDimensionId());
-        return applied != null && applied == snapshot.railTopologyDigest();
-    }
-
-    private static void applyPendingSnapshots(MinecraftServer server) {
+    private static void applyPendingSnapshots(MinecraftServer server, boolean retryDue) {
         for (ServerLevel level : server.getAllLevels()) {
             String dim = level.dimension().location().toString();
-            SimulatorSnapshot snap = LATEST_SNAPSHOTS_BY_DIM.get(dim);
-            if (snap == null || railsApplied(snap)) continue;
-            TrackNetwork net = NeoForgeHexieServerState.trackNetwork(level);
-            if (net == null) continue;
-            reconcileDimensionRails(net, NeoForgeHexieServerState.externalTrackSink(level), snap);
-            APPLIED_RAIL_DIGEST_BY_DIM.put(dim, snap.railTopologyDigest());
-            syncGeneration++;
+            Frame next = MtrSimulatorFeed.latest(dim);
+            Frame previous = APPLIED.get(dim);
+            if (next == null) continue;
+            SimulatorSnapshot snap = next.tracks();
+            SimulatorSnapshot received = RECEIVED.get(dim);
+            boolean railsChanged = received == null || received.railsByHexId != snap.railsByHexId;
+            var pending = RETRIES.get(dim);
+            List<RailSnapshot> due = null;
+            if (retryDue && pending != null && !railsChanged) {
+                List<RailSnapshot> collected = new ArrayList<>();
+                pending.collectDue((id, rail) -> collected.add(rail));
+                if (!collected.isEmpty()) due = collected;
+            }
+            if (received != snap || due != null) {
+                TrackNetwork net = NeoForgeHexieServerState.trackNetwork(level);
+                if (net == null) continue;
+                if (railsChanged || due != null) {
+                    boolean changed = reconcileDimensionRails(net, NeoForgeHexieServerState.externalTrackSink(level),
+                            snap, received, due);
+                    if (changed) syncGeneration++;
+                    if (!changed && received == snap) {
+                        if (previous.occupied() != next.occupied()) {
+                            APPLIED.put(dim, new Frame(previous.tracks(), next.occupied()));
+                        }
+                        continue;
+                    }
+                }
+                // A directory may only point at edges already installed in this dimension.
+                SimulatorSnapshot visible = RETRIES.containsKey(dim) ? sampledSnapshot(snap) : snap;
+                directoryListener.sync(net, previous == null ? null : previous.tracks(), visible);
+                RECEIVED.put(dim, snap);
+                APPLIED.put(dim, visible == snap ? next : new Frame(visible, next.occupied()));
+            } else if (previous.occupied() != next.occupied()) {
+                APPLIED.put(dim, previous.tracks() == snap ? next : new Frame(previous.tracks(), next.occupied()));
+            }
         }
     }
 
-    private static void reconcileDimensionRails(TrackNetwork net, ExternalTrackSink sink, SimulatorSnapshot snap) {
+    /** During recovery the public rail directory must match the geometry that actually made it into the graph. */
+    private static SimulatorSnapshot sampledSnapshot(SimulatorSnapshot snap) {
+        Map<String, RailSnapshot> rails = new HashMap<>();
+        Map<String, RailSnapshot> signals = new HashMap<>();
+        for (SyncedEdge edge : SYNCED_EDGES_BY_DIM.get(snap.mcDimensionId).values()) {
+            RailSnapshot rail = edge.source;
+            rails.put(rail.railHexId, rail);
+            if (rail.hasSignals()) signals.put(rail.railHexId, rail);
+        }
+        return new SimulatorSnapshot(snap.mcDimensionId, snap.sequence, snap.currentMillis, Set.of(),
+                Collections.unmodifiableMap(rails), Collections.unmodifiableMap(signals),
+                snap.stationsById, snap.platformsById, snap.routesById);
+    }
+
+    private static boolean reconcileDimensionRails(TrackNetwork net, ExternalTrackSink sink, SimulatorSnapshot snap,
+                                                   SimulatorSnapshot received, Collection<RailSnapshot> due) {
         String dim = snap.mcDimensionId();
         Map<Long, SyncedEdge> synced = SYNCED_EDGES_BY_DIM.computeIfAbsent(dim, k -> new ConcurrentHashMap<>());
         Map<String, Long> hexToEdge = RAIL_HEX_TO_EDGE_ID_BY_DIM.computeIfAbsent(dim, k -> new ConcurrentHashMap<>());
-        Map<Long, RailSnapshot> desired = new LinkedHashMap<>();
-        for (RailSnapshot rail : snap.railsByHexId().values()) {
-            desired.put(edgeId(dim, rail.pos1(), rail.pos2()), rail);
-        }
-
         TrackEdgeUpdates updates = new TrackEdgeUpdates(net.graph());
-        updates.removeMissing(synced.keySet(), desired.keySet(), INITIALIZED_DIMS.add(dim), MtrTrackGraphBridge::isMtrEdge);
         Map<Long, EdgeAttributes> attributes = new LinkedHashMap<>();
         Map<Long, SyncedEdge> changed = new LinkedHashMap<>();
-        for (var entry : desired.entrySet()) {
-            long id = entry.getKey();
-            RailSnapshot rail = entry.getValue();
+        boolean initial = received == null;
+        // If a level was offline for several snapshots, reconcile against the latest complete index.
+        boolean incremental = !initial && snap.sequence == received.sequence + 1 && !snap.editedRails.isEmpty();
+        Set<Long> removed = new LinkedHashSet<>();
+        Collection<RailSnapshot> work;
+        if (due != null) {
+            work = due;
+        } else if (incremental) {
+            work = new ArrayList<>(snap.editedRails.size());
+            var pending = RETRIES.get(dim);
+            for (String hex : snap.editedRails) {
+                var rail = snap.railsByHexId.get(hex);
+                var before = received.railsByHexId.get(hex);
+                if (rail == before) continue;
+                if (before != null) {
+                    Long id = hexToEdge.get(hex);
+                    if (id == null) id = edgeId(dim, before.pos1, before.pos2);
+                    if (pending != null) pending.discard(id);
+                    if (rail == null) removed.add(id);
+                }
+                if (rail != null) work.add(rail);
+            }
+        } else {
+            RETRIES.remove(dim);
+            work = snap.railsByHexId.values();
+            hexToEdge.forEach((hex, id) -> {
+                if (!snap.railsByHexId.containsKey(hex)) removed.add(id);
+            });
+        }
+
+        Set<Long> failedOnLoad = null;
+        for (RailSnapshot rail : work) {
+            Long known = hexToEdge.get(rail.railHexId());
+            SyncedEdge previous = known == null ? null : synced.get(known);
+            if (previous != null && previous.source == rail && net.hasEdge(known)) continue;
+            long id = known == null ? edgeId(dim, rail.pos1(), rail.pos2()) : known;
             MtrEdgeRef ref = edgeRef(dim, id, rail);
-            SyncedEdge previous = synced.get(id);
-            if (previous == null || !net.hasEdge(id) || previous.geometryDigest() != rail.geometryDigest()
-                    || previous.ref().reversed() != ref.reversed()) {
+            if (previous == null || !net.hasEdge(id) || previous.source.geometryDigest() != rail.geometryDigest()) {
                 try {
                     updates.replaceIfChanged(MtrTrackGeometry.sampleToEdgeGeometry(id, ref.fromNodeId(),
                             ref.toNodeId(), 1L, ref.railMath(), ref.reversed()));
                 } catch (RuntimeException ex) {
-                    LOGGER.debug("Skipping invalid MTR rail {} in {}: {}", rail.railHexId(), dim, ex.getMessage());
+                    if (initial) {
+                        if (failedOnLoad == null) failedOnLoad = new LinkedHashSet<>();
+                        failedOnLoad.add(id);
+                    }
+                    if (RETRIES.computeIfAbsent(dim, k -> new TrackSampleRetries<>()).failed(id, rail)) {
+                        LOGGER.warn("MTR rail {} in {} could not be sampled, keeping it pending", rail.railHexId(), dim, ex);
+                    }
                     continue;
                 }
             }
@@ -529,28 +626,37 @@ public final class MtrTrackGraphBridge {
                     rail.speedLimit1Mps(), rail.speedLimit2Mps(), rail.isPlatform(), rail.isSiding(),
                     rail.canTurnBack(), rail.canAccelerate(), rail.signalColors, ref.reversed());
             if (!attrs.equals(net.edgeAttributes(id))) attributes.put(id, attrs);
-            changed.put(id, new SyncedEdge(rail.geometryDigest(), ref));
+            changed.put(id, new SyncedEdge(rail, ref));
         }
+        if (failedOnLoad != null) failedOnLoad.addAll(changed.keySet());
+        updates.removeMissing(removed, failedOnLoad == null ? changed.keySet() : failedOnLoad,
+                initial, MtrTrackGraphBridge::isMtrEdge);
         updates.applyTo(sink);
         attributes.forEach(sink::setEdgeAttributes);
-        synced.keySet().retainAll(desired.keySet());
+        for (long id : removed) {
+            var old = synced.remove(id);
+            if (old != null) hexToEdge.remove(old.ref.railHexId());
+        }
         synced.putAll(changed);
-        hexToEdge.keySet().retainAll(snap.railsByHexId().keySet());
         changed.forEach((id, edge) -> hexToEdge.put(edge.ref().railHexId(), id));
+        var pending = RETRIES.get(dim);
+        if (pending != null) {
+            if (due != null) changed.keySet().forEach(pending::discard);
+            if (pending.isEmpty()) RETRIES.remove(dim);
+        }
+        return !changed.isEmpty() || !removed.isEmpty() || initial;
     }
 
     private static MtrEdgeRef edgeRef(String dim, long id, RailSnapshot rail) {
-        boolean reversed = comparePositions(rail.pos1(), rail.pos2()) > 0;
-        Position from = reversed ? rail.pos2() : rail.pos1();
-        Position to = reversed ? rail.pos1() : rail.pos2();
+        Position from = rail.pos1();
+        Position to = rail.pos2();
         return new MtrEdgeRef(dim, id, nodeId(dim, from), nodeId(dim, to), rail.railHexId(),
-                from, to, reversed, rail.railMath(), rail.lengthM(),
-                reversed ? rail.speedLimit2Mps() : rail.speedLimit1Mps(),
-                reversed ? rail.speedLimit1Mps() : rail.speedLimit2Mps(),
+                from, to, false, rail.railMath(), rail.lengthM(), rail.speedLimit1Mps(), rail.speedLimit2Mps(),
                 rail.isPlatform(), rail.isSiding(), rail.canTurnBack(), rail.signalColors);
     }
 
-    private static long computeRailGeomDigest(Position p1, Position p2, double len, RailMath math) {
+    private static long computeRailGeomDigest(Position p1, Position p2, double len, Rail rail) {
+        RailMath math = rail.railMath;
         long h = 0x517C_C1B7_2722_0A95L;
         h = mix64(h ^ p1.getX());
         h = mix64(h ^ p1.getY());
@@ -561,23 +667,18 @@ public final class MtrTrackGraphBridge {
         h = mix64(h ^ Double.doubleToLongBits(len));
         h = mix64(h ^ math.getShape().ordinal());
         h = mix64(h ^ Double.doubleToLongBits(math.getVerticalRadius()));
-        h = mix64(h ^ Double.doubleToLongBits(math.getTiltAngle(0, false)));
-        h = mix64(h ^ Double.doubleToLongBits(math.getTiltAngle(len, false)));
-        // Include midpoint position + tilt so shape/tilt edits invalidate cleanly.
-        var mid = math.getPosition(len * 0.5, false);
-        h = mix64(h ^ Double.doubleToLongBits(mid.x()));
-        h = mix64(h ^ Double.doubleToLongBits(mid.y()));
-        h = mix64(h ^ Double.doubleToLongBits(mid.z()));
-        h = mix64(h ^ Double.doubleToLongBits(math.getTiltAngle(len * 0.5, false)));
+        h = mix64(h ^ rail.getStartAngle(false).ordinal());
+        h = mix64(h ^ rail.getStartAngle(true).ordinal());
+        // A cant edit can leave the endpoints and midpoint unchanged.
+        for (var point : MtrTrackGeometry.tiltPoints(math)) {
+            h = mix64(h ^ Double.doubleToLongBits(point.leftDouble()));
+            h = mix64(h ^ Double.doubleToLongBits(point.rightDouble()));
+        }
         return h;
     }
 
     public static int comparePositions(Position a, Position b) {
-        int c = Long.compare(a.getX(), b.getX());
-        if (c != 0) return c;
-        c = Long.compare(a.getY(), b.getY());
-        if (c != 0) return c;
-        return Long.compare(a.getZ(), b.getZ());
+        return a.compareTo(b);
     }
 
     private static String safeStr(String s) {

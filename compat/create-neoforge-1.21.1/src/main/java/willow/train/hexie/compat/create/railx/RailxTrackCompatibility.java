@@ -21,7 +21,6 @@ import com.simibubi.create.content.trains.entity.TravellingPoint;
 import com.simibubi.create.content.trains.graph.TrackEdge;
 import com.simibubi.create.content.trains.graph.TrackGraph;
 import com.simibubi.create.content.trains.graph.TrackNode;
-import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -100,7 +99,8 @@ final class RailxTrackCompatibility {
     }
 
     static TrackGraph physicalGraph(TrackGraph graph, TrackEdge edge) {
-        for (TrackGraph member : members(graph)) {
+        if (!(graph instanceof MergedTrackGraph merged)) return graph;
+        for (TrackGraph member : merged.getGraphs()) {
             if (containsDirectedEdge(member, edge)) {
                 return member;
             }
@@ -152,72 +152,6 @@ final class RailxTrackCompatibility {
         return new Vec3(v.x, v.y, v.z);
     }
 
-    /**
-     * Node locations identify topology at 1/128 precision; curve starts retain the exact unrounded joint.
-     * Falls back to the closest matching candidate or Create's quantized node position if distinct
-     * branches quantized to the same node diverge.
-     */
-    static Vec3 straightEndpoint(TrackGraph graph, TrackEdge edge, boolean first) {
-        TrackGraph owner = physicalGraph(graph, edge);
-        TrackNode refNode = first ? edge.node1 : edge.node2;
-        TrackNode node = owner.locateNode(refNode.getLocation());
-        if (node == null) {
-            return edge.getPosition(graph, first ? 0.0 : 1.0);
-        }
-        Map<TrackNode, TrackEdge> conns = graph.getConnectionsFrom(node);
-        if (conns == null || conns.isEmpty()) {
-            return edge.getPosition(graph, first ? 0.0 : 1.0);
-        }
-        Vec3 endpoint = null;
-        List<Vec3> candidates = new ArrayList<>();
-        for (Map.Entry<TrackNode, TrackEdge> adjacent : conns.entrySet()) {
-            TrackEdge curve = adjacent.getValue();
-            if (curve == null || !curve.isTurn()) {
-                continue;
-            }
-            Map<TrackNode, TrackEdge> revMap = graph.getConnectionsFrom(adjacent.getKey());
-            TrackEdge reverse = revMap != null ? revMap.get(node) : null;
-            Vec3 candidate = !curve.getTurn().primary && reverse != null && reverse.isTurn()
-                    && reverse.getTurn().primary
-                    ? reverse.getTurn().starts.getSecond()
-                    : curve.getTurn().starts.getFirst();
-            candidates.add(candidate);
-            if (endpoint == null || comparePosition(candidate, endpoint) < 0) {
-                endpoint = candidate;
-            }
-        }
-        if (endpoint == null) {
-            return edge.getPosition(graph, first ? 0.0 : 1.0);
-        }
-        for (Vec3 candidate : candidates) {
-            if (endpoint.distanceToSqr(candidate) > 1e-12) {
-                // Multiple distinct real joints collapsed onto one 1/128 graph node: pick the
-                // unrounded start closest to this edge's quantized endpoint rather than failing sync.
-                Vec3 fallback = edge.getPosition(graph, first ? 0.0 : 1.0);
-                Vec3 closest = fallback;
-                double bestDistSq = 0.02 * 0.02;
-                for (Vec3 c : candidates) {
-                    double dSq = c.distanceToSqr(fallback);
-                    if (dSq < bestDistSq) {
-                        bestDistSq = dSq;
-                        closest = c;
-                    }
-                }
-                return closest;
-            }
-        }
-        return endpoint;
-    }
-
-    private static int comparePosition(Vec3 first, Vec3 second) {
-        int order = Double.compare(first.x, second.x);
-        if (order == 0) {
-            order = Double.compare(first.y, second.y);
-        }
-        return order == 0 ? Double.compare(first.z, second.z) : order;
-    }
-
-    /** Mirrors occupied split-graph ownership after V3's solver updates points, without Train.tick motion. */
     static void synchronizeGraph(Train train) {
         if (train.graph == null) {
             return;

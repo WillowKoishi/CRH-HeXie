@@ -303,9 +303,11 @@ public final class DefaultRailDynamicsSolver implements DynamicsSolver {
     private DerailState checkMissingTrackEdge(DynamicsInput input, List<CarriageDefinition> defs) {
         RouteBinding binding = input.routeBinding();
         if (binding == null) return null;
+        var net = binding.network();
+        // A patch removes an edge from one region, even if the live edge moved into another.
         List<RegionPatch> patches = input.recentTrackPatches();
         Set<Long> removedIds = null;
-        if (!patches.isEmpty()) {
+        if (net == null && !patches.isEmpty()) {
             for (int i = 0, n = patches.size(); i < n; i++) {
                 Set<Long> rem = patches.get(i).removed();
                 if (!rem.isEmpty()) {
@@ -314,7 +316,6 @@ public final class DefaultRailDynamicsSolver implements DynamicsSolver {
                 }
             }
         }
-        var net = binding.network();
         if (removedIds == null && net == null) return null;
         Solution placement = input.runtime().placement();
         for (int ci = 0, cn = defs.size(); ci < cn; ci++) {
@@ -324,9 +325,7 @@ public final class DefaultRailDynamicsSolver implements DynamicsSolver {
                 BogeyPosition pos = placement.bogeyPositions().get(bogey.id());
                 if (pos == null) continue;
                 RouteBinding.EdgePosition edgePos = binding.locateEdge(pos.distance());
-                boolean removedByPatch = removedIds != null && removedIds.contains(edgePos.edgeId());
-                boolean absentFromGraph = net != null && !net.hasEdge(edgePos.edgeId());
-                if (removedByPatch || absentFromGraph) {
+                if (net == null ? removedIds.contains(edgePos.edgeId()) : !net.hasEdge(edgePos.edgeId())) {
                     // TrainSimulationWorld rebinds RouteBinding onto valid tangent-aligned replacement edges
                     // prior to solver.solve(); any edge still missing here has no valid bound rail beneath the bogey.
                     String detail = "Track edge " + edgePos.edgeId() + " removed beneath bogey " + bogey.id();

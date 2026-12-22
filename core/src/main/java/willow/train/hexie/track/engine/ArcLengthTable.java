@@ -13,6 +13,7 @@ public final class ArcLengthTable {
 
     private final EdgeGeometry source;
     private final double[] distances;
+    private final int[] sourceStations;
     private final List<Point3> points;
     private final double[] rolls; // null when edge has no cant (zero overhead)
     private final double[] tanX;
@@ -21,6 +22,7 @@ public final class ArcLengthTable {
 
     private ArcLengthTable(EdgeGeometry edge) {
         this.source = edge;
+        sourceStations = edge.samples().size() > 2 ? new int[edge.samples().size()] : null;
         var offsets = new ArrayList<Double>();
         points = new ArrayList<>();
         boolean hasCant = edge.hasCant();
@@ -43,6 +45,7 @@ public final class ArcLengthTable {
             double length = Math.hypot(Math.hypot(end.x() - start.x(), end.y() - start.y()), end.z() - start.z());
             if (!Double.isFinite(length)) throw new IllegalArgumentException("Non-finite track");
             if (length == 0) {
+                if (sourceStations != null) sourceStations[i] = points.size() - 1;
                 startRoll = endRoll;
                 continue;
             }
@@ -59,6 +62,7 @@ public final class ArcLengthTable {
                 station += 0.25;
             }
             if (station <= next + STATION_EPSILON_M) station += 0.25;
+            if (sourceStations != null) sourceStations[i] = points.size();
             points.add(end);
             offsets.add(next);
             if (hasCant) {
@@ -119,10 +123,39 @@ public final class ArcLengthTable {
         }
     }
 
+    /** A route may still hold this immutable table after an edit or a cache eviction. */
+    public boolean matches(EdgeGeometry edge) { return source.equals(edge); }
+
     public double lengthM() { return distances[distances.length - 1]; }
     public int sampleCount() { return distances.length; }
     public double stationDistance(int index) { return distances[index]; }
     public boolean hasCant() { return rolls != null; }
+
+    /** The fraction is over the original sample intervals, before inserting distance stations. */
+    public double distanceAtSampleFraction(double fraction) {
+        if (sourceStations == null) return fraction * lengthM();
+        int last = sourceStations.length - 1;
+        double index = fraction * last;
+        int lower = Math.min((int) index, last - 1);
+        double a = distances[sourceStations[lower]];
+        double b = distances[sourceStations[lower + 1]];
+        return a + (b - a) * (index - lower);
+    }
+
+    public double sampleFractionAtDistance(double metres) {
+        if (metres <= 0.0) return 0.0;
+        if (metres >= lengthM()) return 1.0;
+        if (sourceStations == null) return metres / lengthM();
+        int lo = 0, hi = sourceStations.length - 1;
+        while (hi - lo > 1) {
+            int mid = (lo + hi) >>> 1;
+            if (distances[sourceStations[mid]] <= metres) lo = mid;
+            else hi = mid;
+        }
+        double a = distances[sourceStations[lo]];
+        double b = distances[sourceStations[hi]];
+        return (lo + (metres - a) / (b - a)) / (sourceStations.length - 1);
+    }
 
     /** Returns the interpolated cant/roll angle in radians along the given travel direction. */
     public double rollRad(double sM, Direction direction) {
@@ -298,12 +331,12 @@ public final class ArcLengthTable {
             var key = new Key(edge.edgeId(), edge.geometryRevision());
             synchronized (this) {
                 ArcLengthTable existing = tables.get(key);
-                if (existing != null && existing.source.equals(edge)) return existing;
+                if (existing != null && existing.matches(edge)) return existing;
             }
             ArcLengthTable created = new ArcLengthTable(edge);
             synchronized (this) {
                 ArcLengthTable existing = tables.get(key);
-                if (existing != null && existing.source.equals(edge)) return existing;
+                if (existing != null && existing.matches(edge)) return existing;
                 tables.put(key, created);
                 while (tables.size() > capacity) {
                     var it = tables.entrySet().iterator();

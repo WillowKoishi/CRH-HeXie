@@ -12,6 +12,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.BiPredicate;
 import java.util.function.Consumer;
@@ -76,6 +77,12 @@ public final class TrackNetwork implements ExternalTrackSink, SignalAnchorFeed, 
     private long directedBranchCacheRevision = Long.MIN_VALUE;
     private RailwayBackendHost backendHost = RailwayBackendHost.MINIMAL;
     private long topologyRevision = 1L;
+    private long connectionRevision = 1L;
+    private long geometryRevision = 1L;
+    private long l1MapRevision = 1L;
+    private List<L1EdgeSummary> l1Edges;
+    private L1Changes l1Changes;
+
 
     public TrackNetwork(Id dimension, long networkId) {
         this(dimension, networkId, DEFAULT_ARC_CACHE_CAPACITY, true);
@@ -99,13 +106,79 @@ public final class TrackNetwork implements ExternalTrackSink, SignalAnchorFeed, 
     public ArcLengthTable.Cache arcCache() { return arcCache; }
     public long topologyRevision() { return topologyRevision; }
 
+    /** Track geometry, connectivity and routing rules, independent of directory edits. */
+    public long connectionRevision() { return connectionRevision; }
+    public long geometryRevision() { return geometryRevision; }
+
+    /** Static track, connectivity and directory revisions, excluding moving trains. */
+    public long l1MapRevision() { return l1MapRevision; }
+
+    /** Allocated only while this dimension has map subscribers. */
+    public static final class L1Changes {
+        private final Set<Long> edges = new LinkedHashSet<>();
+        private boolean stations;
+        private boolean lines;
+        private boolean portals;
+        private boolean full;
+
+        public Set<Long> edges() { return Collections.unmodifiableSet(edges); }
+        public boolean stations() { return stations; }
+        public boolean lines() { return lines; }
+        public boolean portals() { return portals; }
+        public boolean full() { return full; }
+
+        public void clear() {
+            edges.clear();
+            stations = lines = portals = full = false;
+        }
+    }
+
+    public L1Changes watchL1Map() {
+        if (l1Changes == null) l1Changes = new L1Changes();
+        return l1Changes;
+    }
+
+    public void releaseL1Map() {
+        l1Changes = null;
+        l1Edges = null;
+    }
+
+    private void mapEdgeEdited(long id) {
+        l1Changes.edges.add(id);
+        if (!graph.hasEdge(id)) return;
+        EdgeGeometry edge = graph.geometry(id);
+        for (DirectedEdge exit : graph.exitsFrom(edge.fromNode())) l1Changes.edges.add(exit.edgeId());
+        for (DirectedEdge exit : graph.exitsFrom(edge.toNode())) l1Changes.edges.add(exit.edgeId());
+    }
+
+    public void sourceConnectionsChanged(Collection<Long> affectedEdges) {
+        if (l1Changes != null) affectedEdges.forEach(this::mapEdgeEdited);
+        mapEdgesChanged();
+    }
+
+    private void mapEdgesChanged() {
+        l1Edges = null;
+        invalidateConnections();
+        l1MapRevision = topologyRevision;
+    }
+
     /** An external graph can split or reconnect without moving either rail. */
     public void invalidateConnections() {
-        topologyRevision++;
+        connectionRevision = ++topologyRevision;
     }
 
     /** Check an existing route without selecting or throwing a turnout under a train. */
     public boolean isConnected(DirectedEdge incoming, DirectedEdge outgoing) {
+        return joined(incoming, outgoing, false);
+    }
+
+    /** A reserved approach must still follow a selected turnout. Wheels already on the joint only need continuity. */
+    public boolean canContinue(DirectedEdge incoming, DirectedEdge outgoing) {
+        return edgeAttributes(outgoing.edgeId()).allowsDirection(outgoing.direction())
+                && joined(incoming, outgoing, true);
+    }
+
+    private boolean joined(DirectedEdge incoming, DirectedEdge outgoing, boolean checkTurnout) {
         if (!hasEdge(incoming.edgeId()) || !hasEdge(outgoing.edgeId())) return false;
         EdgeGeometry in = graph.geometry(incoming.edgeId());
         EdgeGeometry out = graph.geometry(outgoing.edgeId());
@@ -113,7 +186,14 @@ public final class TrackNetwork implements ExternalTrackSink, SignalAnchorFeed, 
         long entry = outgoing.direction() == Direction.FORWARD ? out.fromNode() : out.toNode();
         if (exit != entry || !meets(in, incoming, out, outgoing)) return false;
         TurnoutBackend backend = backendHost.turnoutBackend().orElse(null);
-        return backend == null || backend.isConnected(exit, incoming, outgoing);
+        if (backend == null) return incoming.edgeId() != outgoing.edgeId();
+        if (!checkTurnout) return backend.isConnected(exit, incoming, outgoing);
+        if (!backend.isTurnAllowed(exit, incoming, outgoing)) return false;
+        if (graph.exitCount(exit) <= 2) return true;
+        var turnout = backend.queryTurnout(exit).orElse(null);
+        if (turnout == null) return true;
+        DirectedEdge active = turnout.activeBranchByIncoming().get(incoming);
+        return active == null || active.equals(outgoing);
     }
 
     // A backend can retain a shared node ID after editing the position of just one endpoint.
@@ -125,7 +205,7 @@ public final class TrackNetwork implements ExternalTrackSink, SignalAnchorFeed, 
         double dx = b.x() - a.x();
         double dy = b.y() - a.y();
         double dz = b.z() - a.z();
-        return Math.sqrt(dx * dx + dy * dy + dz * dz) <= TrackRoute.TOLERANCE;
+        return dx * dx + dy * dy + dz * dz <= TrackRoute.TOLERANCE * TrackRoute.TOLERANCE;
     }
 
     /** Raises the underlying L0 arc-length LRU cache high-water capacity to at least {@code minCapacity}. */
@@ -140,7 +220,8 @@ public final class TrackNetwork implements ExternalTrackSink, SignalAnchorFeed, 
     public void setBackendHost(RailwayBackendHost backendHost) {
         if (this.backendHost == backendHost) return;
         this.backendHost = Objects.requireNonNull(backendHost, "backendHost");
-        invalidateConnections();
+        if (l1Changes != null) l1Changes.full = true;
+        mapEdgesChanged();
     }
 
     public void addPatchListener(Consumer<RegionPatch> listener) {
@@ -159,15 +240,17 @@ public final class TrackNetwork implements ExternalTrackSink, SignalAnchorFeed, 
     @Override
     public void addEdge(RailwayGraph.TrackEdge edge) {
         graph.addEdge(edge);
+        if (l1Changes != null) mapEdgeEdited(edge.geometry().edgeId());
         indexSpatialEdge(graph.geometry(edge.geometry().edgeId()));
         maybeGrowArcCache();
-        topologyRevision++;
+        mapEdgesChanged();
+        geometryRevision = connectionRevision;
     }
 
     @Override
     public void loadPage(RegionKey region, long revision, List<BoundaryPort> boundary) {
         graph.loadPage(region, revision, boundary);
-        topologyRevision++;
+        invalidateConnections();
     }
 
     @Override
@@ -183,6 +266,12 @@ public final class TrackNetwork implements ExternalTrackSink, SignalAnchorFeed, 
     @Override
     public List<RegionPatch> editChunk(long chunkKey, Collection<RailwayGraph.TrackEdge> replacements,
                                        Set<Long> removed, Map<RegionKey, List<BoundaryPort>> boundaries) {
+        if (l1Changes != null) {
+            if (removed != null) removed.forEach(this::mapEdgeEdited);
+            if (replacements != null) {
+                for (var edge : replacements) mapEdgeEdited(edge.geometry().edgeId());
+            }
+        }
         List<RegionPatch> patches = graph.editChunk(chunkKey, replacements, removed, boundaries);
         if (removed != null) {
             for (Long removedId : removed) {
@@ -197,11 +286,13 @@ public final class TrackNetwork implements ExternalTrackSink, SignalAnchorFeed, 
                 long id = replacement.geometry().edgeId();
                 if (graph.hasEdge(id)) {
                     indexSpatialEdge(graph.geometry(id));
+                    if (l1Changes != null) mapEdgeEdited(id);
                 }
             }
         }
         maybeGrowArcCache();
-        topologyRevision++;
+        mapEdgesChanged();
+        geometryRevision = connectionRevision;
         for (RegionPatch patch : patches) {
             for (Consumer<RegionPatch> listener : patchListeners) {
                 listener.accept(patch);
@@ -217,12 +308,12 @@ public final class TrackNetwork implements ExternalTrackSink, SignalAnchorFeed, 
 
     @Override
     public void setEdgeAttributes(long edgeId, EdgeAttributes attributes) {
-        if (attributes == null || EdgeAttributes.DEFAULT.equals(attributes)) {
-            edgeAttributes.remove(edgeId);
-        } else {
-            edgeAttributes.put(edgeId, attributes);
-        }
-        topologyRevision++;
+        EdgeAttributes next = attributes == null ? EdgeAttributes.DEFAULT : attributes;
+        if (next.equals(edgeAttributes(edgeId))) return;
+        if (l1Changes != null) mapEdgeEdited(edgeId);
+        if (EdgeAttributes.DEFAULT.equals(next)) edgeAttributes.remove(edgeId);
+        else edgeAttributes.put(edgeId, next);
+        mapEdgesChanged();
     }
 
     @Override
@@ -233,15 +324,18 @@ public final class TrackNetwork implements ExternalTrackSink, SignalAnchorFeed, 
     @Override
     public void addPortalLink(PortalLink link) {
         Objects.requireNonNull(link, "link");
-        portalLinks.put(link.portalId(), link);
-        topologyRevision++;
+        if (!link.equals(portalLinks.put(link.portalId(), link))) portalsChanged();
     }
 
     @Override
     public void removePortalLink(long portalId) {
-        if (portalLinks.remove(portalId) != null) {
-            topologyRevision++;
-        }
+        if (portalLinks.remove(portalId) != null) portalsChanged();
+    }
+
+    private void portalsChanged() {
+        if (l1Changes != null) l1Changes.portals = true;
+        invalidateConnections();
+        l1MapRevision = topologyRevision;
     }
 
     @Override
@@ -249,34 +343,53 @@ public final class TrackNetwork implements ExternalTrackSink, SignalAnchorFeed, 
         return Collections.unmodifiableCollection(portalLinks.values());
     }
 
-    /** L1 lightweight macro-topology summary of a single edge for system maps and dispatchers. */
+    /** Samples and cant share the immutable graph geometry, without warming the train arc cache. */
     public record L1EdgeSummary(
-            long edgeId,
-            long fromNode,
-            long toNode,
-            double lengthM,
-            Point3 startPos,
-            Point3 endPos,
-            EdgeAttributes attributes) {}
-
-    /**
-     * Produces a lightweight L1 topology snapshot of every indexed edge without churning L0 arc-length caches.
-     */
-    public List<L1EdgeSummary> l1TopologySummary() {
-        List<L1EdgeSummary> summaries = new ArrayList<>(graph.edgeCount());
-        for (long edgeId : graph.allEdgeIds()) {
-            EdgeGeometry geom = graph.geometry(edgeId);
-            List<Point3> samples = geom.samples();
-            summaries.add(new L1EdgeSummary(
-                    edgeId,
-                    geom.fromNode(),
-                    geom.toNode(),
-                    polylineLength(samples),
-                    samples.get(0),
-                    samples.get(samples.size() - 1),
-                    edgeAttributes(edgeId)));
+            long edgeId, long fromNode, long toNode, double lengthM, Point3 startPos, Point3 endPos,
+            EdgeAttributes attributes, List<Point3> samples, List<Float> rollRad,
+            List<DirectedEdge> forwardExits, List<DirectedEdge> backwardExits, UUID physicalGraph) {
+        public L1EdgeSummary {
+            samples = List.copyOf(samples);
+            rollRad = List.copyOf(rollRad);
+            forwardExits = List.copyOf(forwardExits);
+            backwardExits = List.copyOf(backwardExits);
         }
-        return List.copyOf(summaries);
+
+        public L1EdgeSummary(long edgeId, long fromNode, long toNode, double lengthM,
+                             Point3 startPos, Point3 endPos, EdgeAttributes attributes) {
+            this(edgeId, fromNode, toNode, lengthM, startPos, endPos, attributes,
+                    List.of(startPos, endPos), List.of(), List.of(), List.of(), null);
+        }
+    }
+
+    public List<L1EdgeSummary> l1TopologySummary() {
+        if (l1Edges == null) {
+            List<L1EdgeSummary> summaries = new ArrayList<>(graph.edgeCount());
+            for (long id : graph.allEdgeIds()) summaries.add(l1EdgeSummary(id));
+            l1Edges = List.copyOf(summaries);
+        }
+        return l1Edges;
+    }
+
+    public L1EdgeSummary l1EdgeSummary(long id) {
+        EdgeGeometry geom = graph.geometry(id);
+        List<Point3> samples = geom.samples();
+        UUID owner = backendHost.turnoutBackend().flatMap(backend -> backend.physicalGraph(id)).orElse(null);
+        return new L1EdgeSummary(id, geom.fromNode(), geom.toNode(), polylineLength(samples),
+                samples.get(0), samples.get(samples.size() - 1), edgeAttributes(id), samples, geom.rollRad(),
+                mapExits(new DirectedEdge(id, Direction.FORWARD), geom.toNode()),
+                mapExits(new DirectedEdge(id, Direction.BACKWARD), geom.fromNode()), owner);
+    }
+
+    private List<DirectedEdge> mapExits(DirectedEdge incoming, long node) {
+        if (!edgeAttributes(incoming.edgeId()).allowsDirection(incoming.direction())) return List.of();
+        List<DirectedEdge> exits = new ArrayList<>();
+        for (DirectedEdge exit : graph.exitsFrom(node)) {
+            if (edgeAttributes(exit.edgeId()).allowsDirection(exit.direction()) && isConnected(incoming, exit)) {
+                exits.add(exit);
+            }
+        }
+        return exits;
     }
 
     private static double polylineLength(List<Point3> samples) {
@@ -499,9 +612,9 @@ public final class TrackNetwork implements ExternalTrackSink, SignalAnchorFeed, 
     }
 
     private CachedBranchNode resolveCachedBranchNode(DirectedEdge incoming) {
-        if (directedBranchCacheRevision != topologyRevision) {
+        if (directedBranchCacheRevision != geometryRevision) {
             directedBranchCache.clear();
-            directedBranchCacheRevision = topologyRevision;
+            directedBranchCacheRevision = geometryRevision;
         }
         CachedBranchNode cached = directedBranchCache.get(incoming);
         if (cached != null) {
@@ -587,7 +700,7 @@ public final class TrackNetwork implements ExternalTrackSink, SignalAnchorFeed, 
                             && graph.hasEdge(activeBranch.edgeId())
                             && meets(graph.geometry(incoming.edgeId()), incoming,
                                      graph.geometry(activeBranch.edgeId()), activeBranch)
-                            && turnoutBackend.isTurnAllowed(exitNode, incoming, activeBranch)
+                            && allowedTurn(turnoutBackend, exitNode, incoming, activeBranch, checkReverseTravelRule)
                             && isEdgeCompatible(activeBranch, profile, checkReverseTravelRule)) {
                         return Optional.of(activeBranch);
                     }
@@ -600,7 +713,7 @@ public final class TrackNetwork implements ExternalTrackSink, SignalAnchorFeed, 
         if (arr.length == 0) return Optional.empty();
         if (arr.length == 1) {
             DirectedEdge only = arr[0].edge();
-            if ((turnoutBackend == null || turnoutBackend.isTurnAllowed(exitNode, incoming, only))
+            if ((turnoutBackend == null || allowedTurn(turnoutBackend, exitNode, incoming, only, checkReverseTravelRule))
                     && isEdgeCompatible(only, profile, checkReverseTravelRule)) {
                 return Optional.of(only);
             }
@@ -614,7 +727,7 @@ public final class TrackNetwork implements ExternalTrackSink, SignalAnchorFeed, 
         for (int i = 0; i < arr.length; i++) {
             BranchCandidate bc = arr[i];
             DirectedEdge cand = bc.edge();
-            if (turnoutBackend != null && !turnoutBackend.isTurnAllowed(exitNode, incoming, cand)) continue;
+            if (turnoutBackend != null && !allowedTurn(turnoutBackend, exitNode, incoming, cand, checkReverseTravelRule)) continue;
             if (!isEdgeCompatible(cand, profile, checkReverseTravelRule)) continue;
             if (cand.equals(preferred)) return Optional.of(cand);
 
@@ -677,6 +790,12 @@ public final class TrackNetwork implements ExternalTrackSink, SignalAnchorFeed, 
         // Right-handed XZ plane (+X east, +Z south, +Y up): right vector is (-iz, ix).
         // lat > 0 is right (+1), lat < 0 is left (-1), lat == 0 is straight.
         return -iz * dx + ix * dz;
+    }
+
+    private static boolean allowedTurn(TurnoutBackend backend, long node, DirectedEdge incoming,
+                                       DirectedEdge outgoing, boolean prepend) {
+        return prepend ? backend.isTurnAllowed(node, outgoing.reverse(), incoming.reverse())
+                : backend.isTurnAllowed(node, incoming, outgoing);
     }
 
     private boolean isEdgeCompatible(
@@ -947,7 +1066,22 @@ public final class TrackNetwork implements ExternalTrackSink, SignalAnchorFeed, 
     }
 
     public RouteSearch search(RouteCursor start, LongPredicate goal, BiPredicate<DirectedEdge, DirectedEdge> allowedTurn) {
-        return new RouteSearch(graph, arcCache, start, goal, allowedTurn);
+        var backend = backendHost.turnoutBackend().orElse(null);
+        return new RouteSearch(graph, arcCache, start, goal,
+                (in, out) -> searchTurn(in, out, backend) && (allowedTurn == null || allowedTurn.test(in, out)),
+                false, null, null);
+    }
+
+    // A plan may include a turnback only where the underlying track actually supports one.
+    // Rolling forward through a junction still uses the separate continuation rules.
+    private boolean searchTurn(DirectedEdge in, DirectedEdge out, TurnoutBackend backend) {
+        if (!edgeAttributes(out.edgeId()).allowsDirection(out.direction())) return false;
+        var from = graph.geometry(in.edgeId());
+        if (!meets(from, in, graph.geometry(out.edgeId()), out)) return false;
+        if (backend == null) return in.edgeId() != out.edgeId();
+        long node = in.direction() == Direction.FORWARD ? from.toNode() : from.fromNode();
+        if (in.edgeId() == out.edgeId() && !backend.isConnected(node, in, out)) return false;
+        return backend.isTurnAllowed(node, in, out);
     }
 
     /** Creates a budgeted resumable weighted A* search honoring vehicle profile and any host turnout backend. */
@@ -969,21 +1103,11 @@ public final class TrackNetwork implements ExternalTrackSink, SignalAnchorFeed, 
         TurnoutBackend effectiveTurnout = turnoutBackend != null
                 ? turnoutBackend
                 : backendHost.turnoutBackend().orElse(null);
-        BiPredicate<DirectedEdge, DirectedEdge> allowedTurn = (in, out) -> {
-            if (!edgeAttributes(out.edgeId()).allowsDirection(out.direction())) {
-                return false;
-            }
-            if (effectiveTurnout != null) {
-                EdgeGeometry g = graph.geometry(in.edgeId());
-                long node = in.direction() == Direction.FORWARD ? g.toNode() : g.fromNode();
-                return effectiveTurnout.isTurnAllowed(node, in, out);
-            }
-            return true;
-        };
         Predicate<Long> edgeFilter = profile == null
                 ? id -> true
                 : id -> profile.supports(edgeAttributes(id));
-        return RouteSearch.weightedAStar(graph, arcCache, start, goal, goalPosition, allowedTurn, edgeFilter);
+        return new RouteSearch(graph, arcCache, start, goal, (in, out) -> searchTurn(in, out, effectiveTurnout),
+                true, goalPosition, edgeFilter);
     }
 
     public SignalPathIndex signalPathIndex(List<DirectedEdge> route, Collection<SignalAnchor> signals, boolean closed) {
@@ -1025,9 +1149,13 @@ public final class TrackNetwork implements ExternalTrackSink, SignalAnchorFeed, 
     @Override
     public void updateStations(Collection<StationAnchor> anchors) {
         Objects.requireNonNull(anchors, "anchors");
+        boolean changed = false;
         for (StationAnchor anchor : anchors) {
             Objects.requireNonNull(anchor, "anchor");
-            StationAnchor previous = stations.put(anchor.stationId(), anchor);
+            StationAnchor previous = stations.get(anchor.stationId());
+            if (anchor.equals(previous)) continue;
+            changed = true;
+            stations.put(anchor.stationId(), anchor);
             if (previous != null && previous.edgeId() != anchor.edgeId()) {
                 Set<String> oldBucket = stationIdsByEdge.get(previous.edgeId());
                 if (oldBucket != null) {
@@ -1040,15 +1168,20 @@ public final class TrackNetwork implements ExternalTrackSink, SignalAnchorFeed, 
             stationIdsByEdge.computeIfAbsent(anchor.edgeId(), ignored -> new LinkedHashSet<>())
                     .add(anchor.stationId());
         }
-        topologyRevision++;
+        if (changed) {
+            if (l1Changes != null) l1Changes.stations = true;
+            l1MapRevision = ++topologyRevision;
+        }
     }
 
     @Override
     public void removeStations(Collection<String> stationIds) {
         Objects.requireNonNull(stationIds, "stationIds");
+        boolean changed = false;
         for (String stationId : stationIds) {
             StationAnchor removed = stations.remove(stationId);
             if (removed != null) {
+                changed = true;
                 Set<String> bucket = stationIdsByEdge.get(removed.edgeId());
                 if (bucket != null) {
                     bucket.remove(stationId);
@@ -1058,7 +1191,10 @@ public final class TrackNetwork implements ExternalTrackSink, SignalAnchorFeed, 
                 }
             }
         }
-        topologyRevision++;
+        if (changed) {
+            if (l1Changes != null) l1Changes.stations = true;
+            l1MapRevision = ++topologyRevision;
+        }
     }
 
     @Override
@@ -1085,20 +1221,25 @@ public final class TrackNetwork implements ExternalTrackSink, SignalAnchorFeed, 
     @Override
     public void updateLines(Collection<LineMetadata> lineMetadatas) {
         Objects.requireNonNull(lineMetadatas, "lines");
+        boolean changed = false;
         for (LineMetadata line : lineMetadatas) {
             Objects.requireNonNull(line, "line");
-            lines.put(line.lineId(), line);
+            changed |= !line.equals(lines.put(line.lineId(), line));
         }
-        topologyRevision++;
+        if (changed) linesChanged();
     }
 
     @Override
     public void removeLines(Collection<String> lineIds) {
         Objects.requireNonNull(lineIds, "lineIds");
-        for (String lineId : lineIds) {
-            lines.remove(lineId);
-        }
-        topologyRevision++;
+        boolean changed = false;
+        for (String lineId : lineIds) changed |= lines.remove(lineId) != null;
+        if (changed) linesChanged();
+    }
+
+    private void linesChanged() {
+        if (l1Changes != null) l1Changes.lines = true;
+        l1MapRevision = ++topologyRevision;
     }
 
     @Override

@@ -15,6 +15,9 @@ public record EdgeGeometry(
         long geometryRevision,
         List<Point3> samples,
         List<Float> rollRad) {
+    /** Target chord error in world metres for converting native curves to polylines. */
+    public static final double CHORD_TOLERANCE_M = 1.0 / 1024.0;
+
     public EdgeGeometry {
         samples = List.copyOf(samples);
         if (samples.size() < 2) {

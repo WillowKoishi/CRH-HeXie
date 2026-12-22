@@ -8,25 +8,33 @@ import com.simibubi.create.content.trains.graph.TrackGraph;
 import com.simibubi.create.content.trains.graph.TrackNode;
 import com.simibubi.create.content.trains.graph.TrackNodeLocation;
 import com.simibubi.create.content.trains.track.BezierConnection;
+import com.simibubi.create.content.trains.track.TrackBlockEntity;
 import com.simibubi.create.content.trains.track.TrackMaterial;
+import it.unimi.dsi.fastutil.longs.Long2ObjectLinkedOpenHashMap;
+import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
+import it.unimi.dsi.fastutil.longs.LongArrayList;
+import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
-import java.util.LinkedHashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import net.minecraft.resources.ResourceKey;
+import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.phys.Vec3;
 import net.neoforged.neoforge.common.NeoForge;
+import net.neoforged.neoforge.event.level.LevelEvent;
 import net.neoforged.neoforge.event.server.ServerStartedEvent;
 import net.neoforged.neoforge.event.server.ServerStoppingEvent;
 import net.neoforged.neoforge.event.tick.ServerTickEvent;
@@ -39,6 +47,7 @@ import willow.train.hexie.track.engine.Direction;
 import willow.train.hexie.track.engine.EdgeGeometry;
 import willow.train.hexie.track.engine.Id;
 import willow.train.hexie.track.graph.TrackEdgeUpdates;
+import willow.train.hexie.track.graph.TrackSampleRetries;
 import willow.train.hexie.track.graph.TrackNetwork;
 import willow.train.hexie.track.spi.ExternalTrackSink;
 import willow.train.hexie.track.spi.PortalLink;
@@ -64,7 +73,7 @@ public final class CreateTrackGraphBridge {
     private static final long EDGE_SEED = 0x9E37_79B9_7F4A_7C15L ^ 0x4352_4541_5445_4544L;
     private static final long PORTAL_SEED = 0x9E37_79B9_7F4A_7C15L ^ 0x4352_4541_5445_5054L;
 
-    private static final int DIGEST_CHECK_INTERVAL_TICKS = 5;
+    private static final int EDIT_BATCH_TICKS = 5;
     private static final double NODE_COORD_QUANTIZE = 1024.0;
 
     public record CreateEdgeRef(
@@ -74,7 +83,23 @@ public final class CreateTrackGraphBridge {
             TrackEdge edge,
             boolean edgeInverted) {}
 
-    public record CreateNodeRef(TrackGraph graph, TrackNode node) {}
+    /** RailX's coincident nodes share a spatial id but keep distinct physical owners. */
+    public record CreateNodeRef(TrackGraph graph, TrackNode node, CreateNodeRef next) {
+        public CreateNodeRef(TrackGraph graph, TrackNode node) { this(graph, node, null); }
+
+        /** Each pair is visited once while walking coincident owners. */
+        public CreateNodeRef nextPartner() {
+            if (next == null) return null;
+            UUID target = RailxCompat.splitTarget(node);
+            if (target == null) return null;
+            for (var candidate = next; candidate != null; candidate = candidate.next) {
+                if (target.equals(candidate.graph.id) && graph.id.equals(RailxCompat.splitTarget(candidate.node))) {
+                    return candidate;
+                }
+            }
+            return null;
+        }
+    }
 
     private record EdgeSignature(
             long fromNodeId,
@@ -86,7 +111,7 @@ public final class CreateTrackGraphBridge {
             boolean turn,
             double length,
             long bezierHash,
-            String materialId,
+            ResourceLocation materialId,
             boolean edgeInverted) {}
 
     private record DesiredEdge(
@@ -94,17 +119,31 @@ public final class CreateTrackGraphBridge {
             long fromNodeId,
             long toNodeId,
             CreateEdgeRef ref,
-            EdgeSignature signature) {}
+            TrackEdge opposite,
+            UUID fromPartner,
+            UUID toPartner,
+            EdgeSignature signature) {
+        TrackGraph samplingGraph(Map<UUID, TrackGraph> connected) {
+            return samplingGraph(ref, fromPartner, toPartner, connected);
+        }
+
+        // A merged RailX view searches its member graphs. Only split endpoints can have
+        // adjacent curves outside their own physical graph.
+        static TrackGraph samplingGraph(CreateEdgeRef ref, UUID fromPartner, UUID toPartner,
+                                        Map<UUID, TrackGraph> connected) {
+            TrackGraph graph = ref.graph();
+            if (ref.edge().isTurn() || (fromPartner == null && toPartner == null)) return graph;
+            return connected.computeIfAbsent(graph.id, id -> RailxCompat.connected(graph));
+        }
+    }
 
     private static final AtomicBoolean REGISTERED = new AtomicBoolean(false);
-    private static final Map<String, Map<Long, DesiredEdge>> SYNCED_EDGES_BY_DIM = new ConcurrentHashMap<>();
-    private static final Map<String, Map<Long, CreateNodeRef>> NODES_BY_DIM = new ConcurrentHashMap<>();
-    private static final Map<String, Map<Long, PortalLink>> PORTALS_BY_DIM = new ConcurrentHashMap<>();
-    private static final Set<String> INITIALIZED_DIMS = ConcurrentHashMap.newKeySet();
-
-    private static int tickCounter = 0;
-    private static int lastObservedRailwaysVersion = Integer.MIN_VALUE;
-    private static final Map<UUID, GraphScan> GRAPH_SCANS = new HashMap<>();
+    // Only the server updates graph ownership. Lookup tables remain available to train workers.
+    private static final Map<UUID, GraphIndex> GRAPHS = new HashMap<>();
+    private static final Map<String, DimensionTracks> APPLIED = new ConcurrentHashMap<>();
+    private static final Map<String, TrackSampleRetries<DesiredEdge>> RETRIES = new HashMap<>();
+    private static final Set<String> LOADED = new HashSet<>();
+    private static int tickCounter;
     private static volatile long syncGeneration = 0L;
 
     public static long syncGeneration() {
@@ -113,6 +152,54 @@ public final class CreateTrackGraphBridge {
 
     private CreateTrackGraphBridge() {}
 
+    static void refreshCurves(TrackBlockEntity track, Set<UUID> graphs) {
+        if (!(track.getLevel() instanceof ServerLevel level)) return;
+        String dim = level.dimension().location().toString();
+        DimensionTracks tracks = APPLIED.get(dim);
+        if (tracks == null) return;
+        for (var curve : track.getConnections().values()) {
+            var a = curve.starts.getFirst();
+            var b = curve.starts.getSecond();
+            var from = new TrackNodeLocation.DiscoveredLocation(level, a).withYOffset(curve.yOffsetAt(a));
+            var to = new TrackNodeLocation.DiscoveredLocation(level, b).withYOffset(curve.yOffsetAt(b));
+            long base = edgeId(dim, from, to);
+            DesiredEdge primary = tracks.edges.get(base);
+            if (primary != null) refreshCurve(primary, curve, graphs);
+            for (var node = tracks.nodes.get(nodeId(from)); node != null; node = node.next) {
+                if (primary != null && primary.ref.graph == node.graph) continue;
+                DesiredEdge other = tracks.edges.get(parallelId(base, node.graph.id));
+                if (other != null) refreshCurve(other, curve, graphs);
+            }
+        }
+    }
+
+    private static void refreshCurve(DesiredEdge installed, BezierConnection curve, Set<UUID> graphs) {
+        var ref = installed.ref;
+        if (!ref.edge.isTurn()) return;
+        BezierConnection original = ref.edge.getTurn();
+        var start = original.bePositions.getFirst();
+        BezierConnection oriented = start.equals(curve.bePositions.getFirst()) ? curve : curve.secondary();
+        if (!start.equals(oriented.bePositions.getFirst())
+                || !original.bePositions.getSecond().equals(oriented.bePositions.getSecond())) return;
+        long shape = hashBezierConnection(oriented);
+        TrackMaterial material = oriented.getMaterial();
+        if (installed.signature.bezierHash == shape
+                && Objects.equals(installed.signature.materialId, material == null ? null : material.id)) return;
+        if (original == oriented || (original.getMaterial() == material && hashBezierConnection(original) == shape)) {
+            CreateCurveOverrides.forget(original);
+        } else {
+            CreateCurveOverrides.replace(original, oriented);
+        }
+        graphs.add(ref.graph.id);
+    }
+
+    private static void forgetCurve(DesiredEdge old, DesiredEdge replacement) {
+        if (old != null && old.ref.edge.isTurn() &&
+                (replacement == null || old.ref.edge.getTurn() != replacement.ref.edge.getTurn())) {
+            CreateCurveOverrides.forget(old.ref.edge.getTurn());
+        }
+    }
+
     /** Registers NeoForge server lifecycle and tick hooks (idempotent). */
     public static void register() {
         if (!REGISTERED.compareAndSet(false, true)) {
@@ -120,6 +207,7 @@ public final class CreateTrackGraphBridge {
         }
         NeoForge.EVENT_BUS.addListener(CreateTrackGraphBridge::onServerStarted);
         NeoForge.EVENT_BUS.addListener(CreateTrackGraphBridge::onServerStopping);
+        NeoForge.EVENT_BUS.addListener(CreateTrackGraphBridge::onLevelLoad);
         NeoForge.EVENT_BUS.addListener(CreateTrackGraphBridge::onServerTickPost);
     }
 
@@ -183,11 +271,8 @@ public final class CreateTrackGraphBridge {
         if (!isCreateEdge(hexieEdgeId)) {
             return Optional.empty();
         }
-        Map<Long, DesiredEdge> map = SYNCED_EDGES_BY_DIM.get(normalizeDimension(dimensionId));
-        if (map == null) {
-            return Optional.empty();
-        }
-        DesiredEdge synced = map.get(hexieEdgeId);
+        DimensionTracks tracks = APPLIED.get(normalizeDimension(dimensionId));
+        DesiredEdge synced = tracks == null ? null : tracks.edges.get(hexieEdgeId);
         return synced == null ? Optional.empty() : Optional.of(synced.ref());
     }
 
@@ -198,185 +283,229 @@ public final class CreateTrackGraphBridge {
         }
         String dim = normalizeDimension(dimensionId);
         long id = edgeId(dim, a.getLocation(), b.getLocation());
-        Map<Long, DesiredEdge> map = SYNCED_EDGES_BY_DIM.get(dim);
-        if (map == null || !map.containsKey(id)) {
-            return Optional.empty();
+        DimensionTracks tracks = APPLIED.get(dim);
+        if (tracks == null) return Optional.empty();
+        DesiredEdge primary = tracks.edges.get(id);
+        if (primary != null && ((primary.ref.from == a && primary.ref.to == b)
+                || (primary.ref.from == b && primary.ref.to == a))) return Optional.of(id);
+        for (CreateNodeRef ref = tracks.nodes.get(nodeId(a.getLocation())); ref != null; ref = ref.next) {
+            if (ref.node != a) continue;
+            long parallel = parallelId(id, ref.graph.id);
+            return tracks.edges.containsKey(parallel) ? Optional.of(parallel) : Optional.empty();
         }
-        return Optional.of(id);
+        return primary == null ? Optional.empty() : Optional.of(id);
     }
 
-    /** Thread-safe lookup of the live Create {@link TrackNode} reference for a synced HeXie node ID. */
+    private static long parallelId(long edge, UUID graph) {
+        long h = mix64(edge ^ graph.getMostSignificantBits());
+        return CREATE_EDGE_TAG | (mix64(h ^ graph.getLeastSignificantBits()) & ~TAG_MASK);
+    }
+
+    /** Preserve existing position-based IDs across ordinary merges; disambiguate real parallel owners. */
+    private static long ownedEdgeId(String dim, TrackGraph graph, TrackNode from, TrackNode to,
+                                    long base, DimensionEdits delta) {
+        DesiredEdge assigned = delta.edges.get(base);
+        if (assigned != null && assigned.ref.graph != graph) return parallelId(base, graph.id);
+        DimensionTracks live = APPLIED.get(dim);
+        if (live == null) return base;
+        DesiredEdge previous = live.edges.get(base);
+        if (previous != null && previous.ref.graph.id.equals(graph.id)) return base;
+        // A second owner must keep its ID even when the original graph has since been removed.
+        long parallel = parallelId(base, graph.id);
+        if (live.edges.containsKey(parallel)) return parallel;
+        if (previous == null) return base;
+        TrackGraph other = Create.RAILWAYS.trackNetworks.get(previous.ref.graph.id);
+        if (other == null) return base;
+        TrackNode a = other.locateNode(from.getLocation());
+        TrackNode b = other.locateNode(to.getLocation());
+        if (a == null || b == null) return base;
+        var forward = other.getConnectionsFrom(a);
+        var reverse = other.getConnectionsFrom(b);
+        return (forward != null && forward.containsKey(b)) || (reverse != null && reverse.containsKey(a))
+                ? parallelId(base, graph.id) : base;
+    }
+
     public static Optional<CreateNodeRef> lookupNode(String dimensionId, long hexieNodeId) {
         if (!isCreateNode(hexieNodeId)) {
             return Optional.empty();
         }
-        Map<Long, CreateNodeRef> map = NODES_BY_DIM.get(normalizeDimension(dimensionId));
-        return map == null ? Optional.empty() : Optional.ofNullable(map.get(hexieNodeId));
+        DimensionTracks tracks = APPLIED.get(normalizeDimension(dimensionId));
+        return tracks == null ? Optional.empty() : Optional.ofNullable(tracks.nodes.get(hexieNodeId));
     }
 
     private static void onServerStarted(ServerStartedEvent event) {
         clearState();
-        syncAllDimensions(event.getServer(), true);
-        syncGeneration++;
+        // Before restoring consists, also prune persisted edges in dimensions that are now empty.
+        // Give coincident edges a stable primary owner across restarts.
+        syncAllDimensions(event.getServer(), new TreeSet<>(Create.RAILWAYS.trackNetworks.keySet()), true);
     }
 
     private static void onServerStopping(ServerStoppingEvent event) {
         clearState();
     }
 
+    private static void onLevelLoad(LevelEvent.Load event) {
+        if (event.getLevel() instanceof ServerLevel level) LOADED.add(level.dimension().location().toString());
+    }
+
     private static void onServerTickPost(ServerTickEvent.Post event) {
-        GlobalRailwayManager railways = Create.RAILWAYS;
-        if (railways == null || railways.trackNetworks == null) {
-            return;
+        if (++tickCounter < EDIT_BATCH_TICKS) return;
+        tickCounter = 0;
+        Set<UUID> changed = CreateTrackChanges.takeGraphs();
+        if (changed.isEmpty() && LOADED.isEmpty() && RETRIES.isEmpty()) return;
+        if (!LOADED.isEmpty()) {
+            changed = new HashSet<>(changed);
+            for (var entry : GRAPHS.entrySet()) {
+                if (!Collections.disjoint(entry.getValue().levels.keySet(), LOADED)) changed.add(entry.getKey());
+            }
         }
-        tickCounter = (tickCounter + 1) % DIGEST_CHECK_INTERVAL_TICKS;
-        if (railways.version == lastObservedRailwaysVersion && !graphChanged(railways, tickCounter)) return;
-        syncAllDimensions(event.getServer(), false);
-        syncGeneration++;
+        syncAllDimensions(event.getServer(), changed, false);
+        LOADED.clear();
     }
 
     private static void clearState() {
-        SYNCED_EDGES_BY_DIM.clear();
-        NODES_BY_DIM.clear();
-        PORTALS_BY_DIM.clear();
-        INITIALIZED_DIMS.clear();
+        GRAPHS.clear();
+        APPLIED.clear();
+        CreateCurveOverrides.clear();
+        RETRIES.clear();
+        LOADED.clear();
+        CreateTrackChanges.clear();
         tickCounter = 0;
-        lastObservedRailwaysVersion = Integer.MIN_VALUE;
-        GRAPH_SCANS.clear();
         syncGeneration = 0L;
     }
 
-    // Create's checksum covers node IDs only. Rewiring, changes to curves and RailX
-    // splits still need inspection. Keep the same five-tick coverage without putting
-    // every connection lookup on the same server tick.
-    private record GraphScan(TrackGraph graph, UUID graphId, TrackNodeLocation[] locations, long[] nodes,
-                             int phase) {}
+    private static final class DimensionTracks {
+        final Map<Long, DesiredEdge> edges = new ConcurrentHashMap<>();
+        final Map<Long, CreateNodeRef> nodes = new ConcurrentHashMap<>();
+        final Map<Long, PortalLink> portals = new HashMap<>();
+    }
 
-    private static boolean graphChanged(GlobalRailwayManager railways, int slice) {
-        boolean railx = RailxCompat.isLoaded();
-        int seen = 0;
-        for (var entry : railways.trackNetworks.entrySet()) {
-            TrackGraph graph = entry.getValue();
-            if (graph == null) continue;
-            seen++;
-            var scan = GRAPH_SCANS.get(entry.getKey());
-            if (scan == null || scan.graph != graph || !scan.graphId.equals(graph.id)
-                    || scan.locations.length != graph.getNodes().size()) return true;
-            int first = (slice + scan.phase) % DIGEST_CHECK_INTERVAL_TICKS;
-            for (int i = first; i < scan.locations.length; i += DIGEST_CHECK_INTERVAL_TICKS) {
-                TrackNodeLocation loc = scan.locations[i];
-                var node = graph.locateNode(loc);
-                if (node == null || nodeDigest(node, loc, graph.getConnectionsFrom(node), railx) != scan.nodes[i]) {
-                    return true;
+    // Keep only IDs per physical graph. A split/merge can transfer an ID between graphs in one batch.
+    private static final class OwnedIds {
+        final LongArrayList edges = new LongArrayList();
+        final LongArrayList nodes = new LongArrayList();
+        final LongArrayList portals = new LongArrayList();
+    }
+
+    private static final class GraphIndex {
+        final Map<String, OwnedIds> levels = new HashMap<>();
+        final Set<UUID> neighbours = new HashSet<>();
+
+        OwnedIds ids(String dim) {
+            return levels.computeIfAbsent(dim, k -> new OwnedIds());
+        }
+    }
+
+    private static final class DimensionEdits {
+        final LongOpenHashSet oldEdges = new LongOpenHashSet();
+        final LongOpenHashSet oldNodes = new LongOpenHashSet();
+        final Set<UUID> owners = new HashSet<>();
+        final LongOpenHashSet oldPortals = new LongOpenHashSet();
+        final Long2ObjectLinkedOpenHashMap<DesiredEdge> edges = new Long2ObjectLinkedOpenHashMap<>();
+        final Long2ObjectOpenHashMap<CreateNodeRef> nodes = new Long2ObjectOpenHashMap<>();
+        final Long2ObjectOpenHashMap<PortalLink> portals = new Long2ObjectOpenHashMap<>();
+
+        void include(UUID owner, OwnedIds ids) {
+            owners.add(owner);
+            oldEdges.addAll(ids.edges);
+            oldNodes.addAll(ids.nodes);
+            oldPortals.addAll(ids.portals);
+        }
+    }
+
+    private static void syncAllDimensions(MinecraftServer server, Set<UUID> edits, boolean initial) {
+        Map<UUID, TrackGraph> samplingGraphs = new HashMap<>();
+        Map<String, DimensionEdits> batch = new HashMap<>();
+        Set<UUID> neighbours = new HashSet<>();
+        // A straight can snap to a curve across a RailX boundary. Include the old and new partner.
+        for (UUID id : edits) {
+            GraphIndex previous = GRAPHS.get(id);
+            if (previous != null) neighbours.addAll(previous.neighbours);
+            GraphIndex current = refreshGraph(id, samplingGraphs, batch);
+            if (current != null) neighbours.addAll(current.neighbours);
+        }
+        for (UUID id : neighbours) {
+            if (!edits.contains(id)) refreshGraph(id, samplingGraphs, batch);
+        }
+
+        boolean changed = false;
+        for (ServerLevel level : server.getAllLevels()) {
+            String dim = level.dimension().location().toString();
+            DimensionEdits delta = batch.get(dim);
+            boolean load = LOADED.contains(dim);
+            if (delta == null && !initial && !load && !RETRIES.containsKey(dim)) continue;
+            if (delta == null) delta = new DimensionEdits();
+            if (load) {
+                RETRIES.remove(dim);
+                DimensionTracks old = APPLIED.get(dim);
+                if (old != null) old.nodes.clear();
+                if (old != null) {
+                    delta.oldEdges.addAll(old.edges.keySet());
+                    delta.oldPortals.addAll(old.portals.keySet());
                 }
             }
+            var retry = RETRIES.get(dim);
+            if (retry != null) {
+                DimensionEdits target = delta;
+                retry.collectDue((id, edge) -> {
+                    if (!target.oldEdges.contains(id.longValue())) target.edges.putIfAbsent(id.longValue(), edge);
+                });
+                if (delta.edges.isEmpty() && !batch.containsKey(dim)) continue;
+            }
+            changed |= reconcile(level, dim, delta, samplingGraphs);
         }
-        return seen != GRAPH_SCANS.size();
-    }
-
-    private static long nodeDigest(TrackNode node, TrackNodeLocation loc,
-                                   Map<TrackNode, TrackEdge> connections, boolean railx) {
-        long h = mix64(System.identityHashCode(node) ^ ((long) node.getNetId() << 32));
-        h = mix64(h ^ System.identityHashCode(loc.getDimension()));
-        h = mixVec(h, loc.getLocation());
-        h = mixVec(h, node.getNormal());
-        if (railx) {
-            var target = RailxCompat.splitTarget(node);
-            if (target != null) h = mix64(h ^ target.getMostSignificantBits() ^ target.getLeastSignificantBits());
-        }
-
-        // Combine per node before adding to the graph. Equal-length rewiring must change the
-        // result, while reordering a map's entries must leave it unchanged.
-        if (connections == null || connections.isEmpty()) return h;
-        long outgoing = 0L;
-        for (TrackEdge edge : connections.values()) {
-            if (edge == null) continue;
-            long e = mix64(System.identityHashCode(edge) ^ ((long) System.identityHashCode(edge.node2) << 32));
-            e = mix64(e ^ Double.doubleToLongBits(edge.getLength()));
-            // Material IDs are immutable. This signature is session-local, like the node IDs above.
-            e = mix64(e ^ System.identityHashCode(edge.getTrackMaterial()));
-            if (edge.isTurn()) e = mix64(e ^ hashBezierConnection(edge.getTurn()));
-            outgoing += e;
-        }
-        return mix64(h ^ outgoing);
-    }
-
-    /** One temporary snapshot per loaded level, populated before any live graph is edited. */
-    private static final class DimensionTracks {
-        final ServerLevel level;
-        final Map<Long, DesiredEdge> edges = new LinkedHashMap<>();
-        final Map<Long, CreateNodeRef> nodes = new HashMap<>();
-        final Map<Long, PortalLink> portals = new LinkedHashMap<>();
-
-        DimensionTracks(ServerLevel level) {
-            this.level = level;
-        }
-
-        void reconcile(String dim, boolean forceFull) {
-            boolean first = INITIALIZED_DIMS.add(dim) || forceFull;
-            reconcileNodes(dim, nodes);
-            reconcileDimensionEdges(level, dim, edges, first);
-            reconcileDimensionPortals(level, dim, portals);
+        if (changed) {
+            CreateTrackChanges.tracksApplied(edits, neighbours);
+            syncGeneration++;
         }
     }
 
-    private static void syncAllDimensions(MinecraftServer server, boolean forceFull) {
+    private static GraphIndex refreshGraph(UUID id, Map<UUID, TrackGraph> samplingGraphs,
+                                           Map<String, DimensionEdits> batch) {
+        GraphIndex previous = GRAPHS.remove(id);
+        if (previous != null) {
+            previous.levels.forEach((dim, ids) -> batch.computeIfAbsent(dim, k -> new DimensionEdits()).include(id, ids));
+        }
         GlobalRailwayManager railways = Create.RAILWAYS;
-        if (server == null || railways == null || railways.trackNetworks == null) return;
-        Map<String, DimensionTracks> levels = new LinkedHashMap<>();
-        for (ServerLevel level : server.getAllLevels()) {
-            levels.put(level.dimension().location().toString(), new DimensionTracks(level));
-        }
-        if (levels.isEmpty()) return;
-
-        lastObservedRailwaysVersion = railways.version;
-        GRAPH_SCANS.clear();
-        boolean railx = RailxCompat.isLoaded();
-        for (var entry : railways.trackNetworks.entrySet()) {
-            var graph = entry.getValue();
-            if (graph == null) continue;
-            var locations = graph.getNodes().toArray(TrackNodeLocation[]::new);
-            long[] nodes = new long[locations.length];
-            for (int i = 0; i < locations.length; i++) {
-                var loc = locations[i];
-                var node = graph.locateNode(loc);
-                if (node == null) continue;
-                var connections = graph.getConnectionsFrom(node);
-                nodes[i] = nodeDigest(node, loc, connections, railx);
-                collectNode(levels, graph, loc, node, connections);
-            }
-            // Offset small graphs as well, independently of subsequent map iteration order.
-            int phase = GRAPH_SCANS.size() % DIGEST_CHECK_INTERVAL_TICKS;
-            GRAPH_SCANS.put(entry.getKey(), new GraphScan(graph, graph.id, locations, nodes, phase));
-        }
-        levels.forEach((dim, tracks) -> tracks.reconcile(dim, forceFull));
-    }
-
-    private static void collectNode(Map<String, DimensionTracks> levels, TrackGraph graph,
-                                    TrackNodeLocation loc, TrackNode node, Map<TrackNode, TrackEdge> connections) {
-        String dim = dimensionIdOf(loc);
-        long id = nodeId(dim, loc);
-        DimensionTracks tracks = levels.get(dim);
-        if (tracks != null) tracks.nodes.put(id, new CreateNodeRef(graph, node));
-
-        if (connections == null) return;
-        for (var entry : connections.entrySet()) {
-            TrackNode other = entry.getKey();
-            TrackEdge edge = entry.getValue();
-            if (other == null || edge == null) continue;
-            TrackNodeLocation next = other.getLocation();
-            String otherDim = dimensionIdOf(next);
-            if (edge.isInterDimensional() || !dim.equals(otherDim)) {
-                collectPortalLink(levels, dim, id, otherDim, nodeId(otherDim, next));
-            } else if (tracks != null) {
-                DesiredEdge desired = canonicalEdge(dim, graph, node, id, other, edge);
-                if (desired != null) tracks.edges.put(desired.edgeId(), desired);
+        TrackGraph graph = railways.trackNetworks.get(id);
+        if (graph == null) return null;
+        GraphIndex index = new GraphIndex();
+        for (TrackNodeLocation loc : graph.getNodes()) {
+            TrackNode node = graph.locateNode(loc);
+            if (node == null) continue;
+            UUID partner = RailxCompat.splitTarget(node);
+            if (partner != null) index.neighbours.add(partner);
+            String dim = dimensionIdOf(loc);
+            long nodeId = nodeId(dim, loc);
+            DimensionEdits delta = batch.computeIfAbsent(dim, k -> new DimensionEdits());
+            OwnedIds ids = index.ids(dim);
+            ids.nodes.add(nodeId);
+            delta.owners.add(id);
+            delta.nodes.put(nodeId, new CreateNodeRef(graph, node, delta.nodes.get(nodeId)));
+            var connections = graph.getConnectionsFrom(node);
+            if (connections == null) continue;
+            for (var entry : connections.entrySet()) {
+                TrackNode other = entry.getKey();
+                TrackEdge edge = entry.getValue();
+                if (other == null || edge == null) continue;
+                TrackNodeLocation next = other.getLocation();
+                String otherDim = dimensionIdOf(next);
+                if (edge.isInterDimensional() || !dim.equals(otherDim)) {
+                    collectPortalLink(batch, index, dim, nodeId, otherDim, nodeId(otherDim, next));
+                    continue;
+                }
+                DesiredEdge desired = canonicalEdge(dim, graph, samplingGraphs, node, nodeId, partner, other, edge, delta);
+                if (desired == null) continue;
+                ids.edges.add(desired.edgeId());
+                delta.edges.put(desired.edgeId(), desired);
             }
         }
+        GRAPHS.put(id, index);
+        return index;
     }
 
-    private static DesiredEdge canonicalEdge(String dim, TrackGraph graph, TrackNode u, long uId,
-                                              TrackNode v, TrackEdge edge) {
+    private static DesiredEdge canonicalEdge(String dim, TrackGraph graph, Map<UUID, TrackGraph> samplingGraphs,
+                                             TrackNode u, long uId, UUID uPartner, TrackNode v, TrackEdge edge, DimensionEdits delta) {
         int order = compareLocations(u.getLocation(), v.getLocation());
         if (order == 0 || !usable(edge)) return null;
         var reverseConnections = graph.getConnectionsFrom(v);
@@ -387,14 +516,18 @@ public final class CreateTrackGraphBridge {
         long vId = nodeId(dim, v.getLocation());
         long from = inverted ? vId : uId;
         long to = inverted ? uId : vId;
-        long id = canonicalEdgeId(dim, from, to);
+        long id = ownedEdgeId(dim, graph, u, v, canonicalEdgeId(dim, from, to), delta);
         // Create renders only the primary curve. Its direction can differ from the stored one.
         boolean primaryReversed = edge.isTurn() && !edge.getTurn().primary
                 && reverse != null && reverse.isTurn() && reverse.getTurn().primary && usable(reverse);
         TrackEdge sample = primaryReversed ? reverse : edge;
         CreateEdgeRef ref = new CreateEdgeRef(graph, inverted ? v : u, inverted ? u : v, sample,
                 inverted != primaryReversed);
-        return new DesiredEdge(id, from, to, ref, computeSignature(graph, from, to, sample, ref.edgeInverted()));
+        UUID vPartner = RailxCompat.splitTarget(v);
+        TrackGraph connected = DesiredEdge.samplingGraph(ref, uPartner, vPartner, samplingGraphs);
+        return new DesiredEdge(id, from, to, ref, primaryReversed ? edge : reverse,
+                inverted ? vPartner : uPartner, inverted ? uPartner : vPartner,
+                computeSignature(graph, connected, from, to, sample, ref.edgeInverted()));
     }
 
     private static boolean usable(TrackEdge edge) {
@@ -403,7 +536,7 @@ public final class CreateTrackGraphBridge {
         return Double.isFinite(length) && length > 1e-6;
     }
 
-    private static void collectPortalLink(Map<String, DimensionTracks> levels,
+    private static void collectPortalLink(Map<String, DimensionEdits> levels, GraphIndex index,
                                           String dimU, long nodeIdU, String dimV, long nodeIdV) {
         int dimCmp = dimU.compareTo(dimV);
         boolean swap = dimCmp > 0 || (dimCmp == 0 && Long.compare(nodeIdU, nodeIdV) > 0);
@@ -413,85 +546,96 @@ public final class CreateTrackGraphBridge {
         long toNode = swap ? nodeIdU : nodeIdV;
 
         long portalId = packPortalId(fromDim, fromNode, toDim, toNode);
-        DimensionTracks from = levels.get(fromDim);
-        DimensionTracks to = levels.get(toDim);
-        DimensionTracks loaded = from != null ? from : to;
-        if (loaded == null || loaded.portals.containsKey(portalId)) return;
+        DimensionEdits from = levels.computeIfAbsent(fromDim, k -> new DimensionEdits());
+        if (from.portals.containsKey(portalId)) return;
         PortalLink link = new PortalLink(portalId, Id.parse(fromDim), fromNode, Id.parse(toDim), toNode, true);
-        if (from != null) from.portals.put(portalId, link);
-        if (to != null) to.portals.put(portalId, link);
+        from.portals.put(portalId, link);
+        index.ids(fromDim).portals.add(portalId);
+        levels.computeIfAbsent(toDim, k -> new DimensionEdits()).portals.put(portalId, link);
+        index.ids(toDim).portals.add(portalId);
     }
 
-    private static void reconcileNodes(String dim, Map<Long, CreateNodeRef> desiredNodes) {
-        Map<Long, CreateNodeRef> target = NODES_BY_DIM.computeIfAbsent(dim, k -> new ConcurrentHashMap<>());
-        target.keySet().removeIf(id -> !desiredNodes.containsKey(id));
-        target.putAll(desiredNodes);
-    }
-
-    private static void reconcileDimensionEdges(
-            ServerLevel level,
-            String dim,
-            Map<Long, DesiredEdge> desired,
-            boolean prunePersistedStale) {
+    private static boolean reconcile(ServerLevel level, String dim, DimensionEdits delta,
+                                     Map<UUID, TrackGraph> samplingGraphs) {
         TrackNetwork net = NeoForgeHexieServerState.trackNetwork(level);
-        if (net == null) {
-            return;
-        }
         ExternalTrackSink sink = NeoForgeHexieServerState.externalTrackSink(level);
-        if (sink == null) {
-            return;
-        }
-
-        Map<Long, DesiredEdge> synced = SYNCED_EDGES_BY_DIM.computeIfAbsent(dim, k -> new ConcurrentHashMap<>());
+        boolean first = !APPLIED.containsKey(dim);
+        DimensionTracks live = APPLIED.computeIfAbsent(dim, k -> new DimensionTracks());
         TrackEdgeUpdates updates = new TrackEdgeUpdates(net.graph());
-        updates.removeMissing(synced.keySet(), desired.keySet(), prunePersistedStale, CreateTrackGraphBridge::isCreateEdge);
-
-        for (DesiredEdge want : desired.values()) {
-            long id = want.edgeId();
-            DesiredEdge previous = synced.get(id);
-            if (previous == null || !previous.signature().equals(want.signature()) || !net.hasEdge(id)) {
-                try {
-                    updates.replaceIfChanged(sampleCanonicalEdge(want));
-                } catch (RuntimeException ex) {
-                    LOGGER.debug("Skipping non-sampleable Create edge {} in {}: {}", id, dim, ex.getMessage());
-                    continue;
-                }
+        // Compute deletions only after every edited graph has supplied its new ownership.
+        delta.oldEdges.removeAll(delta.edges.keySet());
+        var retry = RETRIES.get(dim);
+        if (retry != null) delta.oldEdges.forEach((long id) -> retry.discard(id));
+        updates.removeMissing(delta.oldEdges, delta.edges.keySet(), first, CreateTrackGraphBridge::isCreateEdge);
+        for (var it = delta.edges.long2ObjectEntrySet().fastIterator(); it.hasNext();) {
+            DesiredEdge want = it.next().getValue();
+            DesiredEdge old = live.edges.get(want.edgeId);
+            if (old != null && old.signature.equals(want.signature) && net.hasEdge(want.edgeId)) {
+                if (retry != null) retry.discard(want.edgeId);
+                if (old.equals(want)) it.remove();
+                continue;
             }
-            // A split or merge can change the live graph references without changing the shape.
-            synced.put(id, want);
+            try {
+                updates.replaceIfChanged(sampleCanonicalEdge(want, want.samplingGraph(samplingGraphs)));
+            } catch (RuntimeException ex) {
+                if (RETRIES.computeIfAbsent(dim, k -> new TrackSampleRetries<>()).failed(want.edgeId, want)) {
+                    LOGGER.warn("Create edge {} in {} could not be sampled, keeping it pending", want.edgeId, dim, ex);
+                }
+                it.remove();
+            }
         }
         long revision = net.topologyRevision();
         updates.applyTo(sink);
-        synced.keySet().retainAll(desired.keySet());
-        // A RailX split can change ownership or its partner without changing any sampled rail.
-        if (!desired.isEmpty() && net.topologyRevision() == revision) {
-            net.invalidateConnections();
-        }
-    }
-
-    private static void reconcileDimensionPortals(
-            ServerLevel level, String dim, Map<Long, PortalLink> desiredPortals) {
-        ExternalTrackSink sink = NeoForgeHexieServerState.externalTrackSink(level);
-        if (sink == null) {
-            return;
-        }
-        Map<Long, PortalLink> syncedPortals = PORTALS_BY_DIM.computeIfAbsent(dim, k -> new ConcurrentHashMap<>());
-        syncedPortals.keySet().removeIf(id -> {
-            if (desiredPortals.containsKey(id)) return false;
-            sink.removePortalLink(id);
-            return true;
-        });
-        desiredPortals.forEach((id, link) -> {
-            if (!link.equals(syncedPortals.get(id))) {
-                sink.addPortalLink(link);
-                syncedPortals.put(id, link);
+        if (retry != null) {
+            for (DesiredEdge edge : delta.edges.values()) {
+                if (retry.discard(edge.edgeId)) CreateTrackChanges.pointsChanged(edge.ref.graph());
             }
-        });
+            if (retry.isEmpty()) RETRIES.remove(dim);
+        }
+        LongOpenHashSet reconnected = null;
+        boolean edgesChanged = !delta.edges.isEmpty();
+        for (long id : delta.oldEdges) {
+            DesiredEdge removed = live.edges.remove(id);
+            forgetCurve(removed, null);
+            edgesChanged |= removed != null;
+        }
+        for (DesiredEdge edge : delta.edges.values()) {
+            DesiredEdge old = live.edges.put(edge.edgeId, edge);
+            forgetCurve(old, edge);
+            if (first || old == null) continue;
+            if (!old.ref.graph.id.equals(edge.ref.graph.id)
+                    || !Objects.equals(old.fromPartner, edge.fromPartner)
+                    || !Objects.equals(old.toPartner, edge.toPartner)
+                    || (old.opposite == null) != (edge.opposite == null)) {
+                if (reconnected == null) reconnected = new LongOpenHashSet();
+                reconnected.add(edge.edgeId);
+            }
+        }
+        delta.oldNodes.addAll(delta.nodes.keySet());
+        for (long id : delta.oldNodes) {
+            CreateNodeRef before = live.nodes.get(id);
+            CreateNodeRef after = delta.nodes.get(id);
+            for (var ref = before; ref != null; ref = ref.next) {
+                if (!delta.owners.contains(ref.graph.id)) after = new CreateNodeRef(ref.graph, ref.node, after);
+            }
+            if (after == null) live.nodes.remove(id);
+            else if (!after.equals(before)) live.nodes.put(id, after);
+        }
+        for (long id : delta.oldPortals) {
+            if (!delta.portals.containsKey(id) && live.portals.remove(id) != null) sink.removePortalLink(id);
+        }
+        for (PortalLink link : delta.portals.values()) {
+            if (link.equals(live.portals.get(link.portalId()))) continue;
+            sink.addPortalLink(link);
+            live.portals.put(link.portalId(), link);
+        }
+        // Ownership, reverse edges and split partners can change without a geometry patch.
+        if (reconnected != null) net.sourceConnectionsChanged(reconnected);
+        return first || edgesChanged || net.topologyRevision() != revision;
     }
 
-    private static EdgeGeometry sampleCanonicalEdge(DesiredEdge want) {
+    private static EdgeGeometry sampleCanonicalEdge(DesiredEdge want, TrackGraph samplingGraph) {
         CreateEdgeRef ref = want.ref();
-        TrackGraph samplingGraph = RailxCompat.connected(Create.RAILWAYS, ref.graph());
         EdgeGeometry geom = CreateTrackGeometry.sampleToEdgeGeometry(
                 want.edgeId(), want.fromNodeId(), want.toNodeId(), 1L, samplingGraph, ref.edge());
         if (!ref.edgeInverted()) {
@@ -511,14 +655,10 @@ public final class CreateTrackGraphBridge {
     }
 
     private static EdgeSignature computeSignature(
-            TrackGraph graph, long fromNodeId, long toNodeId, TrackEdge edge, boolean edgeInverted) {
-        TrackGraph endpointGraph = (!edge.isTurn() && RailxCompat.isLoaded())
-                ? RailxCompat.connected(Create.RAILWAYS, graph)
-                : graph;
-        Vec3 p0 = edge.isTurn() ? edge.getPosition(graph, 0.0)
-                : RailxCompat.straightEndpoint(endpointGraph, edge, true);
-        Vec3 p1 = edge.isTurn() ? edge.getPosition(graph, 1.0)
-                : RailxCompat.straightEndpoint(endpointGraph, edge, false);
+            TrackGraph graph, TrackGraph endpointGraph, long fromNodeId, long toNodeId, TrackEdge edge, boolean edgeInverted) {
+        BezierConnection turn = edge.isTurn() ? CreateCurveOverrides.curve(edge) : null;
+        Vec3 p0 = turn != null ? turn.starts.getFirst() : edge.getPosition(endpointGraph, 0.0);
+        Vec3 p1 = turn != null ? turn.starts.getSecond() : edge.getPosition(endpointGraph, 1.0);
         Vec3 n0 = edge.node1.getNormal();
         Vec3 n1 = edge.node2.getNormal();
         if (n0 == null) {
@@ -527,19 +667,17 @@ public final class CreateTrackGraphBridge {
         if (n1 == null) {
             n1 = new Vec3(0.0, 1.0, 0.0);
         }
-        long bezierHash = 0L;
+        TrackMaterial mat = turn == null ? edge.getTrackMaterial() : turn.getMaterial();
+        long bezierHash;
         if (edge.isTurn()) {
-            bezierHash = hashBezierConnection(edge.getTurn());
+            bezierHash = hashBezierConnection(turn);
         } else {
-            // Straight edges snap endpoints to adjacent curve joints (CreateTrackGeometry.findAdjacentCurveJoint).
-            // Include adjacent curve hashes so adding/removing/modifying a neighboring curve refreshes the straight edge!
-            long adjHash = 0L;
-            adjHash ^= hashAdjacentCurves(endpointGraph, edge.node1, edge);
-            adjHash ^= Long.rotateLeft(hashAdjacentCurves(endpointGraph, edge.node2, edge), 17);
-            bezierHash = adjHash;
+            double height = TrackRailSurface.surfaceHeight(mat);
+            var start = CreateTrackGeometry.findAdjacentCurveJoint(endpointGraph, graph, edge.node1, p0, p1, height);
+            var end = CreateTrackGeometry.findAdjacentCurveJoint(endpointGraph, graph, edge.node2, p1, p0, height);
+            bezierHash = hashJoint(start) ^ Long.rotateLeft(hashJoint(end), 17);
         }
-        TrackMaterial mat = edge.getTrackMaterial();
-        String matId = (mat != null && mat.id != null) ? mat.id.toString() : "";
+        ResourceLocation matId = mat == null ? null : mat.id;
         return new EdgeSignature(
                 fromNodeId, toNodeId,
                 p0.x, p0.y, p0.z,
@@ -547,7 +685,7 @@ public final class CreateTrackGraphBridge {
                 n0.x, n0.y, n0.z,
                 n1.x, n1.y, n1.z,
                 edge.isTurn(),
-                edge.getLength(),
+                turn == null ? edge.getLength() : turn.getLength(),
                 bezierHash,
                 matId,
                 edgeInverted);
@@ -556,6 +694,9 @@ public final class CreateTrackGraphBridge {
     private static long hashBezierConnection(BezierConnection c) {
         if (c == null) return 0L;
         long h = 0x517C_C1B7_2722_0A95L;
+        h = mix64(h ^ (c.primary ? 1L : 0L));
+        h = mix64(h ^ c.bePositions.getFirst().asLong());
+        h = mix64(h ^ c.bePositions.getSecond().asLong());
         h = mixVec(h, c.starts.getFirst());
         h = mixVec(h, c.starts.getSecond());
         h = mixVec(h, c.axes.getFirst());
@@ -570,24 +711,10 @@ public final class CreateTrackGraphBridge {
         return h;
     }
 
-    private static long hashAdjacentCurves(TrackGraph graph, TrackNode node, TrackEdge self) {
-        if (graph == null || node == null) return 0L;
-        TrackNode resolved = graph.locateNode(node.getLocation());
-        if (resolved == null) resolved = node;
-        Map<TrackNode, TrackEdge> conns = graph.getConnectionsFrom(resolved);
-        if (conns == null || conns.isEmpty()) return 0L;
-        long acc = 0L;
-        for (TrackEdge other : conns.values()) {
-            if (other == null || other == self || !other.isTurn()) continue;
-            long h = hashBezierConnection(other.getTurn());
-            TrackMaterial om = other.getTrackMaterial();
-            if (om != null && om.id != null) {
-                h = mix64(h ^ om.id.toString().hashCode());
-            }
-            // Order-independent accumulation across connection map order.
-            acc += h;
-        }
-        return acc;
+    private static long hashJoint(CreateTrackGeometry.AdjacentJoint joint) {
+        if (joint == null) return 0L;
+        long hash = hashBezierConnection(joint.curve());
+        return joint.first() ? hash : ~hash;
     }
 
     private static String dimensionIdOf(TrackNodeLocation loc) {

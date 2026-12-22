@@ -61,12 +61,12 @@ public final class RouteSearch {
     private SearchStep result;
 
     public RouteSearch(RailwayGraph graph, ArcLengthTable.Cache lengths, RouteCursor start, LongPredicate goalNode) {
-        this(graph, lengths, start, goalNode, (in, out) -> true);
+        this(graph, lengths, start, goalNode, null);
     }
 
     public RouteSearch(RailwayGraph graph, ArcLengthTable.Cache lengths, RouteCursor start,
                        LongPredicate goalNode, BiPredicate<DirectedEdge, DirectedEdge> allowedTurn) {
-        this(graph, lengths, start, goalNode, allowedTurn, false, null, id -> true);
+        this(graph, lengths, start, goalNode, forwardTurns(allowedTurn), false, null, null);
     }
 
     /**
@@ -89,10 +89,16 @@ public final class RouteSearch {
             Point3 goalPosition,
             BiPredicate<DirectedEdge, DirectedEdge> allowedTurn,
             Predicate<Long> edgeFilter) {
-        return new RouteSearch(graph, lengths, start, goalNode, allowedTurn, true, goalPosition, edgeFilter);
+        return new RouteSearch(graph, lengths, start, goalNode, forwardTurns(allowedTurn), true, goalPosition, edgeFilter);
     }
 
-    private RouteSearch(
+    private static BiPredicate<DirectedEdge, DirectedEdge> forwardTurns(BiPredicate<DirectedEdge, DirectedEdge> filter) {
+        return (in, out) -> (in.edgeId() != out.edgeId() || in.direction() == out.direction())
+                && (filter == null || filter.test(in, out));
+    }
+
+    /** A network supplies all legal transitions, including any explicitly permitted turnbacks. */
+    public RouteSearch(
             RailwayGraph graph,
             ArcLengthTable.Cache lengths,
             RouteCursor start,
@@ -106,7 +112,7 @@ public final class RouteSearch {
         this.start = Objects.requireNonNull(start, "start");
         this.first = new DirectedEdge(start.edgeId(), start.direction());
         this.goalNode = Objects.requireNonNull(goalNode, "goalNode");
-        this.allowedTurn = allowedTurn == null ? (in, out) -> true : allowedTurn;
+        this.allowedTurn = Objects.requireNonNull(allowedTurn, "allowedTurn");
         this.weighted = weighted;
         this.goalPosition = goalPosition;
         this.edgeFilter = edgeFilter == null ? id -> true : edgeFilter;
@@ -240,9 +246,8 @@ public final class RouteSearch {
         boolean blocked = awaitRegions(in, graph.neighbors(node));
         if (weighted && !blocked) closed.add(in);
         boolean connected = false;
-        DirectedEdge reverse = in.reverse();
         for (DirectedEdge out : graph.exits(node)) {
-            if (out.equals(reverse) || !allowedTurn.test(in, out)) continue;
+            if (!allowedTurn.test(in, out)) continue;
             if (weighted && !edgeFilter.test(out.edgeId())) continue;
             connected = true;
             if (out.equals(first)) {

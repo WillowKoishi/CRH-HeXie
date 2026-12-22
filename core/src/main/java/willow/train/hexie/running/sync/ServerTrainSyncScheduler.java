@@ -2,6 +2,7 @@ package willow.train.hexie.running.sync;
 
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -13,6 +14,7 @@ import java.util.UUID;
 import java.util.function.Function;
 import willow.train.hexie.base.math.Point3;
 import willow.train.hexie.consist.model.ConsistTopology;
+import willow.train.hexie.consist.sync.ConsistSyncProtocol.L1MapTrainsMsg;
 import willow.train.hexie.consist.sync.RegionSync;
 import willow.train.hexie.running.runtime.TrainSimulationWorld;
 import willow.train.hexie.running.runtime.TrainSimulationWorld.RoutePages;
@@ -22,6 +24,7 @@ import willow.train.hexie.running.sync.TrainMotionProtocol.TrainMotionBatchMsg;
 import willow.train.hexie.running.sync.TrainMotionProtocol.TrainMotionEntry;
 import willow.train.hexie.track.engine.Id;
 import willow.train.hexie.track.engine.RegionKey;
+import willow.train.hexie.track.graph.TrackNetwork;
 import willow.train.hexie.track.engine.RegionPage;
 import willow.train.hexie.track.engine.RegionPatch;
 import willow.train.hexie.track.engine.RegionSnapshot;
@@ -107,8 +110,10 @@ public final class ServerTrainSyncScheduler {
         final Set<RegionKey> activeRegions = new LinkedHashSet<>();
         long activeRegionsVersion = 0L;
         final Map<UUID, TrackedTrain> visibleTrains = new LinkedHashMap<>();
-        boolean l1MapSubscribed;
         String l1MapDim;
+        boolean l1TrainUpdates;
+        boolean l1Framed;
+        L1MapTrainsMsg lastMap;
 
         PlayerSyncState() {
             this.subscription = new RegionSync.Subscription(key -> safeSnapshot(currentSnapshotProvider, key));
@@ -143,6 +148,8 @@ public final class ServerTrainSyncScheduler {
     private final int regionRadius;
     private final long networkId;
     private final Map<UUID, PlayerSyncState> players = new LinkedHashMap<>();
+    private final Map<String, Set<UUID>> mapSubscribers = new LinkedHashMap<>();
+    private final Map<String, TrackNetwork> watchedMaps = new LinkedHashMap<>();
 
     public ServerTrainSyncScheduler() {
         this(DEFAULT_TRAIN_AOI_RADIUS_M, DEFAULT_TRAIN_AOI_EXIT_RADIUS_M, DEFAULT_REGION_RADIUS, 0L);
@@ -171,17 +178,20 @@ public final class ServerTrainSyncScheduler {
 
     public void onPlayerJoin(UUID playerId) {
         Objects.requireNonNull(playerId, "playerId");
+        onPlayerLeave(playerId);
         players.put(playerId, new PlayerSyncState());
     }
 
     public void onPlayerLeave(UUID playerId) {
-        if (playerId != null) {
-            players.remove(playerId);
-        }
+        PlayerSyncState state = players.remove(playerId);
+        if (state != null) unsubscribeMap(playerId, state);
     }
 
     public void clear() {
         players.clear();
+        mapSubscribers.clear();
+        watchedMaps.values().forEach(TrackNetwork::releaseL1Map);
+        watchedMaps.clear();
     }
 
     /** Queue window changes. tickPlayer assigns the shared budget after discovering train routes. */
@@ -268,6 +278,14 @@ public final class ServerTrainSyncScheduler {
             Point3 playerPos,
             TrainSimulationWorld sim,
             Set<UUID> forceVisibleTrainIds) {
+        return tickPlayer(playerId, serverTick, playerDim, playerPos, sim, forceVisibleTrainIds,
+                sim.consists().allConsists());
+    }
+
+    /** Reuse the current server batch's immutable topologies for every player's own AOI check. */
+    public PlayerTickOutput tickPlayer(
+            UUID playerId, long serverTick, String playerDim, Point3 playerPos, TrainSimulationWorld sim,
+            Set<UUID> forceVisibleTrainIds, Collection<ConsistTopology> consists) {
         Objects.requireNonNull(playerId, "playerId");
         Objects.requireNonNull(playerDim, "playerDim");
         Objects.requireNonNull(playerPos, "playerPos");
@@ -280,7 +298,7 @@ public final class ServerTrainSyncScheduler {
         Set<UUID> forced = forceVisibleTrainIds == null ? Set.of() : forceVisibleTrainIds;
 
         Set<UUID> visible = new LinkedHashSet<>();
-        for (ConsistTopology topo : sim.consists().allConsists()) {
+        for (ConsistTopology topo : consists) {
             UUID id = topo.trainId();
             if (!topo.isInDimension(playerDim) || sim.runtimeState(id).isEmpty()) continue;
             double limit = state.visibleTrains.containsKey(id) ? exitRadiusSq : enterRadiusSq;
@@ -404,31 +422,88 @@ public final class ServerTrainSyncScheduler {
     }
 
     public void setL1MapSubscription(UUID playerId, boolean subscribe, String dimensionId) {
+        setL1MapSubscription(playerId, subscribe, dimensionId, false);
+    }
+
+    public void setL1MapSubscription(UUID playerId, boolean subscribe, String dimensionId, boolean trainUpdates) {
         Objects.requireNonNull(playerId, "playerId");
+        if (subscribe && (dimensionId == null || dimensionId.isBlank())) {
+            throw new IllegalArgumentException("L1 map subscription requires a non-blank dimensionId");
+        }
         PlayerSyncState state = players.computeIfAbsent(playerId, ignored -> new PlayerSyncState());
+        unsubscribeMap(playerId, state);
         if (subscribe) {
-            if (dimensionId == null || dimensionId.isBlank()) {
-                throw new IllegalArgumentException("L1 map subscription requires a non-blank dimensionId");
-            }
-            state.l1MapSubscribed = true;
             state.l1MapDim = dimensionId.trim();
-        } else {
-            state.l1MapSubscribed = false;
-            state.l1MapDim = null;
+            state.l1TrainUpdates = trainUpdates;
+            mapSubscribers.computeIfAbsent(state.l1MapDim, d -> new LinkedHashSet<>()).add(playerId);
         }
     }
 
-    public Set<UUID> l1MapSubscribers(String dimensionId) {
-        if (dimensionId == null || dimensionId.isBlank() || players.isEmpty()) return Set.of();
-        String target = dimensionId.trim();
-        Set<UUID> out = new LinkedHashSet<>();
-        for (Map.Entry<UUID, PlayerSyncState> e : players.entrySet()) {
-            PlayerSyncState st = e.getValue();
-            if (st.l1MapSubscribed && target.equals(st.l1MapDim)) {
-                out.add(e.getKey());
-            }
+    public void subscribeFramedMap(UUID playerId, String dimensionId, TrackNetwork network) {
+        setL1MapSubscription(playerId, true, dimensionId, true);
+        players.get(playerId).l1Framed = true;
+        watchedMaps.put(dimensionId, network);
+        network.watchL1Map();
+    }
+
+    private void unsubscribeMap(UUID playerId, PlayerSyncState state) {
+        if (state.l1MapDim == null) return;
+        Set<UUID> subscribers = mapSubscribers.get(state.l1MapDim);
+        subscribers.remove(playerId);
+        if (subscribers.isEmpty()) mapSubscribers.remove(state.l1MapDim);
+        if (state.l1Framed && subscribers.stream().noneMatch(id -> players.get(id).l1Framed)) {
+            var network = watchedMaps.remove(state.l1MapDim);
+            if (network != null) network.releaseL1Map();
         }
-        return out.isEmpty() ? Set.of() : Set.copyOf(out);
+        state.l1Framed = false;
+        state.l1MapDim = null;
+        state.lastMap = null;
+    }
+
+    public Set<String> l1MapDimensions() {
+        return mapSubscribers.isEmpty() ? Set.of() : Collections.unmodifiableSet(mapSubscribers.keySet());
+    }
+
+    public Set<UUID> l1MapSubscribers(String dimensionId) {
+        if (dimensionId == null) return Set.of();
+        Set<UUID> subscribers = mapSubscribers.get(dimensionId.trim());
+        return subscribers == null ? Set.of() : Collections.unmodifiableSet(subscribers);
+    }
+
+    public enum MapUpdate { NONE, TRAINS, FULL, FRAMED_TRAINS, FRAMED_CHANGES }
+
+    /** All existing viewers share one last frame. New subscribers can have a newer initial snapshot. */
+    public final class MapBatch {
+        private final L1MapTrainsMsg frame;
+        private L1MapTrainsMsg compared;
+        private boolean sameMarkers;
+
+        private MapBatch(L1MapTrainsMsg frame) {
+            this.frame = frame;
+        }
+
+        public MapUpdate update(UUID playerId) {
+            PlayerSyncState player = players.get(playerId);
+            L1MapTrainsMsg last = player.lastMap;
+            if (last == null || last.topologyRevision() != frame.topologyRevision()) {
+                return player.l1Framed ? MapUpdate.FRAMED_CHANGES : MapUpdate.FULL;
+            }
+            if (last != compared) {
+                sameMarkers = last.trains().equals(frame.trains());
+                compared = last;
+            }
+            if (sameMarkers) return MapUpdate.NONE;
+            if (player.l1Framed) return MapUpdate.FRAMED_TRAINS;
+            return player.l1TrainUpdates ? MapUpdate.TRAINS : MapUpdate.FULL;
+        }
+    }
+
+    public MapBatch mapBatch(L1MapTrainsMsg frame) {
+        return new MapBatch(frame);
+    }
+
+    public void mapSent(UUID playerId, L1MapTrainsMsg frame) {
+        players.get(playerId).lastMap = frame;
     }
 
     private static RegionSnapshot safeSnapshot(

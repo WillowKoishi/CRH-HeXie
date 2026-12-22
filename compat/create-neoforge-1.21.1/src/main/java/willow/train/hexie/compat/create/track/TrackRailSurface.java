@@ -36,8 +36,8 @@ public final class TrackRailSurface {
     private final BezierConnection curve;
     private final Section start;
     private final Section end;
-    private final double[] parameters;
-    private final Section[] sections;
+    private record Baked(double[] parameters, Section[] sections) {}
+    private volatile Baked baked;
     private final Vec3 control1;
     private final Vec3 control2;
     private final Vec3 startCorrection;
@@ -58,21 +58,28 @@ public final class TrackRailSurface {
         this.control2 = curve.starts.getSecond().add(curve.axes.getSecond().normalize().scale(handle));
         this.startCorrection = residual(start, curve.starts.getFirst(), 0.0);
         this.endCorrection = residual(end, curve.starts.getSecond(), 1.0);
+    }
+
+    /** Smooth geometry samples the cubic directly. Only the section API needs Create's baked intervals. */
+    private Baked baked() {
+        Baked existing = baked;
+        if (existing != null) return existing;
         int count = Math.max(1, curve.getSegmentCount());
-        this.parameters = new double[count + 1];
-        this.sections = new Section[count + 1];
+        double[] parameters = new double[count + 1];
+        Section[] sections = new Section[count + 1];
         boolean monotone = true;
-        this.parameters[count] = 1.0;
+        parameters[count] = 1.0;
         for (int i = 1; i < count; i++) {
-            this.parameters[i] = curve.getSegmentT(i);
-            monotone &= this.parameters[i] > this.parameters[i - 1] && this.parameters[i] < 1.0;
+            parameters[i] = curve.getSegmentT(i);
+            monotone &= parameters[i] > parameters[i - 1] && parameters[i] < 1.0;
         }
         for (int i = 0; i <= count; i++) {
             if (!monotone) {
-                this.parameters[i] = (double) i / count;
+                parameters[i] = (double) i / count;
             }
-            this.sections[i] = sectionAt(this.parameters[i]);
+            sections[i] = sectionAt(parameters[i]);
         }
+        return baked = new Baked(parameters, sections);
     }
 
     /** Registers an explicit railhead surface height above block base for a Create {@link TrackMaterial}. */
@@ -101,15 +108,15 @@ public final class TrackRailSurface {
     }
 
     public Section section(int i) {
-        return sections[i];
+        return baked().sections[i];
     }
 
     public int count() {
-        return sections.length - 1;
+        return baked().sections.length - 1;
     }
 
     public double parameter(int i) {
-        return parameters[i];
+        return baked().parameters[i];
     }
 
     public double surfaceHeight() {
@@ -119,11 +126,12 @@ public final class TrackRailSurface {
     /** Piecewise-linear contact sample matching Create's baked curve segments. */
     public Sample contact(double t) {
         double clamped = Math.clamp(t, 0.0, 1.0);
+        Baked data = baked();
+        double[] parameters = data.parameters;
         int i = Arrays.binarySearch(parameters, clamped);
-        i = i < 0 ? -i - 2 : Math.min(i, count() - 1);
-        i = Math.clamp(i, 0, count() - 1);
-        Section a = sections[i];
-        Section b = sections[i + 1];
+        i = i < 0 ? -i - 2 : Math.min(i, parameters.length - 2);
+        Section a = data.sections[i];
+        Section b = data.sections[i + 1];
         double span = parameters[i + 1] - parameters[i];
         double f = span > 1e-12 ? (clamped - parameters[i]) / span : 0.0;
         Vec3 pos = a.center.lerp(b.center, f);
@@ -253,6 +261,20 @@ public final class TrackRailSurface {
                         .add(normal.scale(surfaceHeight - PIVOT)),
                 side,
                 normal);
+    }
+
+    /**
+     * For a cubic the second derivative is linear, so its maximum norm is at an end.
+     * The chord error on a uniform parameter interval h is at most max(|p''|) h² / 8.
+     * The smooth endpoint correction is itself a cubic with zero endpoint tangents.
+     */
+    int segmentsForChordError(double tolerance) {
+        Vec3 middle = control2.subtract(control1);
+        Vec3 correction = endCorrection.subtract(startCorrection);
+        Vec3 first = middle.subtract(control1.subtract(curve.starts.getFirst())).add(correction);
+        Vec3 last = curve.starts.getSecond().subtract(control2).subtract(middle).subtract(correction);
+        double curvature = 6.0 * Math.sqrt(Math.max(first.lengthSqr(), last.lengthSqr()));
+        return (int) Math.ceil(Math.sqrt(curvature / (8.0 * tolerance)));
     }
 
     private Vec3 analyticTangent(double t) {

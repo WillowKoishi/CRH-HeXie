@@ -30,11 +30,14 @@ public interface TurnoutBackend {
         }
     }
 
+    /** Physical source graph when an external railway partitions a connected route. */
+    default Optional<UUID> physicalGraph(long edgeId) { return Optional.empty(); }
+
     Optional<TurnoutState> queryTurnout(long nodeId);
 
     /** Physical join of two edges sharing a node ID, independent of the current switch position. */
     default boolean isConnected(long nodeId, DirectedEdge incoming, DirectedEdge outgoing) {
-        return true;
+        return incoming.edgeId() != outgoing.edgeId();
     }
 
     boolean isTurnAllowed(long nodeId, DirectedEdge incoming, DirectedEdge outgoing);

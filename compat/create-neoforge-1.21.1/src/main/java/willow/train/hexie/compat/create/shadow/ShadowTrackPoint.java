@@ -43,8 +43,10 @@ record ShadowTrackPoint(TrackGraph graph, TrackNode from, TrackNode to, TrackEdg
             to = forward ? ref.to() : ref.from();
             edge = ref.edge();
         }
-        double length = network != null && network.hasEdge(id) ? network.arcLength(id).length() : ref.edge().getLength();
-        double fraction = length > 1e-9 ? Math.clamp(arc / length, 0.0, 1.0) : 0.0;
+        var table = network != null && network.hasEdge(id) ? network.arcLength(id).table() : null;
+        double length = table == null ? ref.edge().getLength() : table.lengthM();
+        double fraction = table != null && ref.edge().isTurn() ? table.sampleFractionAtDistance(arc)
+                : Math.clamp(arc / length, 0.0, 1.0);
         double position = (forward ? fraction : 1.0 - fraction) * edge.getLength();
         return new ShadowTrackPoint(ref.graph(), from, to, edge, position);
     }

@@ -140,6 +140,16 @@ public final class CompositeRailwayBackendHost {
         }
 
         @Override
+        public Optional<UUID> physicalGraph(long edgeId) {
+            for (Entry entry : entries) {
+                if (entry.ownsEdge().test(edgeId)) {
+                    return entry.host().turnoutBackend().flatMap(backend -> backend.physicalGraph(edgeId));
+                }
+            }
+            return Optional.empty();
+        }
+
+        @Override
         public Optional<TurnoutState> queryTurnout(long nodeId) {
             TurnoutBackend owner = resolve(nodeId);
             return owner == null ? Optional.empty() : owner.queryTurnout(nodeId);
@@ -148,7 +158,8 @@ public final class CompositeRailwayBackendHost {
         @Override
         public boolean isConnected(long nodeId, DirectedEdge incoming, DirectedEdge outgoing) {
             TurnoutBackend owner = resolve(nodeId);
-            return owner == null || owner.isConnected(nodeId, incoming, outgoing);
+            return owner == null ? TurnoutBackend.super.isConnected(nodeId, incoming, outgoing)
+                    : owner.isConnected(nodeId, incoming, outgoing);
         }
 
         @Override

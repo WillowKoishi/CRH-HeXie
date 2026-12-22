@@ -1,6 +1,5 @@
 package willow.train.hexie.compat.mtr.track;
 
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.function.Consumer;
@@ -54,7 +53,7 @@ public final class MtrSimulatorAccess {
         if (sims == null || sims.isEmpty()) {
             return List.of();
         }
-        return new ArrayList<>(sims);
+        return sims;
     }
 
     /** Finds the active MTR {@link Simulator} for the given Minecraft dimension ID. */

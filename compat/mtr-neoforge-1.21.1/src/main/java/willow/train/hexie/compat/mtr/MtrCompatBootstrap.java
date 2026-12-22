@@ -22,7 +22,7 @@ public final class MtrCompatBootstrap {
     public static void init(IEventBus modEventBus) {
         if (initialized) return;
         initialized = true;
-        MtrTrackGraphBridge.register();
+        MtrTrackGraphBridge.register(MtrSignalDispatchBridge::syncDimensionDirectoryAndSignals);
         MtrOccupancyBridge.register();
         MtrSignalDispatchBridge.register();
         LOGGER.info("HeXie MTR 4.1 compat initialized (track graph, color signals, occupancy, stations/routes, PIDS)");

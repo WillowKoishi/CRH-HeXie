@@ -42,6 +42,7 @@ import willow.train.hexie.running.dynamics.RouteBinding;
 import willow.train.hexie.running.feedback.ConsistMotionStep;
 import willow.train.hexie.running.feedback.TrainMotionFeedbackSink;
 import willow.train.hexie.running.runtime.TrainSimulationWorld;
+import willow.train.hexie.track.engine.ArcLengthTable;
 import willow.train.hexie.track.engine.DirectedEdge;
 import willow.train.hexie.track.engine.Direction;
 import willow.train.hexie.track.graph.TrackNetwork;
@@ -103,7 +104,7 @@ public final class CreateOccupancyBridge {
                 "create",
                 CreateTrackGraphBridge::isCreateEdge,
                 CreateTrackGraphBridge::isCreateNode,
-                CreateSignalDispatchBridge::isCreateSignal,
+                CreatePointDirectory::isCreateSignal,
                 CreateOccupancyBridge::backendHostForDimension);
         NeoForgeHexieServerState.addMotionFeedbackSink(MOTION_SINK);
         NeoForge.EVENT_BUS.addListener(EventPriority.HIGHEST, CreateOccupancyBridge::beforeServerPost);
@@ -406,11 +407,9 @@ public final class CreateOccupancyBridge {
         }
 
         TrackNetwork net = NeoForgeHexieServerState.trackNetwork(dimensionId);
-        double hexieLen = (net != null && net.hasEdge(hexieEdgeId))
-                ? net.arcLength(hexieEdgeId).length()
-                : createLen;
-        double posA = toCreateEdgePosition(ref, hexieLen, startS);
-        double posB = toCreateEdgePosition(ref, hexieLen, endS);
+        var table = net != null && net.hasEdge(hexieEdgeId) ? net.arcLength(hexieEdgeId).table() : null;
+        double posA = toCreateEdgePosition(ref, table, startS);
+        double posB = startS == endS ? posA : toCreateEdgePosition(ref, table, endS);
         double lo = Math.min(posA, posB);
         double hi = Math.max(posA, posB);
 
@@ -472,8 +471,10 @@ public final class CreateOccupancyBridge {
         }
     }
 
-    private static double toCreateEdgePosition(CreateEdgeRef ref, double hexieLen, double sM) {
-        double frac = hexieLen > 1e-9 ? Math.clamp(sM / hexieLen, 0.0, 1.0) : 0.0;
+    private static double toCreateEdgePosition(CreateEdgeRef ref, ArcLengthTable table, double sM) {
+        double length = table == null ? ref.edge().getLength() : table.lengthM();
+        double frac = table != null && ref.edge().isTurn() ? table.sampleFractionAtDistance(sM)
+                : Math.clamp(sM / length, 0.0, 1.0);
         double orientedFrac = ref.edgeInverted() ? (1.0 - frac) : frac;
         return orientedFrac * ref.edge().getLength();
     }
@@ -604,20 +605,33 @@ public final class CreateOccupancyBridge {
         }
 
         @Override
+        public Optional<UUID> physicalGraph(long edgeId) {
+            return CreateTrackGraphBridge.lookupEdge(dimensionId, edgeId).map(ref -> ref.graph().id);
+        }
+
+        @Override
         public Optional<TurnoutState> queryTurnout(long nodeId) {
             Optional<CreateNodeRef> nodeRefOpt = CreateTrackGraphBridge.lookupNode(dimensionId, nodeId);
             if (nodeRefOpt.isEmpty()) {
                 return Optional.empty();
             }
-            CreateNodeRef nodeRef = nodeRefOpt.get();
-            Map<TrackNode, TrackEdge> conns = nodeRef.graph().getConnectionsFrom(nodeRef.node());
-            if (conns == null || conns.size() <= 2) {
-                return Optional.empty();
+            boolean junction = false;
+            boolean occupied = false;
+            for (CreateNodeRef ref = nodeRefOpt.get(); ref != null; ref = ref.next()) {
+                var conns = ref.graph().getConnectionsFrom(ref.node());
+                if (conns == null) continue;
+                CreateNodeRef partner = ref.nextPartner();
+                var across = partner == null ? null : partner.graph().getConnectionsFrom(partner.node());
+                if (conns.size() + (across == null ? 0 : across.size()) <= 2) continue;
+                junction = true;
+                if (isJunctionOccupied(ref.graph(), conns)
+                        || (across != null && isJunctionOccupied(partner.graph(), across))) {
+                    occupied = true;
+                    break;
+                }
             }
-
-            TurnoutLockState lockState = isJunctionOccupied(nodeRef.graph(), conns)
-                    ? TurnoutLockState.OCCUPIED
-                    : TurnoutLockState.FREE;
+            if (!junction) return Optional.empty();
+            TurnoutLockState lockState = occupied ? TurnoutLockState.OCCUPIED : TurnoutLockState.FREE;
 
             Map<DirectedEdge, DirectedEdge> active = Map.of();
             Map<Long, Map<DirectedEdge, DirectedEdge>> dimPrefs = SWITCH_PREFS_BY_DIM.get(dimensionId);

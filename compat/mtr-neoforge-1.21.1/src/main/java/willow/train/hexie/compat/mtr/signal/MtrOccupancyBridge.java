@@ -1,5 +1,6 @@
 package willow.train.hexie.compat.mtr.signal;
 
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -15,12 +16,13 @@ import net.neoforged.neoforge.event.tick.ServerTickEvent;
 import org.mtr.core.data.Rail;
 import org.mtr.core.simulation.Simulator;
 import org.mtr.libraries.it.unimi.dsi.fastutil.longs.Long2LongAVLTreeMap;
+import willow.train.hexie.compat.mtr.mixin.RailColorsAccessor;
 import willow.train.hexie.compat.mtr.mixin.RailSignalAccessor;
 import willow.train.hexie.compat.mtr.track.MtrSimulatorAccess;
 import willow.train.hexie.compat.mtr.track.MtrTrackGraphBridge;
-import willow.train.hexie.compat.mtr.track.MtrTrackGraphBridge.MtrEdgeRef;
 import willow.train.hexie.compat.mtr.track.MtrTrackGraphBridge.RailSnapshot;
 import willow.train.hexie.compat.mtr.track.MtrTrackGraphBridge.SimulatorSnapshot;
+import willow.train.hexie.compat.mtr.track.MtrTurnoutBackend;
 import willow.train.hexie.consist.model.ConsistTopology;
 import willow.train.hexie.mc.neoforge1211.world.NeoForgeHexieServerState;
 import willow.train.hexie.running.dynamics.RouteBinding;
@@ -133,14 +135,10 @@ public final class MtrOccupancyBridge {
      * Checks whether a {@link RailSnapshot}'s color signal block is occupied by any train other than
      * {@code selfMtrVehicleId} (including MTR native trains, redstone-forced {@code 0L} blocks, and other HeXie trains).
      */
-    public static boolean isRailBlockedByOther(RailSnapshot rail, long selfMtrVehicleId) {
-        if (rail == null || !rail.hasSignals() || rail.blockedColorToVehicleId().isEmpty()) {
-            return false;
-        }
-        for (Long occupyingVehicleId : rail.blockedColorToVehicleId().values()) {
-            if (occupyingVehicleId != null && occupyingVehicleId != selfMtrVehicleId) {
-                return true;
-            }
+    public static boolean isRailBlockedByOther(String dimension, RailSnapshot rail, long selfMtrVehicleId) {
+        if (rail == null || !rail.hasSignals()) return false;
+        for (long occupant : MtrTrackGraphBridge.blockedColors(dimension, rail.railHexId()).values()) {
+            if (occupant != selfMtrVehicleId) return true;
         }
         return false;
     }
@@ -154,7 +152,7 @@ public final class MtrOccupancyBridge {
      * update automatically via {@code Rail.tick1}.</p>
      */
     public static void applyHeXieOccupancyOnSimulatorThread(Simulator simulator) {
-        if (simulator == null || simulator.railIdMap == null || simulator.railIdMap.isEmpty()) {
+        if (TRAIN_DIM.isEmpty() || simulator == null || simulator.railIdMap == null || simulator.railIdMap.isEmpty()) {
             return;
         }
         String mcDim = MtrSimulatorAccess.toMcDimensionId(simulator.dimension);
@@ -167,15 +165,17 @@ public final class MtrOccupancyBridge {
             long vid = state.mtrVehicleId();
             for (String railHexId : state.occupiedRailHexIds()) {
                 Rail rail = simulator.railIdMap.get(railHexId);
-                if (rail == null || rail.getSignalColors().isEmpty()) continue;
+                if (rail == null) continue;
+                var colors = ((RailColorsAccessor) (Object) rail).hexie$signalColors();
+                if (colors.isEmpty()) continue;
                 RailSignalAccessor acc = (RailSignalAccessor) (Object) rail;
                 boolean alreadyBlocked = acc.hexie$isBlocked(vid, Rail.BlockReservation.CURRENTLY_RESERVE);
                 if (alreadyBlocked) {
                     // Ensure our physical presence on this rail is always recorded even if another train pre-reserved it.
                     Long2LongAVLTreeMap cur = acc.hexie$getCurrentlyBlockedVehicleIds();
                     if (cur != null) {
-                        for (int color : rail.getSignalColors()) {
-                            cur.put(Integer.toUnsignedLong(color), vid);
+                        for (int i = 0; i < colors.size(); i++) {
+                            cur.put(colors.getLong(i), vid);
                         }
                     }
                 }
@@ -183,7 +183,7 @@ public final class MtrOccupancyBridge {
             for (String railHexId : state.reservedRailHexIds()) {
                 if (state.occupiedRailHexIds().contains(railHexId)) continue;
                 Rail rail = simulator.railIdMap.get(railHexId);
-                if (rail == null || rail.getSignalColors().isEmpty()) continue;
+                if (rail == null || ((RailColorsAccessor) (Object) rail).hexie$signalColors().isEmpty()) continue;
                 ((RailSignalAccessor) (Object) rail).hexie$isBlocked(vid, Rail.BlockReservation.PRE_RESERVE);
             }
         }
@@ -194,6 +194,7 @@ public final class MtrOccupancyBridge {
         return RailwayBackendHost.builder()
                 .capabilities(CAPABILITIES)
                 .occupancyReporter(new MtrOccupancyReporter(dim))
+                .turnoutBackend(new MtrTurnoutBackend(dim))
                 .signalStateBackend(new MtrSignalStateBackend(dim))
                 .build();
     }
@@ -266,7 +267,7 @@ public final class MtrOccupancyBridge {
                         Double.isFinite(speedMps) ? speedMps : 0.0,
                         Set.copyOf(occupiedHexIds),
                         Set.copyOf(reserved),
-                        Map.copyOf(aheadDistByHexId),
+                        aheadDistByHexId,
                         System.currentTimeMillis()));
     }
 
@@ -360,7 +361,7 @@ public final class MtrOccupancyBridge {
             RailSnapshot rs = snapOpt.get().railsByHexId().get(railHexId);
             if (rs == null) return Optional.empty();
 
-            boolean blocked = !rs.blockedColorToVehicleId().isEmpty();
+            boolean blocked = !MtrTrackGraphBridge.blockedColors(dim, railHexId).isEmpty();
             boolean fwd = Boolean.TRUE.equals(SIGNAL_ID_FORWARD_BY_DIM.getOrDefault(dim, Map.of()).get(signalId));
             double ceiling = fwd ? rs.speedLimit1Mps() : rs.speedLimit2Mps();
             if (!Double.isFinite(ceiling) || ceiling <= 0.0) {
@@ -464,29 +465,20 @@ public final class MtrOccupancyBridge {
 
         RouteBinding.Section section = binding.sectionAt(headDist, forward ? 1 : -1, MtrTrackGraphBridge::isMtrEdge);
         if (section == null) return Map.of();
+        // Preserve travel order for stations sharing a line, including when backing up.
         Map<String, Double> ahead = new LinkedHashMap<>();
-        for (int i = section.first(); i <= section.last(); i++) {
-            DirectedEdge de = edges.get(i);
-            double segStart = route.segmentStart(i);
-            double segEnd = segStart + route.segmentLength(i);
-            Optional<MtrEdgeRef> refOpt = MtrTrackGraphBridge.lookupEdge(dim, de.edgeId());
-            if (refOpt.isEmpty()) continue;
-
-            double midS = 0.5 * (segStart + segEnd);
-            double distAhead;
-            if (segStart <= maxDist && segEnd >= minDist) {
-                distAhead = 0.0; // Currently on this rail
-            } else if (forward && midS >= headDist) {
-                distAhead = midS - headDist;
-            } else if (!forward && midS <= headDist) {
-                distAhead = headDist - midS;
-            } else {
-                continue;
-            }
-            if (distAhead >= 0.0 && distAhead <= PIDS_LOOKAHEAD_M) {
-                ahead.merge(refOpt.get().railHexId(), distAhead, Math::min);
-            }
+        int step = forward ? 1 : -1;
+        double tail = Math.clamp(forward ? minDist : maxDist, route.minimumDistance(), route.maximumDistance());
+        int first = route.segmentIndex(tail, step);
+        int last = forward ? section.last() : section.first();
+        for (int i = Math.clamp(first, section.first(), section.last()); i != last + step; i += step) {
+            double start = route.segmentStart(i);
+            double end = start + route.segmentLength(i);
+            double distance = start <= maxDist && end >= minDist ? 0.0 : step * (0.5 * (start + end) - headDist);
+            if (distance > PIDS_LOOKAHEAD_M) break;
+            var ref = MtrTrackGraphBridge.lookupEdge(dim, edges.get(i).edgeId()).orElse(null);
+            if (ref != null && distance >= 0) ahead.putIfAbsent(ref.railHexId(), distance);
         }
-        return ahead;
+        return ahead.isEmpty() ? Map.of() : Collections.unmodifiableMap(ahead);
     }
 }

@@ -176,7 +176,7 @@ public final class TrainSimulationWorld {
 
         private long trackRevision() {
             return routeBinding != null && routeBinding.network() != null
-                    ? routeBinding.network().topologyRevision() : Long.MIN_VALUE;
+                    ? routeBinding.network().connectionRevision() : Long.MIN_VALUE;
         }
 
         private boolean canSleep(ConsistTopology topology, DynamicsSolver solver, Multipliers settings) {
@@ -1914,7 +1914,7 @@ public final class TrainSimulationWorld {
         RouteBinding binding = state.routeBinding;
         if (binding == null || binding.network() == null || topology.orderedCarriages().isEmpty()) return true;
         TrackNetwork net = binding.network();
-        if (patches.isEmpty() && state.lastCheckedTrackTopoRev == net.topologyRevision()) return true;
+        if (state.lastCheckedTrackTopoRev == net.connectionRevision()) return true;
 
         int minBogeySeg = Integer.MAX_VALUE;
         int maxBogeySeg = Integer.MIN_VALUE;
@@ -1932,17 +1932,31 @@ public final class TrainSimulationWorld {
             List<DirectedEdge> oldEdges = binding.edges();
             int n = oldEdges.size();
             int validStart = minBogeySeg;
-            while (validStart > 0 && binding.connectedSpan(validStart - 1, validStart)) validStart--;
+            while (validStart > 0) {
+                var before = oldEdges.get(validStart - 1);
+                if (!net.edgeAttributes(before.edgeId()).allowsDirection(before.direction())
+                        || !net.canContinue(before, oldEdges.get(validStart))) break;
+                validStart--;
+            }
             int validEnd = maxBogeySeg + 1;
-            while (validEnd < n && binding.connectedSpan(validEnd - 1, validEnd)) validEnd++;
-            if (validStart > 0 || validEnd < n) {
+            while (validEnd < n && net.canContinue(oldEdges.get(validEnd - 1), oldEdges.get(validEnd))) validEnd++;
+            boolean trimmed = validStart > 0 || validEnd < n;
+            boolean geometryChanged = state.lastCheckedTrackTopoRev < net.geometryRevision();
+            if (trimmed || geometryChanged) {
                 try {
+                    List<DirectedEdge> kept = trimmed ? oldEdges.subList(validStart, validEnd) : oldEdges;
                     TrackRoute sliced = currentRoute.slice(validStart, validEnd);
-                    RouteBinding next = new RouteBinding(binding.dimensionId(), sliced, oldEdges.subList(validStart, validEnd), net);
-                    state.rebind(next, -currentRoute.segmentStart(validStart));
-                    extendRouteIfNeeded(state);
+                    TrackRoute refreshed = geometryChanged ? sliced.refreshGeometry(net, kept) : sliced;
+                    if (refreshed == currentRoute) return true;
+                    // An edited approach can change the total distance before the first occupied rail.
+                    // Preserve that contact and require the existing checkpoint to match every wheel.
+                    double shift = refreshed.segmentStart(minBogeySeg - validStart)
+                            - currentRoute.segmentStart(minBogeySeg);
+                    state.rebind(new RouteBinding(binding.dimensionId(), refreshed, kept, net), shift);
+                    if (!trimmed) state.routeRevision++;
+                    if (trimmed) extendRouteIfNeeded(state);
                 } catch (RuntimeException ex) {
-                    LOG.log(Level.FINE, "Failed trimming stale head/tail track edges", ex);
+                    LOG.log(Level.FINE, "Failed refreshing edited route", ex);
                     return false;
                 }
             }
@@ -2171,7 +2185,7 @@ public final class TrainSimulationWorld {
 
         void advance(ConsistTopology train, ConsistState state) {
             DynamicsSolver solver = resolveSolver(state);
-            if (patches.isEmpty() && state.canSleep(train, solver, settings)) {
+            if (state.canSleep(train, solver, settings)) {
                 state.previousPlacement = state.currentPlacement;
                 return;
             }

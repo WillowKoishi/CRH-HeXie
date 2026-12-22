@@ -1,9 +1,7 @@
 package willow.train.hexie.compat.mtr.signal;
 
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Comparator;
-import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -13,11 +11,8 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
-import net.minecraft.server.MinecraftServer;
-import net.minecraft.server.level.ServerLevel;
 import net.neoforged.neoforge.common.NeoForge;
 import net.neoforged.neoforge.event.server.ServerStoppingEvent;
-import net.neoforged.neoforge.event.tick.ServerTickEvent;
 import org.mtr.core.data.Platform;
 import org.mtr.core.data.Route;
 import org.mtr.core.data.Station;
@@ -74,9 +69,8 @@ public final class MtrSignalDispatchBridge implements ExternalDispatchFeed, Exte
     private static final MtrSignalDispatchBridge INSTANCE = new MtrSignalDispatchBridge();
     private static final AtomicBoolean REGISTERED = new AtomicBoolean(false);
 
-    private static final Map<String, SimulatorSnapshot> LAST_SYNCED = new ConcurrentHashMap<>();
     private static final Map<String, TrackDirectorySync> DIRECTORIES = new ConcurrentHashMap<>();
-    private static final Map<String, Map<String, PlatformSnapshot>> RAIL_HEX_TO_PLATFORM_BY_DIM = new ConcurrentHashMap<>();
+    private static final Map<String, MtrServiceIndex> SERVICES = new ConcurrentHashMap<>();
 
     private MtrSignalDispatchBridge() {}
 
@@ -87,43 +81,40 @@ public final class MtrSignalDispatchBridge implements ExternalDispatchFeed, Exte
         }
         NeoForgeCabBridge.addExternalDispatchFeed(INSTANCE);
         NeoForgeCabBridge.addExternalPassengerDisplaySource(INSTANCE);
-        NeoForge.EVENT_BUS.addListener(MtrSignalDispatchBridge::onServerTickPost);
         NeoForge.EVENT_BUS.addListener(MtrSignalDispatchBridge::onServerStopping);
     }
 
-    private static void onServerTickPost(ServerTickEvent.Post event) {
-        MinecraftServer server = event.getServer();
-        if (server == null) return;
-        for (ServerLevel level : server.getAllLevels()) {
-            String dim = level.dimension().location().toString();
-            Optional<SimulatorSnapshot> snapOpt = MtrTrackGraphBridge.latestSnapshot(dim);
-            if (snapOpt.isEmpty()) continue;
-            SimulatorSnapshot snap = snapOpt.get();
-            SimulatorSnapshot previous = LAST_SYNCED.get(dim);
-            if (snap == previous || !MtrTrackGraphBridge.railsApplied(snap)) continue;
-            TrackNetwork network = NeoForgeHexieServerState.trackNetwork(dim);
-            if (network == null) continue;
-            if (!snap.sameDirectory(previous)) syncDimensionDirectoryAndSignals(dim, network, snap);
-            LAST_SYNCED.put(dim, snap);
-        }
-    }
-
     private static void onServerStopping(ServerStoppingEvent event) {
-        LAST_SYNCED.clear();
         DIRECTORIES.clear();
-        RAIL_HEX_TO_PLATFORM_BY_DIM.clear();
+        SERVICES.clear();
     }
 
-    private static void syncDimensionDirectoryAndSignals(String dim, TrackNetwork network, SimulatorSnapshot snap) {
-        Map<String, PlatformSnapshot> railToPlatform = new HashMap<>();
-        Map<String, StationAnchor> desiredStations = new LinkedHashMap<>();
-        Map<String, LineMetadata> desiredLines = new LinkedHashMap<>();
-        Map<Long, SignalAnchor> desiredSignals = new LinkedHashMap<>();
+    public static void syncDimensionDirectoryAndSignals(TrackNetwork network, SimulatorSnapshot previous,
+                                                         SimulatorSnapshot snap) {
+        TrackDirectorySync directory = DIRECTORIES.computeIfAbsent(snap.mcDimensionId(), k -> new TrackDirectorySync());
+        boolean stationsChanged = previous == null || previous.platformsById() != snap.platformsById()
+                || platformTracksChanged(previous, snap);
+        boolean routesChanged = previous == null || previous.routesById() != snap.routesById();
+        if (stationsChanged) syncStations(network, directory, snap);
+        if (routesChanged) syncLines(network, directory, snap);
+        if (stationsChanged || routesChanged) SERVICES.put(snap.mcDimensionId(), new MtrServiceIndex(snap));
+        if (previous == null || previous.signalRails() != snap.signalRails()) syncSignals(network, directory, snap);
+    }
 
-        // 1. Platforms -> StationAnchors
+    private static boolean platformTracksChanged(SimulatorSnapshot previous, SimulatorSnapshot snap) {
+        if (previous.railsByHexId() == snap.railsByHexId()) return false;
+        for (var platform : snap.platformsById().values()) {
+            String id = platform.railHexId();
+            if (previous.railsByHexId().get(id) != snap.railsByHexId().get(id)) return true;
+        }
+        return false;
+    }
+
+    private static void syncStations(TrackNetwork network, TrackDirectorySync directory, SimulatorSnapshot snap) {
+        String dim = snap.mcDimensionId();
+        Map<String, StationAnchor> desiredStations = new LinkedHashMap<>();
         for (PlatformSnapshot pf : snap.platformsById().values()) {
             if (pf.railHexId().isEmpty()) continue;
-            railToPlatform.put(pf.railHexId(), pf);
             Optional<Long> edgeIdOpt = MtrTrackGraphBridge.lookupHexieEdgeId(dim, pf.railHexId());
             if (edgeIdOpt.isEmpty()) continue;
             long edgeId = edgeIdOpt.get();
@@ -155,9 +146,12 @@ public final class MtrSignalDispatchBridge implements ExternalDispatchFeed, Exte
                             facing,
                             DoorSide.BOTH));
         }
-        RAIL_HEX_TO_PLATFORM_BY_DIM.put(dim, Map.copyOf(railToPlatform));
 
-        // 2. Routes -> LineMetadata
+        directory.stations(network, desiredStations);
+    }
+
+    private static void syncLines(TrackNetwork network, TrackDirectorySync directory, SimulatorSnapshot snap) {
+        Map<String, LineMetadata> desiredLines = new LinkedHashMap<>();
         for (RouteSnapshot route : snap.routesById().values()) {
             if (route.hidden()) continue;
             List<String> orderedStations = new ArrayList<>(route.stops().size());
@@ -172,9 +166,13 @@ public final class MtrSignalDispatchBridge implements ExternalDispatchFeed, Exte
                     new LineMetadata(lineId, displayName, argb, orderedStations, route.circular()));
         }
 
-        // 3. Signaled rails -> deterministic 0x78 SignalAnchors
-        for (RailSnapshot rs : snap.railsByHexId().values()) {
-            if (!rs.hasSignals()) continue;
+        directory.lines(network, desiredLines);
+    }
+
+    private static void syncSignals(TrackNetwork network, TrackDirectorySync directory, SimulatorSnapshot snap) {
+        String dim = snap.mcDimensionId();
+        Map<Long, SignalAnchor> desiredSignals = new LinkedHashMap<>();
+        for (RailSnapshot rs : snap.signalRails().values()) {
             Optional<Long> edgeIdOpt = MtrTrackGraphBridge.lookupHexieEdgeId(dim, rs.railHexId());
             if (edgeIdOpt.isEmpty()) continue;
             long edgeId = edgeIdOpt.get();
@@ -195,9 +193,6 @@ public final class MtrSignalDispatchBridge implements ExternalDispatchFeed, Exte
             }
         }
 
-        TrackDirectorySync directory = DIRECTORIES.computeIfAbsent(dim, k -> new TrackDirectorySync());
-        directory.stations(network, desiredStations);
-        directory.lines(network, desiredLines);
         directory.signals(network, desiredSignals, id -> MtrOccupancyBridge.unregisterSignalMapping(dim, id));
     }
 
@@ -225,7 +220,7 @@ public final class MtrSignalDispatchBridge implements ExternalDispatchFeed, Exte
 
     /** Both cab and passenger displays use the contiguous MTR track under the leading bogey. */
     private record RouteView(String dimension, SimulatorSnapshot snapshot, RouteBinding binding,
-                             RouteBinding.Section section, Map<String, PlatformSnapshot> platforms,
+                             RouteBinding.Section section, MtrServiceIndex services,
                              double head, int direction) {
         static RouteView find(TrainSimulationWorld.ConsistState state, int direction) {
             var binding = state.routeBinding();
@@ -235,9 +230,9 @@ public final class MtrSignalDispatchBridge implements ExternalDispatchFeed, Exte
             if (section == null) return null;
             String dim = MtrSimulatorAccess.normalizeMcDimension(state.dimensionId());
             var snapshot = MtrTrackGraphBridge.latestSnapshot(dim).orElse(null);
-            if (snapshot == null) return null;
-            return new RouteView(dim, snapshot, binding, section,
-                    RAIL_HEX_TO_PLATFORM_BY_DIM.getOrDefault(dim, Map.of()), head, direction);
+            var services = SERVICES.get(dim);
+            if (snapshot == null || services == null) return null;
+            return new RouteView(dim, snapshot, binding, section, services, head, direction);
         }
 
         int step() { return direction < 0 ? -1 : 1; }
@@ -248,36 +243,26 @@ public final class MtrSignalDispatchBridge implements ExternalDispatchFeed, Exte
         }
 
         Optional<PassengerDisplayEndpoints> endpoints() {
-            if (platforms.isEmpty()) return Optional.empty();
+            if (services.isEmpty()) return Optional.empty();
             int step = step();
             for (int i = section.head(); i != last() + step; i += step) {
-                var ref = edge(i);
-                if (ref == null) continue;
-                var platform = platforms.get(ref.railHexId());
+                var platform = services.platform(binding.edges().get(i).edgeId());
                 if (platform == null) continue;
-                var service = serviceAt(platform);
-                if (service == null) continue;
-                String number = service.routeNumber().isBlank() ? cleanMtrName(service.name()) : service.routeNumber();
-                return Optional.of(new PassengerDisplayEndpoints(number, station(service.stops().getFirst()),
-                        station(service.stops().getLast())));
+                var calls = services.calls(platform);
+                if (calls.isEmpty()) continue;
+                if (calls.size() == 1) return Optional.of(calls.getFirst().display());
+                var path = new ArrayList<PlatformSnapshot>();
+                int at = 0;
+                int first = step > 0 ? section.first() : section.last();
+                for (int j = first; j != last() + step; j += step) {
+                    if (j == i) at = path.size();
+                    var stop = services.platform(binding.edges().get(j).edgeId());
+                    if (stop != null) path.add(stop);
+                }
+                var call = MtrServiceIndex.select(calls, path, at);
+                return call == null ? Optional.empty() : Optional.of(call.display());
             }
             return Optional.empty();
-        }
-
-        private RouteSnapshot serviceAt(PlatformSnapshot platform) {
-            // Set.copyOf does not preserve simulator order. Use a stable tie-break for a shared platform.
-            RouteSnapshot selected = null;
-            for (Long id : platform.routeIds()) {
-                var route = snapshot.routesById().get(id);
-                if (route == null || route.hidden() || route.stops().isEmpty()) continue;
-                if (selected == null || Long.compareUnsigned(id, selected.routeId()) < 0) selected = route;
-            }
-            return selected;
-        }
-
-        private String station(RouteStopSnapshot stop) {
-            var platform = snapshot.platformsById().get(stop.platformId());
-            return platform == null ? "" : cleanMtrName(platform.stationName());
         }
     }
 
@@ -291,7 +276,7 @@ public final class MtrSignalDispatchBridge implements ExternalDispatchFeed, Exte
         private DmiState.Target next;
         private StationStopControl.StationObservation nearby;
 
-        private record BlockEntry(int[] colors, int speedCount, DmiState.Target next,
+        private record BlockEntry(RailSnapshot rail, int speedCount, DmiState.Target next,
                                   StationStopControl.StationObservation nearby) {}
 
         Lookahead(RouteView view, long self) {
@@ -333,7 +318,7 @@ public final class MtrSignalDispatchBridge implements ExternalDispatchFeed, Exte
                 boolean canonical = (view.binding.edges().get(i).direction() == Direction.FORWARD) == (step > 0);
                 speed(ref, canonical, entry, i == view.section.head());
                 if (entry > 0 && blocked(rail, entry)) break;
-                var platform = view.platforms.get(ref.railHexId());
+                var platform = view.services.platform(ref.railHexId());
                 if (platform != null) {
                     double mid = 0.5 * (start + end);
                     station(platform, step > 0 ? mid - view.head : view.head - mid);
@@ -357,9 +342,8 @@ public final class MtrSignalDispatchBridge implements ExternalDispatchFeed, Exte
                 block = null;
                 return false;
             }
-            int[] colors = rail.signalColors();
-            boolean occupied = MtrOccupancyBridge.isRailBlockedByOther(rail, self);
-            if (block != null && Arrays.equals(colors, block.colors)) {
+            boolean occupied = MtrOccupancyBridge.isRailBlockedByOther(view.dimension, rail, self);
+            if (block != null && rail.sameSignalColors(block.rail)) {
                 if (!occupied) return false;
                 // One continuous color block has one entry, even when only a later rail is reserved.
                 // Keep the limit at the entrance, but never announce a stop inside a closed block.
@@ -370,8 +354,8 @@ public final class MtrSignalDispatchBridge implements ExternalDispatchFeed, Exte
                 sections.set(sections.size() - 1, new CtcsControl.Section(first.id(), first.distanceM(),
                         CtcsControl.Occupancy.BLOCKED, false));
             } else {
-                block = new BlockEntry(colors, restrictions.size(), next, nearby);
-                sections.add(new CtcsControl.Section("mtr:" + colorBlockKey(colors), distance,
+                block = new BlockEntry(rail, restrictions.size(), next, nearby);
+                sections.add(new CtcsControl.Section("mtr:" + colorBlockKey(rail), distance,
                         occupied ? CtcsControl.Occupancy.BLOCKED : CtcsControl.Occupancy.CLEAR, false));
             }
             return occupied;
@@ -404,7 +388,8 @@ public final class MtrSignalDispatchBridge implements ExternalDispatchFeed, Exte
         if (simulator == null || response == null) return;
         String mcDim = MtrSimulatorAccess.toMcDimensionId(simulator.dimension);
         List<HeXieMtrTrainState> heXieTrains = MtrOccupancyBridge.snapshotTrainStates(mcDim);
-        if (heXieTrains.isEmpty()) return;
+        var services = SERVICES.get(mcDim);
+        if (heXieTrains.isEmpty() || services == null || services.isEmpty()) return;
 
         // Resolve requested platform IDs the same way ArrivalsRequest.getArrivals does.
         LongAVLTreeSet targetPlatforms = new LongAVLTreeSet();
@@ -434,8 +419,10 @@ public final class MtrSignalDispatchBridge implements ExternalDispatchFeed, Exte
             Platform platform = simulator.platformIdMap.get(platformId);
             if (platform == null || platform.rail == null) continue;
             String pfRailHex = platform.rail.getHexId();
-            Route matchingRoute = pickDisplayRoute(platform);
-            if (matchingRoute == null) continue;
+            var stop = services.platform(pfRailHex);
+            if (stop == null || stop.platformId() != platformId) continue;
+            var calls = services.calls(stop);
+            if (calls.isEmpty()) continue;
 
             for (HeXieMtrTrainState train : heXieTrains) {
                 Double distM = train.aheadRailDistanceM().get(pfRailHex);
@@ -446,10 +433,14 @@ public final class MtrSignalDispatchBridge implements ExternalDispatchFeed, Exte
                         continue;
                     }
                 }
+                var call = calls.size() == 1 ? calls.getFirst() : arrivalCall(services, train, stop, calls);
+                if (call == null) continue;
+                Route matchingRoute = simulator.routeIdMap.get(call.route().routeId());
+                if (matchingRoute == null || matchingRoute.getHidden()) continue;
                 double speed = Math.max(train.speedMps(), MIN_ETA_SPEED_MPS);
                 long etaMillis = distM <= 1.0 ? nowMillis : nowMillis + (long) ((distM / speed) * 1000.0);
                 long depMillis = etaMillis + Math.max(5000L, platform.getDwellTime());
-                String dest = resolveDestinationForPlatform(matchingRoute, platform);
+                String dest = matchingRoute.getDestination(call.index());
                 if (dest.isEmpty() && !train.displayName().isEmpty()) {
                     dest = train.displayName();
                 }
@@ -482,30 +473,15 @@ public final class MtrSignalDispatchBridge implements ExternalDispatchFeed, Exte
         }
     }
 
-    private static Route pickDisplayRoute(Platform platform) {
-        if (platform.routes == null || platform.routes.isEmpty()) return null;
-        for (Route r : platform.routes) {
-            if (r != null && !r.getHidden()) return r;
+    private static MtrServiceIndex.Call arrivalCall(MtrServiceIndex services, HeXieMtrTrainState train,
+                                                    PlatformSnapshot stop, List<MtrServiceIndex.Call> calls) {
+        var path = new ArrayList<PlatformSnapshot>();
+        for (String rail : train.aheadRailDistanceM().keySet()) {
+            var platform = services.platform(rail);
+            if (platform != null) path.add(platform);
         }
-        return platform.routes.first();
-    }
-
-    private static String resolveDestinationForPlatform(Route route, Platform platform) {
-        var stops = route.getRoutePlatforms();
-        for (int i = 0; i < stops.size(); i++) {
-            var rpd = stops.get(i);
-            if (rpd != null && rpd.getPlatform() != null && rpd.getPlatform().getId() == platform.getId()) {
-                String d = route.getDestination(i);
-                if (d != null && !d.isBlank()) return d;
-            }
-        }
-        if (!stops.isEmpty()) {
-            var last = stops.get(stops.size() - 1);
-            if (last != null && last.getPlatform() != null) {
-                return last.getPlatform().getStationName();
-            }
-        }
-        return route.getName() != null ? route.getName() : "";
+        int at = path.indexOf(stop);
+        return at < 0 ? null : MtrServiceIndex.select(calls, path, at);
     }
 
     private static long packSignalId(String dim, String railHexId, Direction dir) {
@@ -516,28 +492,20 @@ public final class MtrSignalDispatchBridge implements ExternalDispatchFeed, Exte
         return MtrTrackGraphBridge.MTR_SIGNAL_TAG | (h & ~MtrTrackGraphBridge.TAG_MASK);
     }
 
-    private static String colorBlockKey(int[] colors) {
-        if (colors.length == 1) return Integer.toHexString(colors[0]);
-        StringBuilder sb = new StringBuilder(colors.length * 9);
-        for (int i = 0; i < colors.length; i++) {
+    private static String colorBlockKey(RailSnapshot rail) {
+        int count = rail.signalColorCount();
+        if (count == 1) return Integer.toHexString(rail.signalColor(0));
+        StringBuilder sb = new StringBuilder(count * 9);
+        for (int i = 0; i < count; i++) {
             if (i > 0) sb.append(',');
-            sb.append(Integer.toHexString(colors[i]));
+            sb.append(Integer.toHexString(rail.signalColor(i)));
         }
         return sb.toString();
     }
 
     /** Formats MTR pipe-delimited multilingual names ({@code "中文|English||extra"}) into clean display text. */
     public static String cleanMtrName(String raw) {
-        if (raw == null || raw.isBlank()) return "";
-        int doublePipe = raw.indexOf("||");
-        String main = doublePipe >= 0 ? raw.substring(0, doublePipe) : raw;
-        int pipe = main.indexOf('|');
-        if (pipe < 0) return main.trim();
-        String first = main.substring(0, pipe).trim();
-        String second = main.substring(pipe + 1).replace('|', ' ').trim();
-        if (first.isEmpty()) return second;
-        if (second.isEmpty()) return first;
-        return first + " (" + second + ")";
+        return MtrServiceIndex.clean(raw);
     }
 
     private static String formatStationDisplayName(String stationName, String platformName) {

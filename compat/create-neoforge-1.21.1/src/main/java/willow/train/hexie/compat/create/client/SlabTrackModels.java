@@ -63,26 +63,17 @@ public final class SlabTrackModels {
         return mesh.stream().map(quad -> BallastModels.bake(quad, stone)).toList();
     }
 
-    static List<Quad> curve(BezierConnection curve, BallastCurveGeometry.CurveEnds ends) {
-        List<Frame> frames = ends == null
-                ? BallastCurveGeometry.curveFrames(curve)
-                : BallastCurveGeometry.curveFrames(curve, ends);
-        if (frames.size() < 2) {
-            return List.of();
-        }
+    static List<Quad> curve(BezierConnection curve, BallastCurveGeometry.CurveEnds ends,
+                            List<Frame> frames, TrackBedSampling.Sample sample) {
         Frame first = frames.getFirst();
         Point world = first.center().add(point(Vec3.atLowerCornerOf(curve.bePositions.getFirst())));
         Point tangent = point(curve.axes.getFirst().normalize());
         double start = world.x() * tangent.x() + world.y() * tangent.y() + world.z() * tangent.z();
-        boolean fromAscending = ends == null
-                ? BallastCurveGeometry.meetsAscendingBlock(curve, true)
-                : ends.first() == BallastCurveGeometry.End.ASCENDING;
-        boolean toAscending = ends == null
-                ? BallastCurveGeometry.meetsAscendingBlock(curve, false)
-                : ends.second() == BallastCurveGeometry.End.ASCENDING;
+        boolean fromAscending = ends.first() == BallastCurveGeometry.End.ASCENDING;
+        boolean toAscending = ends.second() == BallastCurveGeometry.End.ASCENDING;
         double fromHeight = fromAscending ? ASCENDING_HEIGHT : SlabTrackMesh.HEIGHT;
         double toHeight = toAscending ? ASCENDING_HEIGHT : SlabTrackMesh.HEIGHT;
-        return SlabTrackMesh.build(frames, TrackBedSampling.sample(frames), SlabTrackMesh.phase(start),
+        return SlabTrackMesh.build(frames, sample, SlabTrackMesh.phase(start),
                 fromHeight, toHeight);
     }
 

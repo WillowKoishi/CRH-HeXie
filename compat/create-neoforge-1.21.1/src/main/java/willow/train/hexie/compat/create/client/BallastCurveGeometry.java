@@ -4,16 +4,17 @@ import com.simibubi.create.content.trains.track.BezierConnection;
 import com.simibubi.create.content.trains.track.TrackBlock;
 import java.util.ArrayList;
 import java.util.List;
-import net.minecraft.world.level.BlockGetter;
+import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.Vec3;
 import willow.train.hexie.compat.create.client.BallastMesh.Frame;
-import willow.train.hexie.compat.create.client.BallastMesh.Quad;
 import willow.train.hexie.compat.create.railx.RailxCompat;
 
 import static willow.train.hexie.compat.create.client.BallastModels.point;
 
 /** Samples curved track frames and sweeps ballast meshes meeting Create straight and ascending blocks. */
 final class BallastCurveGeometry {
+    private static final double BLOCK_DIAGONAL_SQUARED = 3.0;
+
     private BallastCurveGeometry() {}
 
     enum End {
@@ -28,28 +29,24 @@ final class BallastCurveGeometry {
         }
     }
 
-    static List<Quad> curve(BezierConnection curve, CurveEnds ends) {
-        return BallastMesh.sweepCurve(TrackBedSampling.simplify(curveFrames(curve, ends)));
-    }
-
-    static CurveEnds curveEnds(BezierConnection curve, BlockGetter level, CurveEnds previous) {
-        return new CurveEnds(placedEnd(curve, level, true, previous), placedEnd(curve, level, false, previous));
-    }
-
-    static End placedEnd(BezierConnection curve, BlockGetter level, boolean first, CurveEnds previous) {
-        var state = level.getBlockState(curve.bePositions.get(first));
-        if (state.getBlock() instanceof TrackBlock) {
-            if (RailxCompat.isFlexible(state)) {
-                return End.FLEXIBLE;
-            }
-            return state.getValue(TrackBlock.SHAPE).getAxes().stream().anyMatch(axis -> axis.y != 0)
-                    ? End.ASCENDING : End.NORMAL;
+    static End placedEnd(BlockState state) {
+        if (RailxCompat.isFlexible(state)) {
+            return End.FLEXIBLE;
         }
-        return previous == null ? inferredEnd(curve, first) : previous.get(first);
+        return state.hasProperty(TrackBlock.SHAPE)
+                && state.getValue(TrackBlock.SHAPE).getAxes().stream().anyMatch(axis -> axis.y != 0)
+                ? End.ASCENDING : End.NORMAL;
     }
 
-    static CurveEnds inferredEnds(BezierConnection curve) {
-        return new CurveEnds(inferredEnd(curve, true), inferredEnd(curve, false));
+    // A curve starts on the edge of its own track block, including tilted and flexible ends.
+    // Check before getBounds(): Create resolves the curve and allocates its step table there.
+    static boolean validAnchor(BezierConnection curve, boolean first) {
+        Vec3 start = curve.starts.get(first);
+        Vec3 center = Vec3.atCenterOf(curve.bePositions.get(first));
+        double axis = curve.axes.get(first).lengthSqr();
+        double normal = curve.normals.get(first).lengthSqr();
+        return start.distanceToSqr(center) <= BLOCK_DIAGONAL_SQUARED && axis > 0 && Double.isFinite(axis)
+                && normal > 0 && Double.isFinite(normal);
     }
 
     static End inferredEnd(BezierConnection curve, boolean first) {
@@ -60,10 +57,6 @@ final class BallastCurveGeometry {
             return End.FLEXIBLE;
         }
         return meetsAscendingBlock(curve, first) ? End.ASCENDING : End.NORMAL;
-    }
-
-    static List<Frame> curveFrames(BezierConnection curve) {
-        return curveFrames(curve, inferredEnds(curve));
     }
 
     static List<Frame> curveFrames(BezierConnection curve, CurveEnds ends) {

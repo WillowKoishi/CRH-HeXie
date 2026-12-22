@@ -992,7 +992,7 @@ public final class CreateShadowTrainManager implements TrainMotionFeedbackSink, 
             }
         }
         if (stationId != null && train.graph != null && train.getCurrentStation() == null) {
-            var station = train.graph.getPoint(EdgePointType.STATION, stationId);
+            var station = RailxCompat.connected(train.graph).getPoint(EdgePointType.STATION, stationId);
             if (station != null && StationStopControl.stopped(train.speed * 20.0)) {
                 double distance = stationDistanceAlongRoute(train, station);
                 if (!Double.isFinite(distance) || Math.abs(distance) <= StationStopControl.ARRIVAL_DISTANCE_M) {
@@ -1022,7 +1022,8 @@ public final class CreateShadowTrainManager implements TrainMotionFeedbackSink, 
         if (runtime.paused || runtime.completed || train.derailed || train.navigation.isActive()) return;
         if (runtime.state != ScheduleRuntime.State.IN_TRANSIT) return;
         if (rec.resumeDestination != null) {
-            GlobalStation station = train.graph.getPoint(EdgePointType.STATION, rec.resumeDestination);
+            if (train.graph == null) return;
+            GlobalStation station = RailxCompat.connected(train.graph).getPoint(EdgePointType.STATION, rec.resumeDestination);
             var entries = runtime.getSchedule().entries;
             if (station != null && station != train.getCurrentStation()
                     && runtime.currentEntry >= 0 && runtime.currentEntry < entries.size()
