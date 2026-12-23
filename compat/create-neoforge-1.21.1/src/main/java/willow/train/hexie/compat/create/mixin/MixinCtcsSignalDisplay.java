@@ -11,15 +11,15 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 import willow.train.hexie.compat.create.blocks.CreateSignalAspect;
 import willow.train.hexie.compat.create.blocks.CreateSignalAspects;
-import willow.train.hexie.traincontrol.cab.CtcsProfile.Code;
+import willow.train.hexie.compat.create.signal.CreateSignalCode;
 
 @Mixin(value = SignalBlockEntity.class, remap = false)
 public abstract class MixinCtcsSignalDisplay implements CreateSignalAspect {
     @Unique
-    private Code hexie$code = Code.UNKNOWN;
+    private CreateSignalCode hexie$code = CreateSignalCode.UNKNOWN;
 
     @Override
-    public Code hexie$ctcsCode() {
+    public CreateSignalCode hexie$ctcsCode() {
         return hexie$code;
     }
 
@@ -45,12 +45,12 @@ public abstract class MixinCtcsSignalDisplay implements CreateSignalAspect {
 
     @Inject(method = "read", at = @At("TAIL"))
     private void hexie$read(CompoundTag tag, HolderLookup.Provider registries, boolean clientPacket, CallbackInfo ci) {
-        hexie$code = Code.UNKNOWN;
+        hexie$code = CreateSignalCode.UNKNOWN;
         if (clientPacket) {
             try {
-                hexie$code = Code.valueOf(tag.getString("HeXieCtcsAspect"));
+                hexie$code = CreateSignalCode.valueOf(tag.getString("HeXieCtcsAspect"));
             } catch (IllegalArgumentException ignored) {
-                hexie$code = Code.UNKNOWN;
+                hexie$code = CreateSignalCode.UNKNOWN;
             }
         }
     }

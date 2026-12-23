@@ -691,9 +691,13 @@ public final class CustomNetworkHandlers {
     public static void sendStickerChunkSync(ServerPlayer player, String dimensionId, ChunkPos cpos,
                                             long revision, List<StickerEntry> entries) {
         if (player == null || cpos == null) return;
-        byte[] payload = CustomBinaryCodec.encodeStickerChunkSync(
+        HexieCore.network().sendToPlayer(player.getUUID(), CustomNetOps.STICKER_CHUNK_SYNC_S2C,
+                stickerChunkPayload(dimensionId, cpos, revision, entries));
+    }
+
+    static byte[] stickerChunkPayload(String dimensionId, ChunkPos cpos, long revision, List<StickerEntry> entries) {
+        return CustomBinaryCodec.encodeStickerChunkSync(
                 new StickerChunkSyncMsg(dimensionId, cpos.x, cpos.z, revision, entries == null ? List.of() : entries));
-        HexieCore.network().sendToPlayer(player.getUUID(), CustomNetOps.STICKER_CHUNK_SYNC_S2C, payload);
     }
 
     public static void sendStickerImageMissing(ServerPlayer player, String hash) {

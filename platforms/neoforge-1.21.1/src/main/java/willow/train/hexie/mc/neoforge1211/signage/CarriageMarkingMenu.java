@@ -16,6 +16,7 @@ import willow.train.hexie.base.spatial.model.Cell;
 import willow.train.hexie.base.spatial.model.Vec;
 import willow.train.hexie.consist.sync.CarriageBlockSpace;
 import willow.train.hexie.mc.neoforge1211.base.BlockEntityEditMenu;
+import willow.train.hexie.mc.neoforge1211.compat.SableCompatHooks;
 import willow.train.hexie.signage.PanelMarkingStyle;
 import willow.train.hexie.signage.SignDataModels;
 import willow.train.hexie.signage.SignTypography;
@@ -199,6 +200,6 @@ public final class CarriageMarkingMenu extends BlockEntityEditMenu<VehicleMarkin
         }
         if (!surface.markingRoot(player.level(), pos, state).equals(pos)) return false;
         if (target != null && (be != target || target.isRemoved())) return false;
-        return surface.markingRenderBounds(state).move(pos).inflate(6.0).contains(player.getEyePosition());
+        return surface.markingRenderBounds(state).move(pos).inflate(6.0).contains(SableCompatHooks.logicalEye(player, pos));
     }
 }

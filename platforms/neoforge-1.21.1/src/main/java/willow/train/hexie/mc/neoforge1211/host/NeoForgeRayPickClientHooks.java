@@ -244,7 +244,7 @@ public final class NeoForgeRayPickClientHooks {
         StaticWorldGeometricPickTarget.StaticHitPayload sp = cachedPickResult;
         if (sp == null || sp.hasControlHit()) return;
         if (Math.abs(mc.level.getGameTime() - cachedPickGameTime) > 2L) return;
-        Vec3 eye = ClientRayPicker.eye(mc, mc.getTimer().getGameTimeDeltaPartialTick(true));
+        Vec3 eye = ClientRayPicker.eye(mc, ClientRayPicker.partialTick(mc));
         if (StaticWorldGeometricPickTarget.winsOrOwnsHit(eye, sp, mc.hitResult)) {
             event.setCanceled(true);
         }
@@ -258,7 +258,6 @@ public final class NeoForgeRayPickClientHooks {
             clearPickOutline();
             return;
         }
-        Vec3 eye = ClientRayPicker.eye(mc, mc.getTimer().getGameTimeDeltaPartialTick(true));
         var sp = ClientRayPicker.current(mc).worldHit();
         cachedPickResult = sp;
         cachedPickGameTime = mc.level.getGameTime();
@@ -266,7 +265,7 @@ public final class NeoForgeRayPickClientHooks {
             clearPickOutline();
             return;
         }
-        var outlineOpt = StaticWorldGeometricPickTarget.buildOutlineSubmission(mc.level, sp, mc.hitResult, eye);
+        var outlineOpt = StaticWorldGeometricPickTarget.outlineForSelection(mc.level, sp);
         if (outlineOpt.isEmpty()) {
             clearPickOutline();
             return;

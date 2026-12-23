@@ -2,12 +2,14 @@ package willow.train.hexie.mc.neoforge1211.custom.client;
 
 import java.util.List;
 import java.util.concurrent.atomic.AtomicLong;
+import net.minecraft.core.BlockPos;
 import net.minecraft.world.phys.Vec3;
 import net.neoforged.neoforge.client.event.RenderLevelStageEvent;
 import willow.train.hexie.HexieCore;
 import willow.train.hexie.base.spatial.model.Vec;
 import willow.train.hexie.custom.workbench.ModelWorkbenchEditorState;
 import willow.train.hexie.custom.workbench.ModelWorkbenchGizmoEngine;
+import willow.train.hexie.mc.neoforge1211.host.NeoForgeWorldRenderBridge;
 import willow.train.hexie.render.DynamicTextureSpec;
 import willow.train.hexie.render.GizmoOverlaySubmission;
 import willow.train.hexie.render.RenderSubmission;
@@ -33,10 +35,10 @@ final class ModelWorkbenchOverlay {
      * Captures exact camera-relative modelView &amp; projection matrices and camera world position
      * from {@link RenderLevelStageEvent} into {@code :core} {@link ModelWorkbenchGizmoEngine}.
      */
-    static void captureWorldCamera(RenderLevelStageEvent event, ModelWorkbenchGizmoEngine engine) {
+    static void captureWorldCamera(RenderLevelStageEvent event, ModelWorkbenchGizmoEngine engine, BlockPos anchor) {
         if (event == null || engine == null) return;
-        Vec3 cam = event.getCamera().getPosition();
-        event.getModelViewMatrix().get(MV_SCRATCH);
+        Vec3 cam = BlockEditorCamera.capture(event.getCamera(), anchor, event.getCamera().getPosition(),
+                event.getModelViewMatrix(), MV_SCRATCH, null);
         event.getProjectionMatrix().get(PROJ_SCRATCH);
         engine.updateCameraRelativeMatrices(MV_SCRATCH, PROJ_SCRATCH, new Vec(cam.x, cam.y, cam.z));
     }
@@ -46,7 +48,7 @@ final class ModelWorkbenchOverlay {
      * footprint, cross-block collision boxes, selection bounds, and X-ray RGB 3D Gizmo) via
      * {@link ModelWorkbenchGizmoEngine#buildWorldOverlay} onto API-6 Channel E.
      */
-    static void submitWorldOverlay(ModelWorkbenchEditorState state, ModelWorkbenchGizmoEngine engine) {
+    static void submitWorldOverlay(ModelWorkbenchEditorState state, ModelWorkbenchGizmoEngine engine, BlockPos anchor) {
         if (state == null || engine == null) return;
         Vec camPos;
         if (engine.hasValidMatrices()) {
@@ -58,7 +60,7 @@ final class ModelWorkbenchOverlay {
         GizmoOverlaySubmission overlay = ModelWorkbenchGizmoEngine.buildWorldOverlay(
                 state, camPos, CustomClientAssetCache::meshForHash);
         RenderSubmission sub = RenderSubmission.builder(SOURCE_ID, SUBMISSION_REV.incrementAndGet(), 0.0f)
-                .addGizmoOverlay(overlay)
+                .addGizmoOverlay(NeoForgeWorldRenderBridge.blockFrame(anchor).attach(overlay))
                 .build();
         HexieCore.renderer().submit(sub);
     }

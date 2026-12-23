@@ -21,11 +21,13 @@ import willow.train.hexie.custom.freeplace.FreePlaceConfig;
 import willow.train.hexie.custom.freeplace.FreePlaceModel;
 import willow.train.hexie.custom.freeplace.FreePlacePlacementController;
 import willow.train.hexie.custom.freeplace.FreePlaceSurfaceMath;
+import willow.train.hexie.mc.neoforge1211.compat.SableCompatHooks;
 import willow.train.hexie.mc.neoforge1211.custom.CustomNetworkHandlers;
 import willow.train.hexie.mc.neoforge1211.custom.FreePlaceBlockEntity;
 import willow.train.hexie.mc.neoforge1211.custom.FreePlaceBlockType;
 import willow.train.hexie.mc.neoforge1211.custom.FreePlaceItem;
 import willow.train.hexie.mc.neoforge1211.custom.FreePlaceNbtCodec;
+import willow.train.hexie.mc.neoforge1211.host.ClientRayPicker;
 import willow.train.hexie.mc.neoforge1211.world.NeoForgeLevelBlockSpace;
 import willow.train.hexie.render.GizmoOverlaySubmission;
 
@@ -86,13 +88,13 @@ public final class FreePlaceClientController {
 
     public static boolean handlePlaceBlock(BlockPos clickedPos, Direction clickedFace, Vec3 hitLocation, InteractionHand hand) {
         Minecraft mc = Minecraft.getInstance();
-        return place(mc, clickedPos, clickedFace, hitLocation, hand, mc.getTimer().getGameTimeDeltaPartialTick(true));
+        return place(mc, clickedPos, clickedFace, hitLocation, hand, ClientRayPicker.partialTick(mc));
     }
 
     public static boolean handlePlaceAir(InteractionHand hand) {
         Minecraft mc = Minecraft.getInstance();
         if (mc.level == null || mc.player == null || !isFreePlaceItem(mc.player.getItemInHand(hand))) return false;
-        float partial = mc.getTimer().getGameTimeDeltaPartialTick(true);
+        float partial = ClientRayPicker.partialTick(mc);
         BlockHitResult hit = FreePlaceItem.findOverhangingRoofHit(mc.level, mc.player, partial);
         return hit != null && place(mc, hit.getBlockPos(), hit.getDirection(), hit.getLocation(), hand, partial);
     }
@@ -114,7 +116,7 @@ public final class FreePlaceClientController {
         }
         ItemStack held = heldFreePlaceStack(mc.player);
         if (held.isEmpty()) return null;
-        float partial = mc.getTimer().getGameTimeDeltaPartialTick(true);
+        float partial = ClientRayPicker.partialTick(mc);
         if (!(mc.hitResult instanceof BlockHitResult bhr) || bhr.getType() != HitResult.Type.BLOCK) {
             BlockHitResult overhang = FreePlaceItem.findOverhangingRoofHit(mc.level, mc.player, partial);
             if (overhang == null) return null;
@@ -138,8 +140,19 @@ public final class FreePlaceClientController {
         var collisionBoxes = NeoForgeLevelBlockSpace.toCoreBoxes(collision);
         var outlineBoxes = collision == outline ? collisionBoxes : NeoForgeLevelBlockSpace.toCoreBoxes(outline);
 
-        Vec3 eye = mc.player.getEyePosition(partial);
+        Vec3 eye = SableCompatHooks.renderEye(mc.player, partial);
         Vec3 view = mc.player.getViewVector(partial);
+        double reach = mc.player.blockInteractionRange();
+        Direction facing = mc.player.getDirection();
+        var frame = SableCompatHooks.render(mc.level, clickedPos, partial);
+        if (frame != SableCompatHooks.WORLD_FRAME) {
+            Vec3 end = frame.toStorage(eye.add(view.scale(reach)));
+            eye = frame.toStorage(eye);
+            Vec3 delta = end.subtract(eye);
+            reach = delta.length();
+            view = delta.normalize();
+            facing = SableCompatHooks.horizontalFacing(view);
+        }
         String modelId = FreePlaceNbtCodec.readItemModelId(stack);
         boolean ctrlDown = Screen.hasControlDown();
 
@@ -147,7 +160,7 @@ public final class FreePlaceClientController {
                 modelId,
                 new Vec(eye.x, eye.y, eye.z),
                 new Vec(view.x, view.y, view.z),
-                mc.player.blockInteractionRange(),
+                reach,
                 NeoForgeLevelBlockSpace.toCell(clickedPos),
                 fallbackFace == null ? null : NeoForgeLevelBlockSpace.toFace(fallbackFace),
                 new Vec(hitLocation.x, hitLocation.y, hitLocation.z),
@@ -155,7 +168,7 @@ public final class FreePlaceClientController {
                 outlineBoxes,
                 targetState.canBeReplaced(),
                 cell -> mc.level.getBlockState(NeoForgeLevelBlockSpace.toBlockPos(cell)).canBeReplaced(),
-                NeoForgeLevelBlockSpace.toFace(mc.player.getDirection()),
+                NeoForgeLevelBlockSpace.toFace(facing),
                 ctrlDown);
         if (solved.isEmpty()) return null;
         var corePreview = solved.get();

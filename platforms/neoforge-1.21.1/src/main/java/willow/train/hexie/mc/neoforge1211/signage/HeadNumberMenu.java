@@ -29,6 +29,7 @@ import willow.train.hexie.base.spatial.model.Vec;
 import willow.train.hexie.carbody.geometry.PackHeadGeometryCatalog;
 import willow.train.hexie.consist.sync.CarriageBlockSpace;
 import willow.train.hexie.mc.neoforge1211.base.BlockEntityEditMenu;
+import willow.train.hexie.mc.neoforge1211.compat.SableCompatHooks;
 import willow.train.hexie.mc.neoforge1211.world.NeoForgeLevelBlockSpace;
 import willow.train.hexie.signage.SignTypography;
 import willow.train.hexie.signage.SignageProtocol;
@@ -164,7 +165,7 @@ public final class HeadNumberMenu extends BlockEntityEditMenu<BlockEntity> {
                 PackHeadGeometryCatalog.headRenderBounds(
                         PackHeadGeometryCatalog.HeadShellKind.CRH2A_HEAD, NeoForgeLevelBlockSpace.toFace(facing)),
                 pos.getX(), pos.getY(), pos.getZ());
-        Vec3 eye = player.getEyePosition();
+        Vec3 eye = SableCompatHooks.logicalEye(player, pos);
         return distanceSqToAabb(new Vec(eye.x, eye.y, eye.z), worldBounds) <= DEFAULT_REACH_SQR;
     }
 

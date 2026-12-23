@@ -345,16 +345,18 @@ public final class HexieClient {
         if (pass == Pass.TRANSLUCENT) {
             var overlays = engine().gizmoOverlays();
             if (!overlays.isEmpty()) {
+                var snapshot = engine().snapshot();
+                var worldPoses = snapshot == null ? null : snapshot.world();
                 var camPos = event.getCamera().getPosition();
                 // Zero redundant Matrix4f or Vec allocations on AFTER_TRANSLUCENT_BLOCKS
                 if (veil && engine().route().tier() == RenderSettings.Tier.IRIS) {
                     PassTarget.standard(() -> GizmoOverlayRenderer.renderWorld(
                             overlays, camPos.x, camPos.y, camPos.z,
-                            event.getModelViewMatrix(), event.getProjectionMatrix()));
+                            event.getModelViewMatrix(), event.getProjectionMatrix(), worldPoses));
                 } else {
                     GizmoOverlayRenderer.renderWorld(
                             overlays, camPos.x, camPos.y, camPos.z,
-                            event.getModelViewMatrix(), event.getProjectionMatrix());
+                            event.getModelViewMatrix(), event.getProjectionMatrix(), worldPoses);
                 }
             }
         }

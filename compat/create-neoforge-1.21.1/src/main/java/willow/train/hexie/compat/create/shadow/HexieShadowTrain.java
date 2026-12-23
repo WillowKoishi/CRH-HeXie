@@ -5,6 +5,7 @@ import com.simibubi.create.content.trains.entity.Carriage;
 import com.simibubi.create.content.trains.entity.Train;
 import com.simibubi.create.content.trains.entity.TrainIconType;
 import com.simibubi.create.content.trains.graph.TrackGraph;
+import com.simibubi.create.content.trains.schedule.destination.ChangeThrottleInstruction;
 import com.simibubi.create.content.trains.station.GlobalStation;
 import java.lang.reflect.Field;
 import java.lang.reflect.Modifier;
@@ -23,6 +24,8 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.phys.Vec3;
+import willow.train.hexie.compat.create.signal.KuayueCircuitReading;
+import willow.train.hexie.compat.create.signal.KuayueSignalFeed;
 import willow.train.hexie.traincontrol.cab.StationStopControl;
 import willow.train.hexie.traincontrol.cab.TrainControl;
 
@@ -70,6 +73,7 @@ public final class HexieShadowTrain extends Train {
     public boolean approachingStation = false;
     public boolean cabConflict = false;
     public boolean timetableConflict = false;
+    public final KuayueCircuitReading circuitReading = new KuayueCircuitReading();
 
     /** Steam 'n' Rails waypoint transition grace counter (ticks). */
     public int waypointTransitionTicks = 0;
@@ -179,6 +183,7 @@ public final class HexieShadowTrain extends Train {
         if (invalid) {
             return;
         }
+        if (!level.isClientSide) KuayueSignalFeed.refreshOccupancy(this);
         this.carriageWaitingForChunks = -1;
     }
 
@@ -225,10 +230,24 @@ public final class HexieShadowTrain extends Train {
         navigation.cancelNavigation();
     }
 
+    /** A schedule item can carry just its entry index, without a saved train or throttle. */
+    void restoreScheduleThrottle() {
+        throttle = 1.0;
+        var schedule = runtime.getSchedule();
+        if (schedule == null) return;
+        for (int i = Math.min(runtime.currentEntry, schedule.entries.size()) - 1; i >= 0; i--) {
+            if (schedule.entries.get(i).instruction instanceof ChangeThrottleInstruction speed) {
+                throttle = speed.getThrottle();
+                return;
+            }
+        }
+    }
+
     /** Create stores its integer speed percentage as a float fraction. It never scales traction. */
-    public double lineSpeedLimitKmh() {
-        if (runtime.getSchedule() == null) return TrainControl.LINE_SPEED_LIMIT_KMH;
-        long percent = throttle > 0 ? Math.round(Math.clamp(throttle, 0.05, 1.0) * 100) : 100;
+    public double scheduleSpeedLimitKmh() {
+        if (runtime.getSchedule() == null) return -1;
+        if (!Double.isFinite(throttle) || throttle < 0) return -1;
+        long percent = Math.round(Math.min(throttle, 1.0) * 100);
         return TrainControl.MAX_LINE_SPEED_KMH * percent / 100.0;
     }
 

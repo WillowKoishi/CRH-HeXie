@@ -17,8 +17,6 @@ import net.minecraft.world.level.Level;
 /**
  * In-world {@link BlockEntityRenderer} for {@link McIntosh128KBlockEntity}:
  * <ol>
- *   <li>Notifies {@link McIntosh128KScreenGlowOverlay} so newly placed McIntosh128K blocks receive
- *       screen-only HeXie emissive glow on Frame 1.</li>
  *   <li>Renders the smooth 3D floppy / magneto-optical disc insert and eject slide animation strictly
  *       inside the recessed 3.5" drive slot width ({@code <= 85%}) and slit thickness ({@code <= 64%}),
  *       tilted to match the {@code 5.20 deg} bezel channel across all 4 horizontal {@code FACING}
@@ -35,9 +33,6 @@ public final class McIntosh128KBlockEntityRenderer implements BlockEntityRendere
     @Override
     public void render(McIntosh128KBlockEntity be, float partialTick, PoseStack poseStack,
                        MultiBufferSource bufferSource, int packedLight, int packedOverlay) {
-        // Ensure screen-only HeXie emissive glow tracks this block immediately (including newly placed blocks).
-        McIntosh128KScreenGlowOverlay.observe(be);
-
         McIntosh128KBlockEntity.MediaAnimState animState = be.animDirection();
         ItemStack media = be.animMedia();
         if (animState == McIntosh128KBlockEntity.MediaAnimState.IDLE || media == null || media.isEmpty()) {

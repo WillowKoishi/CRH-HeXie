@@ -378,7 +378,8 @@ public final class CabInteractionProtocol {
             int planningRangeM,
             String compatibilityStatus,
             DmiSpeedReadings speedReadings,
-            TrainControlLimits limits
+            TrainControlLimits limits,
+            String selectedSignalSource
     ) {
         public DmiSnapshotMsg {
             Objects.requireNonNull(trainId, "trainId");
@@ -402,6 +403,22 @@ public final class CabInteractionProtocol {
             destinationName = destinationName == null ? "" : destinationName;
             planningRangeM = (planningRangeM == 8000) ? 8000 : 16000;
             compatibilityStatus = compatibilityStatus == null ? "" : compatibilityStatus;
+            selectedSignalSource = selectedSignalSource == null ? "" : selectedSignalSource;
+        }
+
+        public DmiSnapshotMsg(
+                UUID trainId, double speedKmh, DmiState.Mode mode, double lineLimitKmh,
+                double serviceDecel, double traction, double brake, String stationName,
+                String trainNumber, String clockTime, String kilometerMarker, CtcsProfile.Code ctcsCode,
+                boolean hasTarget, DmiState.TargetKind targetKind, String targetName,
+                double targetDistanceM, double targetSpeedKmh, List<CtcsProfile.SpeedTarget> speedTargets,
+                String originName, String destinationName, int planningRangeM, String compatibilityStatus,
+                DmiSpeedReadings speedReadings, TrainControlLimits limits) {
+            this(trainId, speedKmh, mode, lineLimitKmh, serviceDecel, traction, brake,
+                    stationName, trainNumber, clockTime, kilometerMarker, ctcsCode,
+                    hasTarget, targetKind, targetName, targetDistanceM, targetSpeedKmh,
+                    speedTargets, originName, destinationName, planningRangeM, compatibilityStatus,
+                    speedReadings, limits, "");
         }
 
         public DmiSnapshotMsg(
@@ -438,7 +455,7 @@ public final class CabInteractionProtocol {
             DmiState dmi = new DmiState(mode, target, lineLimitKmh, serviceDecel, traction, brake,
                     compatibilityStatus, stationName, trainNumber, clockTime, kilometerMarker,
                     profile, speedReadings, limits);
-            return new CabDisplayState(speedKmh, java.util.Map.of(), dmi);
+            return new CabDisplayState(speedKmh, java.util.Map.of(), dmi, selectedSignalSource);
         }
 
         public static DmiSnapshotMsg fromDisplayState(UUID trainId, CabDisplayState state) {
@@ -463,7 +480,8 @@ public final class CabInteractionProtocol {
                     t != null, t == null ? DmiState.TargetKind.SIGNAL : t.kind(),
                     t == null ? "" : t.name(), t == null ? 0.0 : t.distanceM(), t == null ? 0.0 : t.speedKmh(),
                     dmi.ctcs().targets(), originName, destinationName,
-                    planningRangeM, dmi.compatibilityStatus(), dmi.speedReadings(), dmi.limits());
+                    planningRangeM, dmi.compatibilityStatus(), dmi.speedReadings(), dmi.limits(),
+                    state.selectedSignalSource());
         }
     }
 
@@ -685,6 +703,7 @@ public final class CabInteractionProtocol {
                 out.writeDouble(lim.resistanceC());
                 out.writeDouble(lim.brakingMultiplier());
             }
+            if (!m.selectedSignalSource().isEmpty()) writeBoundedString(out, m.selectedSignalSource(), MAX_DMI_STRING_LENGTH);
         }
 
         @Override
@@ -744,11 +763,13 @@ public final class CabInteractionProtocol {
                         readFiniteDouble(in, "resistanceC"),
                         readFiniteDouble(in, "brakingMultiplier"));
             }
+            // Snapshots from before source labels end immediately after the braking parameters.
+            String source = in.available() == 0 ? "" : readBoundedString(in, MAX_DMI_STRING_LENGTH);
             return new DmiSnapshotMsg(
                     tid, speed, mode, lineLimit, decel, traction, brake,
                     station, trainNo, clock, km, code,
                     hasTarget, targetKind, targetName, targetDist, targetSpeed,
-                    targets, origin, dest, planningRange, compat, sr, lim);
+                    targets, origin, dest, planningRange, compat, sr, lim, source);
         }
     };
 

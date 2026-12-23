@@ -27,7 +27,6 @@ import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
 import net.neoforged.neoforge.client.event.InputEvent;
 import net.neoforged.neoforge.client.event.RenderGuiEvent;
-import net.neoforged.neoforge.client.event.ViewportEvent;
 import net.neoforged.neoforge.common.NeoForge;
 import net.neoforged.neoforge.event.level.ChunkEvent;
 import net.neoforged.neoforge.event.level.LevelEvent;
@@ -50,7 +49,6 @@ import willow.train.hexie.mc.neoforge1211.custom.CustomStickerItem;
 import willow.train.hexie.mc.neoforge1211.custom.FreePaintOmniBlock;
 import willow.train.hexie.mc.neoforge1211.custom.FreePaintPanelBlock;
 import willow.train.hexie.mc.neoforge1211.custom.FreePaintRoofBlock;
-import willow.train.hexie.mc.neoforge1211.mixin.CameraAccessor;
 import willow.train.hexie.mc.neoforge1211.world.NeoForgeLevelBlockSpace;
 
 /**
@@ -76,14 +74,12 @@ public final class StickerClientController {
 
     private static final Map<Long, Long> CHUNK_REVISIONS = new ConcurrentHashMap<>();
     private static volatile String activeDimensionId;
+    private static boolean pendingChunkWindows;
 
     private static volatile boolean hooksInstalled;
 
     static {
-        CORE.state().setLiveOverrideListener(entry -> {
-            CORE.setLiveOverride(entry);
-            rebuildChannelFOpenings();
-        });
+        CORE.state().setLiveOverrideListener(StickerClientController::setLiveOverride);
     }
 
     private StickerClientController() {}
@@ -92,7 +88,6 @@ public final class StickerClientController {
         if (hooksInstalled) return;
         hooksInstalled = true;
         NeoForge.EVENT_BUS.addListener(StickerClientController::onMouseScroll);
-        NeoForge.EVENT_BUS.addListener(StickerClientController::onComputeCameraAngles);
         NeoForge.EVENT_BUS.addListener(StickerClientController::onRenderGui);
         NeoForge.EVENT_BUS.addListener(StickerClientController::onChunkUnload);
         NeoForge.EVENT_BUS.addListener(StickerClientController::onLevelUnload);
@@ -339,6 +334,7 @@ public final class StickerClientController {
     }
 
     public static void setLiveOverride(StickerEntry entry) {
+        if (java.util.Objects.equals(entry, CORE.liveOverride())) return;
         CORE.setLiveOverride(entry);
         rebuildChannelFOpenings();
     }
@@ -353,12 +349,35 @@ public final class StickerClientController {
         return CORE.worldWindowStickersTouching(NeoForgeLevelBlockSpace.toCell(pos));
     }
 
+    /** Ignore decal-only edits even when their chunk also contains windows. */
+    private static boolean windowsChanged(List<StickerEntry> previous, List<StickerEntry> incoming) {
+        int i = 0;
+        if (incoming != null) {
+            for (var entry : incoming) {
+                if (entry.mode() != StickerMode.WINDOW) continue;
+                while (i < previous.size() && previous.get(i).mode() != StickerMode.WINDOW) i++;
+                if (i == previous.size() || !entry.equals(previous.get(i++))) return true;
+            }
+        }
+        while (i < previous.size()) if (previous.get(i++).mode() == StickerMode.WINDOW) return true;
+        return false;
+    }
+
+    public static void queueWindowRefresh() {
+        pendingChunkWindows |= hasAnyWorldWindows();
+    }
+
+    /** Sable can send many chunks in one bundle. Resolve their shared cuts once, after loading the hosts. */
+    public static void flushChunkWindows() {
+        if (pendingChunkWindows) rebuildChannelFOpenings();
+    }
+
     public static void onChunkSync(ChunkPos cpos, List<StickerEntry> entries) {
         if (cpos == null) return;
         List<StickerEntry> previous = CORE.index().entriesInChunk(cpos.x, cpos.z);
         CORE.onChunkSync(cpos.x, cpos.z, entries);
         cancelUnreferencedDecals(previous);
-        rebuildChannelFOpenings();
+        if (!pendingChunkWindows) pendingChunkWindows = windowsChanged(previous, entries);
         enqueueMissingDecalImages(entries);
     }
 
@@ -426,6 +445,7 @@ public final class StickerClientController {
             CustomClientAssetCache.manager().cancelQueuedSticker(hash);
         }
         CORE.clearAll();
+        pendingChunkWindows = false;
         CORE.state().clearSessionUploads();
         lastFreePaintExternalCells = Set.of();
         HexieCore.renderer().replaceWorldOpenings(List.of());
@@ -450,6 +470,18 @@ public final class StickerClientController {
 
     public static List<StickerEntry> allWindows() {
         return CORE.allWindows();
+    }
+
+    private static List<StickerEntry> visibleWindows() {
+        var windows = allWindows();
+        var edit = CORE.liveOverride();
+        if (edit == null) return windows;
+        var visible = new ArrayList<StickerEntry>(windows.size() + 1);
+        for (var window : windows) {
+            if (!window.anchorCell().equals(edit.anchorCell()) || window.facing() != edit.facing()) visible.add(window);
+        }
+        visible.add(edit);
+        return visible;
     }
 
     public static List<StickerEntry> allDecals() {
@@ -489,20 +521,19 @@ public final class StickerClientController {
 
     public static void applyOptimisticLocalEntry(StickerEntry updated) {
         if (updated == null) return;
+        boolean changesWindow = updated.mode() == StickerMode.WINDOW
+                || CORE.findExact(updated.anchorCell(), updated.facing())
+                        .filter(old -> old.mode() == StickerMode.WINDOW).isPresent();
         CORE.applyOptimisticLocalEntry(updated);
-        if (updated.mode() == StickerMode.WINDOW) {
-            rebuildChannelFOpenings();
-        }
+        if (changesWindow) rebuildChannelFOpenings();
     }
 
     private static Set<Cell> lastFreePaintExternalCells = Set.of();
 
-    private static Set<Cell> collectFreePaintWindowCells() {
+    private static Set<Cell> collectFreePaintWindowCells(List<StickerEntry> wins) {
         Minecraft mc = Minecraft.getInstance();
         ClientLevel level = mc != null ? mc.level : null;
         if (level == null) return Set.of();
-        List<StickerEntry> wins = CORE.allWindows();
-        if (wins.isEmpty()) return Set.of();
         Set<Cell> out = null;
         BlockPos.MutableBlockPos probe = new BlockPos.MutableBlockPos();
         for (int i = 0, n = wins.size(); i < n; i++) {
@@ -517,7 +548,7 @@ public final class StickerClientController {
             }
         }
         var worldBridge = willow.train.hexie.mc.neoforge1211.render.HexieNeoForgeClientInit.worldRenderBridge();
-        Set<Cell> shellExt = worldBridge != null ? worldBridge.collectWindowCoveredShellCells(wins) : Set.of();
+        Set<Cell> shellExt = worldBridge != null ? worldBridge.updateShellWindows(wins) : Set.of();
         if (!shellExt.isEmpty()) {
             if (out == null) out = new java.util.HashSet<>(shellExt);
             else out.addAll(shellExt);
@@ -527,20 +558,21 @@ public final class StickerClientController {
 
     /** Re-syncs single-owner external cutout handoff when FreePaint or StaticShell blocks load/change under world windows. */
     public static void syncFreePaintExternalOwnership() {
-        Set<Cell> next = collectFreePaintWindowCells();
-        if (!next.equals(lastFreePaintExternalCells)) {
-            rebuildChannelFOpenings();
-        }
+        Set<Cell> next = collectFreePaintWindowCells(visibleWindows());
+        if (!next.equals(lastFreePaintExternalCells)) publishOpenings(next);
     }
 
     static void rebuildChannelFOpenings() {
+        pendingChunkWindows = false;
+        var windows = visibleWindows();
         var worldBridge = willow.train.hexie.mc.neoforge1211.render.HexieNeoForgeClientInit.worldRenderBridge();
-        if (worldBridge != null) {
-            worldBridge.markShellWindowsDirty();
-        }
-        Set<Cell> freePaintExt = collectFreePaintWindowCells();
-        lastFreePaintExternalCells = freePaintExt;
-        HexieCore.renderer().replaceWorldOpenings(CORE.buildWorldChannelFOpenings(), freePaintExt);
+        if (worldBridge != null) worldBridge.updateWindowPositions(windows);
+        publishOpenings(collectFreePaintWindowCells(windows));
+    }
+
+    private static void publishOpenings(Set<Cell> external) {
+        lastFreePaintExternalCells = external;
+        HexieCore.renderer().replaceWorldOpenings(CORE.buildWorldChannelFOpenings(), external);
     }
 
     // ==================== Client Event Listeners ====================
@@ -550,18 +582,6 @@ public final class StickerClientController {
         if (mc.player == null) return;
         if (CORE.handleMouseScroll(heldMode(mc.player), event.getScrollDeltaY(), Screen.hasControlDown(), mc.screen != null)) {
             event.setCanceled(true);
-        }
-    }
-
-    private static void onComputeCameraAngles(ViewportEvent.ComputeCameraAngles event) {
-        StickerToolState state = CORE.state();
-        if (!state.isFreeCamActive()) return;
-        event.setYaw(state.camYaw());
-        event.setPitch(state.camPitch());
-        event.setRoll(0f);
-        if (event.getCamera() instanceof CameraAccessor acc) {
-            Vec cam = state.camPos();
-            acc.hexie$setPosition(new Vec3(cam.x(), cam.y(), cam.z()));
         }
     }
 
@@ -590,8 +610,11 @@ public final class StickerClientController {
 
     private static void onChunkUnload(ChunkEvent.Unload event) {
         if (!(event.getLevel() instanceof Level level) || !level.isClientSide()) return;
+        chunkUnloaded(level, event.getChunk().getPos());
+    }
+
+    public static void chunkUnloaded(Level level, ChunkPos pos) {
         String dim = level.dimension().location().toString();
-        ChunkPos pos = event.getChunk().getPos();
         synchronized (CHUNK_REVISIONS) {
             if (activeDimensionId != null && !activeDimensionId.equals(dim)) {
                 return;
@@ -602,7 +625,7 @@ public final class StickerClientController {
         List<StickerEntry> previous = CORE.index().entriesInChunk(pos.x, pos.z);
         if (CORE.onChunkUnload(pos.x, pos.z)) {
             cancelUnreferencedDecals(previous);
-            rebuildChannelFOpenings();
+            if (!pendingChunkWindows) pendingChunkWindows = windowsChanged(previous, List.of());
         }
     }
 

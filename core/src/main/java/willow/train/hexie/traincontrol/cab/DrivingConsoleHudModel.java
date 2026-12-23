@@ -379,16 +379,7 @@ public final class DrivingConsoleHudModel {
         return resolveReadings(display, fallbackSpeedKmh, 0.0);
     }
 
-    /**
-     * Resolves HUD telemetry readings from {@code display} (or Z2 {@code fallbackSpeedKmh} when
-     * {@code display == null}) with exact original priority order:
-     * <ol>
-     *   <li>{@code dmi.speedReadings().permittedKmh()} when {@code dmi.speedReadings() != null} and
-     *       {@code hasPermittedSpeed()} (if {@code speedReadings != null && !hasPermittedSpeed()}, target stays unknown {@code -1});</li>
-     *   <li>{@code DmiGuidance.resolve(display).guidance().speedKmh()} when {@code routeTarget != null} and {@code guidance.available()};</li>
-     *   <li>{@code dmi.lineLimitKmh()} (if {@code >= 0}, otherwise {@code -1}).</li>
-     * </ol>
-     */
+    /** Use the desk's readings, falling back to the same projection as the DMI for older snapshots. */
     public static Readings resolveReadings(CabDisplayState display, double fallbackSpeedKmh) {
         return resolveReadings(display, fallbackSpeedKmh, 0.0);
     }
@@ -403,24 +394,18 @@ public final class DrivingConsoleHudModel {
         double target = -1.0;
         double traction = display == null ? fallbackTraction : display.dmi().traction();
         double brake = display == null ? 0.0 : display.dmi().brake();
-        DmiState.Target routeTarget = display == null ? null : DmiGuidance.target(display);
+        DmiState.Target routeTarget = null;
 
         if (display != null) {
-            DmiState dmi = display.dmi();
-            if (dmi.speedReadings() != null) {
-                if (dmi.speedReadings().hasPermittedSpeed()) {
-                    target = dmi.speedReadings().permittedKmh();
-                }
-            } else if (routeTarget == null) {
-                target = dmi.lineLimitKmh();
+            var readings = display.dmi().speedReadings();
+            if (readings == null) {
+                var resolved = DmiGuidance.resolve(display);
+                readings = DmiSpeedReadings.fromGuidance(resolved);
+                routeTarget = resolved.target();
             } else {
-                DmiGuidance guidance = DmiGuidance.resolve(display).guidance();
-                if (guidance.available()) {
-                    target = guidance.speedKmh();
-                } else if (dmi.lineLimitKmh() >= 0.0) {
-                    target = dmi.lineLimitKmh();
-                }
+                routeTarget = DmiGuidance.target(display);
             }
+            if (readings.hasPermittedSpeed()) target = readings.permittedKmh();
         }
 
         return new Readings(

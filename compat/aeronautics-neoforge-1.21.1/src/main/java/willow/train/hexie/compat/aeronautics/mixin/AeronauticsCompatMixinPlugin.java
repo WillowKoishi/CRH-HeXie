@@ -33,6 +33,9 @@ public final class AeronauticsCompatMixinPlugin implements IMixinConfigPlugin {
 
     @Override
     public boolean shouldApplyMixin(String targetClassName, String mixinClassName) {
+        if (mixinClassName.contains(".simulated.")) {
+            return simulatedLoaded && sableLoaded;
+        }
         if (mixinClassName.contains(".sable.")) {
             return sableLoaded;
         }

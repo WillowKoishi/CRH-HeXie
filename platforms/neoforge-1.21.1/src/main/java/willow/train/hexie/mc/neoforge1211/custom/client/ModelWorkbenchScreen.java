@@ -176,6 +176,7 @@ public final class ModelWorkbenchScreen extends Screen {
     private static int rememberedSidebarW = -1;
 
     private final BlockPos anchorPos;
+    private boolean worldOverlaySubmitted;
     private final WorkbenchTarget target;
     private final ModelWorkbenchEditorState state;
 
@@ -203,6 +204,8 @@ public final class ModelWorkbenchScreen extends Screen {
     public static ModelWorkbenchSessionManager sessionManager() {
         return SESSION;
     }
+
+    public BlockPos anchorPos() { return anchorPos; }
 
     public ModelWorkbenchEditorState editorState() {
         return state;
@@ -236,10 +239,11 @@ public final class ModelWorkbenchScreen extends Screen {
             ModelWorkbenchScreen s = activeScreen();
             if (s == null) return;
             if (ev.getStage() == RenderLevelStageEvent.Stage.AFTER_SKY) {
-                ModelWorkbenchOverlay.captureWorldCamera(ev, SESSION.gizmoEngine());
-                ModelWorkbenchOverlay.submitWorldOverlay(s.state, SESSION.gizmoEngine());
-            } else if (ev.getStage() == RenderLevelStageEvent.Stage.AFTER_TRANSLUCENT_BLOCKS) {
-                ModelWorkbenchOverlay.captureWorldCamera(ev, SESSION.gizmoEngine());
+                ModelWorkbenchOverlay.captureWorldCamera(ev, SESSION.gizmoEngine(), s.anchorPos);
+                ModelWorkbenchOverlay.submitWorldOverlay(s.state, SESSION.gizmoEngine(), s.anchorPos);
+                s.worldOverlaySubmitted = true;
+            } else if (!s.worldOverlaySubmitted && ev.getStage() == RenderLevelStageEvent.Stage.AFTER_TRANSLUCENT_BLOCKS) {
+                ModelWorkbenchOverlay.captureWorldCamera(ev, SESSION.gizmoEngine(), s.anchorPos);
             }
         });
         NeoForge.EVENT_BUS.addListener((ClientPlayerNetworkEvent.LoggingOut ev) -> {
@@ -414,8 +418,9 @@ public final class ModelWorkbenchScreen extends Screen {
             state.setHoveredGizmoAxis(ModelWorkbenchGizmoEngine.AXIS_NONE);
         }
 
-        // Keep API-6 Channel E gizmo overlay synchronized with hover highlight & interactive edits
-        ModelWorkbenchOverlay.submitWorldOverlay(state, gizmoEngine);
+        // Some render paths skip the sky stage. Submit once per frame on either path.
+        if (!worldOverlaySubmitted) ModelWorkbenchOverlay.submitWorldOverlay(state, gizmoEngine, anchorPos);
+        worldOverlaySubmitted = false;
 
         // Gentle auto-scroll when dragging an outliner item near top/bottom edge of list
         if (!modalOpen && !ctxOpen && state.isOutlinerDragActive()) {

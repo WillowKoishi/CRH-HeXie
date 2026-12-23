@@ -1,5 +1,6 @@
 package willow.train.hexie.mc.forge1201.traincontrol;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -19,8 +20,9 @@ import willow.train.hexie.traincontrol.cab.CabInteractionProtocol.ToggleModeMsg;
 import willow.train.hexie.traincontrol.cab.CabState;
 import willow.train.hexie.traincontrol.cab.CabTrainControl;
 import willow.train.hexie.traincontrol.cab.StationStopControl;
-import willow.train.hexie.traincontrol.ctcs2.Ctcs2TrainControlSystem;
+import willow.train.hexie.traincontrol.ctcs2.Z1SignalRouteObserver;
 import willow.train.hexie.traincontrol.spi.ExternalDispatchFeed;
+import willow.train.hexie.traincontrol.spi.RouteLimits;
 import willow.train.hexie.traincontrol.spi.TrainControlInput;
 import willow.train.hexie.traincontrol.spi.TrainControlOutput;
 import willow.train.hexie.traincontrol.spi.TrainControlSystem;
@@ -78,22 +80,47 @@ public final class ForgeCabBridge {
     }
 
     private static void evaluateAndBroadcast(TrainSimulationWorld sim, ConsistTopology topo, CabState cabState) {
-        TrainControlSystem tcs = HexieCore.trainControls()
-                .find(Ctcs2TrainControlSystem.ID)
-                .orElse(Ctcs2TrainControlSystem.INSTANCE);
+        TrainControlSystem tcs = HexieCore.trainControls().equipped(
+                topo.orderedCarriages(), null, ForgeHexieServerState::equipment);
         StationStopControl.State stop = STOP_STATES.getOrDefault(topo.trainId(), StationStopControl.State.RUNNING);
         TrainControlInput.DeskInput desk = new TrainControlInput.DeskInput(
                 cabState, CabTrainControl.NONE, 1, 0, false);
         TrainControlInput input = new TrainControlInput(
                 topo.trainId(), topo, topo.readings(), List.of(desk),
-                ExternalDispatchFeed.RouteObservation.UNAVAILABLE, stop, 0.05);
+                observeRoute(sim, topo, cabState), stop, 0.05);
         TrainControlOutput out = tcs.tick(input);
         STOP_STATES.put(topo.trainId(), out.nextStationStop());
-        sim.consists().setCommand(topo.trainId(), out.command());
+        if (out.hasCommand()) sim.consists().setCommand(topo.trainId(), out.command());
 
         DmiSnapshotMsg snap = DmiSnapshotMsg.fromDisplayState(topo.trainId(), out.displayState());
         HexieCore.network().sendToAll(CabInteractionProtocol.DMI_STATE_S2C,
                 CabInteractionProtocol.DMI_SNAPSHOT_CODEC.encode(snap));
+    }
+
+    private static ExternalDispatchFeed.RouteObservation observeRoute(
+            TrainSimulationWorld sim, ConsistTopology topo, CabState cabState) {
+        var state = sim.runtimeState(topo.trainId()).orElse(null);
+        var binding = state == null ? null : state.routeBinding();
+        if (binding == null || binding.network() == null) return ExternalDispatchFeed.RouteObservation.UNAVAILABLE;
+        double speed = topo.speedMps();
+        double travel = Math.abs(speed) > 1e-5 ? speed : cabState.input().reverser();
+        int direction = travel < 0 ? -1 : 1;
+        double head = state.headDistanceM(direction);
+        if (!Double.isFinite(head)) return ExternalDispatchFeed.RouteObservation.UNAVAILABLE;
+
+        List<Z1SignalRouteObserver.OccupiedTrackPoint> occupied = new ArrayList<>();
+        for (var other : sim.allRuntimeStates()) {
+            if (other.trainId().equals(topo.trainId()) || !other.dimensionId().equals(state.dimensionId())) continue;
+            var otherBinding = other.routeBinding();
+            if (otherBinding == null) continue;
+            for (var bogey : other.runtime().placement().bogeyPositions().values()) {
+                var point = otherBinding.locateEdge(bogey.distance());
+                occupied.add(new Z1SignalRouteObserver.OccupiedTrackPoint(point.edgeId(), point.edgeArcLengthM()));
+            }
+        }
+        var observation = Z1SignalRouteObserver.observePrecise(binding.network(), binding.route(), binding.edges(),
+                head, state.lastSpeedMps(), direction, occupied, "", "");
+        return RouteLimits.apply(observation, binding.network(), binding.route(), binding.edges(), head, direction);
     }
 
     private static CabState defaultCabState() {

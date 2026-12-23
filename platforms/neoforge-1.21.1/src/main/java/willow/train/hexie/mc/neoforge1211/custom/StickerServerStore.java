@@ -13,7 +13,9 @@ import net.minecraft.world.level.Level;
 import net.minecraft.world.level.chunk.LevelChunk;
 import net.neoforged.neoforge.common.NeoForge;
 import net.neoforged.neoforge.event.level.ChunkWatchEvent;
+import willow.train.hexie.HexieCore;
 import willow.train.hexie.base.spatial.model.Cell;
+import willow.train.hexie.custom.protocol.CustomNetOps;
 import willow.train.hexie.custom.sticker.StickerData.StickerEntry;
 import willow.train.hexie.custom.sticker.StickerTransform;
 import willow.train.hexie.mc.neoforge1211.signage.PanelAttachmentRemoval;
@@ -119,6 +121,31 @@ public final class StickerServerStore {
         syncChunkToAll(level, chunk.getPos(), data.revision(), data.allEntries());
     }
 
+    public static void moveAnchor(LevelChunk source, LevelChunk target, BlockPos from, Cell to,
+                                  int turns, List<StickerEntry> entries) {
+        var oldData = source.getData(StickerAttachments.CHUNK_STICKERS.get());
+        var newData = target.getData(StickerAttachments.CHUNK_STICKERS.get());
+        for (StickerEntry entry : entries) {
+            oldData.removeExact(from, NeoForgeLevelBlockSpace.toDirection(entry.facing()));
+            StickerEntry moved = StickerTransform.rotateCW(entry, turns, to);
+            var replaced = newData.put(moved);
+            // A sticker lease is keyed by dimension and UUID, independent of position.
+            if (source.getLevel() != target.getLevel()) {
+                FreePaintServerStore.upsertWorldSticker(target.getLevel(), moved);
+                FreePaintServerStore.releaseWorldSticker(source.getLevel(), entry.id());
+            }
+            if (replaced.isPresent() && !replaced.get().id().equals(entry.id())) {
+                FreePaintServerStore.releaseWorldSticker(target.getLevel(), replaced.get().id());
+            }
+        }
+    }
+
+    public static void syncChangedChunk(LevelChunk chunk) {
+        var data = chunk.getData(StickerAttachments.CHUNK_STICKERS.get());
+        chunk.setUnsaved(true);
+        syncChunkToAll((ServerLevel) chunk.getLevel(), chunk.getPos(), data.revision(), data.allEntries());
+    }
+
     public static boolean removeExact(ServerLevel level, BlockPos anchorPos, Direction facing) {
         if (level == null || anchorPos == null || facing == null) return false;
         if (!level.isLoaded(anchorPos)) return false;
@@ -181,20 +208,18 @@ public final class StickerServerStore {
     }
 
     private static void onChunkSent(ChunkWatchEvent.Sent event) {
-        ServerLevel level = event.getLevel();
-        LevelChunk chunk = event.getChunk();
-        ChunkPos cpos = chunk.getPos();
-        String dim = FreePaintServerStore.dimensionId(level);
-        boolean hasData = chunk.hasData(StickerAttachments.CHUNK_STICKERS.get());
-        ChunkStickerData data = hasData ? chunk.getData(StickerAttachments.CHUNK_STICKERS.get()) : null;
-        List<StickerEntry> entries = (data == null || data.isEmpty()) ? List.of() : data.allEntries();
-        long revision = data == null ? 0L : data.revision();
-
-        // A newly watched chunk needs a sticker packet only if it has stickers.
-        if (entries.isEmpty()) {
-            return;
+        byte[] payload = initialChunkPayload(event.getChunk());
+        if (payload != null) {
+            HexieCore.network().sendToPlayer(event.getPlayer().getUUID(), CustomNetOps.STICKER_CHUNK_SYNC_S2C, payload);
         }
-        CustomNetworkHandlers.sendStickerChunkSync(event.getPlayer(), dim, cpos, revision, entries);
+    }
+
+    public static byte[] initialChunkPayload(LevelChunk chunk) {
+        if (!chunk.hasData(StickerAttachments.CHUNK_STICKERS.get())) return null;
+        var data = chunk.getData(StickerAttachments.CHUNK_STICKERS.get());
+        if (data.isEmpty() || !(chunk.getLevel() instanceof ServerLevel level)) return null;
+        return CustomNetworkHandlers.stickerChunkPayload(FreePaintServerStore.dimensionId(level),
+                chunk.getPos(), data.revision(), data.allEntries());
     }
 
     private static void syncChunkToAll(ServerLevel level, ChunkPos cpos, long revision, List<StickerEntry> entries) {

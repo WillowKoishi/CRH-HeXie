@@ -16,6 +16,7 @@ import net.neoforged.neoforge.event.tick.ServerTickEvent;
 import org.mtr.core.data.Rail;
 import org.mtr.core.simulation.Simulator;
 import org.mtr.libraries.it.unimi.dsi.fastutil.longs.Long2LongAVLTreeMap;
+import willow.train.hexie.compat.mtr.automation.MtrServiceController;
 import willow.train.hexie.compat.mtr.mixin.RailColorsAccessor;
 import willow.train.hexie.compat.mtr.mixin.RailSignalAccessor;
 import willow.train.hexie.compat.mtr.track.MtrSimulatorAccess;
@@ -178,6 +179,18 @@ public final class MtrOccupancyBridge {
                             cur.put(colors.getLong(i), vid);
                         }
                     }
+                }
+            }
+        }
+        // Physical occupancy takes priority. Stop pre-reserving at the first refused block.
+        for (HeXieMtrTrainState state : trains.values()) {
+            long vid = state.mtrVehicleId();
+            var trip = MtrServiceController.trip(state.trainId());
+            if (trip != null && mcDim.equals(trip.binding().dimension())) {
+                for (String id : trip.requestedRails()) {
+                    Rail rail = simulator.railIdMap.get(id);
+                    if (rail == null || ((RailSignalAccessor) (Object) rail)
+                            .hexie$isBlocked(vid, Rail.BlockReservation.PRE_RESERVE)) break;
                 }
             }
             for (String railHexId : state.reservedRailHexIds()) {

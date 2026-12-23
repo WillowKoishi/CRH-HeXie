@@ -1,19 +1,22 @@
 package willow.train.hexie.compat.aeronautics.sable;
 
 import dev.ryanhcode.sable.Sable;
-import dev.ryanhcode.sable.companion.math.Pose3d;
+import dev.ryanhcode.sable.companion.math.BoundingBox3ic;
 import dev.ryanhcode.sable.companion.math.Pose3dc;
 import dev.ryanhcode.sable.sublevel.SubLevel;
-import java.util.function.BiConsumer;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.phys.Vec3;
 import net.neoforged.bus.api.IEventBus;
 import net.neoforged.fml.event.lifecycle.FMLCommonSetupEvent;
+import org.joml.Vector3d;
+import willow.train.hexie.base.math.Quat;
+import willow.train.hexie.base.spatial.model.Vec;
 import willow.train.hexie.compat.aeronautics.HexieAeronauticsMod;
 import willow.train.hexie.mc.neoforge1211.compat.SableCompatHooks;
 import willow.train.hexie.mc.neoforge1211.compat.SableCompatHooks.Frame;
+import willow.train.hexie.render.RenderPose;
 
 /**
  * Dist-safe common Sable compatibility bootstrap (ZERO client-only class references).
@@ -34,11 +37,27 @@ public final class SableCompatBootstrap {
         }));
     }
 
-    static Frame frameOf(Pose3dc current) {
-        final Pose3d pose = new Pose3d(current);
+    static RenderPose poseAt(Pose3dc pose, BlockPos origin) {
+        Vector3d p = pose.transformPosition(new Vector3d(origin.getX(), origin.getY(), origin.getZ()));
+        var q = pose.orientation();
+        var scale = pose.scale();
+        return RenderPose.scaled(new Vec(p.x, p.y, p.z), new Quat(q.x(), q.y(), q.z(), q.w()),
+                new Vec(scale.x(), scale.y(), scale.z()));
+    }
+
+    // Frames are borrowed for one interaction or render pass, never retained by the host.
+    static Frame frameOf(Pose3dc pose) {
+        return frameOf(pose, null);
+    }
+
+    static Frame frameOf(Pose3dc pose, BoundingBox3ic bounds) {
         return new Frame() {
+            @Override public boolean contains(BlockPos pos) {
+                return bounds == null || bounds.contains(pos.getX(), pos.getY(), pos.getZ());
+            }
             @Override public Vec3 toStorage(Vec3 world) { return pose.transformPositionInverse(world); }
             @Override public Vec3 toWorld(Vec3 storage) { return pose.transformPosition(storage); }
+            @Override public RenderPose poseAt(BlockPos origin) { return SableCompatBootstrap.poseAt(pose, origin); }
         };
     }
 
@@ -73,12 +92,6 @@ public final class SableCompatBootstrap {
         @Override
         public Vec3 renderEye(Entity viewer, float partialTick) {
             return Sable.HELPER.getEyePositionInterpolated(viewer, partialTick);
-        }
-
-        @Override
-        public void collectIntersectingPlots(Level level, Vec3 worldFrom, Vec3 worldTo, double halo,
-                                             float partialTick, BiConsumer<Frame, BlockPos[]> visitor) {
-            // Client-only ray picking; no-op on dedicated server.
         }
     }
 }

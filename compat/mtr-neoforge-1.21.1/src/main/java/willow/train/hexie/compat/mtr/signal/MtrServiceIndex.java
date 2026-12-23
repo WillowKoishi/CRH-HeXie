@@ -5,6 +5,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import org.mtr.core.data.Route;
+import willow.train.hexie.compat.mtr.automation.MtrDepotBridge.Step;
 import willow.train.hexie.compat.mtr.track.MtrTrackGraphBridge;
 import willow.train.hexie.compat.mtr.track.MtrTrackGraphBridge.PlatformSnapshot;
 import willow.train.hexie.compat.mtr.track.MtrTrackGraphBridge.RouteSnapshot;
@@ -84,6 +85,15 @@ final class MtrServiceIndex {
 
     List<Call> calls(PlatformSnapshot platform) {
         return byPlatform.getOrDefault(platform.platformId(), List.of());
+    }
+
+    Call scheduled(Step step) {
+        if (step == null || step.platformId() == 0) return null;
+        var calls = byPlatform.getOrDefault(step.platformId(), List.of());
+        for (var call : calls) {
+            if (call.route().routeId() == step.routeId() && call.index() == step.stopIndex()) return call;
+        }
+        return step.routeId() == 0 && calls.size() == 1 ? calls.getFirst() : null;
     }
 
     /** Only the train's current path can disambiguate services sharing a platform. */

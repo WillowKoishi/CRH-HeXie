@@ -34,6 +34,7 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -87,6 +88,7 @@ import willow.train.hexie.mc.neoforge1211.consist.NeoForgeCarriageInteractionAda
 import willow.train.hexie.mc.neoforge1211.consist.ServerCarriagePlayerManager;
 import willow.train.hexie.mc.neoforge1211.traincontrol.ManualCabInput;
 import willow.train.hexie.mc.neoforge1211.traincontrol.NeoForgeCabBridge;
+import willow.train.hexie.mc.neoforge1211.traincontrol.TrainAutomation;
 import willow.train.hexie.mc.neoforge1211.world.NeoForgeHexieServerState;
 import willow.train.hexie.running.dynamics.RouteBinding;
 import willow.train.hexie.running.dynamics.TractionPowerSources;
@@ -212,6 +214,7 @@ public final class CreateShadowTrainManager implements TrainMotionFeedbackSink, 
         final List<Boolean> reversed;
         String dimensionId;
         ConsoleKey boundConsoleKey;
+        UUID timetableCarriage;
         UUID resumeDestination;
         CompoundTag suspendedNative;
         ShadowTrainSavedData savedData;
@@ -273,6 +276,13 @@ public final class CreateShadowTrainManager implements TrainMotionFeedbackSink, 
                 changed = true;
             }
             return changed;
+        }
+
+        List<CreateConsoleTimetableBridge.ConsistConsoleSlot> timetableConsoles(
+                TrainSimulationWorld sim, ConsistTopology topo) {
+            var slots = CreateConsoleTimetableBridge.enumerateConsistConsoles(sim, topo);
+            if (timetableCarriage == null) return slots;
+            return slots.stream().filter(slot -> timetableCarriage.equals(slot.carriageId())).toList();
         }
 
         void endConflict() {
@@ -356,6 +366,7 @@ public final class CreateShadowTrainManager implements TrainMotionFeedbackSink, 
         rec.resetConsoleNavigation();
         if (train.owner == null) train.owner = playerId;
         train.runtime.setSchedule(nextSchedule, false);
+        train.restoreScheduleThrottle();
         rec.hadLoadedConsoleSchedule = true;
         rec.progress = null;
         rec.lastLoadedDefinition = CreateConsoleTimetableBridge.definitionTag(nextSchedule.write(registries));
@@ -501,6 +512,7 @@ public final class CreateShadowTrainManager implements TrainMotionFeedbackSink, 
         // 1. Sweep leading & trailing TravellingPoints by deltaS to fire ALL Create & addon EdgePoint listeners
         //    (SignalBoundary, GlobalStation, TrackObserver, Steam 'n' Rails Waypoint, custom EdgePointTypes).
         double deltaS = step.deltaS();
+        train.circuitReading.advance(deltaS);
         if (Math.abs(deltaS) > 1e-7 && !train.carriages.isEmpty()) {
             sweepTravellingPoints(train, level, deltaS);
         }
@@ -531,8 +543,10 @@ public final class CreateShadowTrainManager implements TrainMotionFeedbackSink, 
             if (!Double.isFinite(dist) || Math.abs(dist) > StationStopControl.ARRIVAL_DISTANCE_M * 0.5) {
                 train.leaveStation();
                 train.stationStop.clear();
-                NeoForgeCabBridge.setConsistPassengerDoorsOpen(sim, topo, false);
-                setCreateSlidingDoorsOpen(sim, rec, false, null);
+                if (TrainAutomation.allowsSchedule(trainId, "create")) {
+                    NeoForgeCabBridge.setConsistPassengerDoorsOpen(sim, topo, false);
+                    setCreateSlidingDoorsOpen(sim, rec, false, null);
+                }
             }
         }
 
@@ -628,6 +642,12 @@ public final class CreateShadowTrainManager implements TrainMotionFeedbackSink, 
         var manual = syncCabAndTimetable(server, sim, topo, state, rec);
         syncShadowEntitiesAndCargo(sim, level, rec);
         transferMail(train);
+        if (!TrainAutomation.allowsSchedule(rec.trainId, "create")) {
+            suspendAutomation(sim, rec);
+            syncTrainName(sim, rec, true);
+            refreshPassengerDisplay(rec);
+            return;
+        }
         updateStationApproach(topo, rec, manual);
         checkStationStopAndDoors(level, sim, topo, train, rec);
         tickSchedule(level, sim, rec);
@@ -664,8 +684,33 @@ public final class CreateShadowTrainManager implements TrainMotionFeedbackSink, 
         int steer = state.manualSteer();
         train.manualSteer = steer < 0 ? TravellingPoint.SteerDirection.LEFT
                 : steer > 0 ? TravellingPoint.SteerDirection.RIGHT : TravellingPoint.SteerDirection.NONE;
-        syncConsoleTimetableIntoRuntime(server, sim, topo, rec, conflicting ? null : active.key());
+        if (TrainAutomation.selectsSchedule(rec.trainId, "create")) {
+            syncConsoleTimetableIntoRuntime(server, sim, topo, rec, conflicting ? null : active.key());
+        }
         return manual;
+    }
+
+    /** Relinquish only Create's route. A different backend may already have published its plan. */
+    private static void suspendAutomation(TrainSimulationWorld sim, ShadowRecord rec) {
+        clearPublishedPlan(sim, rec);
+        rec.hadApproachingLastTick = false;
+        rec.plan = null;
+        rec.lastReserveTick = Long.MIN_VALUE;
+        var train = rec.train;
+        var nav = train.navigation;
+        if (nav.destination != null) {
+            // Create's cancelNavigation resets IN_TRANSIT. Keep its destination for resumeNavigation.
+            boolean transit = train.runtime.state == ScheduleRuntime.State.IN_TRANSIT;
+            if (transit) rec.resumeDestination = nav.destination.id;
+            train.cancelRoute();
+            if (transit) train.runtime.state = ScheduleRuntime.State.IN_TRANSIT;
+            rec.savedData.setDirty();
+        } else {
+            train.releaseReservations();
+        }
+        nav.waitingForSignal = null;
+        nav.ticksWaitingForSignal = 0;
+        nav.distanceToSignal = Double.MAX_VALUE;
     }
 
     private static void transferMail(HexieShadowTrain train) {
@@ -824,6 +869,15 @@ public final class CreateShadowTrainManager implements TrainMotionFeedbackSink, 
             ConsistTopology topo,
             ShadowRecord rec,
             ConsoleKey activeDesk) {
+        // A disabled selection still owns its stored speed limit while the driver has control.
+        UUID owner = TrainAutomation.get(server).selection(topo).carriageId();
+        boolean ownerChanged = !Objects.equals(rec.timetableCarriage, owner);
+        if (ownerChanged) {
+            persistRuntimeProgressToConsole(server, sim, rec);
+            rec.timetableCarriage = owner;
+            rec.boundConsoleKey = null;
+            rec.consoleRevisions = null;
+        }
         // Automatic (whistle) orders are temporary and never replace a player-owned schedule item.
         if (rec.train.runtime.isAutoSchedule && rec.train.runtime.getSchedule() != null) {
             rec.consoleRevisions = null;
@@ -836,7 +890,7 @@ public final class CreateShadowTrainManager implements TrainMotionFeedbackSink, 
             return;
         }
 
-        var consoles = CreateConsoleTimetableBridge.enumerateConsistConsoles(sim, topo);
+        var consoles = rec.timetableConsoles(sim, topo);
         if (CreateConsoleTimetableBridge.hasDistinctTimetables(consoles)) {
             if (!rec.train.timetableConflict) {
                 rec.pausedBeforeConflict = rec.train.runtime.paused;
@@ -858,7 +912,8 @@ public final class CreateShadowTrainManager implements TrainMotionFeedbackSink, 
             return;
         }
         var definition = CreateConsoleTimetableBridge.definitionTag(source.stored());
-        if (!rec.hadLoadedConsoleSchedule || rec.train.timetableConflict || !definition.equals(rec.lastLoadedDefinition)) {
+        if (ownerChanged || !rec.hadLoadedConsoleSchedule || rec.train.timetableConflict
+                || !definition.equals(rec.lastLoadedDefinition)) {
             if (!applyConsoleTagToRuntime(rec, source.stored(), server.registryAccess())) return;
             rec.endConflict();
             rec.hadLoadedConsoleSchedule = true;
@@ -917,6 +972,7 @@ public final class CreateShadowTrainManager implements TrainMotionFeedbackSink, 
             } else {
                 if (rec.train.owner == null && exec.hasUUID("Owner")) rec.train.owner = exec.getUUID("Owner");
                 rec.train.runtime.setSchedule(schedule, false);
+                rec.train.restoreScheduleThrottle();
             }
             rec.savedData.setDirty();
             updatePassengerDisplayCache(rec.train);
@@ -972,9 +1028,11 @@ public final class CreateShadowTrainManager implements TrainMotionFeedbackSink, 
         if (train.owner == null && tag.hasUUID("Owner")) train.owner = tag.getUUID("Owner");
         if (tag.contains("Backwards")) train.currentlyBackwards = tag.getBoolean("Backwards");
         double throttle = tag.getDouble("Throttle");
-        if (tag.contains("Throttle") && Double.isFinite(throttle)) train.throttle = throttle;
+        boolean hasThrottle = tag.contains("Throttle", Tag.TAG_ANY_NUMERIC) && Double.isFinite(throttle) && throttle >= 0;
+        if (hasThrottle) train.throttle = throttle;
         if (tag.contains("Runtime")) {
             train.runtime.read(registries, tag.getCompound("Runtime"));
+            if (!hasThrottle) train.restoreScheduleThrottle();
             train.runtime.currentTitle = tag.getString("CurrentTitle");
             train.runtime.ticksInTransit = tag.getInt("TicksInTransit");
             train.waypointTransitionTicks = tag.getInt("WaypointTransitionTicks");
@@ -1068,7 +1126,7 @@ public final class CreateShadowTrainManager implements TrainMotionFeedbackSink, 
         // Block-space revision gates reads only. Progress can change without any block edits.
         ConsistTopology topo = sim.consists().consist(rec.trainId).orElse(null);
         if (topo == null) return;
-        var consoles = CreateConsoleTimetableBridge.enumerateConsistConsoles(sim, topo);
+        var consoles = rec.timetableConsoles(sim, topo);
         if (consoles.isEmpty() || CreateConsoleTimetableBridge.hasDistinctTimetables(consoles)) return;
         var stored = consoles.stream().filter(c -> !c.stored().isEmpty()).findFirst();
         if (stored.isEmpty() || !CreateConsoleTimetableBridge.definitionTag(stored.get().stored())
@@ -1350,7 +1408,8 @@ public final class CreateShadowTrainManager implements TrainMotionFeedbackSink, 
 
         TravellingPoint.IEdgePointListener nativeFront = train.frontSignalListener();
         TravellingPoint.IEdgePointListener nativeBack = train.backSignalListener();
-        TravellingPoint.ITrackSelector selector = train.navigation.isActive()
+        boolean schedule = TrainAutomation.allowsSchedule(train.hexieTrainId, "create");
+        TravellingPoint.ITrackSelector selector = schedule && train.navigation.isActive()
                 ? train.navigation.control(front)
                 : front.steer(train.manualSteer, Vec3.ZERO);
 
@@ -1364,7 +1423,7 @@ public final class CreateShadowTrainManager implements TrainMotionFeedbackSink, 
                         Object pt = event.getFirst();
                         TrackNode entering = event.getSecond().getSecond();
                         // Waypoint passage: advance schedule without snapping/stopping V3 motion.
-                        if (pt instanceof GlobalStation station
+                        if (schedule && pt instanceof GlobalStation station
                                 && station == train.navigation.destination
                                 && CreateWaypointSupport.currentInstruction(train)
                                 && !train.runtime.paused && !train.runtime.completed
@@ -1413,7 +1472,7 @@ public final class CreateShadowTrainManager implements TrainMotionFeedbackSink, 
                     back.ignoreTurns());
         });
 
-        if (train.navigation.destination != null) {
+        if (schedule && train.navigation.destination != null) {
             try {
                 ((CreateShadowTrainAccess) (Object) train).hexie$updateNavigationTarget(level, deltaS);
             } catch (RuntimeException ignored) {
@@ -1858,7 +1917,7 @@ public final class CreateShadowTrainManager implements TrainMotionFeedbackSink, 
 
     private Optional<NeoForgeCabBridge.PassengerDisplayEndpoints> readPassengerDisplay(UUID trainId) {
         ShadowRecord rec = trainId != null ? SHADOWS.get(trainId) : null;
-        if (rec == null) return Optional.empty();
+        if (rec == null || !TrainAutomation.selectsSchedule(trainId, "create")) return Optional.empty();
         HexieShadowTrain t = rec.train;
         if (t.displayTrainTitle.isEmpty() && t.displayOrigin.isEmpty() && t.displayDestination.isEmpty()) {
             return Optional.empty();
@@ -1888,7 +1947,7 @@ public final class CreateShadowTrainManager implements TrainMotionFeedbackSink, 
             return Optional.empty();
         }
         ShadowRecord rec = trainId != null ? SHADOWS.get(trainId) : null;
-        if (rec == null) return Optional.empty();
+        if (rec == null || !TrainAutomation.allowsSchedule(trainId, "create")) return Optional.empty();
         HexieShadowTrain train = rec.train;
         if (!train.navigation.isActive() && !train.stationStop.state().waitingForDeparture()) {
             return Optional.empty();
@@ -1943,7 +2002,8 @@ public final class CreateShadowTrainManager implements TrainMotionFeedbackSink, 
     public Optional<RoutePreviewQuery> routePreview() {
         return Optional.of((trainId, lookaheadMeters) -> {
             ShadowRecord rec = trainId != null ? SHADOWS.get(trainId) : null;
-            if (rec == null || !rec.train.navigation.isActive()) return Optional.empty();
+            if (rec == null || !TrainAutomation.allowsSchedule(trainId, "create")
+                    || !rec.train.navigation.isActive()) return Optional.empty();
             List<DirectedEdge> edges = extractPlannedHexieEdgesCached(rec);
             String nextStation = rec.train.navigation.destination != null
                     ? rec.train.navigation.destination.name : "";

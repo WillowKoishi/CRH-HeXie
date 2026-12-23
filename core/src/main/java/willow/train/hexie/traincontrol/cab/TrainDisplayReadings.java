@@ -1,10 +1,12 @@
 package willow.train.hexie.traincontrol.cab;
 
-import java.util.List;
+import java.util.ArrayList;
 import java.util.Map;
 import java.util.Objects;
 import willow.train.hexie.consist.model.ConsistReadings;
 import willow.train.hexie.traincontrol.ctcs2.CtcsControl;
+import willow.train.hexie.traincontrol.spi.ExternalDispatchFeed.RouteObservation;
+import willow.train.hexie.traincontrol.spi.SafetySpeed;
 
 /** Projects consist physics and backend-supplied route observations into DMI readings. */
 public final class TrainDisplayReadings {
@@ -25,33 +27,30 @@ public final class TrainDisplayReadings {
             return new Route(target, station, lineLimitKmh, status, ctcs, stop);
         }
 
-        public static Route observed(DmiState.Target station, String stationLabel, String status,
-                                     List<CtcsControl.Section> sections) {
-            return observed(station, stationLabel, status, sections, List.of());
+        public static Route observed(RouteObservation observation, StationStopControl.State stop) {
+            var profile = CtcsControl.decode(observation);
+            var endpoint = DmiState.Target.from(observation.stationTarget());
+            // The route endpoint and nearer restrictions coexist. The common envelope
+            // selects the governing target for the DMI without dropping a later station.
+            String label = endpoint != null && endpoint.kind() == DmiState.TargetKind.STATION
+                    ? endpoint.name() : observation.stationLabel();
+            double limit = observation.effectiveLimitKmh();
+            return new Route(endpoint, label, limit < 0 ? TrainControl.LINE_SPEED_LIMIT_KMH
+                    : Math.min(limit, TrainControl.MAX_LINE_SPEED_KMH), observation.status(), profile, stop);
         }
 
-        public static Route observed(DmiState.Target station, String stationLabel, String status,
-                                     List<CtcsControl.Section> sections, List<CtcsProfile.SpeedTarget> restrictions) {
-            return observed(station, stationLabel, status, sections, restrictions, TrainControl.LINE_SPEED_LIMIT_KMH);
+        private DmiState.Target displayEndpoint() {
+            return stationStop.waitingForDeparture()
+                    ? new DmiState.Target(DmiState.TargetKind.STATION, stationStop.stationName(), 0, 0) : target;
         }
 
-        public static Route observed(DmiState.Target station, String stationLabel, String status,
-                                     List<CtcsControl.Section> sections, List<CtcsProfile.SpeedTarget> restrictions,
-                                     double lineLimitKmh) {
-            var profile = CtcsControl.decode(sections, restrictions);
-            var target = station;
-            for (var point : profile.targets()) {
-                if (target == null || point.distanceM() < target.distanceM()) {
-                    target = new DmiState.Target(point.speedKmh() == 0
-                            ? DmiState.TargetKind.SIGNAL : DmiState.TargetKind.SPEED_RESTRICTION,
-                            "", point.distanceM(), point.speedKmh());
-                }
-            }
-            double effectiveLimit = Double.isFinite(lineLimitKmh) && lineLimitKmh >= 0
-                    ? Math.min(TrainControl.MAX_LINE_SPEED_KMH, lineLimitKmh)
-                    : TrainControl.LINE_SPEED_LIMIT_KMH;
-            return new Route(target, station == null ? stationLabel : station.name(),
-                    effectiveLimit, status, profile);
+        private double currentLimitKmh() {
+            if (stationStop.waitingForDeparture()) return 0;
+            return lineLimitKmh >= 0 ? lineLimitKmh : TrainControl.LINE_SPEED_LIMIT_KMH;
+        }
+
+        public SafetySpeed safetySpeed(TrainControlLimits limits) {
+            return ctcs.safetySpeed(displayEndpoint(), currentLimitKmh(), limits, limits == null ? 0 : limits.deceleration(0));
         }
 
         public static Route unavailable() { return new Route(null, "", -1, ""); }
@@ -64,10 +63,15 @@ public final class TrainDisplayReadings {
     public static CabDisplayState read(ConsistReadings readings, DmiState.Mode mode, Route route,
                                        String trainNumber, String time, String kilometerMarker) {
         Objects.requireNonNull(readings, "readings");
-        var limits = TrainControlLimits.fromCapabilities(readings.capabilities());
+        return read(readings, mode, route, trainNumber, time, kilometerMarker,
+                route.safetySpeed(TrainControlLimits.fromCapabilities(readings.capabilities())));
+    }
+
+    public static CabDisplayState read(ConsistReadings readings, DmiState.Mode mode, Route route,
+                                       String trainNumber, String time, String kilometerMarker, SafetySpeed safety) {
         return new CabDisplayState(readings.speed() * 3.6, Map.of(),
-                project(mode, route, limits.deceleration(0), readings.traction(), readings.brake(),
-                        trainNumber, time, kilometerMarker, limits));
+                project(mode, route, safety.limits().deceleration(0), readings.traction(), readings.brake(),
+                        trainNumber, time, kilometerMarker, safety));
     }
 
     public static CabDisplayState withRoute(CabDisplayState base, DmiState.Mode mode, Route route) {
@@ -76,22 +80,33 @@ public final class TrainDisplayReadings {
 
     public static CabDisplayState withRoute(CabDisplayState base, DmiState.Mode mode, Route route, String trainNumber) {
         var data = base.dmi();
+        var safety = route.ctcs().safetySpeed(route.displayEndpoint(), route.currentLimitKmh(),
+                data.limits(), data.serviceDeceleration());
         return new CabDisplayState(base.speedKmh(), base.lamps(), project(mode, route, data.serviceDeceleration(),
-                data.traction(), data.brake(), trainNumber, data.time(), data.kilometerMarker(), data.limits()));
+                data.traction(), data.brake(), trainNumber, data.time(), data.kilometerMarker(), safety),
+                base.selectedSignalSource());
     }
 
     private static DmiState project(DmiState.Mode mode, Route route, double deceleration,
                                     double traction, double brake, String trainNumber, String time,
-                                    String kilometerMarker, TrainControlLimits limits) {
-        boolean waiting = route.stationStop().waitingForDeparture();
-        var station = waiting ? route.stationStop().stationName() : route.station();
-        var target = waiting ? new DmiState.Target(DmiState.TargetKind.STATION, station, 0, 0) : route.target();
-        var profile = waiting ? new CtcsProfile.Profile(route.ctcs().code(),
-                List.of(new CtcsProfile.SpeedTarget(0, 0))) : route.ctcs();
-        double effectiveLimit = route.lineLimitKmh() >= 0
-                ? route.lineLimitKmh()
-                : TrainControl.LINE_SPEED_LIMIT_KMH;
-        return new DmiState(mode, target, waiting ? 0 : effectiveLimit, deceleration, traction, brake,
-                route.status(), station, trainNumber, time, kilometerMarker, profile, null, limits);
+                                    String kilometerMarker, SafetySpeed safety) {
+        String station = route.stationStop().waitingForDeparture()
+                ? route.stationStop().stationName() : route.station();
+        var selected = DmiState.Target.from(safety.target());
+        var profile = route.ctcs();
+        var endpoint = route.displayEndpoint();
+        // The wire format carries a single named target. Keep every other endpoint
+        // in the profile so the cab reconstructs the same curve at any distance.
+        if (endpoint != null && !endpoint.equals(selected)) {
+            var point = new CtcsProfile.SpeedTarget(endpoint.distanceM(), endpoint.speedKmh());
+            if (!profile.targets().contains(point)) {
+                var points = new ArrayList<>(profile.targets());
+                points.add(point);
+                profile = new CtcsProfile.Profile(profile.code(), points);
+            }
+        }
+        return new DmiState(mode, selected, safety.lineLimitKmh(), deceleration, traction, brake,
+                route.status(), station, trainNumber, time, kilometerMarker, profile,
+                DmiSpeedReadings.forCtcs(mode, profile.code(), safety), safety.limits());
     }
 }

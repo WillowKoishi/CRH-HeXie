@@ -10,13 +10,13 @@ import java.util.UUID;
 import java.util.WeakHashMap;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
-import willow.train.hexie.traincontrol.cab.CtcsProfile.Code;
+import willow.train.hexie.compat.create.signal.CreateSignalCode;
 
 /** Per-direction, per-boundary CTCS display aspect observations for Create signals. */
 public final class CreateSignalAspects {
     public static final long DEFAULT_TTL_TICKS = 14L;
 
-    public record Lamp(UUID boundary, boolean primary, double distanceM, Code code) {}
+    public record Lamp(UUID boundary, boolean primary, double distanceM, CreateSignalCode code) {}
 
     private record Frame(long tick, long expiresAtTick, List<Lamp> lamps) {}
 
@@ -33,20 +33,20 @@ public final class CreateSignalAspects {
         observations.publish(level.getServer().getTickCount(), train, lamps, Math.max(2L, ttlTicks));
     }
 
-    public static Code read(SignalBlockEntity be) {
+    public static CreateSignalCode read(SignalBlockEntity be) {
         if (!(be.getLevel() instanceof ServerLevel level)) {
-            return Code.UNKNOWN;
+            return CreateSignalCode.UNKNOWN;
         }
         var boundary = be.getSignal();
         if (boundary == null) {
-            return Code.UNKNOWN;
+            return CreateSignalCode.UNKNOWN;
         }
         boolean primary = boundary.blockEntities.getFirst().containsKey(be.getBlockPos());
         if (!primary && !boundary.blockEntities.getSecond().containsKey(be.getBlockPos())) {
-            return Code.UNKNOWN;
+            return CreateSignalCode.UNKNOWN;
         }
         var observations = FRAMES.get(level.getServer());
-        return observations == null ? Code.UNKNOWN
+        return observations == null ? CreateSignalCode.UNKNOWN
                 : observations.read(boundary.id, primary, level.getServer().getTickCount());
     }
 
@@ -58,7 +58,7 @@ public final class CreateSignalAspects {
         return visibleState(aspect.hexie$ctcsCode(), nativeState);
     }
 
-    public static SignalState visibleState(Code code, SignalState nativeState) {
+    public static SignalState visibleState(CreateSignalCode code, SignalState nativeState) {
         if (nativeState == SignalState.RED || nativeState == SignalState.INVALID) {
             return nativeState;
         }
@@ -121,10 +121,10 @@ public final class CreateSignalAspects {
             }
         }
 
-        Code read(UUID boundary, boolean primary, long now) {
+        CreateSignalCode read(UUID boundary, boolean primary, long now) {
             var observations = boundaries.get(boundary);
             if (observations == null) {
-                return Code.UNKNOWN;
+                return CreateSignalCode.UNKNOWN;
             }
             Lamp nearest = null;
             for (var contribution : observations.direction(primary).entrySet()) {
@@ -137,7 +137,7 @@ public final class CreateSignalAspects {
                     nearest = lamp;
                 }
             }
-            return nearest == null ? Code.UNKNOWN : nearest.code();
+            return nearest == null ? CreateSignalCode.UNKNOWN : nearest.code();
         }
 
         private void expire(long now) {

@@ -19,6 +19,7 @@ import willow.train.hexie.custom.sticker.StickerData.WindowParams;
 import willow.train.hexie.custom.sticker.StickerEditorController;
 import willow.train.hexie.custom.sticker.StickerEditorController.WindowField;
 import willow.train.hexie.mc.neoforge1211.custom.CustomNetworkHandlers;
+import willow.train.hexie.mc.neoforge1211.host.NeoForgeWorldRenderBridge;
 import willow.train.hexie.mc.neoforge1211.world.NeoForgeLevelBlockSpace;
 
 /**
@@ -299,7 +300,10 @@ public final class StickerEditorScreen extends Screen {
 
     private void emitChannelEGizmos() {
         StickerEditorController ctrl = StickerClientController.controller();
-        HexieCore.renderer().submit(ctrl.buildEditorGizmoSubmission(ctrl.cachedSurfaceOffset()));
+        var entry = ctrl.state().editingEntry();
+        if (entry == null) return;
+        var frame = NeoForgeWorldRenderBridge.blockFrame(NeoForgeLevelBlockSpace.toBlockPos(entry.anchorCell()));
+        HexieCore.renderer().submit(frame.attach(ctrl.buildEditorGizmoSubmission(ctrl.cachedSurfaceOffset())));
     }
 
     private void clearChannelEGizmos() {

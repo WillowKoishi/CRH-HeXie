@@ -18,6 +18,7 @@ import net.minecraft.world.level.Level;
 import org.jetbrains.annotations.Nullable;
 import willow.train.hexie.base.picking.PickableTarget;
 import willow.train.hexie.consist.ConsistPickTarget;
+import willow.train.hexie.mc.neoforge1211.compat.SableCompatHooks;
 import willow.train.hexie.mc.neoforge1211.host.NeoForgeRayPickBridge;
 
 /**
@@ -88,7 +89,8 @@ public class ITrainsItem extends Item {
             return InteractionResult.SUCCESS;
         }
         if (player instanceof ServerPlayer serverPlayer && ctx.getLevel() instanceof ServerLevel sl) {
-            double blockDist = serverPlayer.getEyePosition().distanceTo(ctx.getClickLocation());
+            double blockDist = Math.sqrt(SableCompatHooks.logicalDistanceSquared(
+                    sl, serverPlayer.getEyePosition(), ctx.getClickedPos(), ctx.getClickLocation()));
             double runningReach = Math.min(CARRIAGE_PICK_REACH_M, blockDist);
             if (runningReach > 0.0) {
                 Optional<PickableTarget.Hit> hitOpt =

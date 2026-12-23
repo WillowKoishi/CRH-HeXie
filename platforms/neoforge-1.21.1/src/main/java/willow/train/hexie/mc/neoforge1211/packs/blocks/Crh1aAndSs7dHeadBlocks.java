@@ -53,6 +53,7 @@ import willow.train.hexie.carbody.geometry.PackHeadGeometryCatalog.HeadShellKind
 import willow.train.hexie.mc.neoforge1211.base.HexieBlockEntity;
 import willow.train.hexie.mc.neoforge1211.carbody.PartInstallation;
 import willow.train.hexie.mc.neoforge1211.codec.BlockEntityPayloadCodec;
+import willow.train.hexie.mc.neoforge1211.compat.SableCompatHooks;
 import willow.train.hexie.mc.neoforge1211.host.NeoForgeRayPickBridge;
 import willow.train.hexie.mc.neoforge1211.packs.NeoForgePacksRegistries;
 import willow.train.hexie.mc.neoforge1211.packs.crh1a.Crh1aPackRegistries;
@@ -241,8 +242,9 @@ public final class Crh1aAndSs7dHeadBlocks {
                         : (state.getValue(OPEN) ? 1.0f : 0.0f);
                 Vec3 eye = player.getEyePosition();
                 Vec3 end = eye.add(player.getLookAngle().scale(player.blockInteractionRange()));
+                var frame = SableCompatHooks.logical(level, pos);
                 PackHeadCollisionGeometry.Crh1aPickHit pick = PackHeadCollisionGeometry.pickCrh1aHead(
-                        pos, state.getValue(FACING), progress, eye, end);
+                        pos, state.getValue(FACING), progress, frame.toStorage(eye), frame.toStorage(end));
                 if (pick.kind() == PackHeadCollisionGeometry.Crh1aHeadPickKind.COUPLER_HEAD) {
                     return InteractionResult.PASS;
                 }

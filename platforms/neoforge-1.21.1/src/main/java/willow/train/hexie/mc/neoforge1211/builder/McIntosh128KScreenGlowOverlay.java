@@ -10,9 +10,9 @@ import dev.hexie.renderer.Vec;
 import dev.hexie.renderer.mc.ClientRenderState;
 import dev.hexie.renderer.mc.HexieRenderEngine;
 import dev.hexie.renderer.parse.CompiledMesh;
+import it.unimi.dsi.fastutil.longs.Long2ObjectLinkedOpenHashMap;
 import java.util.ArrayList;
 import java.util.EnumMap;
-import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -26,10 +26,10 @@ import net.minecraft.core.Direction;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.inventory.InventoryMenu;
 import net.minecraft.world.level.ChunkPos;
-import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
-import net.minecraft.world.level.chunk.LevelChunk;
 import willow.train.hexie.HexieCore;
+import willow.train.hexie.mc.neoforge1211.host.BlockRenderFrame;
+import willow.train.hexie.mc.neoforge1211.host.NeoForgeWorldRenderBridge;
 
 /**
  * HeXie Renderer ({@link HexieRenderEngine}) emissive overlay for ONLY the CRT screen face of
@@ -73,14 +73,15 @@ public final class McIntosh128KScreenGlowOverlay {
         }
     }
 
-    private static final GroupPose STATIC_IDENTITY_POSE = new GroupPose(
-            GROUP_STATIC_SCREENS, GroupPose.ROOT, Pose.IDENTITY, Optional.empty(), InstanceStyle.DEFAULT);
+    private record ScreenLight(willow.train.hexie.base.spatial.model.Vec centre, LightState light) {}
+    private record ScreenGroup(BlockRenderFrame frame, GroupPose pose, List<ScreenLight> lights) {}
 
-    private static final Map<BlockPos, Direction> TRACKED_SCREENS = new LinkedHashMap<>(16);
+    private static final List<ScreenGroup> groups = new ArrayList<>();
+    private static final Long2ObjectLinkedOpenHashMap<Map<BlockPos, Direction>> TRACKED_SCREENS =
+            new Long2ObjectLinkedOpenHashMap<>();
     private static final Map<Direction, CachedScreenModel> MESH_CACHE = new EnumMap<>(Direction.class);
     private static boolean registered;
     private static boolean structureDirty;
-    private static boolean staticGroupUploaded;
     private static long staticRevCounter = 1L;
     private static long reloadGeneration = 1L;
     private static long lastEngineClearGen = Long.MIN_VALUE;
@@ -94,92 +95,21 @@ public final class McIntosh128KScreenGlowOverlay {
         ClientRenderState.registerHostProvider(HOST_PROVIDER_ID, McIntosh128KScreenGlowOverlay::collectHostFrame);
     }
 
-    public static synchronized void observe(McIntosh128KBlockEntity be) {
-        if (be == null || be.isRemoved()) return;
-        if (!(be.getLevel() instanceof ClientLevel level)) return;
-        ensureLevel(level);
-        BlockPos imm = be.getBlockPos().immutable();
-        Direction facing = be.facing();
-        Direction prev = TRACKED_SCREENS.put(imm, facing);
-        if (prev != facing) {
-            structureDirty = true;
-        }
+    public static void chunkUnloaded(long key) {
+        if (TRACKED_SCREENS.remove(key) != null) structureDirty = true;
     }
 
-    public static synchronized void onChunkLoad(ClientLevel level, LevelChunk chunk) {
-        if (level == null || chunk == null) return;
+    public static void blockChanged(ClientLevel level, BlockPos pos, BlockState state) {
         ensureLevel(level);
-        boolean changed = false;
-        for (BlockEntity be : chunk.getBlockEntities().values()) {
-            if (be instanceof McIntosh128KBlockEntity mac && !mac.isRemoved()) {
-                Direction facing = mac.facing();
-                Direction prev = TRACKED_SCREENS.put(mac.getBlockPos().immutable(), facing);
-                if (prev != facing) {
-                    changed = true;
-                }
-            }
-        }
-        if (changed) {
-            structureDirty = true;
-        }
-    }
-
-    public static synchronized void onChunkUnload(ClientLevel level, ChunkPos chunkPos) {
-        if (level != trackedLevel || chunkPos == null || TRACKED_SCREENS.isEmpty()) return;
-        int cx = chunkPos.x;
-        int cz = chunkPos.z;
-        boolean changed = false;
-        Iterator<BlockPos> it = TRACKED_SCREENS.keySet().iterator();
-        while (it.hasNext()) {
-            BlockPos p = it.next();
-            if ((p.getX() >> 4) == cx && (p.getZ() >> 4) == cz) {
-                it.remove();
-                changed = true;
-            }
-        }
-        if (changed) {
-            structureDirty = true;
-        }
-    }
-
-    public static synchronized void onClientTick() {
-        Minecraft mc = Minecraft.getInstance();
-        ClientLevel level = mc != null ? mc.level : null;
-        if (level == null) {
-            if (!TRACKED_SCREENS.isEmpty() || trackedLevel != null) {
-                TRACKED_SCREENS.clear();
-                trackedLevel = null;
-                structureDirty = true;
-            }
-            return;
-        }
-        ensureLevel(level);
-        if (TRACKED_SCREENS.isEmpty()) return;
-        boolean changed = false;
-        Iterator<Map.Entry<BlockPos, Direction>> it = TRACKED_SCREENS.entrySet().iterator();
-        while (it.hasNext()) {
-            Map.Entry<BlockPos, Direction> entry = it.next();
-            BlockPos pos = entry.getKey();
-            if (!level.isLoaded(pos)) {
-                it.remove();
-                changed = true;
-                continue;
-            }
-            BlockState state = level.getBlockState(pos);
-            if (!(state.getBlock() instanceof McIntosh128KBlock)) {
-                it.remove();
-                changed = true;
-                continue;
-            }
-            Direction facing = state.hasProperty(McIntosh128KBlock.FACING)
-                    ? state.getValue(McIntosh128KBlock.FACING)
-                    : Direction.NORTH;
-            if (facing != entry.getValue()) {
-                entry.setValue(facing);
-                changed = true;
-            }
-        }
-        if (changed) {
+        long key = ChunkPos.asLong(pos);
+        if (state != null && state.getBlock() instanceof McIntosh128KBlock) {
+            Direction facing = state.getValue(McIntosh128KBlock.FACING);
+            var screens = TRACKED_SCREENS.computeIfAbsent(key, k -> new LinkedHashMap<>());
+            if (screens.put(pos.immutable(), facing) != facing) structureDirty = true;
+        } else {
+            var screens = TRACKED_SCREENS.get(key);
+            if (screens == null || screens.remove(pos) == null) return;
+            if (screens.isEmpty()) TRACKED_SCREENS.remove(key);
             structureDirty = true;
         }
     }
@@ -196,10 +126,8 @@ public final class McIntosh128KScreenGlowOverlay {
         trackedLevel = null;
         structureDirty = false;
         HexieRenderEngine eng = ClientRenderState.demo != null ? ClientRenderState.engine() : null;
-        if (eng != null && staticGroupUploaded) {
-            eng.removeGroup(GROUP_STATIC_SCREENS);
-        }
-        staticGroupUploaded = false;
+        if (eng != null) for (var group : groups) eng.removeGroup(group.pose().groupId());
+        groups.clear();
     }
 
     private static void ensureLevel(ClientLevel level) {
@@ -220,105 +148,74 @@ public final class McIntosh128KScreenGlowOverlay {
 
         Minecraft mc = Minecraft.getInstance();
         ClientLevel level = mc != null ? mc.level : null;
-        if (level != trackedLevel) {
-            TRACKED_SCREENS.clear();
-            trackedLevel = level;
-            structureDirty = true;
-        }
+        ensureLevel(level);
 
         long clearGen = engine.clearGeneration();
         if (clearGen != lastEngineClearGen) {
             lastEngineClearGen = clearGen;
-            staticGroupUploaded = false;
+            groups.clear();
             structureDirty = true;
         }
-
-        if (structureDirty) {
-            structureDirty = false;
-            if (TRACKED_SCREENS.isEmpty()) {
-                if (staticGroupUploaded) {
-                    engine.removeGroup(GROUP_STATIC_SCREENS);
-                    staticGroupUploaded = false;
-                }
-            } else {
-                List<StructureRevision.ModelRef> refs = new ArrayList<>(TRACKED_SCREENS.size());
-                for (Map.Entry<BlockPos, Direction> entry : TRACKED_SCREENS.entrySet()) {
-                    String modelKey = ensureScreenModelRegistered(engine, clearGen, entry.getValue());
-                    if (modelKey == null) {
-                        // Atlas not ready yet — retry next frame.
-                        structureDirty = true;
-                        continue;
-                    }
-                    BlockPos p = entry.getKey();
-                    refs.add(new StructureRevision.ModelRef(
-                            modelKey,
-                            MATERIAL_SOLID,
-                            new Pose(new Vec(p.getX(), p.getY(), p.getZ()), 0, 0, 0, 1),
-                            SCREEN_EMISSIVE_STYLE));
-                }
-                if (refs.isEmpty()) {
-                    if (staticGroupUploaded) {
-                        engine.removeGroup(GROUP_STATIC_SCREENS);
-                        staticGroupUploaded = false;
-                    }
-                } else {
-                    String dimId = level != null
-                            ? level.dimension().location().toString()
-                            : "minecraft:overworld";
-                    var rev = new StructureRevision(
-                            GROUP_STATIC_SCREENS,
-                            ++staticRevCounter,
-                            new StructureRevision.SurfaceHostId.World(
-                                    dimId, new StructureRevision.Cell(0, 0, 0)),
-                            refs,
-                            List.of(),
-                            true);
-                    engine.structure(rev);
-                    staticGroupUploaded = true;
-                }
+        if (structureDirty) rebuild(engine, level, clearGen);
+        if (groups.isEmpty()) return;
+        var cam = mc.gameRenderer.getMainCamera().getPosition();
+        for (int i = 0; i < groups.size(); i++) {
+            ScreenGroup group = groups.get(i);
+            outPoses.add(group.pose());
+            var pose = group.frame().worldPose(frameId, partialTick);
+            for (int j = 0; j < group.lights().size(); j++) {
+                var entry = group.lights().get(j);
+                var p = group.frame() == BlockRenderFrame.WORLD ? entry.centre() : pose.transformPoint(entry.centre());
+                if (cam.distanceToSqr(p.x(), p.y(), p.z()) <= CRT_LIGHT_MAX_DIST_SQ) outLights.add(entry.light());
             }
         }
+    }
 
-        if (staticGroupUploaded) {
-            outPoses.add(STATIC_IDENTITY_POSE);
+    private static void rebuild(HexieRenderEngine engine, ClientLevel level, long clearGen) {
+        structureDirty = false;
+        int previousCount = groups.size();
+        groups.clear();
+        var screens = new LinkedHashMap<BlockRenderFrame, List<Map.Entry<BlockPos, Direction>>>();
+        for (var chunk : TRACKED_SCREENS.long2ObjectEntrySet()) {
+            var frame = NeoForgeWorldRenderBridge.blockFrame(chunk.getLongKey());
+            screens.computeIfAbsent(frame, ignored -> new ArrayList<>()).addAll(chunk.getValue().entrySet());
         }
-
-        // Emit soft short-range cyan dynamic light in front of nearby CRT screens for FULL-tier realism.
-        if (!TRACKED_SCREENS.isEmpty() && mc != null && mc.gameRenderer != null) {
-            net.minecraft.world.phys.Vec3 cam = mc.gameRenderer.getMainCamera().getPosition();
-            for (Map.Entry<BlockPos, Direction> entry : TRACKED_SCREENS.entrySet()) {
-                BlockPos p = entry.getKey();
-                double dx = (p.getX() + 0.5) - cam.x;
-                double dy = (p.getY() + 0.7) - cam.y;
-                double dz = (p.getZ() + 0.5) - cam.z;
-                if (dx * dx + dy * dy + dz * dz > CRT_LIGHT_MAX_DIST_SQ) continue;
-
+        for (var batch : screens.entrySet()) {
+            BlockRenderFrame frame = batch.getKey();
+            long id = GROUP_STATIC_SCREENS + groups.size();
+            var refs = new ArrayList<StructureRevision.ModelRef>(batch.getValue().size());
+            var lights = new ArrayList<ScreenLight>(batch.getValue().size());
+            for (var entry : batch.getValue()) {
                 Direction facing = entry.getValue();
+                String model = ensureScreenModelRegistered(engine, clearGen, facing);
+                if (model == null) {
+                    structureDirty = true;
+                    continue;
+                }
+                BlockPos p = frame.local(entry.getKey());
+                refs.add(new StructureRevision.ModelRef(model, MATERIAL_SOLID,
+                        new Pose(new Vec(p.getX(), p.getY(), p.getZ()), 0, 0, 0, 1), SCREEN_EMISSIVE_STYLE));
                 double lx = p.getX() + McIntosh128KDriveGeometry.rotatePointX(
                         McIntosh128KDriveGeometry.SCREEN_LIGHT_LOCAL_X,
-                        McIntosh128KDriveGeometry.SCREEN_LIGHT_LOCAL_Z,
-                        facing);
+                        McIntosh128KDriveGeometry.SCREEN_LIGHT_LOCAL_Z, facing);
                 double ly = p.getY() + McIntosh128KDriveGeometry.SCREEN_LIGHT_LOCAL_Y;
                 double lz = p.getZ() + McIntosh128KDriveGeometry.rotatePointZ(
                         McIntosh128KDriveGeometry.SCREEN_LIGHT_LOCAL_X,
-                        McIntosh128KDriveGeometry.SCREEN_LIGHT_LOCAL_Z,
-                        facing);
-
-                long lightId = LIGHT_ID_MASK ^ (p.asLong() * 0x9E3779B97F4A7C15L);
-                outLights.add(new LightState(
-                        lightId,
-                        GROUP_STATIC_SCREENS,
-                        GroupPose.ROOT,
-                        new Vec(lx, ly, lz),
-                        CRT_LIGHT_RGB,
-                        CRT_LIGHT_INTENSITY,
-                        CRT_LIGHT_RADIUS,
-                        true,
-                        LightState.LightKind.POINT,
-                        0.0,
-                        0.0));
+                        McIntosh128KDriveGeometry.SCREEN_LIGHT_LOCAL_Z, facing);
+                long lightId = LIGHT_ID_MASK ^ (entry.getKey().asLong() * 0x9E3779B97F4A7C15L);
+                var centre = new willow.train.hexie.base.spatial.model.Vec(p.getX() + 0.5, p.getY() + 0.7, p.getZ() + 0.5);
+                lights.add(new ScreenLight(centre, new LightState(lightId, id, frame.parent(),
+                        new Vec(lx, ly, lz), CRT_LIGHT_RGB, CRT_LIGHT_INTENSITY, CRT_LIGHT_RADIUS,
+                        true, LightState.LightKind.POINT, 0.0, 0.0)));
             }
+            if (refs.isEmpty()) continue;
+            var host = new StructureRevision.SurfaceHostId.World(level.dimension().location().toString(),
+                    new StructureRevision.Cell(0, 0, 0));
+            engine.structure(new StructureRevision(id, ++staticRevCounter, host, refs, List.of(),
+                    frame == BlockRenderFrame.WORLD));
+            groups.add(new ScreenGroup(frame, new GroupPose(id, frame.parent(), Pose.IDENTITY, Optional.empty()), lights));
         }
+        for (int i = groups.size(); i < previousCount; i++) engine.removeGroup(GROUP_STATIC_SCREENS + i);
     }
 
     private static String ensureScreenModelRegistered(HexieRenderEngine engine, long clearGen, Direction facing) {

@@ -6,6 +6,8 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.UUID;
+import java.util.function.Function;
 import willow.train.hexie.traincontrol.ctcs2.Ctcs2TrainControlSystem;
 
 /** Registry for pluggable {@link TrainControlSystem} implementations (API-5). */
@@ -37,6 +39,20 @@ public final class TrainControlRegistry {
 
     public synchronized Optional<TrainControlSystem> find(String id) {
         return Optional.ofNullable(systems.get(id));
+    }
+
+    /** Equipment follows the driving desk, independently of the schedule owner's priority.
+     * An uninstrumented desk uses the first equipped car in consist order. */
+    public synchronized TrainControlSystem equipped(Iterable<UUID> cars, UUID deskCar,
+                                                    Function<UUID, String> equipment) {
+        String id = deskCar == null ? null : equipment.apply(deskCar);
+        if (id == null) {
+            for (UUID car : cars) {
+                id = equipment.apply(car);
+                if (id != null) break;
+            }
+        }
+        return id == null ? defaultSystem() : systems.getOrDefault(id, defaultSystem());
     }
 
     public synchronized Collection<String> ids() {

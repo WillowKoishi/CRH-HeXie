@@ -316,11 +316,15 @@ public final class DrivingConsoleVisualEmitter {
 
     /** Static test-bench DMI state matching legacy HeXie {@code DrivingConsoleEntity.displayState()}. */
     public static CabDisplayState staticBenchDisplayState(boolean automatic, double traction, double brake) {
+        return staticBenchDisplayState(automatic, false, traction, brake);
+    }
+
+    public static CabDisplayState staticBenchDisplayState(boolean automatic, boolean shunting,
+                                                           double traction, double brake) {
         return new CabDisplayState(0.0, Map.of(), new DmiState(
-                automatic ? DmiState.Mode.AUTOMATIC : DmiState.Mode.MANUAL,
-                null, TrainControl.LINE_SPEED_LIMIT_KMH, 0.0,
+                DmiState.Mode.forDesk(automatic, shunting), null, -1, 0.0,
                 Math.abs(traction), MathClamp.clamp(brake, 0.0, 1.0),
-                "静态测试台", "", "", "", ""));
+                "静态测试台", "", "", "", "", CtcsProfile.Profile.EMPTY, DmiSpeedReadings.limited(-1)));
     }
 
     /**
@@ -440,6 +444,12 @@ public final class DrivingConsoleVisualEmitter {
     public static VectorTextSurface emitConsoleDmiSurface(String surfaceId, long ownerGroupId, long revision,
                                                           Cell cell, Face facing, ConsoleKind kind,
                                                           CabDisplayState displayState, int rangeM) {
+        return emitConsoleDmiSurface(surfaceId, ownerGroupId, revision, cell, facing, kind, displayState, rangeM, 0L);
+    }
+
+    public static VectorTextSurface emitConsoleDmiSurface(String surfaceId, long ownerGroupId, long revision,
+                                                          Cell cell, Face facing, ConsoleKind kind,
+                                                          CabDisplayState displayState, int rangeM, long gameTick) {
         if (kind == null || kind == ConsoleKind.CRH2A_STANDARD) {
             return null;
         }
@@ -452,7 +462,7 @@ public final class DrivingConsoleVisualEmitter {
                 .mul(mount)
                 .mul(Mat4.translation(DMI_SCREEN_OFFSET));
         return Ctcs2DmiSurface.buildSurface(surfaceId, ownerGroupId, revision, RenderPose.fromMat4(screenMat),
-                displayState != null ? displayState : staticBenchDisplayState(), rangeM);
+                displayState != null ? displayState : staticBenchDisplayState(), rangeM, gameTick);
     }
 
     /**

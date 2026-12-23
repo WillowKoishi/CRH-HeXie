@@ -22,6 +22,9 @@ import org.mtr.core.simulation.Simulator;
 import org.mtr.libraries.it.unimi.dsi.fastutil.longs.LongAVLTreeSet;
 import org.mtr.libraries.it.unimi.dsi.fastutil.longs.LongArrayList;
 import org.mtr.libraries.it.unimi.dsi.fastutil.objects.ObjectArrayList;
+import willow.train.hexie.compat.mtr.automation.MtrDepotBridge.Step;
+import willow.train.hexie.compat.mtr.automation.MtrRoutePlanner.Guide;
+import willow.train.hexie.compat.mtr.automation.MtrServiceController;
 import willow.train.hexie.compat.mtr.signal.MtrOccupancyBridge.HeXieMtrTrainState;
 import willow.train.hexie.compat.mtr.track.MtrSimulatorAccess;
 import willow.train.hexie.compat.mtr.track.MtrTrackGraphBridge;
@@ -34,6 +37,7 @@ import willow.train.hexie.compat.mtr.track.MtrTrackGraphBridge.SimulatorSnapshot
 import willow.train.hexie.mc.neoforge1211.traincontrol.NeoForgeCabBridge;
 import willow.train.hexie.mc.neoforge1211.traincontrol.NeoForgeCabBridge.ExternalPassengerDisplaySource;
 import willow.train.hexie.mc.neoforge1211.traincontrol.NeoForgeCabBridge.PassengerDisplayEndpoints;
+import willow.train.hexie.mc.neoforge1211.traincontrol.TrainAutomation;
 import willow.train.hexie.mc.neoforge1211.world.NeoForgeHexieServerState;
 import willow.train.hexie.running.dynamics.RouteBinding;
 import willow.train.hexie.running.runtime.TrainSimulationWorld;
@@ -47,21 +51,19 @@ import willow.train.hexie.track.spi.StationDirectoryFeed;
 import willow.train.hexie.track.spi.StationDirectoryFeed.DoorSide;
 import willow.train.hexie.track.spi.StationDirectoryFeed.LineMetadata;
 import willow.train.hexie.track.spi.StationDirectoryFeed.StationAnchor;
-import willow.train.hexie.traincontrol.cab.CtcsProfile;
-import willow.train.hexie.traincontrol.cab.DmiState;
 import willow.train.hexie.traincontrol.cab.StationStopControl;
 import willow.train.hexie.traincontrol.cab.TrainControl;
-import willow.train.hexie.traincontrol.ctcs2.CtcsControl;
 import willow.train.hexie.traincontrol.spi.ExternalDispatchFeed;
 
 /**
  * Synchronizes MTR 4.1 {@link Station}/{@link Platform}/{@link Route} metadata into HeXie's
  * {@link StationDirectoryFeed}, registers MTR color-block signal anchors into {@link SignalAnchorFeed},
- * provides live CTCS-2 {@link ExternalDispatchFeed} + interior PIS {@link ExternalPassengerDisplaySource}
+ * provides live {@link ExternalDispatchFeed} + interior PIS {@link ExternalPassengerDisplaySource}
  * observations for HeXie consists running on MTR rails, and injects live HeXie train arrivals into
  * MTR PIDS / web-map {@link ArrivalsResponse}s.
  */
 public final class MtrSignalDispatchBridge implements ExternalDispatchFeed, ExternalPassengerDisplaySource {
+    public static final String SOURCE = "mtr";
     private static final double MAX_LOOKAHEAD_M = 1600.0;
     private static final double MIN_ETA_SPEED_MPS = 8.0;
     private static final long SIGNAL_SEED = 0x9E37_79B9_7F4A_7C15L ^ 0x4D54_5234_5349_474EL;
@@ -74,7 +76,7 @@ public final class MtrSignalDispatchBridge implements ExternalDispatchFeed, Exte
 
     private MtrSignalDispatchBridge() {}
 
-    /** Registers MTR station/route/signal directory sync and CTCS-2/PIS dispatch feeds (idempotent). */
+    /** Registers MTR station/route/signal directory sync and dispatch feeds (idempotent). */
     public static void register() {
         if (!REGISTERED.compareAndSet(false, true)) {
             return;
@@ -197,18 +199,42 @@ public final class MtrSignalDispatchBridge implements ExternalDispatchFeed, Exte
     }
 
     @Override
+    public String sourceId() { return SOURCE; }
+
+    @Override
+    public boolean supports(UUID trainId, int direction) {
+        var state = trainState(trainId);
+        var binding = state == null ? null : state.routeBinding();
+        return binding != null && !binding.edges().isEmpty()
+                && binding.sectionAt(state.headDistanceM(direction), direction, MtrTrackGraphBridge::isMtrEdge) != null;
+    }
+
+    @Override
     public RouteObservation observe(UUID trainId, int cabDirection) {
         var state = trainState(trainId);
         if (state == null) return null;
+        boolean schedule = TrainAutomation.allowsSchedule(trainId, SOURCE);
+        var scheduled = schedule ? MtrServiceController.observation(trainId) : null;
+        if (scheduled != null) return scheduled;
         var view = RouteView.find(state, cabDirection);
         if (view == null) return null;
-        return new Lookahead(view, MtrOccupancyBridge.mtrVehicleId(trainId)).observe();
+        // A platform in view is not a departure order for an unassigned, unattended train.
+        var head = view.edge(view.section.head());
+        boolean navigate = schedule && head != null && !head.isSiding()
+                && NeoForgeCabBridge.sessionManager().deskActivity(trainId).selection().hasEnabledCab();
+        return new Lookahead(view, MtrOccupancyBridge.mtrVehicleId(trainId)).observe(schedule, navigate);
     }
 
     @Override
     public Optional<PassengerDisplayEndpoints> read(UUID trainId) {
         var state = trainState(trainId);
         if (state == null) return Optional.empty();
+        var trip = MtrServiceController.trip(trainId);
+        if (trip != null) {
+            var index = SERVICES.get(trip.binding().dimension());
+            var call = index == null ? null : index.scheduled(trip.target());
+            return call == null ? Optional.empty() : Optional.of(call.display());
+        }
         var view = RouteView.find(state, state.lastSpeedMps() < 0 ? -1 : 1);
         return view == null ? Optional.empty() : view.endpoints();
     }
@@ -216,6 +242,17 @@ public final class MtrSignalDispatchBridge implements ExternalDispatchFeed, Exte
     private static TrainSimulationWorld.ConsistState trainState(UUID id) {
         var sim = NeoForgeHexieServerState.simulationWorld();
         return sim == null || id == null ? null : sim.runtimeState(id).orElse(null);
+    }
+
+    public record Approach(RouteObservation route, List<String> requestedRails) {}
+
+    /** Scheduled services use the assigned path even beyond the physics route window. */
+    public static Approach serviceObservation(TrainSimulationWorld.ConsistState state, Guide guide, Step step,
+                                              double reserveM) {
+        var view = RouteView.find(state, guide.direction());
+        if (view == null) throw new IllegalStateException("等待 MTR 轨道同步");
+        return new Lookahead(view, MtrOccupancyBridge.mtrVehicleId(state.trainId()))
+                .scheduled(guide, step, reserveM);
     }
 
     /** Both cab and passenger displays use the contiguous MTR track under the leading bogey. */
@@ -269,14 +306,14 @@ public final class MtrSignalDispatchBridge implements ExternalDispatchFeed, Exte
     private static final class Lookahead {
         private final RouteView view;
         private final long self;
-        private final List<CtcsControl.Section> sections = new ArrayList<>();
-        private final List<CtcsProfile.SpeedTarget> restrictions = new ArrayList<>();
+        private final List<Section> sections = new ArrayList<>();
+        private final List<SpeedTarget> restrictions = new ArrayList<>();
         private double lineLimit = -1;
         private BlockEntry block;
-        private DmiState.Target next;
+        private Target next;
         private StationStopControl.StationObservation nearby;
 
-        private record BlockEntry(RailSnapshot rail, int speedCount, DmiState.Target next,
+        private record BlockEntry(RailSnapshot rail, int speedCount, Target next,
                                   StationStopControl.StationObservation nearby) {}
 
         Lookahead(RouteView view, long self) {
@@ -284,14 +321,69 @@ public final class MtrSignalDispatchBridge implements ExternalDispatchFeed, Exte
             this.self = self;
         }
 
-        RouteObservation observe() {
+        RouteObservation observe(boolean schedule, boolean navigate) {
             scan();
+            if (!schedule) {
+                // An independent signal or track-speed observation must not become a platform order.
+                return new RouteObservation(null, "", "MTR", "", "", "", sections, restrictions,
+                        false, false, false, null, true, Math.min(lineLimit, TrainControl.LINE_SPEED_LIMIT_KMH), 0);
+            }
             var display = view.endpoints().orElse(null);
             String label = nearby != null ? nearby.stationName() : next != null ? next.name() : "";
             if (label.isEmpty() && display != null) label = display.destination();
             return new RouteObservation(next, label, "MTR", display == null ? "" : display.trainNumber(),
-                    "", "", sections, restrictions, next != null, false, true, nearby, true,
+                    "", "", sections, restrictions, navigate && next != null, false, true, nearby, true,
                     Math.min(lineLimit, TrainControl.LINE_SPEED_LIMIT_KMH), view.direction);
+        }
+
+        Approach scheduled(Guide guide, Step step, double reserveM) {
+            var platform = view.snapshot.platformsById().get(step.platformId());
+            if (step.platformId() != 0 && (platform == null || !platform.railHexId().equals(step.railHexId()))) {
+                throw new IllegalStateException("计划站台尚未同步");
+            }
+            var call = view.services.scheduled(step);
+            String label = guide.home() ? "回库" : platform == null ? "折返"
+                    : formatStationDisplayName(platform.stationName(), platform.platformName());
+            double distance = Math.max(0, guide.distanceM());
+            var target = new Target(TargetKind.STATION, label, distance, 0);
+            var route = view.binding.route();
+            int head = view.section.head();
+            double entry = view.step() > 0 ? route.segmentStart(head) - view.head
+                    : view.head - route.segmentStart(head) - route.segmentLength(head);
+            boolean red = false;
+            var requests = new ArrayList<String>();
+            double lookahead = Math.min(distance, Math.max(MAX_LOOKAHEAD_M, reserveM * 1.5));
+            for (int i = 0; i < guide.plan().size() && entry <= lookahead; i++) {
+                var directed = guide.plan().get(i);
+                var ref = MtrTrackGraphBridge.lookupEdge(view.dimension, directed.edgeId()).orElse(null);
+                var rail = ref == null ? null : view.snapshot.railsByHexId().get(ref.railHexId());
+                if (rail == null) throw new IllegalStateException("前方轨道已变更");
+                speed(ref, directed.direction() == Direction.FORWARD, Math.max(0, entry), i == 0);
+                if (entry >= -1e-6) {
+                    // The simulator grants PRE_RESERVE in travel order. Treat an unanswered
+                    // request as a stop target so a clear snapshot alone never grants entry.
+                    boolean pending = false;
+                    if (rail.hasSignals() && entry <= reserveM) {
+                        requests.add(rail.railHexId());
+                        pending = MtrTrackGraphBridge.blockedColors(view.dimension, rail.railHexId()).isEmpty();
+                    }
+                    if (blocked(rail, Math.max(0, entry), pending)) {
+                        red = true;
+                        break;
+                    }
+                }
+                entry += view.binding.network().arcLength(directed.edgeId()).length();
+            }
+            // Keep the station braking curve when the nearest target is a speed change.
+            if (!red) restrictions.add(new SpeedTarget(distance, 0));
+            if (!red && distance <= StationStopControl.ARRIVAL_DISTANCE_M) {
+                nearby = new StationStopControl.StationObservation("mtr:stop:" + step.railHexId(), label, distance);
+            }
+            var observation = new RouteObservation(target, label, red ? "MTR / 等待信号" : "MTR / 自动运行",
+                    call == null ? "" : call.display().trainNumber(), "", "", sections, restrictions,
+                    true, false, true, nearby, true, Math.min(lineLimit, TrainControl.LINE_SPEED_LIMIT_KMH),
+                    guide.direction());
+            return new Approach(observation, List.copyOf(requests));
         }
 
         private void scan() {
@@ -317,7 +409,7 @@ public final class MtrSignalDispatchBridge implements ExternalDispatchFeed, Exte
                 }
                 boolean canonical = (view.binding.edges().get(i).direction() == Direction.FORWARD) == (step > 0);
                 speed(ref, canonical, entry, i == view.section.head());
-                if (entry > 0 && blocked(rail, entry)) break;
+                if (entry > 0 && blocked(rail, entry, false)) break;
                 var platform = view.services.platform(ref.railHexId());
                 if (platform != null) {
                     double mid = 0.5 * (start + end);
@@ -333,16 +425,16 @@ public final class MtrSignalDispatchBridge implements ExternalDispatchFeed, Exte
             double kmh = mps * 3.6;
             if (atHead) lineLimit = kmh;
             else if (distance > 0 && (lineLimit < 0 || kmh < lineLimit - 1)) {
-                restrictions.add(new CtcsProfile.SpeedTarget(distance, kmh));
+                restrictions.add(new SpeedTarget(distance, kmh));
             }
         }
 
-        private boolean blocked(RailSnapshot rail, double distance) {
+        private boolean blocked(RailSnapshot rail, double distance, boolean pending) {
             if (!rail.hasSignals()) {
                 block = null;
                 return false;
             }
-            boolean occupied = MtrOccupancyBridge.isRailBlockedByOther(view.dimension, rail, self);
+            boolean occupied = pending || MtrOccupancyBridge.isRailBlockedByOther(view.dimension, rail, self);
             if (block != null && rail.sameSignalColors(block.rail)) {
                 if (!occupied) return false;
                 // One continuous color block has one entry, even when only a later rail is reserved.
@@ -351,12 +443,12 @@ public final class MtrSignalDispatchBridge implements ExternalDispatchFeed, Exte
                 next = block.next;
                 nearby = block.nearby;
                 var first = sections.getLast();
-                sections.set(sections.size() - 1, new CtcsControl.Section(first.id(), first.distanceM(),
-                        CtcsControl.Occupancy.BLOCKED, false));
+                sections.set(sections.size() - 1, new Section(first.id(), first.distanceM(),
+                        Occupancy.BLOCKED, false));
             } else {
                 block = new BlockEntry(rail, restrictions.size(), next, nearby);
-                sections.add(new CtcsControl.Section("mtr:" + colorBlockKey(rail), distance,
-                        occupied ? CtcsControl.Occupancy.BLOCKED : CtcsControl.Occupancy.CLEAR, false));
+                sections.add(new Section("mtr:" + colorBlockKey(rail), distance,
+                        occupied ? Occupancy.BLOCKED : Occupancy.CLEAR, false));
             }
             return occupied;
         }
@@ -368,7 +460,7 @@ public final class MtrSignalDispatchBridge implements ExternalDispatchFeed, Exte
             if (!closest && !ahead) return;
             String name = formatStationDisplayName(platform.stationName(), platform.platformName());
             if (closest) nearby = new StationStopControl.StationObservation("mtr:platform:" + platform.platformId(), name, distance);
-            if (ahead) next = new DmiState.Target(DmiState.TargetKind.STATION, name, distance, 0);
+            if (ahead) next = new Target(TargetKind.STATION, name, distance, 0);
         }
     }
 
@@ -425,21 +517,22 @@ public final class MtrSignalDispatchBridge implements ExternalDispatchFeed, Exte
             if (calls.isEmpty()) continue;
 
             for (HeXieMtrTrainState train : heXieTrains) {
-                Double distM = train.aheadRailDistanceM().get(pfRailHex);
-                if (distM == null) {
-                    if (train.occupiedRailHexIds().contains(pfRailHex)) {
-                        distM = 0.0;
-                    } else {
-                        continue;
-                    }
-                }
-                var call = calls.size() == 1 ? calls.getFirst() : arrivalCall(services, train, stop, calls);
+                var trip = MtrServiceController.trip(train.trainId());
+                if (trip != null && (trip.target() == null || trip.target().platformId() != platformId)) continue;
+                // The planned stop may be beyond the physics window or behind the original cab.
+                double distM = trip == null ? train.aheadRailDistanceM().getOrDefault(pfRailHex,
+                        train.occupiedRailHexIds().contains(pfRailHex) ? 0.0 : -1.0) : trip.distanceM();
+                if (distM < 0) continue;
+                var call = trip != null ? services.scheduled(trip.target()) :
+                        calls.size() == 1 ? calls.getFirst() : arrivalCall(services, train, stop, calls);
                 if (call == null) continue;
                 Route matchingRoute = simulator.routeIdMap.get(call.route().routeId());
                 if (matchingRoute == null || matchingRoute.getHidden()) continue;
                 double speed = Math.max(train.speedMps(), MIN_ETA_SPEED_MPS);
                 long etaMillis = distM <= 1.0 ? nowMillis : nowMillis + (long) ((distM / speed) * 1000.0);
                 long depMillis = etaMillis + Math.max(5000L, platform.getDwellTime());
+                if (trip != null) depMillis = trip.releaseAt() > 0
+                        ? Math.max(etaMillis, trip.releaseAt()) : etaMillis + trip.target().dwellMillis();
                 String dest = matchingRoute.getDestination(call.index());
                 if (dest.isEmpty() && !train.displayName().isEmpty()) {
                     dest = train.displayName();
@@ -450,8 +543,8 @@ public final class MtrSignalDispatchBridge implements ExternalDispatchFeed, Exte
                         depMillis,
                         0L,
                         true,
-                        0L,
-                        Math.max(1, train.carriageCount()),
+                        trip == null ? 0L : trip.departureIndex(),
+                        call.index(),
                         matchingRoute,
                         platform));
             }

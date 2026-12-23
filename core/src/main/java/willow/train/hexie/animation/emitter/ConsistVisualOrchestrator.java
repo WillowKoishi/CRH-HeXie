@@ -353,7 +353,7 @@ public final class ConsistVisualOrchestrator {
         this.cache = cache;
         this.inspector = inspector;
         this.rain = rain;
-        this.handles = handles;
+        this.handles = handles != null ? handles : HandleLookup.NEUTRAL;
         this.assets = assets != null ? assets : AssetAvailability.EMPTY;
         this.layouts = layouts;
         this.triangles = triangles;
@@ -648,7 +648,7 @@ public final class ConsistVisualOrchestrator {
             RenderPose bp = car.end.at(car.playback.window(1f)).body(false);
             dynamics.tickCarriageAnimations(car.train, id, bp, body, worldGameTime, rain, handles);
             if (car.train == null) continue;
-            if (dynamics.hasActiveAnimationTick(id)) {
+            if (dynamics.hasActiveAnimationTick(id) || dynamics.cabDisplayChanged(car.train, id, worldGameTime, handles)) {
                 dirtyTrains.add(car.train);
             } else if (displayTickDue && dynamics.hasLiveDisplayCandidate(id, body.layout().cells())
                     && (camera == null || bp.translation().subtract(camera).lengthSquared() <= CarriageDynamicVisualEmitter.PIS_SCROLL_CULL_SQ)) {

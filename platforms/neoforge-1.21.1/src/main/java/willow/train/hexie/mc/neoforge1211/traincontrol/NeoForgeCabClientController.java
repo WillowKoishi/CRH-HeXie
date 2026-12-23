@@ -357,7 +357,7 @@ public final class NeoForgeCabClientController {
                     .orElseGet(() -> NeoForgeConsistClientBridge.clientBody(carriageId)
                             .map(body -> body.cells().get(cell)).flatMap(st -> st.payloadAs(ConsoleCellData.class))
                             .map(ConsoleCellData::automatic).orElse(false));
-            effective = effective.forDesk(fallbackKmh, automatic);
+            effective = effective.forDesk(fallbackKmh, automatic, simple);
         }
         return new ActiveCab(trainId, carriageId, consolePos, inCarriage, simple, effective, fallbackKmh);
     }

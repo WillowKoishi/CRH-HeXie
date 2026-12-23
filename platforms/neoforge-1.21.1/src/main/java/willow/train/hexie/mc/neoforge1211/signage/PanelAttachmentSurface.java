@@ -21,6 +21,7 @@ import willow.train.hexie.base.spatial.model.Cell;
 import willow.train.hexie.base.spatial.model.Face;
 import willow.train.hexie.mc.neoforge1211.carbody.PartStructure;
 import willow.train.hexie.mc.neoforge1211.carbody.PartStructures;
+import willow.train.hexie.mc.neoforge1211.compat.SableCompatHooks;
 import willow.train.hexie.mc.neoforge1211.host.NeoForgeRayPickBridge;
 import willow.train.hexie.mc.neoforge1211.world.NeoForgeLevelBlockSpace;
 import willow.train.hexie.signage.PanelAttachmentPicker;
@@ -109,7 +110,8 @@ public final class PanelAttachmentSurface {
         if (player == null || NeoForgeRayPickBridge.currentPick(clicked) != null) return null;
         Vec3 eye = player.getEyePosition();
         Vec3 end = eye.add(player.getLookAngle().scale(player.blockInteractionRange()));
-        return pickNearbyOverhang(player.level(), clicked, eye, end);
+        var frame = SableCompatHooks.logical(player.level(), clicked);
+        return pickNearbyOverhang(player.level(), clicked, frame.toStorage(eye), frame.toStorage(end));
     }
 
     /**

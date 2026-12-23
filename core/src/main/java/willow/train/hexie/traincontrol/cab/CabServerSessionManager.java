@@ -599,7 +599,7 @@ public final class CabServerSessionManager {
         return DrivingConsoleVisualEmitter.staticBenchDisplayState();
     }
 
-    /** Returns the live speed=0 DMI display state for a static world bench console (preserving MANUAL/AUTOMATIC). */
+    /** A stationary bench has no track signal and retains its own desk mode. */
     public CabDisplayState benchDisplayState(ConsoleKey benchKey) {
         if (benchKey == null) {
             return staticBenchDisplayState();
@@ -611,7 +611,7 @@ public final class CabServerSessionManager {
             }
             CabState st = rec.state;
             return DrivingConsoleVisualEmitter.staticBenchDisplayState(
-                    st.drivingMode() == CabState.Mode.AUTOMATIC, st.input().power(), st.input().brake());
+                    st.automatic(), st.simple(), st.input().power(), st.input().brake());
         }
     }
 

@@ -2,6 +2,7 @@ package willow.train.hexie.traincontrol.cab;
 
 import java.util.Objects;
 import willow.train.hexie.base.math.MathClamp;
+import willow.train.hexie.traincontrol.spi.ExternalDispatchFeed;
 
 /** Backend-neutral readings. No target / a negative line limit means unavailable, never zero. */
 public record DmiState(Mode mode, Target target, double lineLimitKmh, double serviceDeceleration,
@@ -32,11 +33,29 @@ public record DmiState(Mode mode, Target target, double lineLimitKmh, double ser
                 stationName, trainNumber, time, kilometerMarker, CtcsProfile.Profile.EMPTY);
     }
 
-    public enum Mode { UNKNOWN, MANUAL, AUTOMATIC }
+    /** Ordinals are sent on the existing DMI channel. Shunting is local to the desk. */
+    public enum Mode {
+        UNKNOWN, MANUAL, AUTOMATIC, SHUNTING;
+
+        public static Mode forDesk(boolean automatic, boolean shunting) {
+            if (shunting) return SHUNTING;
+            return automatic ? AUTOMATIC : MANUAL;
+        }
+    }
     public enum TargetKind { STATION, SIGNAL, SPEED_RESTRICTION }
 
     /** Distance in metres along the selected direction of travel, speed in km/h. */
     public record Target(TargetKind kind, String name, double distanceM, double speedKmh) {
+        public static Target from(ExternalDispatchFeed.Target target) {
+            return target == null ? null : new Target(TargetKind.valueOf(target.kind().name()),
+                    target.name(), target.distanceM(), target.speedKmh());
+        }
+
+        ExternalDispatchFeed.Target asRouteTarget() {
+            return new ExternalDispatchFeed.Target(ExternalDispatchFeed.TargetKind.valueOf(kind.name()),
+                    name, distanceM, speedKmh);
+        }
+
         public Target {
             Objects.requireNonNull(kind);
             Objects.requireNonNull(name);

@@ -16,11 +16,15 @@ import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 import net.minecraft.world.phys.Vec3;
 import org.jetbrains.annotations.Nullable;
 import org.joml.Matrix4f;
+import org.joml.Quaternionf;
+import org.joml.Vector3f;
 import willow.train.hexie.HexieCore;
 import willow.train.hexie.base.spatial.model.Vec;
 import willow.train.hexie.custom.paint.FreePaintConfigs.OmniConfig;
 import willow.train.hexie.custom.paint.FreePaintConfigs.RoofConfig;
 import willow.train.hexie.custom.paint.FreePaintEntranceEngine;
+import willow.train.hexie.mc.neoforge1211.compat.SableCompatHooks;
+import willow.train.hexie.mc.neoforge1211.host.ClientRayPicker;
 import willow.train.hexie.mc.neoforge1211.world.NeoForgeLevelBlockSpace;
 import willow.train.hexie.render.Viewport3DRequest;
 
@@ -91,7 +95,7 @@ public final class FreePaintEntranceAnimator {
         public static WorldAnchor captureFromHit() {
             Minecraft mc = Minecraft.getInstance();
             if (mc == null || mc.hitResult == null) return NONE;
-            Vec3 loc = mc.hitResult.getLocation();
+            Vec3 loc = SableCompatHooks.renderHit(mc.level, mc.hitResult, ClientRayPicker.partialTick(mc));
             return new WorldAnchor(FreePaintEntranceEngine.WorldAnchor.ofHit(new Vec(loc.x, loc.y, loc.z)));
         }
     }
@@ -100,7 +104,7 @@ public final class FreePaintEntranceAnimator {
     private static final float[] SCRATCH_PROJ = new float[16];
     private static final Matrix4f LAST_MV = new Matrix4f();
     private static final Matrix4f LAST_PROJ = new Matrix4f();
-    private static double lastCamX, lastCamY, lastCamZ;
+    private static Vec3 lastCameraPos = Vec3.ZERO;
     private static boolean hasPendingCamera;
 
     private final FreePaintEntranceEngine engine = new FreePaintEntranceEngine();
@@ -109,19 +113,41 @@ public final class FreePaintEntranceAnimator {
         if (modelView == null || projection == null || camPos == null) return;
         LAST_MV.set(modelView);
         LAST_PROJ.set(projection);
-        lastCamX = camPos.x;
-        lastCamY = camPos.y;
-        lastCamZ = camPos.z;
+        lastCameraPos = camPos;
         hasPendingCamera = true;
     }
 
-    private static void flushCapturedWorldCamera() {
+    private BlockPos movingAnchor;
+    private FreePaintEntranceEngine.CameraAngles localAngles;
+
+    private void captureStart(WorldAnchor anchor) {
+        var cell = anchor != null && anchor.valid() ? anchor.core().blockPos() : null;
+        var pos = cell == null ? null : NeoForgeLevelBlockSpace.toBlockPos(cell);
+        movingAnchor = pos != null && SableCompatHooks.contains(Minecraft.getInstance().level, pos) ? pos : null;
+        localAngles = null;
+        flushCapturedWorldCamera();
+    }
+
+    private void flushCapturedWorldCamera() {
         if (!hasPendingCamera) return;
         hasPendingCamera = false;
-        LAST_MV.get(SCRATCH_MV);
+        Vec3 eye = lastCameraPos;
+        if (movingAnchor == null) {
+            LAST_MV.get(SCRATCH_MV);
+        } else {
+            Camera camera = Minecraft.getInstance().gameRenderer.getMainCamera();
+            Quaternionf rotation = new Quaternionf();
+            eye = BlockEditorCamera.capture(camera, movingAnchor, eye, LAST_MV, SCRATCH_MV, rotation);
+            Vector3f angles = rotation.getEulerAnglesYXZ(new Vector3f());
+            localAngles = FreePaintEntranceEngine.CameraAngles.of(-(float) Math.toDegrees(angles.x),
+                    180f - (float) Math.toDegrees(angles.y));
+        }
         LAST_PROJ.get(SCRATCH_PROJ);
-        FreePaintEntranceEngine.recordWorldCamera(
-                SCRATCH_MV, SCRATCH_PROJ, lastCamX, lastCamY, lastCamZ, readMainCameraAngles());
+        FreePaintEntranceEngine.recordWorldCamera(SCRATCH_MV, SCRATCH_PROJ, eye.x, eye.y, eye.z, cameraAngles());
+    }
+
+    private FreePaintEntranceEngine.CameraAngles cameraAngles() {
+        return localAngles != null ? localAngles : readMainCameraAngles();
     }
 
     public static void recordWorldCamera(float[] modelViewColMajor16, float[] projectionColMajor16, Vec3 camPos) {
@@ -135,14 +161,14 @@ public final class FreePaintEntranceAnimator {
     }
 
     public void startRandom(WorldAnchor anchor) {
-        flushCapturedWorldCamera();
+        captureStart(anchor);
         engine.startRandom(anchor != null && anchor.core() != null
                 ? anchor.core() : FreePaintEntranceEngine.WorldAnchor.NONE);
         dispatchWorldParticles(engine.drainWorldParticles());
     }
 
     public void start(Style style, WorldAnchor anchor) {
-        flushCapturedWorldCamera();
+        captureStart(anchor);
         engine.start(
                 style != null ? style.core() : FreePaintEntranceEngine.Style.SPIN_FLY_IN,
                 anchor != null && anchor.core() != null ? anchor.core() : FreePaintEntranceEngine.WorldAnchor.NONE);
@@ -151,7 +177,10 @@ public final class FreePaintEntranceAnimator {
 
     public boolean isActive() { return engine.isActive(); }
     public Style currentStyle() { return Style.fromCore(engine.currentStyle()); }
-    public float updateFrame() { return engine.updateFrame(); }
+    public float updateFrame() {
+        if (movingAnchor != null && engine.isActive()) flushCapturedWorldCamera();
+        return engine.updateFrame();
+    }
     public void finishImmediately() { engine.finishImmediately(); }
     public boolean shouldTriggerGenie(float frameT) { return engine.shouldTriggerGenie(frameT); }
 
@@ -159,7 +188,7 @@ public final class FreePaintEntranceAnimator {
                               FreePaint3DViewportV3 viewport, float thickness, float depthOffset, float frameT) {
         if (viewport == null || !viewport.hasValidTarget() || screenW <= 0 || screenH <= 0) return;
         dispatchFrame(gui, screenW, screenH, engine.evaluatePanelFrame(
-                screenW, screenH, viewport.controller(), thickness, depthOffset, frameT, readMainCameraAngles()));
+                screenW, screenH, viewport.controller(), thickness, depthOffset, frameT, cameraAngles()));
     }
 
     public void renderLandedOverlay(GuiGraphics gui, int screenW, int screenH,
@@ -174,7 +203,7 @@ public final class FreePaintEntranceAnimator {
                                   boolean previewAcCutout, float frameT) {
         if (viewport == null || !viewport.hasValidTarget() || screenW <= 0 || screenH <= 0) return;
         dispatchFrame(gui, screenW, screenH, engine.evaluateRoofFrame(
-                screenW, screenH, viewport.controller(), cfg, previewAcCutout, frameT, readMainCameraAngles()));
+                screenW, screenH, viewport.controller(), cfg, previewAcCutout, frameT, cameraAngles()));
     }
 
     public void renderRoofLandedOverlay(GuiGraphics gui, int screenW, int screenH,
@@ -188,7 +217,7 @@ public final class FreePaintEntranceAnimator {
                                   FreePaintOmni3DViewportV3 viewport, OmniConfig cfg, float frameT) {
         if (viewport == null || !viewport.hasValidTarget() || screenW <= 0 || screenH <= 0) return;
         dispatchFrame(gui, screenW, screenH, engine.evaluateOmniFrame(
-                screenW, screenH, viewport.controller(), cfg, frameT, readMainCameraAngles()));
+                screenW, screenH, viewport.controller(), cfg, frameT, cameraAngles()));
     }
 
     public void renderOmniLandedOverlay(GuiGraphics gui, int screenW, int screenH,

@@ -42,6 +42,7 @@ import willow.train.hexie.compat.create.track.CreateTrackChanges;
 import willow.train.hexie.compat.create.track.CreateTrackGraphBridge;
 import willow.train.hexie.compat.create.track.CreateTrackGraphBridge.CreateEdgeRef;
 import willow.train.hexie.mc.neoforge1211.traincontrol.NeoForgeCabBridge;
+import willow.train.hexie.mc.neoforge1211.traincontrol.TrainAutomation;
 import willow.train.hexie.mc.neoforge1211.world.NeoForgeHexieServerState;
 import willow.train.hexie.running.dynamics.RouteBinding;
 import willow.train.hexie.running.kinematics.VehicleConstraintSolver.Solution;
@@ -50,11 +51,7 @@ import willow.train.hexie.track.engine.DirectedEdge;
 import willow.train.hexie.track.engine.Direction;
 import willow.train.hexie.track.spi.SignalAnchorFeed;
 import willow.train.hexie.track.spi.StationDirectoryFeed;
-import willow.train.hexie.traincontrol.cab.CtcsProfile;
-import willow.train.hexie.traincontrol.cab.DmiState;
 import willow.train.hexie.traincontrol.cab.StationStopControl;
-import willow.train.hexie.traincontrol.cab.TrainControl;
-import willow.train.hexie.traincontrol.ctcs2.CtcsControl;
 import willow.train.hexie.traincontrol.spi.ExternalDispatchFeed;
 
 /**
@@ -86,16 +83,27 @@ public final class CreateSignalDispatchBridge implements ExternalDispatchFeed {
             boolean primary,
             double aheadM,
             boolean blocked,
-            boolean linked) {
-        CtcsControl.Section section(boolean occupied) {
-            return new CtcsControl.Section(id, aheadM,
-                    occupied ? CtcsControl.Occupancy.BLOCKED : CtcsControl.Occupancy.CLEAR, linked);
+            boolean linked,
+            TrackNode entering,
+            TrackNode leaving) {
+        Section section(boolean occupied) {
+            return new Section(id, aheadM, occupied ? Occupancy.BLOCKED : Occupancy.CLEAR, linked);
+        }
+
+        long signalId(String dimension) {
+            var facing = CreateTrackGraphBridge.lookupHexieEdgeId(dimension, entering, leaving)
+                    .flatMap(edge -> CreateTrackGraphBridge.lookupEdge(dimension, edge))
+                    .map(ref -> ref.to() == entering ? Direction.FORWARD : Direction.BACKWARD)
+                    .orElse(primary ? Direction.FORWARD : Direction.BACKWARD);
+            return CreatePointDirectory.packSignalAnchorId(boundaryId, facing);
         }
     }
 
     private static AheadSignal readSignal(GlobalRailwayManager railways, UUID trainId, TrackEdgePoint point,
                                           TrackNode entering, TrackNode leaving, double aheadM) {
-        if (RailwaysCompat.buffer(point)) return buffer(point, aheadM);
+        if (RailwaysCompat.buffer(point)) {
+            return new AheadSignal("railways:buffer/" + point.id, point.id, false, aheadM, true, false, entering, leaving);
+        }
         if (!(point instanceof SignalBoundary signal) || !signal.canNavigateVia(entering)) return null;
         boolean primary = signal.isPrimary(entering);
         if (signal.blockEntities.get(primary).isEmpty()) return null;
@@ -103,7 +111,7 @@ public final class CreateSignalDispatchBridge implements ExternalDispatchFeed {
         boolean linked = signal.types.get(primary) == SignalBlock.SignalType.CROSS_SIGNAL;
         UUID group = signal.getGroup(entering);
         String id = (group == null ? signal.id : group).toString();
-        return new AheadSignal(id, signal.id, primary, aheadM, blocked, linked);
+        return new AheadSignal(id, signal.id, primary, aheadM, blocked, linked, entering, leaving);
     }
 
     private CreateSignalDispatchBridge() {}
@@ -133,16 +141,13 @@ public final class CreateSignalDispatchBridge implements ExternalDispatchFeed {
         return Double.isFinite(nearest) ? nearest : Double.NaN;
     }
 
-    private static AheadSignal buffer(TrackEdgePoint point, double distance) {
-        return new AheadSignal("railways:buffer/" + point.id, point.id, false, distance, true, false);
-    }
-
     /** Registers Create signal/station change handling and installs this {@link ExternalDispatchFeed} (idempotent). */
     public static void register() {
         if (!REGISTERED.compareAndSet(false, true)) {
             return;
         }
-        NeoForgeCabBridge.setExternalDispatchFeed(INSTANCE);
+        NeoForgeCabBridge.addExternalDispatchFeed(INSTANCE);
+        KuayueSignalFeed.register();
         NeoForge.EVENT_BUS.addListener(CreateSignalDispatchBridge::onServerTickPost);
         NeoForge.EVENT_BUS.addListener(CreateSignalDispatchBridge::onServerStopping);
     }
@@ -195,6 +200,7 @@ public final class CreateSignalDispatchBridge implements ExternalDispatchFeed {
         private final GlobalRailwayManager railways;
         private final UUID trainId;
         private final DoubleArrayList wheelDistances = new DoubleArrayList();
+        private final KuayueSignalFeed.Path signalPath;
         private final List<AheadSignal> signals = new ArrayList<>();
         private GlobalStation nearest;
         private double stationDistanceM = Double.POSITIVE_INFINITY;
@@ -202,6 +208,7 @@ public final class CreateSignalDispatchBridge implements ExternalDispatchFeed {
         RouteScan(String dimension, GlobalRailwayManager railways, UUID trainId) {
             this.dimension = dimension;
             this.railways = railways;
+            signalPath = KuayueSignalFeed.Path.selected(trainId);
             this.trainId = trainId;
         }
 
@@ -278,10 +285,10 @@ public final class CreateSignalDispatchBridge implements ExternalDispatchFeed {
             return nearest;
         }
 
-        List<CtcsControl.Section> sections() {
+        List<Section> sections() {
             if (signals.isEmpty()) return List.of();
             double firstOccupiedM = firstOccupied();
-            List<CtcsControl.Section> sections = new ArrayList<>(signals.size());
+            List<Section> sections = new ArrayList<>(signals.size());
             for (int i = 0; i < signals.size(); i++) {
                 AheadSignal signal = signals.get(i);
                 // The next signal owns its exact joint. A bogey before the first signal is outside the preview.
@@ -314,6 +321,7 @@ public final class CreateSignalDispatchBridge implements ExternalDispatchFeed {
                     stationDistanceM = aheadM;
                 }
                 if (!(aheadM >= 0.0 && aheadM <= MAX_LOOKAHEAD_METERS)) continue;
+                if (signalPath != null) signalPath.visit(point, entering, aheadM);
                 var signal = readSignal(railways, trainId, point, entering, leaving, aheadM);
                 if (signal != null) signals.add(signal);
             }
@@ -334,6 +342,17 @@ public final class CreateSignalDispatchBridge implements ExternalDispatchFeed {
     }
 
     @Override
+    public String sourceId() { return "create"; }
+
+    @Override
+    public boolean supports(UUID trainId, int direction) {
+        var sim = NeoForgeHexieServerState.simulationWorld();
+        var state = sim == null || trainId == null ? null : sim.runtimeState(trainId).orElse(null);
+        return state != null && state.routeBinding() != null && state.routeBinding().sectionAt(
+                state.headDistanceM(direction), direction, CreateTrackGraphBridge::isCreateEdge) != null;
+    }
+
+    @Override
     public RouteObservation observe(UUID trainId, int cabDirection) {
         TrainSimulationWorld sim = NeoForgeHexieServerState.simulationWorld();
         if (sim == null || trainId == null) return null;
@@ -345,22 +364,25 @@ public final class CreateSignalDispatchBridge implements ExternalDispatchFeed {
 
         String dim = CreateTrackGraphBridge.normalizeDimension(state.dimensionId());
         HexieShadowTrain shadow = CreateShadowTrainManager.shadowTrain(trainId).orElse(null);
-        if (hasNavigation(shadow)) {
+        boolean schedule = TrainAutomation.allowsSchedule(trainId, sourceId());
+        double limit = shadow != null && TrainAutomation.selectsSchedule(trainId, sourceId())
+                ? shadow.scheduleSpeedLimitKmh() : -1;
+        if (schedule && hasNavigation(shadow)) {
             RouteObservation active = observeShadowNavigation(dim, trainId, shadow, cabDirection);
-            if (active != null) return active;
+            if (active != null) return active.withScheduleLimit(limit);
         }
 
         RouteScan scan = new RouteScan(dim, Create.RAILWAYS, trainId);
         scan.collect(state, section, head, cabDirection < 0 ? -1 : 1, traffic(sim, state.dimensionId()));
         var sections = scan.sections();
-        publishWaysideAspects(dim, trainId, scan.signals, sections);
 
-        double limit = shadow == null ? TrainControl.LINE_SPEED_LIMIT_KMH : shadow.lineSpeedLimitKmh();
-        boolean conflict = shadow != null && shadow.timetableConflict;
-        boolean blocked = !sections.isEmpty() && sections.getLast().occupancy() == CtcsControl.Occupancy.BLOCKED;
+        boolean conflict = schedule && shadow != null && shadow.timetableConflict;
+        boolean blocked = !sections.isEmpty() && sections.getLast().occupancy() == Occupancy.BLOCKED;
         String status = conflict ? "Create / 多时刻表冲突" : blocked ? "Create / 前方待信号" : "Create";
-        return new RouteObservation(null, "", status, "", "", "", sections, List.of(),
-                false, false, !conflict, scan.stationObservation(), true, limit);
+        var route = new RouteObservation(null, "", status, "", "", "", sections, List.of(),
+                false, false, !conflict, scan.stationObservation(), true, -1);
+        if (scan.signalPath != null) route = scan.signalPath.attach(route);
+        return withSignals(dim, trainId, scan.signals, route).withScheduleLimit(limit);
     }
 
     private static boolean hasNavigation(HexieShadowTrain train) {
@@ -444,17 +466,17 @@ public final class CreateSignalDispatchBridge implements ExternalDispatchFeed {
         } else {
             return null;
         }
-        publishWaysideAspects(dim, trainId, scan.signals, scan.sections);
         // The live destination distance belongs to the waypoint, never to the scheduled stop beyond it.
         var arrival = waypoint ? null : stationObservation(stop, nav.distanceToDestination);
-        double limit = shadow.lineSpeedLimitKmh();
-        return new RouteObservation(
+        var route = new RouteObservation(
                 scan.target(waypoint, nav.distanceToDestination),
                 stationLabel(shadow, schedule, stop, waypoint),
                 scan.blocked ? "Create / 前方待信号" : "Create",
                 shadow.displayTrainTitle != null ? shadow.displayTrainTitle : "",
                 "", "", scan.sections, List.of(), destination != null && !shadow.cabConflict,
-                shadow.waypointTransitionActive, shadow.departurePermitted(), arrival, true, limit, direction);
+                shadow.waypointTransitionActive, shadow.departurePermitted(), arrival, true, -1, direction);
+        if (scan.signalPath != null) route = scan.signalPath.attach(route);
+        return withSignals(dim, trainId, scan.signals, route);
     }
 
     private static String stationLabel(HexieShadowTrain train, Schedule schedule, GlobalStation stop, boolean waypoint) {
@@ -475,14 +497,16 @@ public final class CreateSignalDispatchBridge implements ExternalDispatchFeed {
     private static final class NavigationScan implements TravellingPoint.IEdgePointListener {
         private final UUID trainId;
         private final GlobalStation stop;
+        private final KuayueSignalFeed.Path signalPath;
         private final List<AheadSignal> signals = new ArrayList<>();
-        private final List<CtcsControl.Section> sections = new ArrayList<>();
+        private final List<Section> sections = new ArrayList<>();
         private boolean blocked;
         private double stationDistance = Double.NaN;
 
         NavigationScan(UUID trainId, GlobalStation stop) {
             this.trainId = trainId;
             this.stop = stop;
+            signalPath = KuayueSignalFeed.Path.selected(trainId);
         }
 
         @Override
@@ -494,6 +518,7 @@ public final class CreateSignalDispatchBridge implements ExternalDispatchFeed {
                 stationDistance = distance;
                 return true;
             }
+            if (signalPath != null) signalPath.visit(point, entering, distance);
             var signal = readSignal(Create.RAILWAYS, trainId, point, entering, event.getSecond().getFirst(), distance);
             if (signal == null) return false;
             signals.add(signal);
@@ -502,7 +527,7 @@ public final class CreateSignalDispatchBridge implements ExternalDispatchFeed {
             return blocked;
         }
 
-        DmiState.Target target(boolean waypoint, double nativeDistance) {
+        Target target(boolean waypoint, double nativeDistance) {
             if (stop == null) return null;
             double distance = stationDistance;
             if (!Double.isFinite(distance)) {
@@ -510,31 +535,39 @@ public final class CreateSignalDispatchBridge implements ExternalDispatchFeed {
                         || nativeDistance > MAX_LOOKAHEAD_METERS) return null;
                 distance = Math.max(0.0, nativeDistance);
             }
-            return new DmiState.Target(DmiState.TargetKind.STATION, stop.name != null ? stop.name : "", distance, 0.0);
+            return new Target(TargetKind.STATION, stop.name != null ? stop.name : "", distance, 0.0);
         }
     }
 
+    private static RouteObservation withSignals(
+            String dim, UUID trainId, List<AheadSignal> signals, RouteObservation route) {
+        var readings = CreateSignalCode.readings(route.sections());
+        // Lamp traffic is throttled independently of the reading supplied to the train.
+        publishWaysideAspects(dim, trainId, signals, readings);
+        if (readings.isEmpty()) return route;
+        return route.withSignal(readings.getFirst().signal(signals.getFirst().signalId(dim)));
+    }
+
     private static void publishWaysideAspects(
-            String dim, UUID trainId, List<AheadSignal> signals, List<CtcsControl.Section> sections) {
+            String dim, UUID trainId, List<AheadSignal> signals, List<CreateSignalCode.Reading> readings) {
         MinecraftServer server = ServerLifecycleHooks.getCurrentServer();
         if (server == null) return;
         ResourceLocation dimLoc = ResourceLocation.tryParse(dim);
         if (dimLoc == null) return;
         ServerLevel level = server.getLevel(ResourceKey.create(Registries.DIMENSION, dimLoc));
         if (level == null) return;
-        if (sections.isEmpty()) {
+        if (readings.isEmpty()) {
             LAST_WAYSIDE_PUBLISH_SIG.remove(trainId);
             CreateSignalAspects.publish(level, trainId, List.of());
             return;
         }
-        List<CtcsProfile.Code> codes = CtcsControl.codesAtSignals(sections);
-        int count = Math.min(codes.size(), signals.size());
+        int count = readings.size();
         long sig = 17L * count;
         for (int i = 0; i < count; i++) {
             AheadSignal s = signals.get(i);
             sig = sig * 31L + s.boundaryId().hashCode();
             sig = sig * 31L + (s.primary() ? 1 : 0);
-            sig = sig * 31L + codes.get(i).ordinal();
+            sig = sig * 31L + readings.get(i).code().ordinal();
             sig = sig * 31L + Math.round(s.aheadM() * 0.25); // 4m quantization for distant lamp refresh
         }
         Long prevSig = LAST_WAYSIDE_PUBLISH_SIG.get(trainId);
@@ -546,7 +579,7 @@ public final class CreateSignalDispatchBridge implements ExternalDispatchFeed {
         for (int i = 0; i < count; i++) {
             AheadSignal s = signals.get(i);
             if (s.id().startsWith("railways:buffer/")) continue;
-            lamps.add(new CreateSignalAspects.Lamp(s.boundaryId(), s.primary(), s.aheadM(), codes.get(i)));
+            lamps.add(new CreateSignalAspects.Lamp(s.boundaryId(), s.primary(), s.aheadM(), readings.get(i).code()));
         }
         CreateSignalAspects.publish(level, trainId, lamps);
     }

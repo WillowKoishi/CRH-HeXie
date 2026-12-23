@@ -41,6 +41,7 @@ import willow.train.hexie.custom.freeplace.FreePlaceOccupancyPolicy.InteractionA
 import willow.train.hexie.custom.freeplace.FreePlaceOccupancyPolicy.SeatDecision;
 import willow.train.hexie.custom.freeplace.FreePlaceOccupancyPolicy.SeatSlotState;
 import willow.train.hexie.mc.neoforge1211.base.HexieSeatEntity;
+import willow.train.hexie.mc.neoforge1211.compat.SableCompatHooks;
 import willow.train.hexie.mc.neoforge1211.world.NeoForgeLevelBlockSpace;
 
 /**
@@ -109,7 +110,7 @@ public class FreePlaceBlock extends BaseEntityBlock implements FreePlaceBlockTyp
         if (level.getBlockEntity(pos) instanceof FreePlaceBlockEntity be) {
             String modelId = FreePlaceNbtCodec.readItemModelId(stack);
             float yaw = FreePlaceConfig.initialYawForPlacement(
-                    Face.UP, NeoForgeLevelBlockSpace.toFace(placer.getDirection()));
+                    Face.UP, NeoForgeLevelBlockSpace.toFace(SableCompatHooks.logicalFacing(placer, pos)));
             var copied = FreePlaceNbtCodec.readCopiedConfig(stack);
             if (copied.isPresent()) {
                 be.setConfig(normalizeConfig(FreePlaceNbtCodec.applyCopiedPoseForPlacement(

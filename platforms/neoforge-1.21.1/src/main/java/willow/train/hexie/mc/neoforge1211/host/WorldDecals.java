@@ -205,10 +205,10 @@ final class WorldDecals {
                 if (!images.containsKey(entry.decal().imageHash())) continue;
                 builder.addOpening(localOpening(entry.toChannelFSubmission(groupId, seq++, true), origin));
             }
-            builder.addGroup(new ActionGroupFrame(groupId, ActionGroupFrame.ROOT_PARENT,
+            builder.addGroup(NeoForgeWorldRenderBridge.blockFrame(key).attach(new ActionGroupFrame(groupId, ActionGroupFrame.ROOT_PARENT,
                     ActionGroupFrame.GroupKind.STATIC_WORLD, ++revision,
                     RenderPose.translated(origin.x(), origin.y(), origin.z()), Optional.empty(),
-                    parts, InstanceParams.DEFAULT));
+                    parts, InstanceParams.DEFAULT)));
             HexieCore.renderer().submit(builder.build());
             drawn = next;
         }
@@ -233,7 +233,7 @@ final class WorldDecals {
     List<ModelPartRef> previewHosts(ClientLevel level, HexieV3NeoForgeRenderConsumer renderer,
                                     StickerEntry entry, RenderSubmission.Builder builder) {
         if (renderer == null) return List.of();
-        return buildHosts(level, renderer, collectDecalSampleBlocks(level, List.of(entry)), new Cell(0, 0, 0),
+        return buildHosts(level, renderer, collectDecalSampleBlocks(level, List.of(entry)), entry.anchorCell(),
                 hash -> CustomClientAssetCache.paintTexture(hash) != null, builder);
     }
 
@@ -300,7 +300,7 @@ final class WorldDecals {
         return sampleBlocks;
     }
 
-    private static OpeningCutoutSubmission localOpening(OpeningCutoutSubmission op, Cell origin) {
+    static OpeningCutoutSubmission localOpening(OpeningCutoutSubmission op, Cell origin) {
         RenderPose local = RenderPose.translated(-origin.x(), -origin.y(), -origin.z()).compose(op.placement());
         return new OpeningCutoutSubmission(op.ownerGroupId(), op.openingId(), op.kind(), local,
                 op.inwardNormal(), op.maskOrImageId(), op.parameters(), op.externallyRenderedCuts());

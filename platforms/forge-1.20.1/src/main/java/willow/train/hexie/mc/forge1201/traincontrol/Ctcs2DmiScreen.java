@@ -25,6 +25,7 @@ public final class Ctcs2DmiScreen extends Screen {
     private static final AtomicLong REVISION = new AtomicLong(1L);
 
     private int planningRangeM = Ctcs2DmiSurface.RANGE_16KM;
+    private boolean lastSignalLit;
 
     public Ctcs2DmiScreen() {
         super(Component.translatable("traincontrol.hexie.ctcs2_200h"));
@@ -75,8 +76,15 @@ public final class Ctcs2DmiScreen extends Screen {
         g.fill(x - 2, y - 2, x + panelW + 2, y + panelH + 2, 0xFF10141A);
         g.renderOutline(x - 2, y - 2, panelW + 4, panelH + 4, 0xFF4F6482);
 
+        CabDisplayState display = latestState;
+        long gameTick = minecraft == null || minecraft.level == null ? 0L : minecraft.level.getGameTime();
+        boolean signalLit = Ctcs2DmiSurface.signalLit(display.dmi().ctcs().code(), gameTick);
+        if (lastSignalLit != signalLit) {
+            lastSignalLit = signalLit;
+            REVISION.incrementAndGet();
+        }
         Viewport3DRequest vp = Ctcs2DmiSurface.buildHudViewport(
-                "ctcs2_dmi_screen", latestState, planningRangeM, REVISION.get(), panelW, panelH);
+                "ctcs2_dmi_screen", display, planningRangeM, REVISION.get(), panelW, panelH, gameTick);
         HexieCore.renderer().renderGuiViewport(vp, x, y, panelW, panelH);
 
         super.render(g, mouseX, mouseY, partialTick);

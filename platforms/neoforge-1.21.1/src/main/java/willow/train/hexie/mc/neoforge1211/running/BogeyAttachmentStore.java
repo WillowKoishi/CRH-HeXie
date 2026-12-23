@@ -13,6 +13,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.BiConsumer;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
@@ -121,6 +122,14 @@ public final class BogeyAttachmentStore {
         return CLIENT_CHUNKS.getOrDefault(ChunkPos.asLong(cx, cz), List.of());
     }
 
+    public static boolean hasClientEntries() {
+        return !CLIENT_CHUNKS.isEmpty();
+    }
+
+    public static void forEachClientChunk(BiConsumer<Long, List<BogeyAttachmentPayload>> visitor) {
+        CLIENT_CHUNKS.forEach(visitor);
+    }
+
     public static void collectClientEntriesInRange(int cx0, int cz0, int radius, List<BogeyAttachmentPayload> out) {
         if (CLIENT_CHUNKS.isEmpty() || out == null) {
             return;
@@ -161,6 +170,18 @@ public final class BogeyAttachmentStore {
         syncChunkToTracking(level, chunk.getPos(), data.allEntries());
     }
 
+    public static void moveAnchor(LevelChunk source, LevelChunk target, BlockPos from, Cell to,
+                                  int turns, BogeyAttachmentPayload payload) {
+        source.getData(BogeyAttachments.CHUNK_BOGEYS.get()).remove(from);
+        target.getData(BogeyAttachments.CHUNK_BOGEYS.get()).put(payload.rotateCW(turns, to));
+    }
+
+    public static void syncChangedChunk(LevelChunk chunk) {
+        var data = chunk.getData(BogeyAttachments.CHUNK_BOGEYS.get());
+        chunk.setUnsaved(true);
+        syncChunkToTracking((ServerLevel) chunk.getLevel(), chunk.getPos(), data.allEntries());
+    }
+
     public static boolean remove(ServerLevel level, BlockPos pos) {
         if (level == null || pos == null || !level.isLoaded(pos)) return false;
         LevelChunk chunk = level.getChunkAt(pos);
@@ -186,12 +207,16 @@ public final class BogeyAttachmentStore {
     // ---- Events ----
 
     private static void onChunkSent(ChunkWatchEvent.Sent event) {
-        LevelChunk chunk = event.getChunk();
-        if (!chunk.hasData(BogeyAttachments.CHUNK_BOGEYS.get())) return;
-        List<BogeyAttachmentPayload> entries = chunk.getData(BogeyAttachments.CHUNK_BOGEYS.get()).allEntries();
-        if (entries.isEmpty()) return;
-        byte[] bytes = encodeChunkSync(chunk.getPos().x, chunk.getPos().z, entries);
-        HexieCore.network().sendToPlayer(event.getPlayer().getUUID(), BOGEY_CHUNK_SYNC_S2C, bytes);
+        byte[] payload = initialChunkPayload(event.getChunk());
+        if (payload != null) {
+            HexieCore.network().sendToPlayer(event.getPlayer().getUUID(), BOGEY_CHUNK_SYNC_S2C, payload);
+        }
+    }
+
+    public static byte[] initialChunkPayload(LevelChunk chunk) {
+        if (!chunk.hasData(BogeyAttachments.CHUNK_BOGEYS.get())) return null;
+        var entries = chunk.getData(BogeyAttachments.CHUNK_BOGEYS.get()).allEntries();
+        return entries.isEmpty() ? null : encodeChunkSync(chunk.getPos().x, chunk.getPos().z, entries);
     }
 
     private static void onBlockBreak(BlockEvent.BreakEvent event) {

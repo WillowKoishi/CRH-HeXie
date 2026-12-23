@@ -91,13 +91,13 @@ public final class ClientRayPicker {
         this.partial = partial;
         var eye = NeoForgeRayPickBridge.toVec3(ray.origin());
         nativeDistance = original != null && original.getType() != HitResult.Type.MISS
-                ? original.getLocation().distanceTo(eye) : Double.POSITIVE_INFINITY;
+                ? SableCompatHooks.renderHit(level, original, partial).distanceTo(eye) : Double.POSITIVE_INFINITY;
         // The global CARRIAGE_BODY target belongs to the server. Only use the displayed client pose here.
         var hit = HexieCore.rayPicker().pick(ray.origin(), ray.direction(), REACH,
                 PickableTarget.Query.maskOf(PickableTarget.Category.CARBODY_OPENING),
                 level.dimension().location().toString()).orElse(null);
         world = hit != null && hit.payload() instanceof StaticHitPayload sp
-                && StaticWorldGeometricPickTarget.winsOrOwnsHit(eye, sp, original) ? sp : null;
+                && StaticWorldGeometricPickTarget.winsOrOwnsHit(sp, original, hit.distance() * hit.distance(), nativeDistance * nativeDistance) ? sp : null;
         worldDistance = world == null ? Double.POSITIVE_INFINITY : hit.distance();
     }
 

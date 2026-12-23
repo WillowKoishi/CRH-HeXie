@@ -1341,6 +1341,10 @@ public final class HexieV3NeoForgeRenderConsumer implements RenderConsumer, Part
     }
 
     private static GizmoOverlay toGizmoOverlay(GizmoOverlaySubmission sub) {
+        long parent = sub.ownerGroupId() == 0 ? GroupPose.ROOT : sub.ownerGroupId();
+        Pose pose = toPose(sub.framePose());
+        // Fold a storage origin into the existing conversion, before the parent rotation uses floats.
+        Vec offset = parent != GroupPose.ROOT && pose.isLinearIdentity() ? pose.translation() : null;
         List<GizmoOverlay.Primitive> prims = new ArrayList<>(sub.primitives().size());
         for (var p : sub.primitives()) {
             GizmoOverlay.Kind kind = switch (p.kind()) {
@@ -1353,14 +1357,18 @@ public final class HexieV3NeoForgeRenderConsumer implements RenderConsumer, Part
             };
             prims.add(new GizmoOverlay.Primitive(
                     kind,
-                    toVec(p.minOrStart()),
-                    toVec(p.maxOrEnd()),
+                    overlayPoint(p.minOrStart(), offset),
+                    overlayPoint(p.maxOrEnd(), offset),
                     toVec(p.normalOrAxis()),
                     p.argbColor(),
                     p.lineWidth(),
                     p.depthTest()));
         }
-        return new GizmoOverlay(sub.channelId(), toPose(sub.framePose()), prims, true);
+        return new GizmoOverlay(sub.channelId(), offset == null ? pose : Pose.IDENTITY, prims, true, parent);
+    }
+
+    private static Vec overlayPoint(willow.train.hexie.base.spatial.model.Vec p, Vec offset) {
+        return offset == null ? toVec(p) : new Vec(p.x() + offset.x(), p.y() + offset.y(), p.z() + offset.z());
     }
 
     public static Pose toPose(RenderPose pose) {

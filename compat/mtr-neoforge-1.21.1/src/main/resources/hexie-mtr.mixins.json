@@ -17,6 +17,8 @@
     "MtrMainAccessor",
     "MainSimulatorsAccessor",
     "RailSignalAccessor",
+    "MtrSidingAccessor",
+    "MixinSidingArrivals",
     "MixinSimulatorTick",
     "MixinArrivalsRequest"
   ],

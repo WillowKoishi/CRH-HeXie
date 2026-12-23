@@ -202,6 +202,13 @@ public final class HexieSeatEntity extends Entity {
         this(NeoForgeBaseRegistries.SEAT_ENTITY.get(), level);
     }
 
+    /** Keep the occupied slot on its block when a structure is assembled or placed back in the world. */
+    public void moveBlockAnchor(BlockPos anchor) {
+        if (isCabSeat()) setConsoleBinding(false, null, false);
+        FreePlaceNbtCodec.moveSeatAnchor(this, anchor);
+        setSeatAnchor(anchor, eyeHeightOffset);
+    }
+
     public void setSeatAnchor(BlockPos anchorPos, double eyeHeightOffset) {
         this.anchorPos = anchorPos == null ? null : anchorPos.immutable();
         double safeEye = Double.isFinite(eyeHeightOffset) ? eyeHeightOffset : DEFAULT_SEAT_EYE_HEIGHT;
@@ -226,13 +233,17 @@ public final class HexieSeatEntity extends Entity {
         if (this.attachedCarriageId == null) {
             clearLocalPosSynced();
         }
-        this.cabMode = true;
-        this.simpleMode = simple;
-        this.consolePos = consolePos == null ? null : consolePos.immutable();
         this.entityData.set(DATA_TRAIN_ID, this.attachedTrainId == null ? "" : this.attachedTrainId.toString());
         this.entityData.set(DATA_CARRIAGE_ID, this.attachedCarriageId == null ? "" : this.attachedCarriageId.toString());
-        this.entityData.set(DATA_CAB_MODE, true);
-        this.entityData.set(DATA_SIMPLE_MODE, simple);
+        setConsoleBinding(true, consolePos, simple);
+    }
+
+    private void setConsoleBinding(boolean isCab, BlockPos consoleCell, boolean simple) {
+        this.cabMode = isCab;
+        this.simpleMode = isCab && simple;
+        this.consolePos = (isCab && consoleCell != null) ? consoleCell.immutable() : null;
+        this.entityData.set(DATA_CAB_MODE, this.cabMode);
+        this.entityData.set(DATA_SIMPLE_MODE, this.simpleMode);
         this.entityData.set(DATA_HAS_CONSOLE_POS, this.consolePos != null);
         this.entityData.set(DATA_CONSOLE_POS, this.consolePos == null ? BlockPos.ZERO : this.consolePos);
     }
@@ -243,15 +254,9 @@ public final class HexieSeatEntity extends Entity {
         this.attachedTrainId = normalizeUuid(trainId);
         this.attachedCarriageId = normalizeUuid(carriageId);
         this.attachedLocalPos = CarriagePlayerProtocol.isFinite(localSeatPos) ? localSeatPos : null;
-        this.cabMode = isCab;
-        this.simpleMode = isCab && simple;
-        this.consolePos = (isCab && consoleCell != null) ? consoleCell.immutable() : null;
         this.entityData.set(DATA_TRAIN_ID, this.attachedTrainId == null ? "" : this.attachedTrainId.toString());
         this.entityData.set(DATA_CARRIAGE_ID, this.attachedCarriageId == null ? "" : this.attachedCarriageId.toString());
-        this.entityData.set(DATA_CAB_MODE, this.cabMode);
-        this.entityData.set(DATA_SIMPLE_MODE, this.simpleMode);
-        this.entityData.set(DATA_HAS_CONSOLE_POS, this.consolePos != null);
-        this.entityData.set(DATA_CONSOLE_POS, this.consolePos == null ? BlockPos.ZERO : this.consolePos);
+        setConsoleBinding(isCab, consoleCell, simple);
         if (this.attachedLocalPos != null) {
             this.entityData.set(DATA_HAS_LOCAL_POS, true);
             this.entityData.set(DATA_LOCAL_POS, new Vector3f(

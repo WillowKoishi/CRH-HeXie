@@ -3,6 +3,7 @@ package willow.train.hexie.compat.mtr;
 import com.mojang.logging.LogUtils;
 import net.neoforged.bus.api.IEventBus;
 import org.slf4j.Logger;
+import willow.train.hexie.compat.mtr.automation.MtrServiceController;
 import willow.train.hexie.compat.mtr.signal.MtrOccupancyBridge;
 import willow.train.hexie.compat.mtr.signal.MtrSignalDispatchBridge;
 import willow.train.hexie.compat.mtr.track.MtrTrackGraphBridge;
@@ -25,6 +26,7 @@ public final class MtrCompatBootstrap {
         MtrTrackGraphBridge.register(MtrSignalDispatchBridge::syncDimensionDirectoryAndSignals);
         MtrOccupancyBridge.register();
         MtrSignalDispatchBridge.register();
-        LOGGER.info("HeXie MTR 4.1 compat initialized (track graph, color signals, occupancy, stations/routes, PIDS)");
+        MtrServiceController.register();
+        LOGGER.info("HeXie MTR 4.1 compat initialized (track graph, signals, occupancy, stations, PIDS, depot services)");
     }
 }

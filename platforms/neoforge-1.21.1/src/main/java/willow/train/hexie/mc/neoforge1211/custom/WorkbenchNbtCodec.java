@@ -11,6 +11,7 @@ import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.LongTag;
 import net.minecraft.nbt.Tag;
 import net.minecraft.network.FriendlyByteBuf;
+import net.minecraft.world.level.block.Rotation;
 import net.minecraft.world.phys.AABB;
 import org.jetbrains.annotations.Nullable;
 import willow.train.hexie.base.space.payload.ModelWorkbenchCellData;
@@ -291,6 +292,16 @@ public final class WorkbenchNbtCodec {
         }
         if (!list.isEmpty()) {
             tag.put(KEY_COLLIDERS, list);
+        }
+    }
+
+    /** The saved positions are absolute. A translation need not decode the workbench scene. */
+    public static void moveColliderPositions(CompoundTag tag, BlockPos from, BlockPos to, Rotation rotation) {
+        if (!tag.contains(KEY_COLLIDERS)) return;
+        ListTag positions = tag.getList(KEY_COLLIDERS, Tag.TAG_LONG);
+        for (int i = 0; i < positions.size(); i++) {
+            var offset = BlockPos.of(((LongTag) positions.get(i)).getAsLong()).subtract(from);
+            positions.set(i, LongTag.valueOf(to.offset(offset.rotate(rotation)).asLong()));
         }
     }
 

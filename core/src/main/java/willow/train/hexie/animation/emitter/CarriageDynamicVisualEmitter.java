@@ -104,6 +104,7 @@ import willow.train.hexie.signage.SignageSurfaceEmitter;
 import willow.train.hexie.station.sign.GroundStationSignService;
 import willow.train.hexie.traincontrol.cab.CabDisplayState;
 import willow.train.hexie.traincontrol.cab.CabDmiClientState;
+import willow.train.hexie.traincontrol.cab.CtcsProfile;
 import willow.train.hexie.traincontrol.cab.CabServerSessionManager;
 import willow.train.hexie.traincontrol.cab.DmiState;
 import willow.train.hexie.traincontrol.cab.DrivingConsoleVisualEmitter.ConsoleKind;
@@ -560,12 +561,18 @@ public final class CarriageDynamicVisualEmitter {
     private final Map<UUID, CarriageFrame> previousFrames = new HashMap<>();
     private CarriageFrame spareFrame;
 
+    private record VisibleDesk(Cell cell, BlockStateData block, boolean shunting) {}
+
     // Moving a carriage normally changes transforms only. Keep the emitted order so
     // unchanged membership costs an array comparison, not a hash node per part per tick.
     private static final class CarriageFrame {
         private long[] groups = new long[16];
         private int count;
         final ArrayList<String> surfaces = new ArrayList<>();
+        final ArrayList<VisibleDesk> desks = new ArrayList<>();
+        CtcsProfile.Code cabSignal;
+        String selectedSignalSource;
+        boolean signalLit;
 
         void add(long id) {
             if (count == groups.length) groups = Arrays.copyOf(groups, count * 2);
@@ -575,6 +582,9 @@ public final class CarriageDynamicVisualEmitter {
         void clear() {
             count = 0;
             surfaces.clear();
+            desks.clear();
+            cabSignal = null;
+            selectedSignalSource = null;
         }
 
         boolean sameGroups(CarriageFrame other) {
@@ -1746,6 +1756,20 @@ public final class CarriageDynamicVisualEmitter {
         return false;
     }
 
+    /** The signal is shared, but each visible desk can switch modes while all handles are stationary. */
+    boolean cabDisplayChanged(UUID trainId, UUID carId, long gameTick, HandleLookup handles) {
+        var frame = previousFrames.get(carId);
+        if (frame == null || frame.cabSignal == null) return false;
+        for (var desk : frame.desks) {
+            if (handles.simple(carId, desk.cell(), desk.block()) != desk.shunting()) return true;
+        }
+        var entry = CabDmiClientState.forTrain(trainId).orElse(null);
+        var code = entry == null ? CtcsProfile.Code.UNKNOWN : entry.displayState().dmi().ctcs().code();
+        String selected = entry == null ? "" : entry.displayState().selectedSignalSource();
+        return frame.cabSignal != code || !selected.equals(frame.selectedSignalSource)
+                || frame.signalLit != Ctcs2DmiSurface.signalLit(code, gameTick);
+    }
+
     /** Returns {@code true} if {@code carId} contains cab consoles or electronic displays that may update while parked. */
     public boolean hasLiveDisplayCandidate(UUID carId, Map<Cell, BlockStateData> cells) {
         if (carId == null || cells == null || cells.isEmpty()) return false;
@@ -2401,30 +2425,39 @@ public final class CarriageDynamicVisualEmitter {
                 Optional<CabDmiClientState.Entry> dmiOpt = ctx.dmiLookup().apply(ctx.trainId());
                 double liveSpeedKmh = Math.round(Math.abs(ctx.speedMps()) * 3.6 * 2.0) * 0.5;
                 CabDisplayState display;
-                boolean automatic = currHs.automatic() && !ctx.handleLookup().simple(carId, cell, b);
+                boolean shunting = ctx.handleLookup().simple(carId, cell, b);
                 if (!mergeRigid) {
                     display = DrivingConsoleVisualEmitter.staticBenchDisplayState(
-                            automatic, currHs.power(), currHs.brake());
+                            currHs.automatic(), shunting, currHs.power(), currHs.brake());
                 } else {
                     display = dmiOpt.map(CabDmiClientState.Entry::displayState)
                             .orElseGet(() -> CabDisplayState.speedOnly(liveSpeedKmh))
-                            .forDesk(liveSpeedKmh, automatic);
+                            .forDesk(liveSpeedKmh, currHs.automatic(), shunting);
                 }
                 int planRange = dmiOpt.map(CabDmiClientState.Entry::planningRangeM)
                         .orElse(Ctcs2DmiSurface.RANGE_16KM);
                 String surfaceId = "cdmi_" + carKey + "_" + cellUnderscoreKey(cell);
                 DmiState dmi = display.dmi();
+                // Include only the visible phase, so a stopped train can flash without invalidating steady lamps.
+                long gameTick = ctx.gameTimeTicks();
+                boolean signalLit = Ctcs2DmiSurface.signalLit(dmi.ctcs().code(), gameTick);
+                if (mergeRigid) {
+                    liveChildren.desks.add(new VisibleDesk(cell, b, shunting));
+                    liveChildren.cabSignal = dmi.ctcs().code();
+                    liveChildren.selectedSignalSource = display.selectedSignalSource();
+                    liveChildren.signalLit = signalLit;
+                }
                 long dmiRev = nextSurfaceRev(surfaceId, bodyGid, Objects.hash(
                         tickHandleSig, Math.round(display.speedKmh() * 2.0), dmi.mode().ordinal(),
                         dmi.target(), Math.round(dmi.lineLimitKmh() * 10.0),
                         Math.round(dmi.brake() * 100.0), dmi.time(), dmi.kilometerMarker(),
                         dmi.trainNumber(), dmi.stationName(), dmi.compatibilityStatus(),
-                        dmi.ctcs().code().ordinal(), dmi.ctcs().targets().hashCode(),
+                        dmi.ctcs().code().ordinal(), display.selectedSignalSource(), signalLit, dmi.ctcs().targets().hashCode(),
                         dmi.speedReadings(), planRange), liveChildren.surfaces);
                 final CabDisplayState finalDisplay = display;
                 emitCachedSurface(builder, surfaceId, () ->
                         DrivingConsoleVisualEmitter.emitConsoleDmiSurface(
-                                surfaceId, bodyGid, dmiRev, cell, facing, kind, finalDisplay, planRange));
+                                surfaceId, bodyGid, dmiRev, cell, facing, kind, finalDisplay, planRange, gameTick));
             }
         }
 

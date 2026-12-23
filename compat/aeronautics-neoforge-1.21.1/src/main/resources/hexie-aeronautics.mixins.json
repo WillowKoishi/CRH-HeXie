@@ -5,12 +5,18 @@
   "plugin": "willow.train.hexie.compat.aeronautics.mixin.AeronauticsCompatMixinPlugin",
   "compatibilityLevel": "JAVA_21",
   "mixins": [
+    "sable.MixinSableBlockAttachments",
+    "sable.MixinSableChunkAttachments",
     "sable.MixinSableCouplerCollision",
+    "sable.MixinSableSeatCollision",
     "sable.MixinSablePhysicalHeadCommands",
+    "simulated.MixinSimulatedSeatDisassembly",
     "simurail.MixinSimulatedPhysicalHeadAssembly",
     "simurail.MixinSimurailBogeyStyleMigration"
   ],
   "client": [
+    "client.sable.MixinSableFancyMesh",
+    "client.sable.MixinSablePlotUnload",
     "client.sable.MixinSableSingleBlockShell",
     "client.simurail.MixinPhysicalHeadBogeyVisual",
     "client.simurail.MixinPhysicsBogeyBlockEntity",

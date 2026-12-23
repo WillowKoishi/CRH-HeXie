@@ -160,6 +160,12 @@ public final class FreePlaceNbtCodec {
         seat.addTag(FreePlaceConfig.formatSeatAnchorTag(NeoForgeLevelBlockSpace.toCell(anchorPos)));
     }
 
+    public static void moveSeatAnchor(Entity seat, BlockPos anchorPos) {
+        if (seat.getTags().removeIf(tag -> tag.startsWith(FreePlaceConfig.SEAT_ANCHOR_PREFIX))) {
+            tagSeatAnchor(seat, anchorPos);
+        }
+    }
+
     public static BlockPos readSeatAnchor(Entity seat) {
         if (seat == null) return null;
         Cell anchor = FreePlaceConfig.parseSeatAnchorTag(seat.getTags());

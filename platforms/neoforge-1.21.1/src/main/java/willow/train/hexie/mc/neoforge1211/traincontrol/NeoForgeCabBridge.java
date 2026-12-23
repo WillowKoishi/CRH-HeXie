@@ -74,11 +74,10 @@ import willow.train.hexie.traincontrol.cab.CabServerSessionManager.PlayerAuthCon
 import willow.train.hexie.traincontrol.cab.CabServerSessionManager.ReleaseEffect;
 import willow.train.hexie.traincontrol.cab.CabServerSessionManager.SessionTickCheck;
 import willow.train.hexie.traincontrol.cab.Crh1CabControls;
-import willow.train.hexie.traincontrol.cab.DmiState;
 import willow.train.hexie.traincontrol.cab.DrivingConsoleVisualEmitter.ConsoleKind;
 import willow.train.hexie.traincontrol.cab.StationStopControl;
-import willow.train.hexie.traincontrol.cab.TrainDisplayReadings;
-import willow.train.hexie.traincontrol.ctcs2.Ctcs2TrainControlSystem;
+import willow.train.hexie.traincontrol.spi.DispatchSources;
+import willow.train.hexie.traincontrol.spi.RouteLimits;
 import willow.train.hexie.traincontrol.ctcs2.Z1SignalRouteObserver;
 import willow.train.hexie.traincontrol.spi.ExternalDispatchFeed;
 import willow.train.hexie.traincontrol.spi.TrainControlInput;
@@ -108,6 +107,7 @@ public final class NeoForgeCabBridge {
     private static final Map<ConsoleKey, HandleStateMsg> LAST_BROADCAST_HANDLES = new ConcurrentHashMap<>();
     private static final Map<UUID, ConsistCabLayout> CAB_LAYOUTS = new ConcurrentHashMap<>();
     private static final Map<UUID, DmiSnapshotMsg> LAST_BROADCAST_DMI = new ConcurrentHashMap<>();
+    private static final Map<UUID, TrainCommand> UNATTENDED_COMMANDS = new HashMap<>();
     private static final List<ExternalDispatchFeed> EXTERNAL_DISPATCH_FEEDS =
             new java.util.concurrent.CopyOnWriteArrayList<>();
     private static final List<ExternalPassengerDisplaySource> EXTERNAL_PASSENGER_DISPLAY_SOURCES =
@@ -172,6 +172,10 @@ public final class NeoForgeCabBridge {
         if (feed != null && !EXTERNAL_DISPATCH_FEEDS.contains(feed)) {
             EXTERNAL_DISPATCH_FEEDS.add(feed);
         }
+    }
+
+    public static List<DispatchSources.Available> availableSources(UUID trainId, int direction) {
+        return DispatchSources.available(EXTERNAL_DISPATCH_FEEDS, trainId, direction);
     }
 
     public static void setExternalDispatchFeed(ExternalDispatchFeed feed) {
@@ -288,6 +292,7 @@ public final class NeoForgeCabBridge {
 
     public static void clearState() {
         SESSIONS.clearAll();
+        UNATTENDED_COMMANDS.clear();
         MANUAL_INPUTS.clear();
         LAST_BROADCAST_HANDLES.clear();
         CAB_LAYOUTS.clear();
@@ -323,6 +328,7 @@ public final class NeoForgeCabBridge {
     }
 
     private static void onServerStopping(ServerStoppingEvent event) {
+        UNATTENDED_COMMANDS.clear();
         List<ReleaseEffect> effects = SESSIONS.onServerStopping();
         applyReleaseEffects(NeoForgeHexieServerState.simulationWorld(), event.getServer(), effects);
         for (var entry : List.copyOf(MANUAL_INPUTS.entrySet())) {
@@ -399,6 +405,8 @@ public final class NeoForgeCabBridge {
 
         if (sim != null) {
             resetCoupledConsists(sim, server);
+            if (server != null) TrainAutomation.get(server).forgetRemovedTrains();
+            UNATTENDED_COMMANDS.keySet().removeIf(id -> sim.consists().consist(id).isEmpty());
             for (ConsistTopology topo : sim.consists().allConsists()) {
                 if (shouldTickConsistThisTick(topo)) {
                     evaluateAndBroadcast(server, sim, topo, broadcast10Hz);
@@ -850,59 +858,28 @@ public final class NeoForgeCabBridge {
         sim.setManualSteer(topo.trainId(), manual != null
                 ? manual.steering() : desk.manualSteer());
 
-        ExternalDispatchFeed.RouteObservation routeObs = observeRoute(sim, topo, activeDir);
-        if (deskInputs.isEmpty()) {
-            // Support unmanned / external-conductor automated consists (e.g. Create Blaze Burner schedule
-            // on a consist with no HeXie driving console) via shared AutomaticTrainControl.
-            if (routeObs != null && (routeObs.navigating() || routeObs.waypointTransition() || stop.waitingForDeparture())) {
-                StationStopControl stopControl = new StationStopControl();
-                stopControl.restore(stop);
-                if (routeObs.stationObservation() != null) {
-                    stopControl.observeStop(liveSpeed, routeObs.stationObservation());
-                    stopControl.observeDistance(routeObs.stationObservation().distanceM());
-                }
-                stopControl.observeDeparture(routeObs.departurePermitted());
-                StationStopControl.State nextStop = stopControl.state();
-                SESSIONS.setStationStopState(topo.trainId(), nextStop);
-
-                var displayRoute = routeObs.toDisplayRoute(nextStop);
-                var limits = willow.train.hexie.traincontrol.cab.TrainControlLimits.fromCapabilities(
-                        topo.readings().capabilities());
-                double serviceDecel = willow.train.hexie.traincontrol.cab.TrainControl.serviceDeceleration(
-                        topo.readings().capabilities(),
-                        willow.train.hexie.traincontrol.cab.TrainControl.Source.CREATE_AUTOMATIC);
-                int autoDir = Math.abs(routeObs.navigationDirection()) == 1 ? routeObs.navigationDirection() : activeDir;
-                var target = willow.train.hexie.traincontrol.cab.AutomaticTrainControl.fromRoute(
-                        displayRoute, autoDir, routeObs.navigating(), routeObs.waypointTransition(), liveSpeed, limits);
-                var cmd = willow.train.hexie.traincontrol.cab.AutomaticTrainControl.update(
-                        willow.train.hexie.traincontrol.cab.TrainControl.Source.CREATE_AUTOMATIC,
-                        liveSpeed, target, serviceDecel, nextStop);
-                if (topo.derailState().isDerailed() || (!routeObs.tractionPowerAvailable() && cmd.throttle() != 0.0)) {
-                    cmd = new TrainCommand(0.0, cmd.brake());
-                }
-                sim.consists().setCommand(topo.trainId(), cmd);
-            }
-            // A passenger sign can be the only display on an externally operated train.
-            if (broadcastDmi && hasPassengerSign(topo)) {
-                var route = routeObs == null ? ExternalDispatchFeed.RouteObservation.UNAVAILABLE : routeObs;
-                var display = TrainDisplayReadings.read(topo.readings(), DmiState.Mode.UNKNOWN,
-                        route.toDisplayRoute(SESSIONS.stationStopState(topo.trainId())),
-                        route.trainNumber(), route.clockTime(), route.kilometerMarker());
-                broadcastDisplays(server, sim, topo, display);
-            }
-            return;
-        }
-
-        TrainControlSystem tcs = HexieCore.trainControls()
-                .find(Ctcs2TrainControlSystem.ID)
-                .orElse(Ctcs2TrainControlSystem.INSTANCE);
+        var settings = server == null ? null : TrainAutomation.get(server);
+        var config = settings == null ? null : settings.selection(topo).config();
+        var routeObs = observeRoute(sim, topo, activeDir, config);
+        TrainControlSystem tcs = settings == null ? HexieCore.trainControls().defaultSystem()
+                : settings.control(topo, desk.key() == null ? null : desk.key().targetId());
         TrainControlInput input = new TrainControlInput(
                 topo.trainId(), topo, topo.readings(), deskInputs, routeObs, stop, 0.05);
         TrainControlOutput out = tcs.tick(input);
         SESSIONS.setStationStopState(topo.trainId(), out.nextStationStop());
-        sim.consists().setCommand(topo.trainId(), out.command());
-
-        if (broadcastDmi) broadcastDisplays(server, sim, topo, out.displayState());
+        var previous = UNATTENDED_COMMANDS.remove(topo.trainId());
+        if (out.hasCommand()) {
+            sim.consists().setCommand(topo.trainId(), out.command());
+            if (deskInputs.isEmpty()) UNATTENDED_COMMANDS.put(topo.trainId(), out.command());
+        } else if (previous != null && topo.orderedCarriages().stream()
+                .allMatch(car -> sim.consists().commandForCarriage(car) == previous)) {
+            // Only release a command that this bridge still owns. Do not cancel another driver's input.
+            sim.consists().setCommand(topo.trainId(), TrainCommand.NEUTRAL);
+        }
+        if (broadcastDmi && (!deskInputs.isEmpty() || hasPassengerSign(topo))) {
+            String selected = config == null ? "" : config.signalSource();
+            broadcastDisplays(server, sim, topo, out.displayState().withSelectedSignalSource(selected));
+        }
     }
 
     private static DmiSnapshotMsg passengerSnapshot(ConsistTopology topo, CabDisplayState display) {
@@ -1087,23 +1064,27 @@ public final class NeoForgeCabBridge {
     }
 
     private static ExternalDispatchFeed.RouteObservation observeRoute(
-            TrainSimulationWorld sim, ConsistTopology topo, int cabDir) {
-        for (ExternalDispatchFeed override : EXTERNAL_DISPATCH_FEEDS) {
-            ExternalDispatchFeed.RouteObservation ext = override.observe(topo.trainId(), cabDir);
-            if (ext != null) return ext;
-        }
-        var stateOpt = sim.runtimeState(topo.trainId());
-        if (stateOpt.isEmpty()) return ExternalDispatchFeed.RouteObservation.UNAVAILABLE;
-        TrainSimulationWorld.ConsistState st = stateOpt.get();
+            TrainSimulationWorld sim, ConsistTopology topo, int cabDir,
+            willow.train.hexie.traincontrol.spi.AutomationConfig config) {
+        var external = DispatchSources.observe(EXTERNAL_DISPATCH_FEEDS, topo.trainId(), cabDir, config);
+        var st = sim.runtimeState(topo.trainId()).orElse(null);
+        if (st == null || st.routeBinding() == null)
+            return external == null ? ExternalDispatchFeed.RouteObservation.UNAVAILABLE : external;
         RouteBinding binding = st.routeBinding();
-        if (binding == null) return ExternalDispatchFeed.RouteObservation.UNAVAILABLE;
+        int direction = external != null && Math.abs(external.navigationDirection()) == 1
+                ? external.navigationDirection() : cabDir;
+        double headM = st.headDistanceM(direction);
+        if (!Double.isFinite(headM))
+            return external == null ? ExternalDispatchFeed.RouteObservation.UNAVAILABLE : external;
+        var observation = external == null ? observeNative(sim, st, binding, headM, direction) : external;
+        return RouteLimits.apply(observation, binding.network(), binding.route(), binding.edges(), headM, direction);
+    }
 
-        double headM = st.headDistanceM(cabDir);
-        if (!Double.isFinite(headM)) return ExternalDispatchFeed.RouteObservation.UNAVAILABLE;
-
+    private static ExternalDispatchFeed.RouteObservation observeNative(TrainSimulationWorld sim,
+            TrainSimulationWorld.ConsistState st, RouteBinding binding, double headM, int cabDir) {
         List<Z1SignalRouteObserver.OccupiedTrackPoint> occupied = new ArrayList<>();
         for (TrainSimulationWorld.ConsistState other : sim.allRuntimeStates()) {
-            if (other.trainId().equals(topo.trainId())) continue;
+            if (other.trainId().equals(st.trainId())) continue;
             if (!other.dimensionId().equals(st.dimensionId()) || other.routeBinding() == null) continue;
             for (var bp : other.runtime().placement().bogeyPositions().values()) {
                 var ep = other.routeBinding().locateEdge(bp.distance());

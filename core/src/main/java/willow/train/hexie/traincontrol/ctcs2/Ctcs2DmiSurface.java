@@ -44,6 +44,7 @@ public final class Ctcs2DmiSurface {
     static final int BLACK  = 0xFF000000;
     static final int WHITE  = 0xFFDDDDDD;
     static final int GREY   = 0xFFBFBFBF;
+    private static final int SIGNAL_GREY = 0xFFB3B3B3;
     static final int DARK   = 0xFF404040;
     static final int BORDER = 0xFF181818;
     static final int YELLOW = 0xFFFFFF00;
@@ -120,13 +121,19 @@ public final class Ctcs2DmiSurface {
      */
     public static VectorTextSurface buildSurface(String surfaceId, long ownerGroupId, long revision,
                                                  RenderPose localPose, CabDisplayState state, int rangeM) {
+        return buildSurface(surfaceId, ownerGroupId, revision, localPose, state, rangeM, 0L);
+    }
+
+    public static VectorTextSurface buildSurface(String surfaceId, long ownerGroupId, long revision,
+                                                 RenderPose localPose, CabDisplayState state, int rangeM,
+                                                 long gameTick) {
         Objects.requireNonNull(surfaceId, "surfaceId");
         Objects.requireNonNull(localPose, "localPose");
         Objects.requireNonNull(state, "state");
         int range = (rangeM == RANGE_8KM) ? RANGE_8KM : RANGE_16KM;
 
         Builder b = new Builder();
-        renderLayout(state, range, b);
+        renderLayout(state, range, b, gameTick);
         return new VectorTextSurface(
                 surfaceId, ownerGroupId, Math.max(1L, revision), localPose,
                 PHYSICAL_WIDTH_M, PHYSICAL_HEIGHT_M,
@@ -140,8 +147,14 @@ public final class Ctcs2DmiSurface {
     public static Viewport3DRequest buildHudViewport(String requestId, CabDisplayState state,
                                                      int rangeM, long revision,
                                                      int viewportWidthPx, int viewportHeightPx) {
+        return buildHudViewport(requestId, state, rangeM, revision, viewportWidthPx, viewportHeightPx, 0L);
+    }
+
+    public static Viewport3DRequest buildHudViewport(String requestId, CabDisplayState state,
+                                                     int rangeM, long revision,
+                                                     int viewportWidthPx, int viewportHeightPx, long gameTick) {
         VectorTextSurface surf = buildSurface(
-                "dmi_hud_" + requestId, 0L, revision, RenderPose.IDENTITY, state, rangeM);
+                "dmi_hud_" + requestId, 0L, revision, RenderPose.IDENTITY, state, rangeM, gameTick);
         // Fit PHYSICAL_HEIGHT_M = 0.158496m cleanly into FOV 40 deg: dist = (H/2) / tan(20 deg)
         double dist = (PHYSICAL_HEIGHT_M * 0.5) / Math.tan(Math.toRadians(20.0));
         return new Viewport3DRequest(
@@ -155,7 +168,7 @@ public final class Ctcs2DmiSurface {
                 List.of(), List.of(), List.of(), List.of(surf));
     }
 
-    private static void renderLayout(CabDisplayState state, int range, Builder d) {
+    private static void renderLayout(CabDisplayState state, int range, Builder d, long gameTick) {
         DmiState data = state.dmi();
         DmiGuidance.Resolved resolved = DmiGuidance.resolve(state);
         DmiSpeedReadings speeds = data.speedReadings() == null
@@ -164,9 +177,12 @@ public final class Ctcs2DmiSurface {
         SpeedScale scale = data.lineLimitKmh() > TrainControl.LINE_SPEED_LIMIT_KMH
                 ? SpeedScale.EXTENDED : SpeedScale.STANDARD;
 
-        renderBraking(d, resolved, pointer);
+        // Tables 2-2 and 2-3 reserve the warning square and target distance for full supervision.
+        if (speeds.fullMonitoring()) renderBraking(d, resolved, pointer);
         renderSpeedometer(d, state.speedKmh(), speeds, pointer, scale);
-        renderStatus(d, data, resolved.target());
+        renderStatus(d, state, resolved.target());
+        var code = data.ctcs().code();
+        if (signalLit(code, gameTick)) d.add(SIGNALS.get(code));
         renderPlanning(d, resolved, range, scale);
         renderTrainInfo(d, data, resolved.target(), range);
         d.add(SOFT_KEYS);
@@ -209,11 +225,21 @@ public final class Ctcs2DmiSurface {
         for (int x : new int[]{64, 104, 144, 184, 296, 336, 376, 416}) {
             d.line(x, 368f, x, 430f, 1f, BORDER);
         }
-        d.center("CTCS 2", 32f, 377f, 1.2f, WHITE);
     }
 
-    private static void renderStatus(Builder d, DmiState data, DmiState.Target target) {
+    private static void renderStatus(Builder d, CabDisplayState state, DmiState.Target target) {
         d.add(STATUS);
+        DmiState data = state.dmi();
+        String source = switch (state.selectedSignalSource()) {
+            case "create" -> "CREATE";
+            case "kuayue" -> "KUAYUE";
+            case "mtr" -> "MTR4";
+            default -> "";
+        };
+        if (!source.isEmpty()) {
+            d.runs.add(TextRun.signUniform(source, FONT_ID, 32f, 378f, 11f, WHITE, TextAlign.CENTER, 56f));
+        }
+        if (data.mode() == DmiState.Mode.SHUNTING) d.center("调车", 394f, 336f, 2.0f, WHITE);
         if (isStation(target)) d.icon("station", 181f, 329f, 34f, 34f);
         if (data.brake() >= 1.0) {
             d.icon("brake_emergency", 5f, 401f, 54f, 27f);
@@ -223,7 +249,6 @@ public final class Ctcs2DmiSurface {
     }
 
     private static void renderPlanning(Builder d, DmiGuidance.Resolved resolved, int range, SpeedScale scale) {
-        d.add(SIGNALS.get(resolved.data().ctcs().code()));
         d.quadRect(416f, 64f, 304f, 182f, PLOT);
         if (resolved.guidance().available()) plotCurve(d, resolved, range, scale);
         d.add(range == RANGE_8KM ? scale.grid8 : scale.grid16);
@@ -295,7 +320,7 @@ public final class Ctcs2DmiSurface {
         d.line(568f, 540f, 568f, 600f, 1f, BORDER);
 
         String mode = switch (data.mode()) {
-            case MANUAL -> "人控";
+            case MANUAL, SHUNTING -> "人控";
             case AUTOMATIC -> "机控";
             default -> "";
         };
@@ -377,34 +402,46 @@ public final class Ctcs2DmiSurface {
                 pointer == RED ? WHITE : BLACK);
     }
 
+    /** D6 flashes at 1 Hz on the client. Blanking a lamp never changes the received code. */
+    public static boolean signalLit(CtcsProfile.Code code, long gameTick) {
+        return switch (code) {
+            case UNKNOWN -> false;
+            case U2S, UUS, HB -> Math.floorMod(gameTick, 20) < 10;
+            default -> true;
+        };
+    }
+
+    /** CTCS2-200H table 2-11, supplemented by LKC·X-2000S table 7.4 for L6 and no code. */
     private static void renderSignal(Builder d, CtcsProfile.Code code) {
-        if (code == CtcsProfile.Code.UNKNOWN) return;
-        float x = 448f, y = 32f, r = 23f;
-        circle(d, x, y, r + 1f, BLACK);
-        int top = switch (code) {
-            case HU, U -> YELLOW;
-            default -> GREEN;
-        };
-        circle(d, x, y, r, top);
-        if (code == CtcsProfile.Code.LU || code == CtcsProfile.Code.HU) {
-            int bottom = code == CtcsProfile.Code.HU ? RED : YELLOW;
-            for (int i = 0; i < 32; i++) {
-                double a = i * Math.PI / 32.0, b = (i + 1) * Math.PI / 32.0;
-                d.quad(x, y,
-                        x + (float) Math.cos(a) * r, y + (float) Math.sin(a) * r,
-                        x + (float) Math.cos(b) * r, y + (float) Math.sin(b) * r,
-                        x, y, bottom);
-            }
-            d.line(x - r, y, x + r, y, 1f, BLACK);
+        switch (code) {
+            case UNKNOWN -> { }
+            case L6, L5, L4, L3, L2 -> signalDisc(d, GREEN, 0, code.name().substring(1));
+            case L -> signalDisc(d, GREEN, 0, "");
+            case LU -> signalDisc(d, GREEN, YELLOW, "");
+            case LU2, U -> signalDisc(d, YELLOW, 0, "");
+            case U2, U2S -> signalDisc(d, YELLOW, 0, "2");
+            case UU, UUS -> signalDisc(d, YELLOW, YELLOW, "");
+            case HB, HU -> signalDisc(d, YELLOW, RED, "");
+            case H -> signalDisc(d, RED, 0, "");
+            case HZ_25_7, HZ_27_9, NO_CODE -> signalDisc(d, SIGNAL_GREY, 0, "");
         }
-        String number = switch (code) {
-            case L2 -> "2";
-            case L3 -> "3";
-            case L4 -> "4";
-            case L5 -> "5";
-            default -> "";
-        };
-        if (!number.isEmpty()) d.center(number, x, y - 8f, 1.8f, BLACK);
+    }
+
+    private static void signalDisc(Builder d, int upper, int lower, String digit) {
+        // Pixel-aligned horizontal strips avoid antialiasing seams between radial triangles.
+        // A second yellow half still requires the black divider distinguishing UU from U.
+        final int x = 448, y = 32, r = 23;
+        float a = 0;
+        for (int dy = -r; dy < r; dy++) {
+            float b = (float) Math.sqrt(r * r - (dy + 1) * (dy + 1));
+            d.quad(x - a, y + dy, x + a, y + dy, x + b, y + dy + 1, x - b, y + dy + 1,
+                    dy >= 0 && lower != 0 ? lower : upper);
+            a = b;
+        }
+        if (lower != 0) d.line(x - r, y, x + r, y, 1.5f, BLACK);
+        if (!digit.isEmpty()) {
+            d.runs.add(TextRun.signUniform(digit, FONT_ID, x, y - 7f, 14f, BLACK, TextAlign.CENTER, 18f));
+        }
     }
 
     public static int pointerColor(DmiSpeedReadings data, double speed) {

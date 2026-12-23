@@ -42,6 +42,7 @@ import willow.train.hexie.carbody.geometry.PackShapeCatalog.BuiltinShape;
 import willow.train.hexie.mc.neoforge1211.base.HexieSeatEntity;
 import willow.train.hexie.mc.neoforge1211.base.InteractionResults;
 import willow.train.hexie.mc.neoforge1211.base.NeoForgeBaseRegistries;
+import willow.train.hexie.mc.neoforge1211.compat.SableCompatHooks;
 import willow.train.hexie.mc.neoforge1211.packs.shared.PackCollisionShapes;
 import willow.train.hexie.mc.neoforge1211.world.NeoForgeLevelBlockSpace;
 
@@ -208,7 +209,7 @@ public class HexieSeatBlock extends HorizontalDirectionalBlock implements Simple
             seat.setYRot(facing.toYRot());
             seat.setSeatAnchor(pos, eye.y);
             ConsoleInfo console = consoleResolver.adjacentConsole(level, pos, facing);
-            if (console != null) {
+            if (console != null && !SableCompatHooks.contains(level, pos)) {
                 seat.bindCab(null, null, console.consolePos(), console.simpleMode());
             }
             level.addFreshEntity(seat);
@@ -236,6 +237,10 @@ public class HexieSeatBlock extends HorizontalDirectionalBlock implements Simple
      */
     public static final class HardSeat4Block extends HexieSeatBlock {
         public static final MapCodec<HardSeat4Block> HARD4_CODEC = simpleCodec(HardSeat4Block::new);
+
+        public static VoxelShape playerCollision() {
+            return YZ_PLAYER_COLLISION;
+        }
 
         public HardSeat4Block(Properties properties) {
             super(properties, SeatKind.YZ);

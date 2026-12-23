@@ -14,6 +14,7 @@ import dev.hexie.renderer.neoforge.PanelGlassRenderType;
 import dev.hexie.renderer.parse.CompiledMesh;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -25,6 +26,8 @@ import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.state.BlockState;
 import willow.train.hexie.animation.graph.ActionGroupId;
 import willow.train.hexie.base.spatial.model.Cell;
+import willow.train.hexie.mc.neoforge1211.host.BlockRenderFrame;
+import willow.train.hexie.mc.neoforge1211.host.NeoForgeWorldRenderBridge;
 import willow.train.hexie.mc.neoforge1211.render.NeoForgeModelMeshCompiler;
 
 /**
@@ -46,7 +49,7 @@ public final class PassengerPanelGlassOverlay {
         public MovingCarriage { cells = cells == null ? List.of() : List.copyOf(cells); }
     }
 
-    private static volatile List<StaticEntry> staticEntries = List.of();
+    private static volatile Map<Long, List<StaticEntry>> blockGroups = Map.of();
     private static volatile Function<Float, List<MovingCarriage>> movingSupplier = pt -> List.of();
     private static boolean registered;
     private static Scene scene;
@@ -60,7 +63,22 @@ public final class PassengerPanelGlassOverlay {
     }
 
     public static void updateStaticEntries(List<StaticEntry> entries) {
-        staticEntries = entries == null ? List.of() : List.copyOf(entries);
+        if (entries == null || entries.isEmpty()) {
+            blockGroups = Map.of();
+            return;
+        }
+        var groups = new LinkedHashMap<Long, List<StaticEntry>>();
+        for (StaticEntry entry : entries) {
+            var frame = NeoForgeWorldRenderBridge.blockFrame(entry.pos());
+            groups.computeIfAbsent(frame.parent(), ignored -> new ArrayList<>()).add(
+                    frame == BlockRenderFrame.WORLD ? entry : new StaticEntry(frame.local(entry.pos()), entry.state()));
+        }
+        var previous = blockGroups;
+        groups.replaceAll((parent, cells) -> {
+            var old = previous.get(parent);
+            return cells.equals(old) ? old : cells;
+        });
+        blockGroups = groups;
     }
 
     public static void setMovingSupplier(Function<Float, List<MovingCarriage>> supplier) {
@@ -73,7 +91,7 @@ public final class PassengerPanelGlassOverlay {
     }
 
     public static void clear() {
-        staticEntries = List.of();
+        blockGroups = Map.of();
         onResourceReload();
     }
 
@@ -86,7 +104,7 @@ public final class PassengerPanelGlassOverlay {
             if (scene != null) scene.release();
             scene = new Scene(engine);
         }
-        scene.fixed.collect(staticEntries, GroupPose.ROOT, poses);
+        scene.collectBlocks(blockGroups, poses);
         scene.collectMoving(movingSupplier.apply(partialTick), poses);
     }
 
@@ -96,7 +114,11 @@ public final class PassengerPanelGlassOverlay {
     private static final class Scene {
         final HexieRenderEngine engine;
         final long generation;
-        final GlassGroup<StaticEntry> fixed;
+        final SurfaceHostId.World blockHost;
+        final Map<Long, GlassGroup<StaticEntry>> blocks = new HashMap<>();
+        private final List<GroupPose> blockPoses = new ArrayList<>();
+        private Map<Long, List<StaticEntry>> uploaded = Map.of();
+        private long nextBlockGroup = GROUP_STATIC_GLASS;
         private final Map<BlockState, Model> models = new HashMap<>();
         private final Map<UUID, GlassGroup<MovingCell>> moving = new HashMap<>();
         private long pass;
@@ -106,10 +128,28 @@ public final class PassengerPanelGlassOverlay {
             generation = engine.clearGeneration();
             var level = Minecraft.getInstance().level;
             String dimension = level == null ? "minecraft:overworld" : level.dimension().location().toString();
-            fixed = new GlassGroup<>(GROUP_STATIC_GLASS, new SurfaceHostId.World(dimension, ORIGIN), entry -> {
-                var p = entry.pos();
-                return model(entry.state(), p.getX(), p.getY(), p.getZ());
-            });
+            blockHost = new SurfaceHostId.World(dimension, ORIGIN);
+        }
+
+        void collectBlocks(Map<Long, List<StaticEntry>> groups, List<GroupPose> poses) {
+            if (uploaded != groups) {
+                blocks.entrySet().removeIf(e -> {
+                    if (groups.containsKey(e.getKey())) return false;
+                    e.getValue().remove();
+                    return true;
+                });
+                blockPoses.clear();
+                groups.forEach((parent, cells) -> {
+                    var group = blocks.computeIfAbsent(parent, key -> new GlassGroup<>(nextBlockGroup++, blockHost, entry -> {
+                        var p = entry.pos();
+                        return model(entry.state(), p.getX(), p.getY(), p.getZ());
+                    }));
+                    group.collect(cells, parent, blockPoses);
+                });
+                uploaded = groups;
+            }
+            // Only the parent poses move between edits. A renderer clear creates a fresh Scene.
+            for (int i = 0; i < blockPoses.size(); i++) poses.add(blockPoses.get(i));
         }
 
         private GlassGroup<MovingCell> newCarriage(UUID id) {
@@ -158,7 +198,7 @@ public final class PassengerPanelGlassOverlay {
         }
 
         void release() {
-            fixed.remove();
+            blocks.values().forEach(GlassGroup::remove);
             moving.values().forEach(GlassGroup::remove);
             for (var model : models.values()) {
                 if (engine.compiledModel(model.key).orElse(null) == model.mesh) {
@@ -195,7 +235,7 @@ public final class PassengerPanelGlassOverlay {
                         remove();
                     } else {
                         engine.structure(new StructureRevision(id, ++revision, host, refs, List.of(),
-                                host instanceof SurfaceHostId.World));
+                                parent == GroupPose.ROOT));
                         present = true;
                     }
                     uploaded = cells;

@@ -2,6 +2,7 @@ package willow.train.hexie.mc.neoforge1211.custom;
 
 import java.util.List;
 import java.util.Map;
+import java.util.function.Consumer;
 import net.minecraft.ChatFormatting;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
@@ -25,6 +26,8 @@ import willow.train.hexie.base.spatial.model.Cell;
 import willow.train.hexie.base.spatial.model.Vec;
 import willow.train.hexie.custom.freeplace.FreePlaceModel;
 import willow.train.hexie.custom.freeplace.FreePlacePlacementController;
+import willow.train.hexie.custom.paint.FreePaintRoofGeometry;
+import willow.train.hexie.mc.neoforge1211.compat.SableCompatHooks;
 import willow.train.hexie.mc.neoforge1211.world.NeoForgeLevelBlockSpace;
 
 /**
@@ -142,15 +145,46 @@ public class FreePlaceItem extends BlockItem implements FreePlaceBlockType {
             return null;
         }
         double reach = player.blockInteractionRange();
-        Vec3 eye = player.getEyePosition(partialTick);
+        Vec3 eye = SableCompatHooks.renderEye(player, partialTick);
         Vec3 view = player.getViewVector(partialTick);
         Block roofBlock = NeoForgeCustomRegistries.FREE_PAINT_ROOF.get();
         CollisionContext ctx = CollisionContext.of(player);
+        BlockHitResult world = roofHit(level, roofBlock, ctx, SableCompatHooks.WORLD_FRAME, eye, view, reach);
+        if (!SableCompatHooks.hasClientPlotProvider() || !level.isClientSide) return world;
+
+        Vec3 end = eye.add(view.scale(reach));
+        class NearestRoof implements Consumer<SableCompatHooks.Frame> {
+            BlockHitResult hit = world;
+            double distanceSq = world == null ? Double.POSITIVE_INFINITY : eye.distanceToSqr(world.getLocation());
+
+            @Override
+            public void accept(SableCompatHooks.Frame frame) {
+                Vec3 from = frame.toStorage(eye);
+                Vec3 delta = frame.toStorage(end).subtract(from);
+                double length = delta.length();
+                if (length == 0) return;
+                BlockHitResult local = roofHit(level, roofBlock, ctx, frame, from, delta.scale(1.0 / length), length);
+                if (local == null) return;
+                double d = eye.distanceToSqr(frame.toWorld(local.getLocation()));
+                if (d < distanceSq) {
+                    hit = local;
+                    distanceSq = d;
+                }
+            }
+        }
+        NearestRoof nearest = new NearestRoof();
+        SableCompatHooks.collectIntersectingPlots(level, eye, end,
+                FreePaintRoofGeometry.COLLISION_ENVELOPE.maxY(), partialTick, nearest);
+        return nearest.hit;
+    }
+
+    private static BlockHitResult roofHit(Level level, Block roofBlock, CollisionContext ctx,
+                                          SableCompatHooks.Frame frame, Vec3 eye, Vec3 view, double reach) {
         return PLACEMENT_CONTROLLER.findOverhangingRoofHit(
                         new Vec(eye.x, eye.y, eye.z),
                         new Vec(view.x, view.y, view.z),
                         reach,
-                        cell -> roofCollisionBoxes(level, roofBlock, ctx, cell))
+                        cell -> roofCollisionBoxes(level, roofBlock, ctx, frame, cell))
                 .map(hit -> new BlockHitResult(
                         new Vec3(hit.hitPos().x(), hit.hitPos().y(), hit.hitPos().z()),
                         NeoForgeLevelBlockSpace.toDirection(hit.face()),
@@ -160,9 +194,9 @@ public class FreePlaceItem extends BlockItem implements FreePlaceBlockType {
     }
 
     private static List<AABB> roofCollisionBoxes(
-            Level level, Block roofBlock, CollisionContext ctx, Cell cell) {
+            Level level, Block roofBlock, CollisionContext ctx, SableCompatHooks.Frame frame, Cell cell) {
         BlockPos pos = NeoForgeLevelBlockSpace.toBlockPos(cell);
-        if (!level.isLoaded(pos)) {
+        if (!frame.contains(pos) || !level.isLoaded(pos)) {
             return List.of();
         }
         BlockState state = level.getBlockState(pos);

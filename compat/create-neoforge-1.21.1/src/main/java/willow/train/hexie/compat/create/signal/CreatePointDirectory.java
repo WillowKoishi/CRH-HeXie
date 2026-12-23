@@ -164,7 +164,7 @@ final class CreatePointDirectory {
         return (signalId & SIGNAL_ID_TAG_MASK) == CREATE_SIGNAL_ANCHOR_TAG;
     }
 
-    private static long packSignalAnchorId(UUID signalUuid, Direction facing) {
+    static long packSignalAnchorId(UUID signalUuid, Direction facing) {
         long h = SIGNAL_SEED;
         if (signalUuid != null) {
             h = mix64(h ^ signalUuid.getMostSignificantBits());

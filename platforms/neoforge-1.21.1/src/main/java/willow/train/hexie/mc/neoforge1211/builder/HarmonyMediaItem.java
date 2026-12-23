@@ -31,6 +31,7 @@ import willow.train.hexie.base.picking.PickableTarget;
 import willow.train.hexie.builder.carrier.DeployAndPickupService;
 import willow.train.hexie.builder.carrier.StorageMediaRef;
 import willow.train.hexie.consist.ConsistPickTarget;
+import willow.train.hexie.mc.neoforge1211.compat.SableCompatHooks;
 import willow.train.hexie.mc.neoforge1211.flow.CarriageFlowPrefabBridge;
 import willow.train.hexie.mc.neoforge1211.host.NeoForgeRayPickBridge;
 import willow.train.hexie.mc.neoforge1211.world.NeoForgeHexieServerState;
@@ -185,7 +186,8 @@ public final class HarmonyMediaItem extends Item {
             if (!level.isClientSide && !isLoadedOrPrefab(stack)) {
                 Optional<PickableTarget.Hit> hitOpt = NeoForgeRayPickBridge.pickCarriageBody(player, CARRIAGE_PICKUP_REACH_M);
                 if (hitOpt.isPresent()) {
-                    double blockDistSq = player.getEyePosition().distanceToSqr(context.getClickLocation());
+                    double blockDistSq = SableCompatHooks.logicalDistanceSquared(
+                            level, player.getEyePosition(), context.getClickedPos(), context.getClickLocation());
                     double hitDist = hitOpt.get().distance();
                     if (hitDist * hitDist <= blockDistSq + 1e-4) {
                         return handleUse(level, player, context.getHand(), stack, context.getClickLocation(), false).getResult();

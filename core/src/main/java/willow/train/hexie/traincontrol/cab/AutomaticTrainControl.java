@@ -1,36 +1,36 @@
 package willow.train.hexie.traincontrol.cab;
 
 import java.util.ArrayList;
+import java.util.List;
 import java.util.Objects;
 import willow.train.hexie.base.math.MathClamp;
 import willow.train.hexie.consist.model.TrainCommand;
+import willow.train.hexie.traincontrol.spi.ExternalDispatchFeed;
+import willow.train.hexie.traincontrol.spi.ExternalDispatchFeed.TargetKind;
+import willow.train.hexie.traincontrol.spi.SafetySpeed;
 
 /** HeXie's automatic driving policy. Receives route facts, never a backend's throttle or desired velocity. */
 public final class AutomaticTrainControl {
     private AutomaticTrainControl() {}
 
-    /** SI units. Route constraints are observations, never the DMI's calculated speed envelope. */
+    /** The current permission is immutable while the driver anticipates future targets. */
     public record Target(int direction, double distanceM, double speedLimitMps, boolean station, boolean stop,
-                         CtcsProfile.Profile constraints, TrainControlLimits limits) {
+                         List<ExternalDispatchFeed.Target> constraints, double permittedMps) {
         public Target(int direction, double distanceM, double speedLimitMps, boolean station) {
             this(direction, distanceM, speedLimitMps, station, true);
         }
 
         public Target(int direction, double distanceM, double speedLimitMps, boolean station, boolean stop) {
-            this(direction, distanceM, speedLimitMps, station, stop, CtcsProfile.Profile.EMPTY);
-        }
-
-        public Target(int direction, double distanceM, double speedLimitMps, boolean station, boolean stop,
-                      CtcsProfile.Profile constraints) {
-            this(direction, distanceM, speedLimitMps, station, stop, constraints, null);
+            this(direction, distanceM, speedLimitMps, station, stop, List.of(), Double.POSITIVE_INFINITY);
         }
 
         public Target {
             if (Math.abs(direction) != 1 || !Double.isFinite(distanceM)
-                    || Double.isNaN(speedLimitMps) || speedLimitMps < 0) {
+                    || Double.isNaN(speedLimitMps) || speedLimitMps < 0
+                    || Double.isNaN(permittedMps) || permittedMps < 0) {
                 throw new IllegalArgumentException("Invalid automatic route target");
             }
-            Objects.requireNonNull(constraints);
+            constraints = List.copyOf(constraints);
         }
 
         private double ceilingMps() {
@@ -56,39 +56,40 @@ public final class AutomaticTrainControl {
         }
     }
 
-    public static Target fromRoute(TrainDisplayReadings.Route route, int direction, boolean navigating,
-                                   boolean waypointTransition, double speed) {
-        return fromRoute(route, direction, navigating, waypointTransition, speed, null);
-    }
-
-    public static Target fromRoute(TrainDisplayReadings.Route route, int direction, boolean navigating,
-                                   boolean waypointTransition, double speed, TrainControlLimits limits) {
-        Objects.requireNonNull(route);
+    /** The frontmost braking restriction may differ from the station the service is driving to. */
+    public static Target fromSupervision(SafetySpeed safety, int direction, boolean navigating,
+                                         boolean waypointTransition, double speed) {
+        Objects.requireNonNull(safety);
         if (!Double.isFinite(speed)) throw new IllegalArgumentException("Non-finite speed");
-        double limitMps = route.lineLimitKmh() < 0 ? TrainControl.LINE_SPEED_LIMIT_MPS : route.lineLimitKmh() / 3.6;
-        if (!navigating) {
-            return waypointTransition ? new Target(direction, 0, Math.min(Math.abs(speed), limitMps),
-                    false, false, route.ctcs(), limits) : null;
-        }
-        var endpoint = route.target();
-        var constraints = route.ctcs();
-        if (endpoint != null && endpoint.speedKmh() > 0) {
-            var point = new CtcsProfile.SpeedTarget(endpoint.distanceM(), endpoint.speedKmh());
-            if (!constraints.targets().contains(point)) {
-                var points = new ArrayList<>(constraints.targets());
-                points.add(point);
-                constraints = new CtcsProfile.Profile(constraints.code(), points);
+        if (!navigating && !waypointTransition) return null;
+        double permitted = safety.permittedKmh() < 0 ? Double.POSITIVE_INFINITY : safety.permittedKmh() / 3.6;
+        double limit = safety.lineLimitKmh() < 0 ? TrainControl.LINE_SPEED_LIMIT_MPS : safety.lineLimitKmh() / 3.6;
+        if (!navigating) limit = Math.min(Math.abs(speed), limit);
+
+        // Keep the station as a distinct endpoint for the final approach. Signal
+        // stops retain the driver's reaction time and stopping margin.
+        var endpoint = safety.target();
+        for (var point : safety.targets()) {
+            if (point.kind() == TargetKind.STATION && point.speedKmh() == 0) {
+                endpoint = point;
+                break;
             }
         }
-        return new Target(direction, endpoint == null ? 0 : endpoint.distanceM(), limitMps,
-                endpoint != null && endpoint.kind() == DmiState.TargetKind.STATION,
-                endpoint != null && endpoint.speedKmh() == 0, constraints, limits);
+        boolean stop = endpoint != null && endpoint.speedKmh() == 0;
+        boolean station = endpoint != null && endpoint.kind() == TargetKind.STATION;
+        var constraints = safety.targets();
+        if (stop) {
+            constraints = new ArrayList<>(constraints);
+            constraints.remove(endpoint);
+        }
+        return new Target(direction, endpoint == null ? 0 : endpoint.distanceM(), limit, station, stop,
+                constraints, permitted);
     }
 
     public static Target stationApproach(Target target) {
         if (target == null || !target.station() || !target.stop()) return target;
         return new Target(target.direction(), target.distanceM() + .25, target.speedLimitMps(),
-                true, true, target.constraints(), target.limits());
+                true, true, target.constraints(), target.permittedMps());
     }
 
     public static TrainCommand update(TrainControl.Source source, double speed,
@@ -123,7 +124,7 @@ public final class AutomaticTrainControl {
         }
         var anticipated = anticipate(target, Math.max(0, directedSpeed) * .75);
         double plannedDeceleration = curve.deceleration(serviceDeceleration);
-        double desired = Math.min(guidanceSpeed(anticipated, serviceDeceleration, curve), permittedSpeed(target));
+        double desired = Math.min(guidanceSpeed(anticipated, serviceDeceleration, curve), target.permittedMps());
         double error = desired - directedSpeed;
         double ceiling = target.ceilingMps();
         boolean descending = desired < ceiling - .02 && desired > 0
@@ -151,39 +152,28 @@ public final class AutomaticTrainControl {
         double desired = target.ceilingMps();
         double deceleration = curve.deceleration(serviceDeceleration);
         if (target.stop()) desired = Math.min(desired, BrakingCurve.speed(0, stopDistance(target), deceleration));
-        for (var point : target.constraints().targets()) {
+        for (var point : target.constraints()) {
             desired = Math.min(desired, BrakingCurve.speed(point.speedKmh() / 3.6,
                     constraintDistance(target, point), deceleration));
         }
         return desired;
     }
 
-    private static double permittedSpeed(Target target) {
-        if (target.limits() == null) return Double.POSITIVE_INFINITY;
-        double ceiling = target.ceilingMps();
-        double permitted = target.constraints().speedAt(0, target.limits(), ceiling * 3.6) / 3.6;
-        if (target.stop()) {
-            permitted = Math.min(permitted,
-                    target.limits().permittedSpeed(0, Math.max(0, target.distanceM()), ceiling));
-        }
-        return permitted;
-    }
-
     private static Target anticipate(Target target, double responseDistance) {
-        var points = new ArrayList<CtcsProfile.SpeedTarget>();
-        for (var point : target.constraints().targets()) {
-            points.add(new CtcsProfile.SpeedTarget(Math.max(0, point.distanceM()
-                    - (isStationEndpoint(target, point) ? 0 : responseDistance)), point.speedKmh()));
+        var points = new ArrayList<ExternalDispatchFeed.Target>(target.constraints().size());
+        for (var point : target.constraints()) {
+            double distance = Math.max(0, point.distanceM()
+                    - (isStationEndpoint(target, point) ? 0 : responseDistance));
+            points.add(new ExternalDispatchFeed.Target(point.kind(), point.name(), distance, point.speedKmh()));
         }
         return new Target(target.direction(), target.station() && target.stop() ? target.distanceM()
                 : Math.max(0, target.distanceM() - responseDistance), target.speedLimitMps(),
-                target.station(), target.stop(),
-                new CtcsProfile.Profile(target.constraints().code(), points), target.limits());
+                target.station(), target.stop(), points, target.permittedMps());
     }
 
     private static double requiredDeceleration(Target target, double speed) {
         double required = target.stop() ? requiredDeceleration(speed, 0, stopDistance(target)) : 0;
-        for (var point : target.constraints().targets()) {
+        for (var point : target.constraints()) {
             required = Math.max(required, requiredDeceleration(speed, point.speedKmh() / 3.6,
                     constraintDistance(target, point)));
         }
@@ -193,7 +183,7 @@ public final class AutomaticTrainControl {
     private static boolean descendingAt(Target target, double desired, double deceleration) {
         if (target.stop() && stopDistance(target) > 0
                 && Math.abs(BrakingCurve.speed(0, stopDistance(target), deceleration) - desired) < 1e-7) return true;
-        for (var point : target.constraints().targets()) {
+        for (var point : target.constraints()) {
             double distance = constraintDistance(target, point), end = point.speedKmh() / 3.6;
             if (distance > 0 && desired > end
                     && Math.abs(BrakingCurve.speed(end, distance, deceleration) - desired) < 1e-7) return true;
@@ -211,11 +201,11 @@ public final class AutomaticTrainControl {
         return Math.max(0, target.distanceM() - (target.station() ? 0 : .5));
     }
 
-    private static double constraintDistance(Target target, CtcsProfile.SpeedTarget point) {
+    private static double constraintDistance(Target target, ExternalDispatchFeed.Target point) {
         return Math.max(0, point.distanceM() - (point.speedKmh() == 0 && !isStationEndpoint(target, point) ? .5 : 0));
     }
 
-    private static boolean isStationEndpoint(Target target, CtcsProfile.SpeedTarget point) {
+    private static boolean isStationEndpoint(Target target, ExternalDispatchFeed.Target point) {
         return target.station() && target.stop() && point.speedKmh() == 0 && point.distanceM() == target.distanceM();
     }
 

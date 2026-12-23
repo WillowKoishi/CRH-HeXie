@@ -1,5 +1,6 @@
 package willow.train.hexie.mc.neoforge1211.host;
 
+import java.util.function.Consumer;
 import willow.train.hexie.mc.neoforge1211.render.HexieNeoForgeClientInit;
 import willow.train.hexie.animation.emitter.MovingPartRay;
 import java.util.ArrayList;
@@ -148,7 +149,14 @@ public final class StaticWorldGeometricPickTarget implements PickableTarget {
 
     /** Verbatim {@code ClientGeometricPicker.winsAgainstVanilla} (distance tie preserves vanilla selection). */
     public static boolean winsAgainstVanilla(Vec3 eye, Vec3 geometricPoint, HitResult vanilla) {
-        return NeoForgeRayPickBridge.winsAgainstVanilla(eye, geometricPoint, vanilla);
+        if (eye == null || geometricPoint == null) return false;
+        return eye.distanceToSqr(geometricPoint) < vanillaDistanceSquared(eye, vanilla);
+    }
+
+    private static double vanillaDistanceSquared(Vec3 eye, HitResult vanilla) {
+        if (vanilla == null || vanilla.getType() == HitResult.Type.MISS) return Double.POSITIVE_INFINITY;
+        Minecraft mc = Minecraft.getInstance();
+        return eye.distanceToSqr(SableCompatHooks.renderHit(mc.level, vanilla, ClientRayPicker.partialTick(mc)));
     }
 
     /** Verbatim {@code ClientGeometricPicker.use} guard protecting {@code StickerMode} &amp; {@code FreePlaceBlockType}. */
@@ -171,22 +179,25 @@ public final class StaticWorldGeometricPickTarget implements PickableTarget {
     public static boolean winsOrOwnsHit(Vec3 eye, StaticHitPayload hit, HitResult vanilla) {
         if (eye == null || hit == null) return false;
         if (vanilla == null || vanilla.getType() == HitResult.Type.MISS) return true;
-        ClientLevel level = Minecraft.getInstance().level;
-        Vec3 hitWorld = (level != null && SableCompatHooks.contains(level, hit.targetPos()))
-                ? SableCompatHooks.render(level, hit.targetPos(), 1.0f).toWorld(hit.hitLocation())
-                : hit.hitLocation();
+        Minecraft mc = Minecraft.getInstance();
+        var frame = SableCompatHooks.render(mc.level, hit.targetPos(), ClientRayPicker.partialTick(mc));
+        return winsOrOwnsHit(hit, vanilla, eye.distanceToSqr(frame.toWorld(hit.hitLocation())),
+                vanillaDistanceSquared(eye, vanilla));
+    }
+
+    static boolean winsOrOwnsHit(StaticHitPayload hit, HitResult vanilla, double hitSq, double vanillaSq) {
         if (isDoorHit(hit)) {
             if (vanilla instanceof BlockHitResult bhr && isSameDoorTarget(bhr.getBlockPos(), hit.targetPos())) {
                 return true;
             }
-            return eye.distanceToSqr(hitWorld) <= eye.distanceToSqr(vanilla.getLocation()) + 1.0e-4;
+            return hitSq <= vanillaSq + 1.0e-4;
         }
         if ((hit.part() != PickSubPart.DEFAULT || "coupler".equals(hit.kind()))
                 && vanilla instanceof BlockHitResult bhr
                 && bhr.getBlockPos().equals(hit.targetPos())) {
             return true;
         }
-        return winsAgainstVanilla(eye, hitWorld, vanilla);
+        return hitSq < vanillaSq;
     }
 
     private static boolean isSameDoorTarget(BlockPos vanillaPos, BlockPos doorPos) {
@@ -262,6 +273,10 @@ public final class StaticWorldGeometricPickTarget implements PickableTarget {
         if (level == null || hit == null || eye == null || !winsOrOwnsHit(eye, hit, vanilla)) {
             return Optional.empty();
         }
+        return outlineForSelection(level, hit);
+    }
+
+    static Optional<GizmoOverlaySubmission> outlineForSelection(ClientLevel level, StaticHitPayload hit) {
         BlockPos pos = hit.targetPos();
         if (!NeoForgeRayPickBridge.isChunkLoaded(level, pos)) {
             return Optional.empty();
@@ -327,7 +342,8 @@ public final class StaticWorldGeometricPickTarget implements PickableTarget {
         if (primitives.isEmpty()) {
             return Optional.empty();
         }
-        return Optional.of(new GizmoOverlaySubmission(OUTLINE_CHANNEL_ID, 0L, RenderPose.IDENTITY, primitives));
+        return Optional.of(NeoForgeWorldRenderBridge.blockFrame(pos).attach(
+                new GizmoOverlaySubmission(OUTLINE_CHANNEL_ID, 0L, RenderPose.IDENTITY, primitives)));
     }
 
     @Override
@@ -352,48 +368,49 @@ public final class StaticWorldGeometricPickTarget implements PickableTarget {
 
         Vec3 eye = new Vec3(query.eye().x(), query.eye().y(), query.eye().z());
         Vec3 dir = new Vec3(query.unitDirection().x(), query.unitDirection().y(), query.unitDirection().z());
-        Vec3 end = eye.add(dir.scale(maxDistance));
         float partialTick = ClientRayPicker.partialTick(mc);
+        boolean bogeyTool = ClientRayPicker.targetsBogey(false);
+        boolean attachments = bogeyTool && BogeyAttachmentStore.hasClientEntries();
+        Hit world = TARGETS.bounds() == null && !attachments ? null
+                : raycastRegion(level, eye, dir, maxDistance, partialTick, SableCompatHooks.WORLD_FRAME, bogeyTool);
+        if (!SableCompatHooks.hasClientPlotProvider() || PLOT_TARGETS.bounds() == null && !attachments) {
+            return Optional.ofNullable(world);
+        }
 
-        Hit best = raycastRegion(level, eye, dir, maxDistance, partialTick, null);
-        double[] bestDistBox = new double[] { best != null ? best.distance() : maxDistance };
-        Hit[] bestBox = new Hit[] { best };
+        Vec3 end = eye.add(dir.scale(maxDistance));
+        class Nearest implements Consumer<SableCompatHooks.Frame> {
+            Hit best = world;
 
-        // Also test intersecting Sable physics sublevel plots in each plot's storage space.
-        SableCompatHooks.collectIntersectingPlots(level, eye, end, 8.5, partialTick, (frame, bounds) -> {
-            Vec3 localEye = frame.toStorage(eye);
-            Vec3 localEnd = frame.toStorage(end);
-            Vec3 localDelta = localEnd.subtract(localEye);
-            double localLen = localDelta.length();
-            if (!Double.isFinite(localLen) || localLen < 1.0e-6) return;
-            Vec3 localDir = localDelta.scale(1.0 / localLen);
-            Hit plotHit = raycastRegion(level, localEye, localDir, localLen, partialTick, bounds);
-            if (plotHit == null || !(plotHit.payload() instanceof StaticHitPayload sp)) return;
-            Vec3 worldHitPt = frame.toWorld(sp.hitLocation());
-            double worldDist = worldHitPt.distanceTo(eye);
-            if (worldDist < bestDistBox[0]) {
-                bestDistBox[0] = worldDist;
-                bestBox[0] = new Hit(
-                        plotHit.category(),
-                        plotHit.targetId(),
-                        plotHit.partId(),
-                        worldDist,
-                        new Vec(worldHitPt.x, worldHitPt.y, worldHitPt.z),
-                        plotHit.occludes(),
-                        sp);
+            @Override
+            public void accept(SableCompatHooks.Frame frame) {
+                Vec3 from = frame.toStorage(eye);
+                Vec3 delta = frame.toStorage(end).subtract(from);
+                double length = delta.length();
+                if (length == 0) return;
+                double limit = best == null ? length : length * (best.distance() / maxDistance);
+                Hit hit = raycastRegion(level, from, delta.scale(1.0 / length), limit, partialTick, frame, bogeyTool);
+                if (hit == null || !(hit.payload() instanceof StaticHitPayload target)) return;
+                Vec3 point = frame.toWorld(target.hitLocation());
+                double distance = point.distanceTo(eye);
+                if (best == null || distance < best.distance()) {
+                    best = new Hit(hit.category(), hit.targetId(), hit.partId(), distance,
+                            NeoForgeRayPickBridge.toVec(point), hit.occludes(), target);
+                }
             }
-        });
-        return Optional.ofNullable(bestBox[0]);
+        }
+        var nearest = new Nearest();
+        SableCompatHooks.collectIntersectingPlots(level, eye, end, 8.5, partialTick, nearest);
+        return Optional.ofNullable(nearest.best);
     }
 
     private Hit raycastRegion(ClientLevel level, Vec3 eye, Vec3 dir, double maxDistance,
-                              float partialTick, BlockPos[] plotBounds) {
+                              float partialTick, SableCompatHooks.Frame frame, boolean bogeyTool) {
+        var targets = frame == SableCompatHooks.WORLD_FRAME ? TARGETS : PLOT_TARGETS;
         SurfaceRay surfaceRay = new SurfaceRay(
                 new Vec(eye.x, eye.y, eye.z), new Vec(dir.x, dir.y, dir.z));
-        boolean bogeyTool = ClientRayPicker.targetsBogey(false);
         WorldRay ray = new WorldRay(level, eye, dir, surfaceRay, partialTick);
-        Hit best = TARGETS.nearest(surfaceRay, maxDistance, (cursor, limit) -> {
-            if (!insidePlot(cursor, plotBounds)) return null;
+        Hit best = targets.nearest(surfaceRay, maxDistance, (cursor, limit) -> {
+            if (!frame.contains(cursor)) return null;
             if (!NeoForgeRayPickBridge.isChunkLoaded(level, cursor)) return null;
             var state = level.getBlockState(cursor);
             if (state.getBlock() instanceof StandaloneBogeyBlock) {
@@ -420,7 +437,7 @@ public final class StaticWorldGeometricPickTarget implements PickableTarget {
             for (int cz = (int) Math.floor(eye.z - range) >> 4; cz <= maxChunkZ; cz++) {
                 for (var bp : BogeyAttachmentStore.clientEntriesInChunk(cx, cz)) {
                     BlockPos pos = NeoForgeLevelBlockSpace.toBlockPos(bp.anchorCell());
-                    if (!insidePlot(pos, plotBounds) || eye.distanceToSqr(Vec3.atCenterOf(pos)) > range * range
+                    if (!frame.contains(pos) || eye.distanceToSqr(Vec3.atCenterOf(pos)) > range * range
                             || !NeoForgeRayPickBridge.isChunkLoaded(level, pos) || level.isEmptyBlock(pos)) continue;
                     Hit hit = pickBogey(pos, bp.bogey(), bp.xAxis(), null, surfaceRay,
                             best == null ? maxDistance : best.distance());
@@ -429,13 +446,6 @@ public final class StaticWorldGeometricPickTarget implements PickableTarget {
             }
         }
         return best;
-    }
-
-    private static boolean insidePlot(BlockPos pos, BlockPos[] bounds) {
-        return bounds == null || bounds.length < 2
-                || (pos.getX() >= bounds[0].getX() && pos.getX() <= bounds[1].getX()
-                && pos.getY() >= bounds[0].getY() && pos.getY() <= bounds[1].getY()
-                && pos.getZ() >= bounds[0].getZ() && pos.getZ() <= bounds[1].getZ());
     }
 
     private static Hit pickBogey(BlockPos pos, BogeyCellData data, boolean xAxis, Face headFacing,
@@ -448,6 +458,7 @@ public final class StaticWorldGeometricPickTarget implements PickableTarget {
     }
 
     private static RayIndex<BlockPos> TARGETS = new RayIndex<>();
+    private static RayIndex<BlockPos> PLOT_TARGETS = new RayIndex<>();
     private static final java.util.Map<BlockPos, RayIndex<BlockPos>.Entry> ENTRIES = new java.util.HashMap<>();
 
     static List<BlockPos> consoles(ClientLevel level, SurfaceRay ray, double reach) {
@@ -461,6 +472,7 @@ public final class StaticWorldGeometricPickTarget implements PickableTarget {
 
     static void clearTargets() {
         TARGETS = new RayIndex<>();
+        PLOT_TARGETS = new RayIndex<>();
         ENTRIES.clear();
         ClientRayPicker.invalidate();
     }
@@ -473,8 +485,10 @@ public final class StaticWorldGeometricPickTarget implements PickableTarget {
         }
     }
 
-    static void addTarget(BlockPos pos, BlockState state) {
+    static void addTarget(BlockPos pos, BlockState state, boolean moving) {
         removeTarget(pos);
+        // Cab controls belong to stationary consoles and HeXie carriages only.
+        if (moving && NeoForgeRayPickBridge.resolveConsoleKind(state) != null) return;
         Block b = state.getBlock();
         double pad = b instanceof ModelWorkbenchBlock ? 24 : b instanceof StandaloneBogeyBlock ? MovingPartRay.BOGEY_PICK_MARGIN :
                 b instanceof Crh1aAndSs7dHeadBlocks.Crh1aHeadBlock || b instanceof Crh1aAndSs7dHeadBlocks.Ss7dHeadBlock
@@ -483,7 +497,7 @@ public final class StaticWorldGeometricPickTarget implements PickableTarget {
         int x = pos.getX(), y = pos.getY(), z = pos.getZ();
         var bounds = new willow.train.hexie.base.spatial.model.AABB(x - pad, y - pad, z - pad,
                 x + 1 + pad, y + 1 + pad, z + 1 + pad);
-        ENTRIES.put(pos, TARGETS.add(bounds, pos));
+        ENTRIES.put(pos, (moving ? PLOT_TARGETS : TARGETS).add(bounds, pos));
         ClientRayPicker.invalidate();
     }
 

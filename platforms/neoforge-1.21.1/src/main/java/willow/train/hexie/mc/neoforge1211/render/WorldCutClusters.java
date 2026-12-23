@@ -24,9 +24,12 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.world.level.ChunkPos;
 import willow.train.hexie.base.spatial.model.Cell;
+import willow.train.hexie.mc.neoforge1211.compat.SableCompatHooks;
+import willow.train.hexie.mc.neoforge1211.host.BlockRenderFrame;
+import willow.train.hexie.mc.neoforge1211.host.NeoForgeWorldRenderBridge;
 import willow.train.hexie.render.OpeningCutoutSubmission;
 
-/** Multi-block world windows. Single cuts stay in the terrain mesh until a second cell or cut joins. */
+/** Multi-block world windows and moving cuts, including plots that bypass terrain meshing. */
 final class WorldCutClusters {
     private static final long CUT_CLUSTER_GROUP_PREFIX = 0x48584300_00000000L;
     private static final Direction[] FACES = Direction.values();
@@ -167,7 +170,8 @@ final class WorldCutClusters {
             var clusters = controller.computeConnectedCutClusters(level,
                     pos -> external.contains(pos) || !level.hasChunk(pos.getX() >> 4, pos.getZ() >> 4));
             for (CutCluster cluster : clusters) {
-                if (cluster.cells().size() <= 1 && cluster.openings().size() <= 1) continue;
+                if (cluster.cells().size() == 1 && cluster.openings().size() == 1
+                        && !SableCompatHooks.contains(level, BlockPos.of(cluster.clusterKey()))) continue;
                 for (BlockPos host : cluster.cells()) next.host(host);
                 long id = groupId(cluster.clusterKey(), kept);
                 Group group = active.get(id);
@@ -200,20 +204,30 @@ final class WorldCutClusters {
         String model = "hexie:cut_cluster:" + Long.toHexString(id);
         engine.registerCompiledModel(model, mesh);
 
-        var pose = new Pose(new Vec(origin.getX(), origin.getY(), origin.getZ()), 0, 0, 0, 1);
+        var frame = NeoForgeWorldRenderBridge.blockFrame(origin);
+        boolean fixed = frame == BlockRenderFrame.WORLD;
+        var pose = fixed ? new Pose(new Vec(origin.getX(), origin.getY(), origin.getZ()), 0, 0, 0, 1) : Pose.IDENTITY;
         var ref = new StructureRevision.ModelRef(model, "atlas:blocks", pose, TERRAIN);
         var requests = new ArrayList<StructureRevision.OpeningRequest>(cluster.openings().size());
         long rev = revision.getAsLong();
         for (var op : cluster.openings()) {
-            requests.add(new StructureRevision.OpeningRequest(ref, op.placement(), op.inwardNormal(),
+            Pose cut = op.placement();
+            if (!fixed) {
+                Vec p = cut.translation();
+                cut = new Pose(new Vec(p.x() - origin.getX(), p.y() - origin.getY(), p.z() - origin.getZ()),
+                        cut.x(), cut.y(), cut.z(), cut.w(), cut.sx(), cut.sy(), cut.sz(), cut.customLinear());
+            }
+            requests.add(new StructureRevision.OpeningRequest(ref, cut, op.inwardNormal(),
                     new StructureRevision.AnchorHit(rev, op.openingId(), 0.5, 0.5),
                     StructureRevision.CutMode.ANCHORED_LAYER, Optional.of(""), EMPTY, op.parameters()));
         }
         // Static shadows and region batching use section coordinates with an identity group pose.
         var section = new StructureRevision.Cell(origin.getX() >> 4, origin.getY() >> 4, origin.getZ() >> 4);
         var host = new StructureRevision.SurfaceHostId.World(level.dimension().location().toString(), section);
-        engine.structure(new StructureRevision(id, rev, host, List.of(ref), requests, true));
-        return new Group(new GroupPose(id, GroupPose.ROOT, Pose.IDENTITY, Optional.empty(), InstanceStyle.DEFAULT), model, cluster);
+        engine.structure(new StructureRevision(id, rev, host, List.of(ref), requests, fixed));
+        BlockPos local = frame.local(origin);
+        Pose placement = fixed ? Pose.IDENTITY : new Pose(new Vec(local.getX(), local.getY(), local.getZ()), 0, 0, 0, 1);
+        return new Group(new GroupPose(id, frame.parent(), placement, Optional.empty(), InstanceStyle.DEFAULT), model, cluster);
     }
 
     private void removeExcept(HexieRenderEngine engine, Set<Long> kept) {

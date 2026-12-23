@@ -3,6 +3,7 @@ package willow.train.hexie.traincontrol.cab;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import willow.train.hexie.traincontrol.spi.SafetySpeed;
 
 /** Advisory safety constraints. Automatic running plans never enter this calculation. */
 public record DmiGuidance(boolean available, double speedKmh, double brakingDistanceM,
@@ -15,7 +16,7 @@ public record DmiGuidance(boolean available, double speedKmh, double brakingDist
         private final DmiState data;
         private final DmiState.Target target;
         private final DmiGuidance guidance;
-        private final List<CtcsProfile.SpeedTarget> targets;
+        private final SafetySpeed safety;
         private static final double[] SAMPLE_GRID = sampleGrid();
 
         private static double[] sampleGrid() {
@@ -27,39 +28,34 @@ public record DmiGuidance(boolean available, double speedKmh, double brakingDist
 
         private final double descentStart;
 
-        public Resolved(DmiState data, DmiState.Target target, DmiGuidance guidance) {
+        private Resolved(DmiState data, SafetySpeed safety, DmiGuidance guidance) {
             this.data = data;
-            this.target = target;
+            this.target = DmiState.Target.from(safety.target());
             this.guidance = guidance;
-            this.targets = constraints(data);
+            this.safety = safety;
             double firstDescent = Double.POSITIVE_INFINITY;
-            if (canBrake(data)) {
-                for (var point : targets) firstDescent = Math.min(firstDescent, descentAt(point));
+            if (safety.canBrake()) {
+                for (var point : safety.targets()) firstDescent = Math.min(firstDescent, safety.descentStartM(point));
             }
-            descentStart = firstDescent;
+            descentStart = Math.max(0, firstDescent);
         }
 
-        private double descentAt(CtcsProfile.SpeedTarget point) {
-            return data.lineLimitKmh() < 0 ? 0 : Math.max(0, point.distanceM()
-                    - brakingDistance(data, data.lineLimitKmh() / 3.6, point.speedKmh() / 3.6));
-        }
-
+        public SafetySpeed safetySpeed() { return safety; }
         public DmiState data() { return data; }
         public DmiState.Target target() { return target; }
         public DmiGuidance guidance() { return guidance; }
-        public boolean hasTargetCurve() { return target != null && canBrake(data); }
-        public boolean targetMonitoring() {
-            return hasTargetCurve() && (data.lineLimitKmh() < 0 || guidance.speedKmh() < data.lineLimitKmh());
-        }
+        public boolean hasTargetCurve() { return target != null && safety.canBrake(); }
+        public boolean targetMonitoring() { return safety.targetMonitoring(); }
         public double descentStartDistance() { return descentStart; }
 
         public double speedAtDistance(double aheadM) {
-            return envelope(data, aheadM);
+            return safety.permittedKmhAt(aheadM);
         }
 
         public List<CurvePoint> plotPoints(double rangeM) {
             if (!Double.isFinite(rangeM) || rangeM <= 0) throw new IllegalArgumentException("Invalid display range");
             double end = Math.min(rangeM, MAX_DISTANCE);
+            var targets = safety.targets();
             for (var point : targets) if (point.speedKmh() == 0) end = Math.min(end, point.distanceM());
 
             // Retain the exact grid, target and descent breakpoints without a tree node per sample.
@@ -68,8 +64,8 @@ public record DmiGuidance(boolean available, double speedKmh, double brakingDist
             double[] distances = Arrays.copyOf(SAMPLE_GRID, n + targets.size() * 2 + 1);
             for (var point : targets) {
                 if (point.distanceM() < end) distances[n++] = point.distanceM();
-                if (canBrake(data)) {
-                    double start = descentAt(point);
+                if (safety.canBrake()) {
+                    double start = Math.max(0, safety.descentStartM(point));
                     if (start < end) distances[n++] = start;
                 }
             }
@@ -87,81 +83,41 @@ public record DmiGuidance(boolean available, double speedKmh, double brakingDist
     }
 
     public static Resolved resolve(CabDisplayState state) {
-        var data = state.dmi();
-        var target = selectTarget(data);
-        if (target == null || !canBrake(data)) {
-            boolean known = data.lineLimitKmh() >= 0;
-            return new Resolved(data, target, new DmiGuidance(known, known ? data.lineLimitKmh() : 0,
-                    0, Double.POSITIVE_INFINITY, known && state.speedKmh() > data.lineLimitKmh() + .5));
+        return resolve(state, supervision(state.dmi()));
+    }
+
+    /** Reuse the train's supervision unless the local display needs a lower ceiling. */
+    public static Resolved resolve(CabDisplayState state, SafetySpeed safety) {
+        double ceiling = DmiSpeedReadings.displayLimitKmh(state.dmi(), safety.lineLimitKmh());
+        if (ceiling != safety.lineLimitKmh()) {
+            safety = new SafetySpeed(ceiling, safety.targets(), safety.limits(), state.dmi().serviceDeceleration());
+        }
+        var target = safety.target();
+        double permitted = safety.permittedKmh();
+        if (target == null || !safety.canBrake()) {
+            boolean known = permitted >= 0;
+            return new Resolved(state.dmi(), safety, new DmiGuidance(known, known ? permitted : 0,
+                    0, Double.POSITIVE_INFINITY, known && state.speedKmh() > permitted + .5));
         }
         double v = state.speedKmh() / 3.6, end = target.speedKmh() / 3.6;
-        double distance = brakingDistance(data, v, end);
-        double permitted = envelope(data, 0);
+        double distance = safety.brakingDistanceM(v, end);
         double seconds = v > 0 ? Math.max(0, target.distanceM() - distance) / v : Double.POSITIVE_INFINITY;
-        return new Resolved(data, target, new DmiGuidance(true, permitted, distance, seconds,
+        return new Resolved(state.dmi(), safety, new DmiGuidance(true, permitted, distance, seconds,
                 state.speedKmh() > permitted + .5 || v > end && distance >= target.distanceM()));
     }
 
     public static DmiGuidance from(CabDisplayState state) { return resolve(state).guidance(); }
     public static boolean hasTargetCurve(CabDisplayState state) { return resolve(state).hasTargetCurve(); }
-    public static DmiState.Target target(CabDisplayState state) { return selectTarget(state.dmi()); }
-
-    private static DmiState.Target selectTarget(DmiState data) {
-        var best = data.target();
-        double reference = Math.max(0, data.lineLimitKmh()) / 3.6;
-        if (best != null) reference = Math.max(reference, best.speedKmh() / 3.6);
-        for (var point : data.ctcs().targets()) reference = Math.max(reference, point.speedKmh() / 3.6);
-        double bound = best == null ? Double.POSITIVE_INFINITY
-                : best.distanceM() - brakingDistance(data, reference, best.speedKmh() / 3.6);
-        for (var point : data.ctcs().targets()) {
-            double value = point.distanceM() - brakingDistance(data, reference, point.speedKmh() / 3.6);
-            if (value < bound) {
-                bound = value;
-                best = new DmiState.Target(point.speedKmh() == 0 ? DmiState.TargetKind.SIGNAL
-                        : DmiState.TargetKind.SPEED_RESTRICTION,
-                        "", point.distanceM(), point.speedKmh());
-            }
-        }
-        return best;
+    public static DmiState.Target target(CabDisplayState state) {
+        return DmiState.Target.from(supervision(state.dmi()).target());
     }
 
-    public static double speedAtDistance(CabDisplayState state, double aheadM) { return envelope(state.dmi(), aheadM); }
-
-    private static double envelope(DmiState data, double aheadM) {
-        if (!Double.isFinite(aheadM) || aheadM < 0) throw new IllegalArgumentException("Invalid look-ahead distance");
-        double speed = data.limits() == null
-                ? data.ctcs().speedAt(aheadM, data.serviceDeceleration(), data.lineLimitKmh())
-                : data.ctcs().speedAt(aheadM, data.limits(), data.lineLimitKmh());
-        if (data.target() != null && canBrake(data)) {
-            var target = data.target();
-            // The first CTCS target uses the very same ceiling for a known line speed.
-            // Later targets can have tighter ceilings, so do not skip those comparisons.
-            if (data.lineLimitKmh() >= 0 && !data.ctcs().targets().isEmpty()) {
-                var first = data.ctcs().targets().get(0);
-                if (first.distanceM() == target.distanceM() && first.speedKmh() == target.speedKmh()) return speed;
-            }
-            double curve = data.limits() == null
-                    ? BrakingCurve.speed(target.speedKmh() / 3.6, target.distanceM() - aheadM, data.serviceDeceleration()) * 3.6
-                    : data.limits().permittedSpeed(target.speedKmh() / 3.6, target.distanceM() - aheadM,
-                    data.lineLimitKmh() >= 0 ? data.lineLimitKmh() / 3.6 : Double.POSITIVE_INFINITY) * 3.6;
-            speed = speed >= 0 ? Math.min(speed, curve) : curve;
-        }
-        return speed;
+    public static double speedAtDistance(CabDisplayState state, double aheadM) {
+        return supervision(state.dmi()).permittedKmhAt(aheadM);
     }
 
-    private static boolean canBrake(DmiState data) {
-        return data.limits() != null || data.serviceDeceleration() > 0;
-    }
-
-    private static double brakingDistance(DmiState data, double speedMps, double targetMps) {
-        return data.limits() == null ? BrakingCurve.distance(speedMps, targetMps, data.serviceDeceleration())
-                : data.limits().brakingDistance(speedMps, targetMps);
-    }
-
-    private static List<CtcsProfile.SpeedTarget> constraints(DmiState data) {
-        if (data.target() == null) return data.ctcs().targets();
-        var targets = new ArrayList<>(data.ctcs().targets());
-        targets.add(new CtcsProfile.SpeedTarget(data.target().distanceM(), data.target().speedKmh()));
-        return targets;
+    private static SafetySpeed supervision(DmiState data) {
+        return data.ctcs().safetySpeed(data.target(), DmiSpeedReadings.displayLimitKmh(data, data.lineLimitKmh()),
+                data.limits(), data.serviceDeceleration());
     }
 }

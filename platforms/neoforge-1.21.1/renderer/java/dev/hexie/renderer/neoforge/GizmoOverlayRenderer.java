@@ -5,6 +5,7 @@ import com.mojang.blaze3d.platform.GlStateManager;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.vertex.BufferUploader;
 import dev.hexie.renderer.GizmoOverlay;
+import dev.hexie.renderer.GroupPose;
 import dev.hexie.renderer.Pose;
 import dev.hexie.renderer.ShaderBinaryCache;
 import dev.hexie.renderer.Vec;
@@ -13,6 +14,7 @@ import java.nio.FloatBuffer;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.List;
+import java.util.Map;
 import net.minecraft.client.Minecraft;
 import org.joml.Matrix3f;
 import org.joml.Matrix4f;
@@ -206,6 +208,12 @@ public final class GizmoOverlayRenderer {
     public static void renderWorld(Collection<GizmoOverlay> overlays,
                                    double camX, double camY, double camZ,
                                    Matrix4f modelView, Matrix4f projection) {
+        renderWorld(overlays, camX, camY, camZ, modelView, projection, null);
+    }
+
+    static void renderWorld(Collection<GizmoOverlay> overlays,
+                            double camX, double camY, double camZ, Matrix4f modelView, Matrix4f projection,
+                            Map<Long, Pose> worldPoses) {
         if (overlays == null || overlays.isEmpty() || modelView == null || projection == null) return;
         Minecraft mc = Minecraft.getInstance();
         if (mc == null) return;
@@ -213,7 +221,7 @@ public final class GizmoOverlayRenderer {
         int fbW = target != null && target.width > 0 ? target.width : Math.max(1, mc.getWindow().getWidth());
         int fbH = target != null && target.height > 0 ? target.height : Math.max(1, mc.getWindow().getHeight());
         float pixelScale = Math.max(1.0f, fbH / 720.0f);
-        renderInternal(overlays, camX, camY, camZ, modelView, projection, fbW, fbH, pixelScale);
+        renderInternal(overlays, camX, camY, camZ, modelView, projection, fbW, fbH, pixelScale, worldPoses);
     }
 
     /** Renders inline gizmos inside a 3D GUI/item viewport (caller owns viewport/scissor scope). */
@@ -222,13 +230,13 @@ public final class GizmoOverlayRenderer {
                                       int viewportWidthPx, int viewportHeightPx, float pixelScale) {
         if (overlays == null || overlays.isEmpty() || view == null || projection == null) return;
         renderInternal(overlays, 0.0, 0.0, 0.0, view, projection,
-                Math.max(1, viewportWidthPx), Math.max(1, viewportHeightPx), Math.max(1.0f, pixelScale));
+                Math.max(1, viewportWidthPx), Math.max(1, viewportHeightPx), Math.max(1.0f, pixelScale), null);
     }
 
     private static void renderInternal(Collection<GizmoOverlay> overlays,
                                        double camX, double camY, double camZ,
                                        Matrix4f modelView, Matrix4f projection,
-                                       int viewportW, int viewportH, float pixelScale) {
+                                       int viewportW, int viewportH, float pixelScale, Map<Long, Pose> worldPoses) {
         DEPTH_TRIS.reset();
         DEPTH_LINES.reset();
         XRAY_TRIS.reset();
@@ -253,11 +261,11 @@ public final class GizmoOverlayRenderer {
         // Single O(N) pass over all overlays and primitives
         if (overlays instanceof List<GizmoOverlay> list) {
             for (int i = 0, sz = list.size(); i < sz; i++) {
-                emitOverlay(list.get(i));
+                emitOverlay(list.get(i), worldPoses);
             }
         } else {
             for (GizmoOverlay ov : overlays) {
-                emitOverlay(ov);
+                emitOverlay(ov, worldPoses);
             }
         }
 
@@ -347,9 +355,14 @@ public final class GizmoOverlayRenderer {
         }
     }
 
-    private static void emitOverlay(GizmoOverlay overlay) {
+    private static void emitOverlay(GizmoOverlay overlay, Map<Long, Pose> worldPoses) {
         if (overlay == null || overlay.isEmpty()) return;
         Pose pose = overlay.framePose();
+        if (worldPoses != null && overlay.parentId() != GroupPose.ROOT) {
+            Pose parent = worldPoses.get(overlay.parentId());
+            if (parent == null) return;
+            pose = pose == Pose.IDENTITY ? parent : parent.compose(pose);
+        }
         Vec tr = pose.translation();
         curTx = tr.x() - curCamX;
         curTy = tr.y() - curCamY;

@@ -117,6 +117,11 @@ public final class ForgeHexieServerState {
         if (data != null) data.setDirty();
     }
 
+    public static String equipment(UUID carriageId) {
+        ConsistSavedData data = savedData;
+        return data == null ? null : data.equipment(carriageId);
+    }
+
     public static void registerTrackEdgeId(long edgeId) {
         KNOWN_TRACK_EDGES.add(edgeId);
     }

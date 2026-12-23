@@ -18,7 +18,7 @@ import willow.train.hexie.traincontrol.spi.ExternalDispatchFeed;
 
 /**
  * Pure-Java Z1 -> Z5 route observer feeding live {@link SignalPathIndex} signal windows and
- * downstream block-section track-edge occupancy directly into {@link Ctcs2TrainControlSystem}
+ * downstream block-section track-edge occupancy to the equipped on-board system
  * via {@link ExternalDispatchFeed.RouteObservation}.
  * Depends strictly on Z1 {@code track} and Z5 {@code traincontrol} (zero Z3 coupling).
  */
@@ -135,7 +135,7 @@ public final class Z1SignalRouteObserver {
             return hit.anchor().facing() != (step > 0 ? direction : direction.opposite());
         });
 
-        List<CtcsControl.Section> sections = new ArrayList<>(signals.size());
+        List<ExternalDispatchFeed.Section> sections = new ArrayList<>(signals.size());
         double occupied = firstOccupiedPosition(route, routeEdges, signals, head, lastLeg, step, occupiedPoints);
         for (int i = 0; i < signals.size(); i++) {
             Occurrence signal = signals.get(i);
@@ -144,10 +144,10 @@ public final class Z1SignalRouteObserver {
             boolean blocked = occupiedEdgeIds != null
                     ? occupiedLeg(routeEdges, occupiedEdgeIds, signal, next, lastLeg, step)
                     : Double.isFinite(occupied) && (next == null || occupied < step * next.routeM() - 1e-6);
-            sections.add(new CtcsControl.Section(
+            sections.add(new ExternalDispatchFeed.Section(
                     "sig_" + signal.anchor().signalId(),
                     Math.abs(signal.routeM() - headDistanceM),
-                    blocked ? CtcsControl.Occupancy.BLOCKED : CtcsControl.Occupancy.CLEAR,
+                    blocked ? ExternalDispatchFeed.Occupancy.BLOCKED : ExternalDispatchFeed.Occupancy.CLEAR,
                     false));
             if (blocked) break;
         }
@@ -155,7 +155,7 @@ public final class Z1SignalRouteObserver {
         return new ExternalDispatchFeed.RouteObservation(
                 null,
                 "",
-                sections.isEmpty() ? "" : "CTCS2",
+                sections.isEmpty() ? "" : "HeXie",
                 trainNumber == null ? "" : trainNumber,
                 clockTime == null ? "" : clockTime,
                 "",

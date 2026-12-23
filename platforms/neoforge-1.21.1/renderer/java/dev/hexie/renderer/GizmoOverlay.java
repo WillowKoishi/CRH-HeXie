@@ -11,7 +11,8 @@ public record GizmoOverlay(
         String channelId,
         Pose framePose,
         List<Primitive> primitives,
-        boolean visible
+        boolean visible,
+        long parentId
 ) {
     public enum Kind {
         WIREFRAME_BOX,
@@ -76,6 +77,10 @@ public record GizmoOverlay(
         Objects.requireNonNull(channelId, "channelId");
         framePose = framePose == null ? Pose.IDENTITY : framePose;
         primitives = primitives == null ? List.of() : List.copyOf(primitives);
+    }
+
+    public GizmoOverlay(String channelId, Pose framePose, List<Primitive> primitives, boolean visible) {
+        this(channelId, framePose, primitives, visible, GroupPose.ROOT);
     }
 
     public GizmoOverlay(String channelId, Pose framePose, List<Primitive> primitives) {

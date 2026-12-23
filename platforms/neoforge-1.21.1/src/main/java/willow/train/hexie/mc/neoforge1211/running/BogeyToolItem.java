@@ -111,7 +111,7 @@ public final class BogeyToolItem extends Item {
             boolean xAxis = CarriageAssemblyBenchBlockEntity
                     .findContainingBenchAxis(level, pos)
                     .map(a -> a == Direction.Axis.X)
-                    .orElse(player.getDirection().getAxis() == Direction.Axis.X);
+                    .orElseGet(() -> context.getHorizontalDirection().getAxis() == Direction.Axis.X);
             BogeyAttachmentPayload created = BogeyAttachmentPayload.create(
                     NeoForgeLevelBlockSpace.toCell(pos), "hexie:cw2", xAxis);
             BogeyAttachmentStore.upsert(sl, created);

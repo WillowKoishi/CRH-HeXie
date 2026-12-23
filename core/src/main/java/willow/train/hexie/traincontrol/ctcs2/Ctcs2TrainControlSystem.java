@@ -42,38 +42,84 @@ public final class Ctcs2TrainControlSystem implements TrainControlSystem {
     public TrainControlOutput tick(TrainControlInput input) {
         Objects.requireNonNull(input, "input");
 
-        // 1. Update station stop state machine.
+        boolean unattended = input.desks().isEmpty();
+        boolean hasRoute = input.route().navigating() || input.route().waypointTransition();
+        // An idle, unstaffed consist has no driving authority. Observing a nearby
+        // platform alone must not acquire control from an external driver.
         StationStopControl stopControl = new StationStopControl();
         stopControl.restore(input.stationStop());
         double speed = input.readings().speed();
-        if (input.route().stationObservation() != null) {
+        if ((!unattended || hasRoute || input.stationStop().waitingForDeparture())
+                && input.route().stationObservation() != null) {
             stopControl.observeStop(speed, input.route().stationObservation());
             stopControl.observeDistance(input.route().stationObservation().distanceM());
         }
         stopControl.observeDeparture(input.route().departurePermitted());
         StationStopControl.State nextStop = stopControl.state();
 
-        // 2. Arbitrate active cab desk selection (oldest -> most recently operated).
+        // Arbitrate active cab desk selection (oldest to most recently operated).
         List<CabState> cabStates = input.desks().stream().map(TrainControlInput.DeskInput::state).toList();
         CabControlArbitration.Selection selection = CabControlArbitration.select(cabStates);
         int lastEnabledIdx = -1;
         for (int i = 0; i < input.desks().size(); i++) {
             if (input.desks().get(i).state().enabled()) lastEnabledIdx = i;
         }
-        int activeDir = lastEnabledIdx >= 0 ? input.desks().get(lastEnabledIdx).directionRelativeToTrain() : 1;
+        int activeDir = lastEnabledIdx >= 0 ? input.desks().get(lastEnabledIdx).directionRelativeToTrain()
+                : speed < 0 ? -1 : 1;
         int navDir = input.route().navigationDirection();
         int autoDir = Math.abs(navDir) == 1 ? navDir : activeDir;
 
-        // 3. Build shared route observation & capability limits (shared by DMI and automatic driving).
-        TrainDisplayReadings.Route displayRoute = input.route().toDisplayRoute(nextStop);
-        TrainControlLimits limits = TrainControlLimits.fromCapabilities(input.readings().capabilities());
-        double serviceDecel = TrainControl.serviceDeceleration(
-                input.readings().capabilities(), TrainControl.Source.CAB_AUTOMATIC);
-        AutomaticTrainControl.Target autoTarget = AutomaticTrainControl.fromRoute(
-                displayRoute, autoDir, input.route().navigating(),
-                input.route().waypointTransition(), speed, limits);
+        var displayRoute = TrainDisplayReadings.Route.observed(input.route(), nextStop);
+        var limits = TrainControlLimits.fromCapabilities(input.readings().capabilities());
+        var safety = displayRoute.safetySpeed(limits);
+        var source = TrainControl.Source.CAB_AUTOMATIC;
+        double serviceDecel = TrainControl.serviceDeceleration(input.readings().capabilities(), source);
+        var autoTarget = AutomaticTrainControl.fromSupervision(safety, autoDir, input.route().navigating(),
+                input.route().waypointTransition(), speed);
+        boolean hasCommand = !unattended || hasRoute || nextStop.waitingForDeparture();
+        TrainCommand finalCommand;
+        if (unattended) {
+            finalCommand = hasCommand ? AutomaticTrainControl.update(source, speed, autoTarget, serviceDecel, nextStop)
+                    : TrainCommand.NEUTRAL;
+        } else {
+            finalCommand = deskCommand(input, lastEnabledIdx, autoTarget, serviceDecel, nextStop);
+        }
+        if (input.topology().derailState().isDerailed() || !input.route().tractionPowerAvailable()) {
+            finalCommand = new TrainCommand(0.0, finalCommand.brake());
+        }
 
-        // 4. Evaluate each desk's converted command, then arbitrate brake (max) & traction (last enabled desk).
+        int dmiDeskIdx = lastEnabledIdx >= 0 ? lastEnabledIdx : (input.desks().size() - 1);
+        DmiState.Mode dmiMode;
+        if (unattended && hasCommand) {
+            dmiMode = DmiState.Mode.AUTOMATIC;
+        } else if (selection.conflicting() || dmiDeskIdx < 0) {
+            dmiMode = DmiState.Mode.UNKNOWN;
+        } else {
+            CabState dmiCab = input.desks().get(dmiDeskIdx).state();
+            dmiMode = DmiState.Mode.forDesk(dmiCab.automatic(), dmiCab.simple());
+        }
+        CabDisplayState display = TrainDisplayReadings.read(input.readings(), dmiMode, displayRoute,
+                input.route().trainNumber(), input.route().clockTime(), input.route().kilometerMarker(), safety);
+        DmiGuidance.Resolved resolved = DmiGuidance.resolve(display, safety);
+        DmiSpeedReadings speedReadings = display.dmi().speedReadings();
+        // A desk-only marker must not raise the train's intervention flag.
+        var supervised = speedReadings.monitor() == DmiSpeedReadings.Monitor.LIMITED
+                ? DmiSpeedReadings.fromSafetySpeed(safety) : speedReadings;
+        boolean intervention = supervised.status(display.speedKmh()) == DmiSpeedReadings.Status.INTERVENTION;
+        String diagnostic = input.topology().derailState().isDerailed()
+                ? "DERAILED:" + input.topology().derailState().reason()
+                : displayRoute.ctcs().code().name();
+
+        var output = new TrainControlOutput(finalCommand, display, resolved, speedReadings,
+                nextStop, intervention, diagnostic).withSafetySpeed(safety);
+        return hasCommand ? output : output.withoutCommand();
+    }
+
+    private static TrainCommand deskCommand(TrainControlInput input, int lastEnabledIdx,
+                                            AutomaticTrainControl.Target autoTarget, double serviceDecel,
+                                            StationStopControl.State nextStop) {
+        double speed = input.readings().speed();
+        // Evaluate each desk's converted command, then arbitrate brake (max) & traction (last enabled desk).
         List<CabControlArbitration.Command> deskCommands = new ArrayList<>(input.desks().size());
         double strongestBrake = 0.0;
         for (int i = 0; i < input.desks().size(); i++) {
@@ -112,33 +158,6 @@ public final class Ctcs2TrainControlSystem implements TrainControlSystem {
                     new TrainCommand(traction, cmd.control().brake())));
         }
 
-        TrainCommand finalCommand = CabControlArbitration.aggregate(interlocked);
-        // If derailed or traction power absent (when traction requested), cut traction safely.
-        if (input.topology().derailState().isDerailed()) {
-            finalCommand = new TrainCommand(0.0, finalCommand.brake());
-        } else if (!input.route().tractionPowerAvailable() && finalCommand.throttle() != 0.0) {
-            finalCommand = new TrainCommand(0.0, finalCommand.brake());
-        }
-
-        // Show the selected desk’s mode before the reverser or traction is engaged.
-        int dmiDeskIdx = lastEnabledIdx >= 0 ? lastEnabledIdx : (input.desks().size() - 1);
-        DmiState.Mode dmiMode;
-        if (selection.conflicting() || dmiDeskIdx < 0) {
-            dmiMode = DmiState.Mode.UNKNOWN;
-        } else {
-            CabState dmiCab = input.desks().get(dmiDeskIdx).state();
-            dmiMode = dmiCab.drivingMode() == CabState.Mode.AUTOMATIC ? DmiState.Mode.AUTOMATIC : DmiState.Mode.MANUAL;
-        }
-        CabDisplayState display = TrainDisplayReadings.read(input.readings(), dmiMode, displayRoute,
-                input.route().trainNumber(), input.route().clockTime(), input.route().kilometerMarker());
-        DmiGuidance.Resolved resolved = DmiGuidance.resolve(display);
-        DmiSpeedReadings speedReadings = DmiSpeedReadings.fromGuidance(resolved);
-        boolean intervention = speedReadings.status(display.speedKmh()) == DmiSpeedReadings.Status.INTERVENTION;
-        String diagnostic = input.topology().derailState().isDerailed()
-                ? "DERAILED:" + input.topology().derailState().reason()
-                : displayRoute.ctcs().code().name();
-
-        return new TrainControlOutput(finalCommand, display, resolved, speedReadings,
-                nextStop, intervention, diagnostic);
+        return CabControlArbitration.aggregate(interlocked);
     }
 }
