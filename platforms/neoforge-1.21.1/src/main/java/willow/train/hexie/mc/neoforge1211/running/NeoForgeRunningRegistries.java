@@ -112,6 +112,11 @@ public final class NeoForgeRunningRegistries {
     public static final DeferredItem<BlockItem> SCHARFENBERG_COUPLER_ITEM =
             ITEMS.registerSimpleBlockItem(SCHARFENBERG_COUPLER);
 
+    public static final DeferredBlock<ArticulatedSeatBlock> ARTICULATED_SEAT =
+            BLOCKS.register("articulated_seat", () -> new ArticulatedSeatBlock(couplerProps()));
+    public static final DeferredItem<BlockItem> ARTICULATED_SEAT_ITEM =
+            ITEMS.registerSimpleBlockItem(ARTICULATED_SEAT);
+
     public static final DeferredItem<RescueCouplerItem> CRH2A_RESCUE_COUPLER =
             ITEMS.register("crh2a_rescue_coupler", () -> new RescueCouplerItem(new Item.Properties().stacksTo(64)));
 

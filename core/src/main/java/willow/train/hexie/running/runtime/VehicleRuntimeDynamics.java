@@ -101,10 +101,14 @@ final class VehicleRuntimeDynamics {
         if (bogeyOwner == null || !group.contains(bogeyOwner)) {
             throw new IllegalArgumentException("Signal bogey is not in the selected consist");
         }
+        if (runtime.placement.bogeyPositions().get(bogeyId).seatDriven()) {
+            throw new IllegalArgumentException("A coupled plate cannot be used as a signal stop reference");
+        }
         runtime.path.sample(exactBogeyDistance);
         var definitions = group.cars().stream().map(car -> car.definition).toList();
         var links = runtime.connections.stream().filter(c -> group.contains(runtime.owner(c.first()))).toList();
-        UUID reference = definitions.get(0).referenceBogey().id();
+        UUID reference = definitions.stream().map(runtime.placement::railReference)
+                .filter(Objects::nonNull).findFirst().orElseThrow().id();
         var current = new LinkedHashMap<UUID, Double>();
         for (var definition : definitions) {
             for (var bogey : definition.bogeys()) {
@@ -203,11 +207,22 @@ final class VehicleRuntimeDynamics {
             }
             group.velocity(next);
         }
-        for (CouplingApproach approach : runtime.approaches) {
+        for (var iterator = runtime.approaches.iterator(); iterator.hasNext();) {
+            CouplingApproach approach = iterator.next();
             Group source = runtime.group(runtime.owner(approach.first()));
             Group target = runtime.group(runtime.owner(approach.second()));
             if (source.intersects(heldCarriages) || target.intersects(heldCarriages)) continue;
             if (motion.paused(source) || motion.paused(target)) continue;
+            // A moving target can reach a different bend or grade after the alignment preview.
+            // Stop closing if the pin has passed its target without meeting the other face.
+            if (runtime.endpoint(approach.first()).kind() == CouplingKind.ARTICULATED
+                    && !runtime.regionsMeet(runtime.placement, approach.first(), approach.second(), false)
+                    && VehicleRuntime.separation(runtime.placement, new CouplingConnection(approach.first(), approach.second()),
+                    runtime.couplingDirection(runtime.placement, approach.first())) < 0) {
+                iterator.remove();
+                source.velocity(target.speed());
+                continue;
+            }
             double direction = runtime.endpoint(approach.first()).facing() == CouplingFacing.NORTH ? 1 : -1;
             source.velocity(target.speed() + direction * approach.speedMps());
         }
@@ -236,6 +251,11 @@ final class VehicleRuntimeDynamics {
                 try {
                     runtime.couple(event.coupling().first(), event.coupling().second());
                 } catch (RuntimeException failure) {
+                    if (runtime.endpoint(event.coupling().first()).kind() == CouplingKind.ARTICULATED) {
+                        runtime.cancelCoupling(event.coupling().first());
+                        runtime.group(runtime.owner(event.coupling().first())).velocity(
+                                runtime.group(runtime.owner(event.coupling().second())).speed());
+                    }
                     failEvent(motion, event, failureMessage(failure));
                 }
             } else {
@@ -409,6 +429,7 @@ final class VehicleRuntimeDynamics {
             double delta = group.speed() * seconds;
             for (Car car : group.cars()) {
                 for (BogeyDefinition bogey : car.definition.bogeys()) {
+                    if (runtime.placement.bogeyPositions().get(bogey.id()).seatDriven()) continue;
                     proposed.put(bogey.id(), proposed.get(bogey.id()) + delta);
                 }
             }
@@ -492,6 +513,7 @@ final class VehicleRuntimeDynamics {
         boolean braking = false;
         for (Car car : group.cars()) {
             for (BogeyDefinition bogey : car.definition.bogeys()) {
+                if (!bogey.geometry().hasWheels()) continue;
                 TrainCommand control = car.controls.get(bogey.id());
                 braking |= control.brake() > 0;
                 traction += control.throttle() * bogey.availableTractionN(group.speed(),
@@ -506,6 +528,10 @@ final class VehicleRuntimeDynamics {
         var result = new HashMap<UUID, Force>();
         for (Car car : group.cars()) {
             for (BogeyDefinition bogey : car.definition.bogeys()) {
+                if (!bogey.geometry().hasWheels()) {
+                    result.put(bogey.id(), new Force(0, 0, 0, 0, DriveMode.COASTING));
+                    continue;
+                }
                 BogeyParameters parameters = bogey.parameters();
                 TrainCommand control = car.controls.get(bogey.id());
                 double drive = control.throttle() * bogey.availableTractionN(group.speed(),

@@ -361,6 +361,11 @@
       "category": "hexie:emu_shared"
     },
     {
+      "item": "hexie:articulated_seat",
+      "order": 35,
+      "category": "hexie:emu_shared"
+    },
+    {
       "item": "hexie:test_driving_console",
       "order": 40,
       "category": "hexie:emu_shared"

@@ -63,7 +63,11 @@ public record ITrainsCouplerEnd(
         ITrainsCouplerEnd b = rightCarLeftEnd == null ? NONE : rightCarLeftEnd;
         if (!a.present) return MateFailure.MISSING_LEFT;
         if (!b.present) return MateFailure.MISSING_RIGHT;
-        if (!a.rigid || !b.rigid) return MateFailure.NON_RIGID;
+        if (!a.rigid || !b.rigid) {
+            if (a.rigid || b.rigid || !CouplerCellData.isArticulatedPair(a.model, b.model)) return MateFailure.NON_RIGID;
+            if (!a.available || !b.available) return MateFailure.NOT_READY;
+            return a.hasAdapter || b.hasAdapter ? MateFailure.DIRECT_ONLY_ADAPTER : null;
+        }
         if (!a.available || !b.available) return MateFailure.NOT_READY;
         if (a.directOnly || b.directOnly) {
             if (a.hasAdapter || b.hasAdapter) return MateFailure.DIRECT_ONLY_ADAPTER;

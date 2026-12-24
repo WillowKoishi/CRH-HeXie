@@ -32,17 +32,32 @@ final class SimultaneousConstraintSolver {
     }
 
     private static final int MAX_ITERATIONS = 80;
+    // Bound each component so the full XYZ error also fits the saved mount tolerance.
+    private static final double COMPONENT_TOLERANCE = VehicleConstraintSolver.POSITION_TOLERANCE / Math.sqrt(3);
 
     Solution solve(List<CarriageDefinition> definitions, List<CouplingConnection> connections,
                    Map<UUID, Double> proposed, Map<UUID, Double> pinned, Solution previous, FixedEndpoint fixedEndpoint) {
+        if (!CarriageDefinition.linkedPlateIds(definitions, connections).isEmpty()) {
+            return solve(new ArticulatedCarriageSolver(solver, definitions, connections, proposed, pinned, fixedEndpoint));
+        }
         return solve(new Problem(definitions, connections, proposed, pinned, previous, fixedEndpoint));
     }
 
-    private Solution solve(Problem problem) {
+    abstract static class Constraints {
+        int rows;
+        abstract double[] initial();
+        abstract void evaluate(double[] x, double[] residual);
+        abstract void differentiate(double[] x, double[] residual, double[][] columns);
+        abstract void propose(double[] x, double[] step, double[] candidate);
+        abstract Solution solution();
+        abstract String worst(double[] residual);
+    }
+
+    private Solution solve(Constraints problem) {
         double[] x = problem.initial();
         double[] residual = new double[problem.rows];
         problem.evaluate(x, residual);
-        if (maxAbs(residual) <= VehicleConstraintSolver.POSITION_TOLERANCE) return problem.solution();
+        if (maxAbs(residual) <= COMPONENT_TOLERANCE) return problem.solution();
 
         var equations = new NormalEquations(x.length, residual.length);
         double[] candidate = new double[x.length];
@@ -66,13 +81,13 @@ final class SimultaneousConstraintSolver {
                 damping *= 10;
             }
             if (!accepted) break;
-            if (maxAbs(residual) <= VehicleConstraintSolver.POSITION_TOLERANCE) return problem.solution();
+            if (maxAbs(residual) <= COMPONENT_TOLERANCE) return problem.solution();
         }
         throw new ConstraintFailure("Position constraints are incompatible or exceed the solve budget; "
                 + problem.worst(residual) + ". No position was committed.");
     }
 
-    private final class Problem {
+    private final class Problem extends Constraints {
         final List<Body> bodies = new ArrayList<>();
         final List<Support> supports = new ArrayList<>();
         final List<Link> links = new ArrayList<>();
@@ -86,7 +101,6 @@ final class SimultaneousConstraintSolver {
         final double[] values;
         final boolean[] angular;
         int variables;
-        int rows;
 
         Problem(List<CarriageDefinition> definitions, List<CouplingConnection> connections,
                 Map<UUID, Double> proposed, Map<UUID, Double> pinned, Solution previous, FixedEndpoint fixedEndpoint) {
@@ -347,6 +361,12 @@ final class SimultaneousConstraintSolver {
                 result[row++] = moment.dot(up) / scale;
             } else {
                 tangent = tangent.normalized();
+                if (Math.abs(body.freeSeatSpan) > VehicleConstraintSolver.POSITION_TOLERANCE) {
+                    Support support = body.supports.get(0);
+                    BogeyPosition bogey = bogeyPositions[support.slot()];
+                    tangent = VehicleConstraintSolver.seatTangent(solver.path, body.freeSeatSpan,
+                            support.definition(), bogey.distance(), bogey.pivot().subtract(bogey.offRailOffset()), tangent);
+                }
                 result[row++] = tangent.dot(up);
                 result[row++] = tangent.dot(right);
             }
@@ -518,6 +538,7 @@ final class SimultaneousConstraintSolver {
         final List<Link> links = new ArrayList<>();
         int fitRow;
         boolean anchored;
+        final double freeSeatSpan;
         Support reference;
         Vector localOrigin;
         double spanSquared;
@@ -526,6 +547,7 @@ final class SimultaneousConstraintSolver {
             this.definition = definition;
             this.index = index;
             this.slot = slot;
+            this.freeSeatSpan = VehicleConstraintSolver.freeSeatSpan(definition);
         }
 
         int fitRows() {

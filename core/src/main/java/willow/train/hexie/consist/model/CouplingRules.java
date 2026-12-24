@@ -7,6 +7,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BiPredicate;
+import willow.train.hexie.base.space.payload.CouplerCellData;
 
 /**
  * Coupling compatibility and direct-only mating rules.
@@ -17,11 +18,15 @@ import java.util.function.BiPredicate;
  */
 public final class CouplingRules {
     public static final String SCHARFENBERG_MODEL = "hexie:scharfenberg";
+    public static final String SEAT_MODEL = CouplerCellData.ARTICULATED_SEAT;
+    public static final String PLATE_MODEL = CouplerCellData.ARTICULATED_PLATE;
 
     private static final Set<String> DIRECT_ONLY = ConcurrentHashMap.newKeySet();
 
     static {
         DIRECT_ONLY.add(SCHARFENBERG_MODEL);
+        DIRECT_ONLY.add(SEAT_MODEL);
+        DIRECT_ONLY.add(PLATE_MODEL);
     }
 
     private CouplingRules() {}
@@ -38,6 +43,14 @@ public final class CouplingRules {
         return DIRECT_ONLY.contains(CouplerAdapter.canonicalizeModel(model));
     }
 
+    public static boolean isSeat(CouplingEndpoint ep) {
+        return ep != null && ep.kind() == CouplingKind.ARTICULATED && SEAT_MODEL.equals(ep.model());
+    }
+
+    public static boolean isPlate(CouplingEndpoint ep) {
+        return ep != null && ep.kind() == CouplingKind.ARTICULATED && PLATE_MODEL.equals(ep.model());
+    }
+
     /**
      * Legacy HeXie mating rule with canonical {@code "hexie:knuckle"} / legacy
      * {@code "railways:knuckle"} alias equivalence.
@@ -45,6 +58,11 @@ public final class CouplingRules {
     public static boolean compatible(CouplingEndpoint first, CouplingEndpoint second) {
         Objects.requireNonNull(first, "first");
         Objects.requireNonNull(second, "second");
+        if (!first.kind().isRigid() || !second.kind().isRigid()) {
+            return first.kind() == CouplingKind.ARTICULATED && second.kind() == CouplingKind.ARTICULATED
+                    && first.adapter() == null && second.adapter() == null
+                    && CouplerCellData.isArticulatedPair(first.model(), second.model());
+        }
         String firstModel = CouplerAdapter.canonicalizeModel(first.model());
         String secondModel = CouplerAdapter.canonicalizeModel(second.model());
         String firstEffective = CouplerAdapter.canonicalizeModel(first.effectiveModel());
@@ -56,15 +74,9 @@ public final class CouplingRules {
         return firstEffective.equals(secondEffective);
     }
 
-    /**
-     * Returns {@code true} when two endpoints can legally form a mechanical coupling: both must be
-     * non-null, {@link CouplingKind#RIGID}, and compatible under {@link #compatible}.
-     */
+    /** Articulations are direct seat-to-plate connections. Ordinary heads use their exposed models. */
     public static boolean canCouple(CouplingEndpoint first, CouplingEndpoint second) {
-        return first != null && second != null
-                && first.kind() == CouplingKind.RIGID
-                && second.kind() == CouplingKind.RIGID
-                && compatible(first, second);
+        return first != null && second != null && compatible(first, second);
     }
 
     /**

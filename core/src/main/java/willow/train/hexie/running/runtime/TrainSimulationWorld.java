@@ -140,6 +140,7 @@ public final class TrainSimulationWorld {
         public double headDistanceM(int direction) {
             double head = direction < 0 ? Double.POSITIVE_INFINITY : Double.NEGATIVE_INFINITY;
             for (BogeyPosition bogey : runtime.placement().bogeyPositions().values()) {
+                if (bogey.seatDriven()) continue;
                 head = direction < 0 ? Math.min(head, bogey.distance()) : Math.max(head, bogey.distance());
             }
             return Double.isFinite(head) ? head : Double.NaN;
@@ -560,7 +561,11 @@ public final class TrainSimulationWorld {
         Solution prevRuntimePlacement = rt.placement;
         Solution prevCurrentPlacement = st.currentPlacement;
 
-        rt.setFloorOffset(carriageId, canonicalOffset);
+        try {
+            rt.setFloorOffset(carriageId, canonicalOffset);
+        } catch (IllegalStateException incompatibleHeight) {
+            return false;
+        }
         st.currentPlacement = rt.placement();
         ConsistTopology updatedTopo;
         try {
@@ -1131,7 +1136,6 @@ public final class TrainSimulationWorld {
         if (firstHook == null || secondHook == null) {
             throw new IllegalArgumentException("Coupler does not belong to the selected carriage");
         }
-        CouplingRules.requireRigid(firstHook, secondHook);
         if (!CouplingRules.canCouple(firstHook, secondHook)) {
             throw new IllegalArgumentException(
                     "车钩型号不匹配：" + firstHook.effectiveModel() + " / " + secondHook.effectiveModel());
@@ -1256,8 +1260,8 @@ public final class TrainSimulationWorld {
         }
 
         BodyPose body1 = runtime.placement().bodyPoses().get(owner1);
-        BogeyPosition ref1 = runtime.placement().bogeyPositions().get(def1.referenceBogey().id());
-        BogeyPosition ref2 = runtime.placement().bogeyPositions().get(def2.referenceBogey().id());
+        BogeyPosition ref1 = VehicleContactPreparation.travelReference(runtime, def1);
+        BogeyPosition ref2 = VehicleContactPreparation.travelReference(runtime, def2);
         if (body1 == null || ref1 == null || ref2 == null) return false;
 
         TrackGeometry.Vector facing1 = body1.rotate(e1.rotated(new Point3(0.0, 0.0, -1.0)));
@@ -1535,13 +1539,25 @@ public final class TrainSimulationWorld {
         if (rtB != null) syncCarriageSpacesAndFrames(topoB, stateB);
     }
 
+    /** Only rail contacts can identify the occupied branch, even when the end car hangs from a seat. */
+    private static BogeyPosition railAnchor(ConsistState state, ConsistTopology topo, UUID preferredCar) {
+        Solution placement = state.runtime.placement();
+        boolean fromRear = preferredCar.equals(topo.rearCarriageId());
+        for (int i = 0, n = topo.carriageCount(); i < n; i++) {
+            UUID id = topo.orderedCarriages().get(fromRear ? n - 1 - i : i);
+            CarriageDefinition def = placement.bodyPoses().containsKey(id)
+                    ? state.runtime.definition(id) : topo.definitions().get(id);
+            BogeyDefinition ref = placement.railReference(def);
+            if (ref != null) return placement.bogeyPositions().get(ref.id());
+        }
+        return null;
+    }
+
     private MergeDomain resolveMergeDomain(
             ConsistState stateA, ConsistTopology topoA, UUID firstCarriage,
             ConsistState stateB, ConsistTopology topoB, UUID secondCarriage) {
-        BogeyDefinition refBogeyA = stateA.runtime.definition(firstCarriage).referenceBogey();
-        BogeyPosition refPosA = stateA.runtime.placement().bogeyPositions().get(refBogeyA.id());
-        BogeyDefinition refBogeyB = stateB.runtime.definition(secondCarriage).referenceBogey();
-        BogeyPosition refPosB = stateB.runtime.placement().bogeyPositions().get(refBogeyB.id());
+        BogeyPosition refPosA = railAnchor(stateA, topoA, firstCarriage);
+        BogeyPosition refPosB = railAnchor(stateB, topoB, secondCarriage);
         if (refPosA == null || refPosB == null) {
             throw new IllegalStateException("Missing bogey placement for coupling approach");
         }
@@ -1560,13 +1576,13 @@ public final class TrainSimulationWorld {
             for (UUID cid : topoA.orderedCarriages()) {
                 for (BogeyDefinition bd : stateA.runtime.definition(cid).bogeys()) {
                     BogeyPosition bp = stateA.runtime.placement().bogeyPositions().get(bd.id());
-                    if (bp != null) neededEdges.add(bindA.locateEdge(bp.distance()).edgeId());
+                    if (bp != null && !bp.seatDriven()) neededEdges.add(bindA.locateEdge(bp.distance()).edgeId());
                 }
             }
             for (UUID cid : topoB.orderedCarriages()) {
                 for (BogeyDefinition bd : stateB.runtime.definition(cid).bogeys()) {
                     BogeyPosition bp = stateB.runtime.placement().bogeyPositions().get(bd.id());
-                    if (bp != null) neededEdges.add(bindB.locateEdge(bp.distance()).edgeId());
+                    if (bp != null && !bp.seatDriven()) neededEdges.add(bindB.locateEdge(bp.distance()).edgeId());
                 }
             }
 
@@ -1708,24 +1724,23 @@ public final class TrainSimulationWorld {
         if (state == null || state.routeBinding == null) return Optional.empty();
         ConsistTopology topo = consists.consist(trainId).orElse(null);
         if (topo == null || topo.orderedCarriages().isEmpty()) return Optional.empty();
-        UUID leadCar = topo.orderedCarriages().get(0);
-        CarriageDefinition def = state.currentPlacement.bodyPoses().containsKey(leadCar)
-                ? state.runtime.definition(leadCar)
-                : topo.definitions().get(leadCar);
-        if (def == null || def.bogeys().isEmpty()) return Optional.empty();
-
         ActiveApproach active = findApproachForTrain(trainId);
         boolean reversedInSharedDomain = active != null && active.reverseSecond && active.trainB.equals(trainId);
 
         BogeyPosition leadBogey = null;
-        for (BogeyDefinition bd : def.bogeys()) {
-            BogeyPosition bp = state.currentPlacement.bogeyPositions().get(bd.id());
-            if (bp == null) continue;
-            if (leadBogey == null
-                    || (!reversedInSharedDomain && bp.distance() > leadBogey.distance())
-                    || (reversedInSharedDomain && bp.distance() < leadBogey.distance())) {
-                leadBogey = bp;
+        for (UUID car : topo.orderedCarriages()) {
+            CarriageDefinition def = state.currentPlacement.bodyPoses().containsKey(car)
+                    ? state.runtime.definition(car) : topo.definitions().get(car);
+            for (BogeyDefinition bd : def.bogeys()) {
+                BogeyPosition bp = state.currentPlacement.bogeyPositions().get(bd.id());
+                if (bp == null || bp.seatDriven()) continue;
+                if (leadBogey == null
+                        || (!reversedInSharedDomain && bp.distance() > leadBogey.distance())
+                        || (reversedInSharedDomain && bp.distance() < leadBogey.distance())) {
+                    leadBogey = bp;
+                }
             }
+            if (leadBogey != null) break;
         }
         if (leadBogey == null) return Optional.empty();
         RouteBinding.EdgePosition ep = state.routeBinding.locateEdge(leadBogey.distance());
@@ -1760,7 +1775,9 @@ public final class TrainSimulationWorld {
 
     private static Optional<ConsistStateCodec.TrackAnchor> trackAnchorFromDefinition(ConsistState state, CarriageDefinition def) {
         if (def == null || def.bogeys().isEmpty()) return Optional.empty();
-        BogeyDefinition refBogey = def.referenceBogey();
+        BogeyDefinition refBogey = state.currentPlacement.railReference(def);
+        // SavedData needs the lead car's centre even if it has no rail contacts of its own.
+        if (refBogey == null) refBogey = def.referenceBogey();
         BogeyPosition bp = state.currentPlacement.bogeyPositions().get(refBogey.id());
         if (bp == null) return Optional.empty();
         double centerDist = bp.distance() - (refBogey.offset() + refBogey.mount().trackPivot().z());
@@ -1843,7 +1860,8 @@ public final class TrainSimulationWorld {
             spacings[i] = spacing;
         }
 
-        // Compute exact forward/rear bogey envelope across ALL carriages so every bogey lands strictly inside [minD, maxD].
+        // Suspended plates can overhang a track end. Only rail contacts need clearance.
+        Set<UUID> linkedPlates = CarriageDefinition.linkedPlateIds(orientedDefs, topology.connections());
         double maxRelBogey = 0.0;
         double minRelBogey = 0.0;
         double relCenter = 0.0;
@@ -1853,6 +1871,7 @@ public final class TrainSimulationWorld {
             }
             CarriageDefinition def = orientedDefs.get(i);
             for (BogeyDefinition b : def.bogeys()) {
+                if (linkedPlates.contains(b.id())) continue;
                 double off = b.offset() + b.mount().trackPivot().z();
                 maxRelBogey = Math.max(maxRelBogey, relCenter + off);
                 minRelBogey = Math.min(minRelBogey, relCenter + off);
@@ -1920,6 +1939,7 @@ public final class TrainSimulationWorld {
         int maxBogeySeg = Integer.MIN_VALUE;
         TrackRoute currentRoute = binding.route();
         for (BogeyPosition bp : state.runtime.placement().bogeyPositions().values()) {
+            if (bp.seatDriven()) continue;
             double clamped = Math.max(currentRoute.minimumDistance(), Math.min(currentRoute.maximumDistance(), bp.distance()));
             int segIdx = currentRoute.segmentIndex(clamped);
             if (segIdx < minBogeySeg) minBogeySeg = segIdx;
@@ -1965,17 +1985,7 @@ public final class TrainSimulationWorld {
 
         // No replacement rails were reported for the break between the wheels.
         if (patches.isEmpty()) return false;
-        UUID leadCar = topology.orderedCarriages().get(0);
-        CarriageDefinition orientedLead = state.runtime.placement().bodyPoses().containsKey(leadCar)
-                ? state.runtime.definition(leadCar)
-                : null;
-        if (orientedLead == null || orientedLead.bogeys().isEmpty()) {
-            CarriageDefinition rawLead = topology.definitions().get(leadCar);
-            if (rawLead == null || rawLead.bogeys().isEmpty()) return false;
-            orientedLead = isEffectiveCarriageReversed(topology, leadCar) ? VehicleRuntimeConsistOps.flipDefinition180(rawLead) : rawLead;
-        }
-        BogeyDefinition refBogey = orientedLead.referenceBogey();
-        BogeyPosition refPos = state.runtime.placement().bogeyPositions().get(refBogey.id());
+        BogeyPosition refPos = railAnchor(state, topology, topology.orderedCarriages().get(0));
         if (refPos == null) return false;
 
         int index = currentRoute.segmentIndex(refPos.distance());
@@ -2014,6 +2024,7 @@ public final class TrainSimulationWorld {
             double deltaOffset = connected.anchorRouteDistanceM() - refPos.distance();
             // A coincident branch can match the pose of a wheel that still has its original rail.
             for (BogeyPosition bp : state.runtime.placement().bogeyPositions().values()) {
+                if (bp.seatDriven()) continue;
                 DirectedEdge old = binding.edges().get(currentRoute.segmentIndex(bp.distance()));
                 if (!net.hasEdge(old.edgeId())) continue;
                 int segment = connected.route().segmentIndex(bp.distance() + deltaOffset);
@@ -2591,13 +2602,13 @@ public final class TrainSimulationWorld {
                 || binding.network() == null || binding.edges().isEmpty()) return null;
         if (reversedInApproach(topo.trainId())) return null;
 
-        // The first bogey with a solved position is the scalar reference for every carriage.
+        // The first rail contact is the scalar reference for every carriage.
         for (UUID cid : topo.orderedCarriages()) {
             CarriageDefinition def = topo.definitions().get(cid);
             if (def == null) continue;
             for (BogeyDefinition bogey : def.bogeys()) {
                 BogeyPosition bp = sol.bogeyPositions().get(bogey.id());
-                if (bp == null) continue;
+                if (bp == null || bp.seatDriven()) continue;
                 TrackRoute route = binding.route();
                 double d = MathClamp.clamp(bp.distance(), route.minimumDistance(), route.maximumDistance());
                 int index = route.locate(d).segmentIndex();
@@ -2671,7 +2682,12 @@ public final class TrainSimulationWorld {
         var status = motionStatus(topo, state);
         boolean onTrack = anchor != null;
         var sol = state.currentPlacement;
-        List<TrainMotionProtocol.FallbackCarriagePose> poses = includeFallbackPoses
+        // Scalar rail samples cannot reconstruct an attached plate, or the chord used
+        // to guide a loose seat on a single-support car before coupling.
+        boolean articulated = (sol != null && sol.bogeyPositions().values().stream().anyMatch(BogeyPosition::seatDriven))
+                || topo.definitions().values().stream().anyMatch(car -> car.bogeys().size() == 1
+                        && car.couplings().stream().anyMatch(CouplingRules::isSeat));
+        List<TrainMotionProtocol.FallbackCarriagePose> poses = includeFallbackPoses || articulated
                 ? posesFor(topo, state).fallback() : List.of();
         return new TrainMotionProtocol.TrainMotionEntry(topo.trainId(), status.metaRevision(), status.derailStatus(),
                 onTrack, status.stopped(), status.speedMps(), status.accelMps2(),
@@ -2793,6 +2809,7 @@ public final class TrainSimulationWorld {
                         new Point3(lead.x(), lead.y(), lead.z()),
                         new Point3(trail.x(), trail.y(), trail.z())));
                 for (BogeyDefinition bogey : def.bogeys()) {
+                    if (!bogey.geometry().hasWheels()) continue;
                     BogeyPosition bpos = sol.bogeyPositions().get(bogey.id());
                     if (bpos != null) {
                         TrackGeometry.Vector wp = bpos.position();

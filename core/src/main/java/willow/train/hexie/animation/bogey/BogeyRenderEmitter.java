@@ -17,6 +17,7 @@ import willow.train.hexie.render.ModelPartRef;
 import willow.train.hexie.render.RenderPose;
 import willow.train.hexie.render.scene.PoseBatch;
 import willow.train.hexie.running.bogey.BogeyTuning;
+import willow.train.hexie.running.bogey.BuiltinBogeyModel;
 
 /**
  * Assembles bogey frames, suspension and wheels for world blocks, previews and running trains.
@@ -49,6 +50,8 @@ public final class BogeyRenderEmitter {
     public static final String DT206_WHEEL = "hexie:block/bogey/dt206/wheel";
     public static final String SKTB200_FRAME = "hexie:block/bogey/sktb200/frame";
     public static final String SKTB200_WHEEL = "hexie:block/bogey/sktb200/wheel";
+    public static final String ARTICULATED_PLATE_TOP = "hexie:block/bogey/articulated_plate/top";
+    public static final String BOLSTER_SUFFIX = "#bogey_bolster";
 
     public static final String CRH1A_MOTOR_FRAME = "hexie:block/bogey/crh1a_motor/frame";
     public static final String CRH1A_MOTOR_WHEEL = "hexie:block/bogey/crh1a_motor/wheel";
@@ -85,6 +88,7 @@ public final class BogeyRenderEmitter {
         all.add(DT206_WHEEL);
         all.add(SKTB200_FRAME);
         all.add(SKTB200_WHEEL);
+        all.add(ARTICULATED_PLATE_TOP);
         all.add(CRH1A_MOTOR_FRAME);
         all.add(CRH1A_MOTOR_WHEEL);
         all.add(CRH1A_TRAILER_FRAME);
@@ -180,13 +184,24 @@ public final class BogeyRenderEmitter {
         double heightOffset = BogeyTuning.heightOffset(safeHeight);
         // Floor stays fixed at the host block cell (0,0,0) in BOTH building and running views;
         // the bogey and bolster beneath it shift vertically by -heightOffset to match the set floor height.
-        double by = restY - heightOffset;
+        // The wheel-less plate mates at the underside of the host floor, independent of suspension height.
+        double by = isArticulatedPlate(bogeyIdOrPath) ? 0.0 : restY - heightOffset;
         Vec floorOff = new Vec(0.0, 0.0, 0.0);
         return new BogeyTopPlacement(separateFloor, separateFloor && !headMounted,
                 new Vec(disp.x(), by, disp.z()), floorOff, reversed);
     }
 
     private BogeyRenderEmitter() {}
+
+    public static boolean isArticulatedPlate(String bogeyIdOrPath) {
+        return BuiltinBogeyModel.byId(bogeyIdOrPath) == BuiltinBogeyModel.ARTICULATED_PLATE;
+    }
+
+    /** The plate is a floor attachment with a directly baked model and no blockstate. */
+    public static String bolsterGeometry(String bogeyIdOrPath, String blockStateKey) {
+        if (isArticulatedPlate(bogeyIdOrPath)) return ARTICULATED_PLATE_TOP;
+        return blockStateKey == null || blockStateKey.isBlank() ? null : blockStateKey + BOLSTER_SUFFIX;
+    }
 
     /**
      * North-forward models use -Z as the tangent. The solver provides the pivot directly,
@@ -249,6 +264,8 @@ public final class BogeyRenderEmitter {
             QjRunningGearKinematics.SpeedTracker speedTracker,
             boolean isSouthOrEast) {
 
+        // Plate geometry belongs entirely to the floor attachment, never to animated running gear.
+        if (isArticulatedPlate(bogeyIdOrPath)) return List.of();
         String key = normalizeKey(bogeyIdOrPath);
         double effectiveWheelAngle = reversed ? -wheelAngleDeg : wheelAngleDeg;
         Mat4 bodyMat = bodyInBogey != null ? bodyInBogey : Mat4.IDENTITY;
@@ -365,7 +382,7 @@ public final class BogeyRenderEmitter {
     }
 
     private static int wheelCount(String key) {
-        if (CUSTOM_ANIMATORS.containsKey(key) || isSteam(key)) return 0;
+        if (isArticulatedPlate(key) || CUSTOM_ANIMATORS.containsKey(key) || isSteam(key)) return 0;
         return switch (key) {
             case "pk209p", "pk209p_backward", "df11g", "df11g_backward" -> 3;
             default -> 2;

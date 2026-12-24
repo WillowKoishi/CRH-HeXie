@@ -8,14 +8,10 @@ public enum CouplingKind {
         return this == RIGID;
     }
 
-    /**
-     * Enforces the legacy HeXie rigid-only coupling constraint contract, throwing
-     * {@link UnsupportedOperationException} for non-{@link #RIGID} endpoints.
-     */
+    /** For callers that specifically require an ordinary hook and arm. */
     public void requireRigid() {
         if (this != RIGID) {
-            throw new UnsupportedOperationException(
-                    "Articulated constraints require their own animation/constraint adapter");
+            throw new UnsupportedOperationException("This operation requires a rigid coupling");
         }
     }
 }

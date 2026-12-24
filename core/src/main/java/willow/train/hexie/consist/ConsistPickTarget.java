@@ -460,7 +460,15 @@ public final class ConsistPickTarget implements PickableTarget {
         int mount = -1;
         BoxHit best = null;
         for (int i = 0; i < bogeys.size(); i++) {
-            var hit = ray.intersect(bogeyBounds(bogeys.get(i)), limit);
+            var bogey = bogeys.get(i);
+            AABB bounds;
+            if (bogey.geometry().hasWheels()) {
+                bounds = bogeyBounds(bogey);
+            } else {
+                var center = def.baseBogeys().get(i).mount().bodyPoint();
+                bounds = CarriagePickVolumes.plateBounds(center.x(), center.y() - .5, center.z());
+            }
+            var hit = ray.intersect(bounds, limit);
             if (hit == null || (hit.t() == limit && (cell != null || best != null))) continue;
             mount = i;
             best = hit;

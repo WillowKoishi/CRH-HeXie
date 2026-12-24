@@ -34,8 +34,10 @@ import willow.train.hexie.packs.crh1a.Crh1aPack;
 import willow.train.hexie.packs.crh2a.Crh2aPack;
 import willow.train.hexie.packs.series25.Series25Pack;
 import willow.train.hexie.packs.ss7d.Ss7dPack;
+import willow.train.hexie.running.coupler.ArticulatedCouplers;
 import willow.train.hexie.running.coupler.CouplerCatalog;
 import willow.train.hexie.running.coupler.CouplerRegistry;
+import willow.train.hexie.running.kinematics.VehicleConstraintSolver;
 import willow.train.hexie.running.runtime.TrainSimulationWorld;
 import willow.train.hexie.running.runtime.VehicleRuntime;
 
@@ -90,7 +92,8 @@ final class CouplerInteractions {
 
     boolean isCoupler(BlockStateData state) {
         BlockId id = state.blockId();
-        if (Crh2aPack.AUTO_COUPLER_ID.equals(id)
+        if (ArticulatedCouplers.SEAT.id().equals(id)
+                || Crh2aPack.AUTO_COUPLER_ID.equals(id)
                 || hasMovableKnuckle(id)
                 || Crh1aPack.SCHARFENBERG_COUPLER_ID.equals(id)
                 || Crh1aPack.ENDFACE_ID.equals(id)
@@ -224,7 +227,7 @@ final class CouplerInteractions {
         }
 
         private CouplerAction mount(CouplerAdapter held) {
-            if (!allowsCouplerAdapters(blockId)) return reject("此车钩不支持转换器");
+            if (!ep.kind().isRigid() || !allowsCouplerAdapters(blockId)) return reject("此车钩不支持转换器");
             if (busy()) return reject("请先解挂后再更换转换器");
 
             String model = ep.effectiveModel();
@@ -294,7 +297,8 @@ final class CouplerInteractions {
                     || !previous.dimensionId().equals(topology.dimensionId())) {
                 selections.put(req.playerId(), new CouplerSelection(
                         trainId, carriageId, ep.id(), cell, topology.dimensionId(), tick));
-                return action(Kind.SELECTED, "已选中车钩");
+                return action(Kind.SELECTED, CouplingRules.isSeat(ep) ? "已选中铰接座，请右键铰接盘"
+                        : CouplingRules.isPlate(ep) ? "已选中铰接盘，请右键铰接座" : "已选中车钩");
             }
             selections.remove(req.playerId());
             if (previous.endpointId().equals(ep.id())) return action(Kind.DESELECTED, "已取消选择");
@@ -315,23 +319,23 @@ final class CouplerInteractions {
             if (first.trainId().equals(trainId)) return reject("同一列车的车钩不能互相挂接");
             if (first.derailState().isDerailed() || topology.derailState().isDerailed()) return reject("脱轨列车无法挂接");
 
-            TextSpec blocked = couplingObstruction(firstSpace.worldPose(), firstEp, space.worldPose(), ep,
-                    topology.dimensionId(), req.obstructionChecker());
-            if (blocked != null) return reject(blocked);
-            if (!firstEp.kind().isRigid() || !ep.kind().isRigid()) return reject("此车钩不支持手动挂接");
             if (!CouplingRules.canCouple(firstEp, ep)) {
+                if (!firstEp.kind().isRigid() || !ep.kind().isRigid()) return reject("铰接座只能与铰接盘挂接");
                 return reject("车钩型号不匹配：" + firstEp.effectiveModel() + " / " + ep.effectiveModel());
             }
-            return couple(first.trainId(), firstCar, firstEp.id());
+            boolean live = runtime(first.trainId()) != null && runtime(trainId) != null;
+            TextSpec blocked = couplingObstruction(firstSpace.worldPose(), firstEp, space.worldPose(), ep,
+                    topology.dimensionId(), req.obstructionChecker(), live);
+            if (blocked != null) return reject(blocked);
+            return couple(first.trainId(), firstCar, firstEp.id(), live);
         }
 
-        private CouplerAction couple(UUID firstTrain, UUID firstCar, UUID firstEndpoint) {
+        private CouplerAction couple(UUID firstTrain, UUID firstCar, UUID firstEndpoint, boolean live) {
             ConsistEnd firstEnd = consists.resolveCouplingEnd(firstTrain, firstCar, firstEndpoint).orElse(null);
             ConsistEnd secondEnd = consists.resolveCouplingEnd(trainId, carriageId, ep.id()).orElse(null);
             if (firstEnd == null || secondEnd == null) return reject("只能使用列车端部的空闲车钩进行挂接");
 
             try {
-                boolean live = runtime(firstTrain) != null && runtime(trainId) != null;
                 if (live) {
                     if (!simulationWorld.beginCouplingApproach(firstTrain, firstCar, firstEndpoint,
                             trainId, carriageId, ep.id(), 0.5)) return reject("挂接失败");
@@ -344,7 +348,10 @@ final class CouplerInteractions {
                 }
                 clearEndpoint(firstEndpoint);
                 clearEndpoint(ep.id());
-                return action(Kind.COUPLED, live ? "开始挂接" : "已挂接");
+                return action(Kind.COUPLED, live && !consists.isEndpointConnected(firstTrain, firstEndpoint)
+                        ? "开始挂接" : "已挂接");
+            } catch (VehicleConstraintSolver.ConstraintFailure ex) {
+                return reject(ep.kind().isRigid() ? "车钩无法对齐" : "铰接盘无法对准铰接座正上方，请检查安装高度和位置");
             } catch (IllegalArgumentException | IllegalStateException ex) {
                 return reject(ex.getMessage() != null ? ex.getMessage() : "挂接失败");
             }

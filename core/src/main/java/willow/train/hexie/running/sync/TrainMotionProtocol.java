@@ -20,6 +20,7 @@ import willow.train.hexie.base.network.PacketCodec;
 import willow.train.hexie.base.network.PacketId;
 import willow.train.hexie.base.network.StreamPacketCodec;
 import willow.train.hexie.consist.model.DerailState;
+import willow.train.hexie.running.bogey.BuiltinBogeyModel;
 
 /**
  * Pure-Java binary codecs for Channel 2 on-track scalar train motion synchronization and rare
@@ -49,6 +50,11 @@ public final class TrainMotionProtocol {
     public static final PacketId TRAIN_MOTION_S2C = PacketId.hexie("running_train_motion");
 
     private TrainMotionProtocol() {}
+
+    private static boolean validWheelRadius(String modelId, float radius) {
+        return Float.isFinite(radius) && (radius > 0
+                || (radius == 0 && BuiltinBogeyModel.byId(modelId) == BuiltinBogeyModel.ARTICULATED_PLATE));
+    }
 
     /**
      * Static per-bogey metadata sent only on train join/topology change.
@@ -84,8 +90,8 @@ public final class TrainMotionProtocol {
             if (modelId == null || modelId.isBlank()) {
                 throw new IllegalArgumentException("BogeyMeta modelId must be non-blank");
             }
-            if (!Float.isFinite(wheelRadiusM) || wheelRadiusM <= 0.0f) {
-                throw new IllegalArgumentException("BogeyMeta wheelRadiusM must be positive finite: " + wheelRadiusM);
+            if (!validWheelRadius(modelId, wheelRadiusM)) {
+                throw new IllegalArgumentException("Invalid wheel radius for " + modelId + ": " + wheelRadiusM);
             }
             if (!Float.isFinite(mountX) || !Float.isFinite(mountY) || !Float.isFinite(mountZ)) {
                 throw new IllegalArgumentException("BogeyMeta mount coordinates must be finite");
@@ -281,8 +287,8 @@ public final class TrainMotionProtocol {
                     UUID bogeyId = readUuid(in);
                     String modelId = readString(in, MAX_ID_BYTES);
                     float wheelRadius = readFiniteFloat(in, "wheelRadiusM");
-                    if (wheelRadius <= 0.0f) {
-                        throw new IOException("Non-positive wheelRadiusM: " + wheelRadius);
+                    if (!validWheelRadius(modelId, wheelRadius)) {
+                        throw new IOException("Invalid wheel radius for " + modelId + ": " + wheelRadius);
                     }
                     boolean bogeyRev = in.readBoolean();
                     float mx = readFiniteFloat(in, "mountX");

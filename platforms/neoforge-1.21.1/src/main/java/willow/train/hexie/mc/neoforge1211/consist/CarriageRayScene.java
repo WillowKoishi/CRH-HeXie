@@ -1,6 +1,7 @@
 package willow.train.hexie.mc.neoforge1211.consist;
 
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import net.minecraft.world.level.EmptyBlockGetter;
@@ -25,12 +26,14 @@ import willow.train.hexie.carbody.geometry.PackHeadGeometryCatalog;
 import willow.train.hexie.consist.CarriagePickVolumes;
 import willow.train.hexie.consist.ConsistPickTarget.HitPayload;
 import willow.train.hexie.consist.ConsistPickTarget;
+import willow.train.hexie.consist.sync.CarriageInteractionProtocol.CarriageAttachmentsMsg;
 import willow.train.hexie.mc.neoforge1211.codec.BlockStateCodec;
 import willow.train.hexie.mc.neoforge1211.host.ClientRayPicker;
 import willow.train.hexie.mc.neoforge1211.host.NeoForgeRayPickBridge;
 import willow.train.hexie.mc.neoforge1211.signage.PanelAttachmentSurface;
 import willow.train.hexie.mc.neoforge1211.world.NeoForgeLevelBlockSpace;
 import willow.train.hexie.running.bogey.BogeySupportResolver;
+import willow.train.hexie.running.bogey.BuiltinBogeyModel;
 import willow.train.hexie.running.coupler.CouplerCatalog;
 import willow.train.hexie.running.runtime.TrainSimulationWorld.ClientCarriagePose;
 import willow.train.hexie.signage.PanelConversionCatalog;
@@ -49,6 +52,8 @@ public final class CarriageRayScene {
     static final class Owners {
         final double radius;
         private RayIndex<Cell> tree;
+        private CarriageAttachmentsMsg attachmentSnapshot;
+        private List<CarriageAttachmentsMsg.AttachmentEntry> bogeys = List.of();
 
         private Owners(double radius) {
             this.radius = radius;
@@ -77,6 +82,17 @@ public final class CarriageRayScene {
             }
             tree = index;
             return index;
+        }
+
+        // A hand pick needs bogeys too. Only scan the entire decal list on attachment changes.
+        List<CarriageAttachmentsMsg.AttachmentEntry> bogeys(UUID carriageId) {
+            var current = NeoForgeConsistClientBridge.attachmentsFor(carriageId).orElse(null);
+            if (current != attachmentSnapshot) {
+                attachmentSnapshot = current;
+                bogeys = current == null ? List.of() : current.attachments().stream()
+                        .filter(entry -> entry.data().payload() instanceof BogeyAttachmentPayload).toList();
+            }
+            return bogeys;
         }
 
         private static double padding(BlockStateData state) {
@@ -175,14 +191,16 @@ public final class CarriageRayScene {
             implements RayIndex.Intersection<Cell, Hit>, ConsistPickTarget.CouplerPoseLookup {
         Hit nearest(Owners owners, double limit) {
             Hit best = owners.index(cells).nearest(ray, limit, this, Hit::distance);
-            if (!wrench) return best;
-            var attachments = NeoForgeConsistClientBridge.attachmentsFor(car.carriageId()).orElse(null);
-            if (attachments == null) return best;
-            for (var entry : attachments.attachments()) {
-                if (!(entry.data().payload() instanceof BogeyAttachmentPayload bp)) continue;
+            for (var entry : owners.bogeys(car.carriageId())) {
+                var bp = (BogeyAttachmentPayload) entry.data().payload();
+                // Plates can be selected by hand. Other bogeys still require a wrench.
+                boolean plate = BuiltinBogeyModel.byId(bp.bogey().bogeyTypeId()) == BuiltinBogeyModel.ARTICULATED_PLATE;
+                if (!wrench && !plate) continue;
                 var top = BogeySupportResolver.effectiveAttachedBogeyState(bp.bogey(), bp.xAxis(), null);
-                Hit gear = bogey(entry.anchorCell(), bp.bogey(), bp.xAxis(), top,
-                        best == null ? limit : best.distance());
+                double max = best == null ? limit : best.distance();
+                Hit gear = bogey(entry.anchorCell(), bp.bogey(), bp.xAxis(), top, max,
+                        plate ? PickSubPart.COUPLER_HEAD : PickSubPart.DEFAULT);
+                if (plate && gear == null) gear = plateCap(entry.anchorCell(), bp, max);
                 if (gear != null) best = gear;
             }
             return best;
@@ -257,19 +275,28 @@ public final class CarriageRayScene {
                 var root = cells.get(BogeySupportResolver.crh2aHeadRootFromMount(at, facing));
                 if (root == null || !(root.payload().orElse(null) instanceof HeadCellData.Crh2Head h)
                         || !h.bogeyEnabled()) return null;
-                return bogey(at, h.bogey(), facing.dx() != 0, null, max);
+                return bogey(at, h.bogey(), facing.dx() != 0, null, max, PickSubPart.DEFAULT);
             }
             if (!CarriageDynamicVisualEmitter.isStandaloneBogeyBlock(state)) return null;
             var data = state.payloadAs(BogeyCellData.class)
                     .orElseGet(() -> BogeySupportResolver.defaultStandaloneBogeyData(state, null));
-            return bogey(at, data, "x".equals(state.propertyOrDefault("axis", "z")), state, max);
+            return bogey(at, data, "x".equals(state.propertyOrDefault("axis", "z")), state, max, PickSubPart.DEFAULT);
         }
 
-        private Hit bogey(Cell at, BogeyCellData data, boolean xAxis, BlockStateData top, double max) {
-            if (data == null) return null;
+        private Hit bogey(Cell at, BogeyCellData data, boolean xAxis, BlockStateData top, double max, PickSubPart part) {
+            if (data == null || orch == null) return null;
             var gear = orch.pickBogey(car.carriageId(), at, data, xAxis, top, ray, max, partial);
             return gear == null ? null : new Hit(new HitPayload(car.trainId(), car.carriageId(), at,
-                    gear.face(), gear.point()), gear.distance());
+                    gear.face(), gear.point(), part), gear.distance());
+        }
+
+        private Hit plateCap(Cell at, BogeyAttachmentPayload bp, double max) {
+            // A bogey attachment has no block cell of its own. Keep the cap selectable even
+            // while the mesh or its first interpolated support pose is still loading.
+            var cap = ConsistPickTarget.raycastVolumes(car.trainId(), car.carriageId(), SpatialPicker.IDENTITY,
+                    List.of(CarriagePickVolumes.articulatedPlate(at, bp)),
+                    ray.origin(), ray.direction(), max).orElse(null);
+            return cap == null ? null : new Hit(cap, cap.localPoint().subtract(ray.origin()).length());
         }
 
         private Hit movingHit(Cell at, BlockStateData state, MovingPartRay.Hit part) {

@@ -95,7 +95,7 @@ final class VehicleRuntimeConsistOps {
         }
         double[] distances = new double[ids.size()];
         var links = planConnections(definitions, distances);
-        centerOnTrack(definitions, distances);
+        centerOnTrack(definitions, distances, links);
         rejectOverlaps(ids, definitions, distances);
 
         VehicleRuntime target;
@@ -164,26 +164,33 @@ final class VehicleRuntimeConsistOps {
     }
 
     /** Preserve the midpoint of the extreme wheel contacts unless an end of the route limits it. */
-    private void centerOnTrack(List<CarriageDefinition> defs, double[] distances) {
+    private void centerOnTrack(List<CarriageDefinition> defs, double[] distances, List<CouplingConnection> links) {
+        var driven = CarriageDefinition.linkedPlateIds(defs, links);
         double oldMin = Double.POSITIVE_INFINITY, oldMax = Double.NEGATIVE_INFINITY;
         double min = Double.POSITIVE_INFINITY, max = Double.NEGATIVE_INFINITY;
         for (int i = 0; i < defs.size(); i++) {
             for (var bogey : defs.get(i).bogeys()) {
-                double old = runtime.placement.bogeyPositions().get(bogey.id()).distance();
-                oldMin = Math.min(oldMin, old);
-                oldMax = Math.max(oldMax, old);
+                var old = runtime.placement.bogeyPositions().get(bogey.id());
+                if (!old.seatDriven()) {
+                    oldMin = Math.min(oldMin, old.distance());
+                    oldMax = Math.max(oldMax, old.distance());
+                }
+                if (driven.contains(bogey.id())) continue;
                 double next = cursor(distances[i], bogey);
                 min = Math.min(min, next);
                 max = Math.max(max, next);
             }
         }
+        if (!Double.isFinite(oldMin) || !Double.isFinite(min)) throw new IllegalStateException("OUT_OF_ROUTE");
         double lower = runtime.path.minimumDistance() + ROUTE_MARGIN - min;
         double upper = runtime.path.maximumDistance() - ROUTE_MARGIN - max;
         if (lower > upper) throw new IllegalStateException("OUT_OF_ROUTE");
         double shift = MathClamp.clamp((oldMin + oldMax) * .5 - (min + max) * .5, lower, upper);
         for (int i = 0; i < distances.length; i++) {
             distances[i] += shift;
-            for (var bogey : defs.get(i).bogeys()) runtime.path.sample(cursor(distances[i], bogey));
+            for (var bogey : defs.get(i).bogeys()) {
+                if (!driven.contains(bogey.id())) runtime.path.sample(cursor(distances[i], bogey));
+            }
         }
     }
 

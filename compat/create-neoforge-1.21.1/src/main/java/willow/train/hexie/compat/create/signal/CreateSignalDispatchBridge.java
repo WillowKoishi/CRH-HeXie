@@ -428,6 +428,7 @@ public final class CreateSignalDispatchBridge implements ExternalDispatchFeed {
             var placement = state.runtime().placement();
             traffic.trains.add(new Placement(state.trainId(), binding, placement));
             for (var bogey : placement.bogeyPositions().values()) {
+                if (bogey.seatDriven()) continue;
                 var position = binding.locateEdge(bogey.distance());
                 long edge = position.edgeId();
                 traffic.byEdge.put(edge, new Wheel(state.trainId(), position.edgeArcLengthM(), traffic.byEdge.get(edge)));

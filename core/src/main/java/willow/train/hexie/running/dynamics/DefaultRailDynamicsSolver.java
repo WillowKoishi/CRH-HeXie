@@ -11,6 +11,7 @@ import java.util.UUID;
 import willow.train.hexie.base.math.MathClamp;
 import willow.train.hexie.base.math.Point3;
 import willow.train.hexie.consist.model.BogeyDefinition;
+import willow.train.hexie.consist.model.BogeyGeometry;
 import willow.train.hexie.consist.model.CarriageDefinition;
 import willow.train.hexie.consist.model.CouplingConnection;
 import willow.train.hexie.consist.model.DerailState;
@@ -184,11 +185,6 @@ public final class DefaultRailDynamicsSolver implements DynamicsSolver {
 
         // Snapshot pre-tick positions for exact deltaS calculation.
         Solution beforeStep = runtime.placement();
-        Map<UUID, Double> beforeCarRefDist = new LinkedHashMap<>();
-        for (CarriageDefinition def : defs) {
-            UUID refBogey = def.referenceBogey().id();
-            beforeCarRefDist.put(def.id(), beforeStep.bogeyPositions().get(refBogey).distance());
-        }
 
         // Apply commanded throttle/brake inputs.
         for (var entry : input.commandsByCarriage().entrySet()) {
@@ -257,7 +253,7 @@ public final class DefaultRailDynamicsSolver implements DynamicsSolver {
         }
 
         // 7. Build normal/at-track-end output + API-2 ConsistMotionStep.
-        return buildNormalOutput(input, defs, beforeCarRefDist, nextDerailState, hitTrackEnd);
+        return buildNormalOutput(input, defs, beforeStep, nextDerailState, hitTrackEnd);
     }
 
     private DynamicsOutput tickAlreadyDerailed(DynamicsInput input, List<CarriageDefinition> defs) {
@@ -323,7 +319,7 @@ public final class DefaultRailDynamicsSolver implements DynamicsSolver {
             for (int bi = 0, bn = bogeys.size(); bi < bn; bi++) {
                 BogeyDefinition bogey = bogeys.get(bi);
                 BogeyPosition pos = placement.bogeyPositions().get(bogey.id());
-                if (pos == null) continue;
+                if (pos == null || pos.seatDriven()) continue;
                 RouteBinding.EdgePosition edgePos = binding.locateEdge(pos.distance());
                 if (net == null ? removedIds.contains(edgePos.edgeId()) : !net.hasEdge(edgePos.edgeId())) {
                     // TrainSimulationWorld rebinds RouteBinding onto valid tangent-aligned replacement edges
@@ -352,7 +348,7 @@ public final class DefaultRailDynamicsSolver implements DynamicsSolver {
             for (var bogey : def.bogeys()) {
                 var pos = placement.bogeyPositions().get(bogey.id());
                 var prior = previous.bogeyPositions().get(bogey.id());
-                if (pos == null || prior == null) continue;
+                if (pos == null || prior == null || pos.seatDriven() || prior.seatDriven()) continue;
                 double before = prior.distance();
                 double delta = pos.distance() - before;
                 if (Math.abs(delta) < 1e-10 || (wheel != null && (delta > 0 ? before <= from : before >= from))) continue;
@@ -389,7 +385,7 @@ public final class DefaultRailDynamicsSolver implements DynamicsSolver {
                 CarriageDefinition def = runtime.definition(carId);
                 for (BogeyDefinition bogey : def.bogeys()) {
                     BogeyPosition pos = placement.bogeyPositions().get(bogey.id());
-                    if (pos == null) continue;
+                    if (pos == null || pos.seatDriven()) continue;
                     if ((dir > 0 && pos.distance() > extremeDist) || (dir < 0 && pos.distance() < extremeDist)) {
                         extremeDist = pos.distance();
                         extremeBogey = bogey.id();
@@ -428,7 +424,7 @@ public final class DefaultRailDynamicsSolver implements DynamicsSolver {
         for (CarriageDefinition def : defs) {
             for (BogeyDefinition bogey : def.bogeys()) {
                 BogeyPosition pos = runtime.placement().bogeyPositions().get(bogey.id());
-                if (pos == null) continue;
+                if (pos == null || pos.seatDriven()) continue;
                 if (pos.distance() <= minDist + 1e-3 || pos.distance() >= maxDist - 1e-3) return true;
             }
         }
@@ -439,33 +435,25 @@ public final class DefaultRailDynamicsSolver implements DynamicsSolver {
         Solution placement = runtime.placement();
         double maxStress = 0.0;
         for (CarriageDefinition def : defs) {
-            List<BogeyDefinition> bogeys = def.bogeys();
-            for (BogeyDefinition bogey : bogeys) {
+            BogeyDefinition low = null, high = null;
+            for (BogeyDefinition bogey : def.bogeys()) {
                 BogeyPosition bp = placement.bogeyPositions().get(bogey.id());
-                if (bp != null) {
-                    double offRail = Math.sqrt(bp.offRailOffset().dot(bp.offRailOffset()));
-                    maxStress = Math.max(maxStress, offRail);
-                }
+                if (bp == null || bp.seatDriven()) continue;
+                double offRail = Math.sqrt(bp.offRailOffset().dot(bp.offRailOffset()));
+                maxStress = Math.max(maxStress, offRail);
+                if (low == null || bogey.offset() < low.offset()) low = bogey;
+                if (high == null || bogey.offset() > high.offset()) high = bogey;
             }
-            if (bogeys.size() >= 2) {
-                BogeyDefinition low = bogeys.get(0), high = bogeys.get(0);
-                for (BogeyDefinition b : bogeys) {
-                    if (b.offset() < low.offset()) low = b;
-                    if (b.offset() > high.offset()) high = b;
-                }
-                if (!low.id().equals(high.id())) {
-                    Point3 deltaBody = high.mount().bodyPoint().plus(new Point3(
-                            -low.mount().bodyPoint().x(), -low.mount().bodyPoint().y(), -low.mount().bodyPoint().z()));
-                    double targetSpan = Math.sqrt(deltaBody.x() * deltaBody.x()
-                            + deltaBody.y() * deltaBody.y() + deltaBody.z() * deltaBody.z());
-                    BogeyPosition pLow = placement.bogeyPositions().get(low.id());
-                    BogeyPosition pHigh = placement.bogeyPositions().get(high.id());
-                    if (pLow != null && pHigh != null) {
-                        TrackGeometry.Vector diff = pHigh.track().position().subtract(pLow.track().position());
-                        double actualSpan = Math.sqrt(diff.dot(diff));
-                        maxStress = Math.max(maxStress, Math.abs(targetSpan - actualSpan));
-                    }
-                }
+            if (low != null && high != low) {
+                Point3 deltaBody = high.mount().bodyPoint().plus(new Point3(
+                        -low.mount().bodyPoint().x(), -low.mount().bodyPoint().y(), -low.mount().bodyPoint().z()));
+                double targetSpan = Math.sqrt(deltaBody.x() * deltaBody.x()
+                        + deltaBody.y() * deltaBody.y() + deltaBody.z() * deltaBody.z());
+                BogeyPosition pLow = placement.bogeyPositions().get(low.id());
+                BogeyPosition pHigh = placement.bogeyPositions().get(high.id());
+                TrackGeometry.Vector diff = pHigh.track().position().subtract(pLow.track().position());
+                double actualSpan = Math.sqrt(diff.dot(diff));
+                maxStress = Math.max(maxStress, Math.abs(targetSpan - actualSpan));
             }
         }
         for (CouplingConnection conn : runtime.connections()) {
@@ -495,6 +483,7 @@ public final class DefaultRailDynamicsSolver implements DynamicsSolver {
         List<Point3> ownBogeys = new ArrayList<>();
         for (CarriageDefinition def : defs) {
             for (BogeyDefinition bogey : def.bogeys()) {
+                if (!bogey.geometry().hasWheels()) continue;
                 BogeyPosition bp = placement.bogeyPositions().get(bogey.id());
                 if (bp != null) {
                     ownBogeys.add(toPoint3(bp.position()));
@@ -564,7 +553,7 @@ public final class DefaultRailDynamicsSolver implements DynamicsSolver {
     }
 
     private DynamicsOutput buildNormalOutput(DynamicsInput input, List<CarriageDefinition> defs,
-                                             Map<UUID, Double> beforeCarRefDist, DerailState derailState,
+                                             Solution beforeStep, DerailState derailState,
                                              boolean hitTrackEnd) {
         VehicleRuntime runtime = input.runtime();
         Solution placement = runtime.placement();
@@ -573,11 +562,28 @@ public final class DefaultRailDynamicsSolver implements DynamicsSolver {
         Map<UUID, Double> carDeltaS = new LinkedHashMap<>();
         for (CarriageDefinition def : defs) {
             carSpeeds.put(def.id(), runtime.speed(def.id()));
-            UUID refBogey = def.referenceBogey().id();
-            double afterDist = placement.bogeyPositions().get(refBogey).distance();
-            carDeltaS.put(def.id(), afterDist - beforeCarRefDist.get(def.id()));
+            BogeyDefinition ref = placement.railReference(def);
+            if (ref != null) {
+                double afterDist = placement.bogeyPositions().get(ref.id()).distance();
+                carDeltaS.put(def.id(), afterDist - beforeStep.bogeyPositions().get(ref.id()).distance());
+            }
             for (BogeyDefinition bogey : def.bogeys()) {
                 bogeySpeeds.put(bogey.id(), runtime.bogeySpeed(bogey.id()));
+            }
+        }
+        if (carDeltaS.size() < defs.size()) {
+            // A suspended car can overhang the track. Its bounded release cursor stops moving
+            // there, so use the travel of a rail contact in the same connected group.
+            for (var group : runtime.consistGroups()) {
+                double travel = 0;
+                for (UUID id : group) {
+                    Double measured = carDeltaS.get(id);
+                    if (measured != null) {
+                        travel = measured;
+                        break;
+                    }
+                }
+                for (UUID id : group) carDeltaS.putIfAbsent(id, travel);
             }
         }
         UUID leadCar = defs.get(0).id();
@@ -597,7 +603,7 @@ public final class DefaultRailDynamicsSolver implements DynamicsSolver {
         for (CarriageDefinition def : defs) {
             for (BogeyDefinition bogey : def.bogeys()) {
                 BogeyPosition bp = placement.bogeyPositions().get(bogey.id());
-                if (bp == null) continue;
+                if (bp == null || bp.seatDriven()) continue;
                 long edgeId = -1L;
                 double edgeArcLength = bp.distance();
                 Direction edgeDir = Direction.FORWARD;
@@ -608,7 +614,7 @@ public final class DefaultRailDynamicsSolver implements DynamicsSolver {
                     edgeDir = ep.direction();
                 }
                 double bSpeed = derailState.isDerailed() ? 0.0 : runtime.bogeySpeed(bogey.id());
-                double rpm = bSpeed * 60.0 / (2.0 * Math.PI * bogey.parameters().wheelRadiusM());
+                double rpm = BogeyGeometry.wheelRpm(bSpeed, bogey.geometry().wheelRadius());
                 double driveRpm = Math.abs(rpm) * bogey.parameters().driveRatio();
                 samples.add(new BogeyTrackSample(bogey.id(), def.id(), edgeId, edgeArcLength, edgeDir,
                         bp.distance(), toPoint3(bp.position()), toPoint3(bp.track().tangent()),

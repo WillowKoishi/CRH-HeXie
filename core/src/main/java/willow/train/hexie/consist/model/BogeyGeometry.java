@@ -2,15 +2,12 @@ package willow.train.hexie.consist.model;
 
 import java.util.List;
 
-/** Immutable model geometry in blocks, independent of any track or physics backend. */
+/** A wheel-less articulation support has zero radius and no axles. */
 public record BogeyGeometry(double wheelRadius, List<Double> axlePositions) {
     public BogeyGeometry {
-        if (!Double.isFinite(wheelRadius) || wheelRadius <= 0) {
-            throw new IllegalArgumentException("Wheel radius must be finite and positive");
-        }
         axlePositions = List.copyOf(axlePositions);
-        if (axlePositions.isEmpty()) {
-            throw new IllegalArgumentException("At least one axle is required");
+        if (!Double.isFinite(wheelRadius) || (axlePositions.isEmpty() ? wheelRadius != 0 : wheelRadius <= 0)) {
+            throw new IllegalArgumentException("Only a wheel-less support has zero radius");
         }
         double previous = Double.NEGATIVE_INFINITY;
         for (double position : axlePositions) {
@@ -21,8 +18,17 @@ public record BogeyGeometry(double wheelRadius, List<Double> axlePositions) {
         }
     }
 
+    public boolean hasWheels() {
+        return !axlePositions.isEmpty();
+    }
+
     public double axleSpan() {
+        if (!hasWheels()) return 0;
         return axlePositions.get(axlePositions.size() - 1) - axlePositions.get(0);
+    }
+
+    public static double wheelRpm(double speedMps, double radius) {
+        return radius == 0 ? 0 : speedMps * 60.0 / (2.0 * Math.PI * radius);
     }
 
     public double[] axlePositionArray() {

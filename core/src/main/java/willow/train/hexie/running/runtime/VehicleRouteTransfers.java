@@ -35,7 +35,7 @@ final class VehicleRouteTransfers {
         var shiftedBogeys = new LinkedHashMap<UUID, VehicleConstraintSolver.BogeyPosition>();
         runtime.placement.bogeyPositions().forEach((id, p) -> shiftedBogeys.put(id, new VehicleConstraintSolver.BogeyPosition(
                 p.distance() + distanceOffset, p.lateral(), p.vertical(), p.track(), p.pivot(), p.attachment(),
-                p.position(), p.suspensionLateral(), p.offRailOffset())));
+                p.position(), p.suspensionLateral(), p.offRailOffset(), p.seatDriven())));
         var rebound = VehicleRuntime.restore(new Checkpoint(shiftedCars, runtime.connections, runtime.approaches,
                 new Solution(runtime.placement.bodyPoses(), shiftedBogeys, runtime.placement.endpointPoses()),
                 runtime.bogeySpeeds, mapDistances(runtime.motionDistances, distance -> distance + distanceOffset)), target);
@@ -47,6 +47,12 @@ final class VehicleRouteTransfers {
         var updated = VehicleRuntime.restoreSavedState(runtime.checkpoint(), target);
         var proposed = new LinkedHashMap<UUID, Double>();
         runtime.placement.bogeyPositions().forEach((id, support) -> {
+            // A linked plate has no old rail coordinate to map. Its seat supplies
+            // the new cursor during the solve, even outside the retained route.
+            if (support.seatDriven()) {
+                proposed.put(id, support.distance());
+                return;
+            }
             double mapped = mapDistance.applyAsDouble(support.distance());
             target.sample(mapped);
             proposed.put(id, mapped);
@@ -124,7 +130,7 @@ final class VehicleRouteTransfers {
             }
             bogeys.put(id, new VehicleConstraintSolver.BogeyPosition(mapDistance.applyAsDouble(support.distance()),
                     sign * support.lateral(), support.vertical(), sample, support.pivot(), support.attachment(),
-                    support.position(), sign * support.suspensionLateral(), support.offRailOffset()));
+                    support.position(), sign * support.suspensionLateral(), support.offRailOffset(), support.seatDriven()));
         });
         var speeds = new LinkedHashMap<UUID, Double>();
         source.bogeySpeeds().forEach((id, speed) -> speeds.put(id, sign * speed));
@@ -165,7 +171,7 @@ final class VehicleRouteTransfers {
             if (!clearControls) moved.car(car.definition.id()).controls.putAll(car.controls);
             for (BogeyDefinition bogey : car.definition.bogeys()) {
                 double cursor = distance + bogey.offset() + bogey.mount().trackPivot().z();
-                target.sample(cursor);
+                if (!runtime.placement.bogeyPositions().get(bogey.id()).seatDriven()) target.sample(cursor);
                 proposed.put(bogey.id(), cursor);
                 moved.bogeySpeeds.put(bogey.id(), speedOverride == null ? runtime.bogeySpeeds.get(bogey.id()) : speed);
             }

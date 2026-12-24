@@ -1,6 +1,7 @@
 package willow.train.hexie.running.runtime;
 
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -12,6 +13,7 @@ import java.util.UUID;
 import java.util.function.Predicate;
 import willow.train.hexie.base.math.MathClamp;
 import willow.train.hexie.base.math.Point3;
+import willow.train.hexie.consist.model.BogeyDefinition;
 import willow.train.hexie.consist.model.CarriageDefinition;
 import willow.train.hexie.consist.model.CouplerAdapter;
 import willow.train.hexie.consist.model.CouplingApproach;
@@ -19,7 +21,9 @@ import willow.train.hexie.consist.model.CouplingConnection;
 import willow.train.hexie.consist.model.CouplingEndpoint;
 import willow.train.hexie.consist.model.CouplingFacing;
 import willow.train.hexie.consist.model.CouplingKind;
+import willow.train.hexie.consist.model.CouplingRules;
 import willow.train.hexie.consist.model.TrainCommand;
+import willow.train.hexie.running.coupler.ArticulatedCouplers;
 import willow.train.hexie.running.kinematics.CouplerAngles;
 import willow.train.hexie.running.kinematics.CouplingRegion;
 import willow.train.hexie.running.kinematics.VehicleConstraintSolver;
@@ -111,10 +115,14 @@ final class VehicleRuntimeCouplings {
     }
 
     void uncouple(UUID endpoint) {
-        endpoint(endpoint);
+        var hook = endpoint(endpoint);
         var released = runtime.connections.stream()
                 .filter(c -> c.first().equals(endpoint) || c.second().equals(endpoint)).toList();
         if (released.isEmpty()) return;
+        if (hook.kind() == CouplingKind.ARTICULATED) {
+            releaseArticulation(released.get(0));
+            return;
+        }
         runtime.connections.removeAll(released);
         var endpoints = new LinkedHashMap<>(runtime.placement.endpointPoses());
         for (CouplingConnection link : released) {
@@ -129,13 +137,80 @@ final class VehicleRuntimeCouplings {
         runtime.consistRevision++;
     }
 
+    private void releaseArticulation(CouplingConnection link) {
+        // Split only the affected group. A following plate's frame is not a rail sample,
+        // so neither half can inherit the previous pose as its free placement.
+        var joined = runtime.group(owner(link.first()));
+        var remaining = new ArrayList<>(runtime.connections);
+        remaining.remove(link);
+        var split = new ConsistIndex(runtime, remaining, false);
+        var groups = List.of(split.group(owner(link.first())), split.group(owner(link.second())));
+        var definitions = joined.cars().stream().map(car -> car.definition).toList();
+        var links = remaining.stream().filter(c -> joined.contains(owner(c.first()))).toList();
+        var proposed = VehicleRuntime.distances(runtime.placement);
+        var plate = CouplingRules.isPlate(endpoint(link.first())) ? link.first() : link.second();
+        var car = runtime.definition(owner(plate));
+        var mount = car.plateMount(endpoint(plate));
+        if (mount != null) {
+            proposed.computeIfPresent(mount.id(), (id, cursor) ->
+                    MathClamp.clamp(cursor, runtime.path.minimumDistance(), runtime.path.maximumDistance()));
+        }
+        var pins = VehicleRuntime.pins(groups, proposed);
+        if (mount != null && pins.containsKey(mount.id())) {
+            // The lower end's plate cursor was only an estimate. Keep the opposite
+            // wheelset still on a curve when it can anchor the freed carriage.
+            var high = car.bogeys().stream().max(Comparator.comparingDouble(BogeyDefinition::offset)).orElseThrow();
+            if (!runtime.placement.bogeyPositions().get(high.id()).seatDriven()) {
+                pins.remove(mount.id());
+                pins.put(high.id(), proposed.get(high.id()));
+            }
+        }
+        var solved = runtime.solver.solve(definitions, links, proposed, pins, null);
+        // Commit before removing the junction so a failed solve leaves the old group intact.
+        runtime.commitGroup(solved);
+        runtime.connections.remove(link);
+        runtime.consistRevision++;
+    }
+
     void beginCoupling(UUID first, UUID second, double approachSpeedMps) {
         validatePair(first, second);
         requireAvailable(first, second);
         CouplingApproach approach = new CouplingApproach(first, second, approachSpeedMps);
         validateApproachParticipants(first, second);
-        if (regionsMeet(runtime.placement, first, second, false)) couple(first, second);
-        else runtime.approaches.add(approach);
+        if (regionsMeet(runtime.placement, first, second, false)) {
+            couple(first, second);
+            return;
+        }
+        if (endpoint(first).kind() == CouplingKind.ARTICULATED) checkArticulatedApproach(first, second);
+        runtime.approaches.add(approach);
+    }
+
+    // Preview the first consist on its own rail before starting the motor. A conventional
+    // hook can sweep an area, but a plate must be able to pass directly above the seat.
+    private void checkArticulatedApproach(UUID first, UUID second) {
+        Group moving = runtime.group(owner(first));
+        double sign = endpoint(first).facing() == CouplingFacing.NORTH ? 1 : -1;
+        var target = runtime.placement.endpointPoses().get(second).complete();
+        var pose = runtime.placement;
+        var proposed = VehicleRuntime.distances(pose);
+        for (int i = 0; i < 6; i++) {
+            var gap = target.subtract(pose.endpointPoses().get(first).complete());
+            if (ArticulatedCouplers.aligned(gap.x(), gap.y(), gap.z())) return;
+            double travel = gap.dot(couplingDirection(pose, first));
+            if ((i == 0 && travel <= 0) || Math.abs(travel) < VehicleRuntime.PLACEMENT_TOLERANCE) break;
+            for (Car car : moving.cars()) {
+                for (var bogey : car.definition.bogeys()) {
+                    proposed.merge(bogey.id(), sign * travel, Double::sum);
+                }
+            }
+            try {
+                pose = runtime.solveGroups(List.of(moving), proposed);
+            } catch (VehicleConstraintSolver.ConstraintFailure impossible) {
+                break;
+            }
+            if (!pose.brokenConnections().isEmpty()) break;
+        }
+        throw new IllegalArgumentException("铰接盘无法对准铰接座正上方，请检查安装高度和位置");
     }
 
     void validateApproachParticipants(UUID first, UUID second) {
@@ -233,6 +308,10 @@ final class VehicleRuntimeCouplings {
     }
 
     boolean regionsMeet(Solution solution, UUID first, UUID second, boolean engagement) {
+        if (endpoint(first).kind() == CouplingKind.ARTICULATED) {
+            var gap = solution.endpointPoses().get(first).complete().subtract(solution.endpointPoses().get(second).complete());
+            return ArticulatedCouplers.aligned(gap.x(), gap.y(), gap.z());
+        }
         CarriageDefinition a = runtime.car(owner(first)).definition, b = runtime.car(owner(second)).definition;
         return CouplingRegion.of(endpoint(first), solution.bodyPoses().get(a.id()), a.floorOffset(), engagement)
                 .intersects(CouplingRegion.of(endpoint(second), solution.bodyPoses().get(b.id()), b.floorOffset(), engagement),
@@ -257,10 +336,7 @@ final class VehicleRuntimeCouplings {
     static void validatePair(CouplingEndpoint a, CouplingEndpoint b, boolean sameGroup, boolean occupied) {
         if (sameGroup) throw new IllegalArgumentException("Coupling endpoints must belong to separate consists");
         if (occupied) throw new IllegalStateException("Occupied coupling endpoint");
-        if (a.kind() != CouplingKind.RIGID || b.kind() != CouplingKind.RIGID) {
-            throw new UnsupportedOperationException("Articulated constraints require their own animation/constraint adapter");
-        }
-        if (!a.matches(b)) throw new IllegalArgumentException("Coupler models do not match");
+        if (!CouplingRules.canCouple(a, b)) throw new IllegalArgumentException("Coupler models do not match");
         if (!opposing(a, b)) throw new IllegalArgumentException("Endpoints are not aligned in this route frame");
     }
 

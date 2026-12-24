@@ -24,7 +24,8 @@ public enum BuiltinBogeyModel {
     DT206("dt206", "crhbogey", "hexie:dt206", BuiltinBogeyProfile.DT206),
     SKTB200("sktb200", "crhbogey", "hexie:sktb200", BuiltinBogeyProfile.SKTB200),
     CRH1A_MOTOR("crh1a_motor", "crhbogey", "hexie:crh1a_motor", BuiltinBogeyProfile.CRH1A_MOTOR),
-    CRH1A_TRAILER("crh1a_trailer", "crhbogey", "hexie:crh1a_trailer", BuiltinBogeyProfile.CRH1A_TRAILER);
+    CRH1A_TRAILER("crh1a_trailer", "crhbogey", "hexie:crh1a_trailer", BuiltinBogeyProfile.CRH1A_TRAILER),
+    ARTICULATED_PLATE("articulated_plate", "articulated", "hexie:articulated_plate", BuiltinBogeyProfile.ARTICULATED_PLATE, null);
 
     private static final Map<BlockId, BuiltinBogeyModel> BY_BLOCK;
     private static final Map<String, BuiltinBogeyModel> BY_ID;
@@ -35,7 +36,7 @@ public enum BuiltinBogeyModel {
         Map<String, BuiltinBogeyModel> ids = new HashMap<>();
         Set<String> styles = new HashSet<>();
         for (BuiltinBogeyModel model : values()) {
-            blocks.put(model.blockId, model);
+            if (model.blockId != null) blocks.put(model.blockId, model);
             ids.put(model.id.toString(), model);
             ids.put(model.id.path(), model);
             styles.add(model.style.toString());
@@ -52,14 +53,19 @@ public enum BuiltinBogeyModel {
     private final BuiltinBogeyProfile profile;
 
     BuiltinBogeyModel(String id, String style, String size, BuiltinBogeyProfile profile) {
+        this(id, style, size, profile, BlockId.hexie("cw2".equals(id) ? "hx_standard_bogey" : id + "_bogey"));
+    }
+
+    BuiltinBogeyModel(String id, String style, String size, BuiltinBogeyProfile profile, BlockId blockId) {
         this.id = BlockId.hexie(id);
-        this.blockId = BlockId.hexie("cw2".equals(id) ? "hx_standard_bogey" : id + "_bogey");
+        this.blockId = blockId;
         this.style = BlockId.hexie(style);
         this.size = BlockId.parse(size);
         this.profile = profile;
     }
 
     public BlockId id() { return id; }
+    /** The legacy host block, or null for attachment-only models. */
     public BlockId blockId() { return blockId; }
     public BlockId style() { return style; }
     public BlockId size() { return size; }
@@ -71,6 +77,7 @@ public enum BuiltinBogeyModel {
             case "loco" -> "loco";
             case "steambogey" -> "steam";
             case "crhbogey" -> "emu";
+            case "articulated" -> BogeyRegistry.CATEGORY_ARTICULATED;
             default -> "addon";
         };
     }

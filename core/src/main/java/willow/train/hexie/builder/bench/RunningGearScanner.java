@@ -27,6 +27,7 @@ import willow.train.hexie.running.bogey.BogeyTuning;
 import willow.train.hexie.running.bogey.BogeyType;
 import willow.train.hexie.running.bogey.BuiltinBogeyModel;
 import willow.train.hexie.running.bogey.BuiltinBogeyProfile;
+import willow.train.hexie.running.coupler.ArticulatedCouplers;
 import willow.train.hexie.running.coupler.CouplerCatalog;
 import willow.train.hexie.running.coupler.CouplerRegistry;
 import willow.train.hexie.running.coupler.CouplerType;
@@ -91,6 +92,10 @@ public final class RunningGearScanner {
             if (attached != null) {
                 BogeyAttachmentPayload local = attached.rotateCW(attachmentRotation, cell);
                 addBogey(cell, local.bogey(), local.xAxis(), null, null);
+                if (BuiltinBogeyModel.byId(local.bogey().bogeyTypeId()) == BuiltinBogeyModel.ARTICULATED_PLATE) {
+                    addArticulation(cell, ArticulatedCouplers.PLATE,
+                            BogeyTuning.longitudinalDisplacement(local.xAxis(), local.bogey().longitudinal()));
+                }
             }
         });
 
@@ -156,8 +161,22 @@ public final class RunningGearScanner {
                 model == null ? profile.lateralLimit() : model.lateralLimit(), data != null && data.reversed()));
     }
 
+    // Facing identifies the consist end only. The pin sits on the actual bogey axis,
+    // while the owning cell stays fixed for clicks, including +/- half-block tuning.
+    private void addArticulation(Cell cell, CouplerType half, Point3 offset) {
+        boolean front = cell.z() < 0;
+        Point3 contact = half.complete().plus(front ? offset : offset.scale(-1));
+        couplers.add(new CrhArchive.CouplerSnapshot(front ? CouplingFacing.NORTH : CouplingFacing.SOUTH,
+                center(cell), contact.x(), contact.z(), half.kind(), 0, half.model(),
+                contact, contact, null, null));
+    }
+
     private void addCouplers(Cell cell, BlockStateData state) {
         BlockId id = state.blockId();
+        if (id.equals(ArticulatedCouplers.SEAT.id())) {
+            addArticulation(cell, ArticulatedCouplers.SEAT, new Point3(0, 0, 0));
+            return;
+        }
         if (id.isHexie() && "model_workbench".equals(id.path())) {
             ModelWorkbenchCellData scene = state.payloadAs(ModelWorkbenchCellData.class).orElse(null);
             if (scene != null && scene.hasCouplerRoots()) {

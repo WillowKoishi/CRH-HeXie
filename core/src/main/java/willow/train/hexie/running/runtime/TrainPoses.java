@@ -3,6 +3,7 @@ package willow.train.hexie.running.runtime;
 import java.util.List;
 import java.util.UUID;
 import willow.train.hexie.consist.model.BogeyDefinition;
+import willow.train.hexie.consist.model.BogeyGeometry;
 import willow.train.hexie.consist.model.ConsistTopology;
 import willow.train.hexie.running.kinematics.VehicleConstraintSolver.BodyPose;
 import willow.train.hexie.running.kinematics.VehicleConstraintSolver.Solution;
@@ -59,7 +60,7 @@ record TrainPoses(ConsistTopology train, Solution placement, VehicleRuntime runt
         if (placed == null) return new Bogey(body.position(), new Vector(0, 0, -sign), UP, 0);
         Vector tangent = placed.track().tangent();
         double speed = runtime == null ? 0.0 : runtime.bogeySpeed(def.id());
-        double rpm = speed * sign * 60.0 / (2.0 * Math.PI * def.parameters().wheelRadiusM());
+        double rpm = BogeyGeometry.wheelRpm(speed * sign, def.geometry().wheelRadius());
         return new Bogey(placed.position(), sign < 0 ? tangent.scale(sign) : tangent, placed.track().normal(), rpm);
     }
 

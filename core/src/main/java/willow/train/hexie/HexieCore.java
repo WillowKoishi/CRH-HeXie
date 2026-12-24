@@ -22,6 +22,7 @@ import willow.train.hexie.packs.RollingStockPack;
 import willow.train.hexie.render.RenderConsumer;
 import willow.train.hexie.running.bogey.BogeyArchiveParticipant;
 import willow.train.hexie.running.bogey.BogeyRegistry;
+import willow.train.hexie.running.coupler.ArticulatedCouplers;
 import willow.train.hexie.running.coupler.CouplerCatalog;
 import willow.train.hexie.running.coupler.CouplerRegistry;
 import willow.train.hexie.running.coupler.CouplerType;
@@ -59,6 +60,8 @@ public final class HexieCore {
 
     static {
         BOGEYS.registerBuiltins();
+        COUPLERS.registerType(ArticulatedCouplers.SEAT);
+        COUPLERS.registerType(ArticulatedCouplers.PLATE);
         ARCHIVES.register(new SignageToolService());
         ARCHIVES.register(new CustomArchiveParticipant());
         ARCHIVES.register(new BogeyArchiveParticipant());
@@ -67,7 +70,7 @@ public final class HexieCore {
         CouplerTypeDirectory.registerProvider(() -> {
             Map<String, CouplerTypeDirectory.Entry> out = new LinkedHashMap<>();
             for (CouplerType ct : COUPLERS.allTypes()) {
-                if (ct == null || ct.model() == null || ct.model().isBlank()) continue;
+                if (ct == null || !ct.kind().isRigid() || ct.model() == null || ct.model().isBlank()) continue;
                 String id = ct.model();
                 String label = switch (id) {
                     case "hexie:crh2_semiauto" -> "CRH2A半自动";

@@ -5,20 +5,19 @@ import java.util.Set;
 import willow.train.hexie.base.space.BlockId;
 import willow.train.hexie.base.text.TextSpec;
 
-/** API-5 bogey type registration descriptor consumed by packs and standalone bogey selection UI. */
+/** API-5 bogey registration. Attachment-only types have no standalone {@code blockId}. */
 public record BogeyType(BlockId id, BlockId blockId, String category, TextSpec displayName,
                         BlockId styleId, BlockId sizeId, BogeyModel model,
                         Set<String> compatibleTrackTypes) {
     public BogeyType {
         Objects.requireNonNull(id, "id");
-        Objects.requireNonNull(blockId, "blockId");
         Objects.requireNonNull(category, "category");
         Objects.requireNonNull(displayName, "displayName");
         Objects.requireNonNull(styleId, "styleId");
         Objects.requireNonNull(sizeId, "sizeId");
         Objects.requireNonNull(model, "model");
         compatibleTrackTypes = Set.copyOf(compatibleTrackTypes);
-        if (!id.namespace().equals(blockId.namespace())) {
+        if (blockId != null && !id.namespace().equals(blockId.namespace())) {
             throw new IllegalArgumentException("Bogey and block IDs must share their owning namespace");
         }
         if (!id.equals(model.id())) {

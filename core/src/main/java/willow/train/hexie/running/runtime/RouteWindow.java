@@ -35,6 +35,7 @@ record RouteWindow(RouteBinding binding, int first, int end) {
             double min = Double.POSITIVE_INFINITY;
             double max = Double.NEGATIVE_INFINITY;
             for (BogeyPosition bp : placement.bogeyPositions().values()) {
+                if (bp.seatDriven()) continue;
                 min = Math.min(min, bp.distance());
                 max = Math.max(max, bp.distance());
             }

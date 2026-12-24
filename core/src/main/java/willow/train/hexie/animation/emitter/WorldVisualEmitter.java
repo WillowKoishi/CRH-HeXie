@@ -505,14 +505,16 @@ public final class WorldVisualEmitter {
         String bogeyId = data.bogeyTypeId().isBlank() ? "hexie:cw2" : data.bogeyTypeId();
         boolean xAxis = bp.xAxis();
         var placement = BogeyRenderEmitter.computeTopPlacement(data, xAxis, false);
-        var bogeyPos = new Vec(c.x(), c.y(), c.z()).add(BogeyRenderEmitter.modelOrigin(data, xAxis));
-        RenderPose bogeyPose = RenderPose.rigid(bogeyPos, xAxis ? Quat.rotationY(Math.PI / 2) : Quat.IDENTITY);
         var bogeyParts = BogeyRenderEmitter.emitParts(bogeyId, 0, data.reversed(), Mat4.IDENTITY,
                 false, 0, QjRunningGearKinematics.MAX_SPEED_BPT, null, false);
-        long bogeyGid = ActionGroupId.forMovingPart(STATIC_ID, "attbogey:" + c);
-        out.addGroup(new ActionGroupFrame(bogeyGid, ROOT, ActionGroupFrame.GroupKind.STATIC_WORLD,
-                Integer.toUnsignedLong(bp.hashCode()), bogeyPose, Optional.empty(),
-                bogeyParts, InstanceParams.DEFAULT));
+        if (!bogeyParts.isEmpty()) {
+            var bogeyPos = new Vec(c.x(), c.y(), c.z()).add(BogeyRenderEmitter.modelOrigin(data, xAxis));
+            RenderPose bogeyPose = RenderPose.rigid(bogeyPos, xAxis ? Quat.rotationY(Math.PI / 2) : Quat.IDENTITY);
+            long bogeyGid = ActionGroupId.forMovingPart(STATIC_ID, "attbogey:" + c);
+            out.addGroup(new ActionGroupFrame(bogeyGid, ROOT, ActionGroupFrame.GroupKind.STATIC_WORLD,
+                    Integer.toUnsignedLong(bp.hashCode()), bogeyPose, Optional.empty(),
+                    bogeyParts, InstanceParams.DEFAULT));
+        }
 
         BlockStateData synthetic = BogeySupportResolver.effectiveAttachedBogeyState(data, xAxis, null);
         String baseGeom = CarriageRenderEmitter.blockStateGeometryId(synthetic);
@@ -521,7 +523,7 @@ public final class WorldVisualEmitter {
         out.addGroup(new ActionGroupFrame(bolsterGid, ROOT, ActionGroupFrame.GroupKind.STATIC_WORLD,
                 Integer.toUnsignedLong(bp.hashCode() * 31 + 7),
                 RenderPose.translated(c.x(), c.y(), c.z()), Optional.empty(),
-                List.of(ModelPartRef.of(baseGeom + CarriageDynamicVisualEmitter.BOGEY_BOLSTER_SUFFIX, "cutout", bolsterPose)),
+                List.of(ModelPartRef.of(BogeyRenderEmitter.bolsterGeometry(bogeyId, baseGeom), "cutout", bolsterPose)),
                 InstanceParams.DEFAULT));
     }
 

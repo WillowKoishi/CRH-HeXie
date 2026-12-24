@@ -138,7 +138,7 @@ public final class CarriageDynamicVisualEmitter {
             "hexie:block/carriage/carriage_marshalled_cr200j/end_face/end_face_door";
 
     /** Sub-part geometry suffixes for unshifted standalone bogey bolster &amp; separate EMU floor meshes. */
-    public static final String BOGEY_BOLSTER_SUFFIX = "#bogey_bolster";
+    public static final String BOGEY_BOLSTER_SUFFIX = BogeyRenderEmitter.BOLSTER_SUFFIX;
     public static final String BOGEY_FLOOR_SUFFIX = "#bogey_floor";
 
     // ==================== Pure-Java SPIs ====================
@@ -3864,7 +3864,7 @@ public final class CarriageDynamicVisualEmitter {
                     type, height, longitudinal, headMounted, xAxis, true, reversed);
             RenderPose bolster = buildBolsterLocalPose(placement, xAxis);
             if (cell != null) bolster = RenderPose.translated(cell.x(), cell.y(), cell.z()).compose(bolster);
-            parts.add(ModelPartRef.of(geometry + BOGEY_BOLSTER_SUFFIX, "cutout", bolster));
+            parts.add(ModelPartRef.of(BogeyRenderEmitter.bolsterGeometry(type, geometry), "cutout", bolster));
             if (!attached && placement.showFloor()) {
                 Vec offset = placement.floorOffset();
                 RenderPose floor = cell == null

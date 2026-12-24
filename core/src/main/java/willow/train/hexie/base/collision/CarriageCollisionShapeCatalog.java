@@ -470,6 +470,14 @@ public final class CarriageCollisionShapeCatalog {
             {-8, 24, 24, 43}
     };
 
+    /** The lower seat supports the plate at the top of its cell. The bracket extends back into the carriage. */
+    public static final DirectionalShape ARTICULATED_SEAT = new DirectionalShape(List.of(
+            boxPx(2, 13, 4, 14, 16, 12),
+            boxPx(4, 13, 2, 12, 16, 14),
+            boxPx(4, 11, 4, 12, 13, 12),
+            boxPx(3, 5, 3, 13, 11, 16),
+            boxPx(1, 4, 14, 15, 12, 16)));
+
     private static final Set<String> BOGEY_BLOCK_PATHS = Set.of(
             "hx_standard_bogey",
             "crh1a_motor_bogey",
@@ -650,6 +658,7 @@ public final class CarriageCollisionShapeCatalog {
     private static List<AABB> hexieBoxes(BlockStateData state, boolean forPlayer) {
         String path = state.blockId().path();
         return switch (path) {
+            case "articulated_seat" -> ARTICULATED_SEAT.get(horizontalFacing(state, Face.NORTH));
             case "seat_yz", "yz_seat22" -> seatYzCollisionBoxes(forPlayer);
             case "seat_rz" -> seatRzCollisionBoxes(horizontalFacing(state, Face.NORTH));
             case "crh2a_driver_seat", "crh2a_cab_seat" ->

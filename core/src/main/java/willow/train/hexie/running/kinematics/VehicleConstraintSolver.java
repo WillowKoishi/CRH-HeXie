@@ -17,19 +17,21 @@ import willow.train.hexie.consist.model.CarriageDefinition;
 import willow.train.hexie.consist.model.CouplingConnection;
 import willow.train.hexie.consist.model.CouplingEndpoint;
 import willow.train.hexie.consist.model.CouplingKind;
+import willow.train.hexie.consist.model.CouplingRules;
 import willow.train.hexie.track.graph.TrackGeometry;
 import willow.train.hexie.track.graph.TrackGeometry.Vector;
 import willow.train.hexie.track.graph.TrackPath;
 
 /**
- * Position constraints, independent of rendering and force integration. Every registered
- * body mount participates; connected couplers have unrestricted rotation and a finite reach.
+ * Position constraints, independent of rendering and force integration. Ordinary
+ * couplers have finite reach. A coupled plate follows the world pose of its seat
+ * and is excluded from rail fitting until the connection is released.
  * One bogey of each connected component is the fixed rail anchor. Its cursor is
  * prescribed by the runtime and reversing does not replace that anchor.
  */
 public final class VehicleConstraintSolver {
     private final SimultaneousConstraintSolver simultaneous = new SimultaneousConstraintSolver(this);
-    private final RigidCarriageSolver rigidSolver;
+    final RigidCarriageSolver rigidSolver;
     private List<CarriageDefinition> cachedTreeDefs;
     private List<CouplingConnection> cachedTreeConns;
     private java.util.Set<UUID> cachedTreePins;
@@ -69,9 +71,16 @@ public final class VehicleConstraintSolver {
         public Vec worldPosition() { return new Vec(position.x(), position.y(), position.z()); }
     }
 
+    /** For a seat-driven plate, track is the seat frame and distance only estimates the release cursor. */
     public record BogeyPosition(double distance, double lateral, double vertical,
                                 TrackGeometry.Sample track, Vector pivot, Vector attachment,
-                                Vector position, double suspensionLateral, Vector offRailOffset) {
+                                Vector position, double suspensionLateral, Vector offRailOffset, boolean seatDriven) {
+        public BogeyPosition(double distance, double lateral, double vertical,
+                             TrackGeometry.Sample track, Vector pivot, Vector attachment,
+                             Vector position, double suspensionLateral, Vector offRailOffset) {
+            this(distance, lateral, vertical, track, pivot, attachment, position, suspensionLateral, offRailOffset, false);
+        }
+
         public BogeyPosition {
             if (!Double.isFinite(distance) || !Double.isFinite(lateral) || !Double.isFinite(vertical)
                     || !Double.isFinite(suspensionLateral)) {
@@ -110,6 +119,17 @@ public final class VehicleConstraintSolver {
             endpointPoses = Map.copyOf(endpointPoses);
             brokenConnections = List.copyOf(brokenConnections);
         }
+
+        /** A suspended carriage may have no contact with the rails of its own. */
+        public BogeyDefinition railReference(CarriageDefinition car) {
+            BogeyDefinition best = null;
+            for (var mount : car.bogeys()) {
+                var position = bogeyPositions.get(mount.id());
+                if (position != null && !position.seatDriven()
+                        && (best == null || mount.offset() < best.offset())) best = mount;
+            }
+            return best;
+        }
     }
 
     public static final class ConstraintFailure extends RuntimeException {
@@ -123,6 +143,7 @@ public final class VehicleConstraintSolver {
         for (CarriageDefinition carriage : definitions) {
             for (BogeyDefinition bogey : carriage.bogeys()) {
                 BogeyPosition next = solved.bogeyPositions().get(bogey.id());
+                if (next.seatDriven()) continue;
                 BogeyPosition before = previous == null ? null : previous.bogeyPositions().get(bogey.id());
                 double from = before == null ? next.distance() : before.distance();
                 if (!path.allowsBogeyTravel(bogey.modelId(), from, next.distance())) {
@@ -154,14 +175,15 @@ public final class VehicleConstraintSolver {
         var broken = new ArrayList<CouplingConnection>();
         for (SolveStep step : ordered) {
             var localPins = new HashMap<UUID, Double>();
-            for (BogeyDefinition bogey : step.definition().bogeys()) {
+            CarriageDefinition first = step.carriages().get(0);
+            for (BogeyDefinition bogey : first.bogeys()) {
                 if (pinnedDistances.containsKey(bogey.id())) localPins.put(bogey.id(), pinnedDistances.get(bogey.id()));
             }
             FixedEndpoint fixed = step.parent() == null ? null
                     : new FixedEndpoint(step.parentEndpoint(), bodies.get(step.parent().id()), step.parent());
-            Solution part = solveCarriage(step.definition(),
-                    step.connection() == null ? List.of() : List.of(step.connection()),
-                    proposedDistances, localPins, previous, fixed);
+            Solution part = step.carriages().size() == 1
+                    ? solveCarriage(first, step.links(), proposedDistances, localPins, previous, fixed)
+                    : simultaneous.solve(step.carriages(), step.links(), proposedDistances, localPins, previous, fixed);
             bodies.putAll(part.bodyPoses());
             bogeys.putAll(part.bogeyPositions());
             endpoints.putAll(part.endpointPoses());
@@ -217,9 +239,7 @@ public final class VehicleConstraintSolver {
         var used = new HashSet<UUID>();
         for (var connection : connections) {
             CarriageDefinition a = owners.get(connection.first()), b = owners.get(connection.second());
-            if (a == null || b == null || a == b || !used.add(connection.first()) || !used.add(connection.second())
-                    || endpointDefinitions.get(connection.first()).kind() != CouplingKind.RIGID
-                    || endpointDefinitions.get(connection.second()).kind() != CouplingKind.RIGID) return null;
+            if (a == null || b == null || a == b || !used.add(connection.first()) || !used.add(connection.second())) return null;
             adjacent.get(a.id()).add(connection);
             adjacent.get(b.id()).add(connection);
         }
@@ -242,18 +262,30 @@ public final class VehicleConstraintSolver {
                 }
             }
             if (anchors != 1 || edgeEnds != 2 * (component.size() - 1)) return null;
-            var queue = new ArrayDeque<SolveStep>();
-            queue.add(new SolveStep(root, null, null, null));
+            // Solve seat/plate groups together, keeping ordinary neighbours on the rigid tree solver.
+            var queue = new ArrayDeque<Branch>();
+            queue.add(new Branch(root, null, null, null));
             while (!queue.isEmpty()) {
-                SolveStep step = queue.removeFirst();
-                result.add(step);
-                for (var connection : adjacent.get(step.definition().id())) {
-                    boolean firstEnd = owners.get(connection.first()) == step.definition();
-                    CarriageDefinition other = owners.get(firstEnd ? connection.second() : connection.first());
-                    if (other == step.parent()) continue;
-                    queue.addLast(new SolveStep(other, step.definition(), connection,
-                            endpointDefinitions.get(firstEnd ? connection.first() : connection.second())));
+                Branch start = queue.removeFirst();
+                var pending = new ArrayDeque<Branch>();
+                pending.add(start);
+                var cars = new ArrayList<CarriageDefinition>();
+                var links = new ArrayList<CouplingConnection>();
+                while (!pending.isEmpty()) {
+                    Branch branch = pending.removeFirst();
+                    cars.add(branch.definition());
+                    if (branch.connection() != null) links.add(branch.connection());
+                    for (var connection : adjacent.get(branch.definition().id())) {
+                        boolean firstEnd = owners.get(connection.first()) == branch.definition();
+                        CarriageDefinition other = owners.get(firstEnd ? connection.second() : connection.first());
+                        if (other == branch.parent()) continue;
+                        var endpoint = endpointDefinitions.get(firstEnd ? connection.first() : connection.second());
+                        var child = new Branch(other, branch.definition(), connection, endpoint);
+                        if (endpoint.kind() == CouplingKind.ARTICULATED) pending.addLast(child);
+                        else queue.addLast(child);
+                    }
                 }
+                result.add(new SolveStep(List.copyOf(cars), List.copyOf(links), start.parent(), start.parentEndpoint()));
             }
         }
         return result;
@@ -269,16 +301,46 @@ public final class VehicleConstraintSolver {
         return new BodyPose(sample.position(), yaw, pitch, roll);
     }
 
+    static double freeSeatSpan(CarriageDefinition car) {
+        if (car.bogeys().size() != 1) return 0;
+        for (CouplingEndpoint endpoint : car.couplings()) {
+            if (CouplingRules.isSeat(endpoint)) return endpoint.routeOffset() - car.referenceBogey().offset();
+        }
+        return 0;
+    }
+
+    /**
+     * A single bogey alone would put the loose seat on the tangent, well outside a bend.
+     * Find the chord to its expected support on the rail, without adding a second bogey
+     * to the train or requiring track beyond the end of the supplied route.
+     */
+    static Vector seatTangent(TrackPath path, double span, BogeyDefinition bogey, double distance,
+                              Vector pivot, Vector fallback) {
+        double cursor = distance + span;
+        Vector direction = fallback;
+        for (int i = 0; i < 4; i++) {
+            cursor = MathClamp.clamp(cursor, path.minimumDistance(), path.maximumDistance());
+            var sample = path.sample(cursor);
+            Vector chord = trackFrame(sample).transform(bogey.mount().trackPivot()).subtract(pivot);
+            double length = length(chord);
+            if (length < POSITION_TOLERANCE) break;
+            direction = chord.scale(Math.signum(span) / length);
+            double slope = direction.dot(sample.tangent());
+            double error = span - Math.copySign(length, span);
+            if (slope < .25 || Math.abs(error) < POSITION_TOLERANCE) break;
+            cursor += error / slope;
+        }
+        return direction;
+    }
+
     static EndpointPose endpoint(CouplingEndpoint endpoint, BodyPose pose) {
         return new EndpointPose(pose.transform(endpoint.localPivot()), pose.transform(endpoint.localStart()),
                 pose.transform(endpoint.localComplete()));
     }
 
     static double checkedLinkLength(CouplingEndpoint first, CouplingEndpoint second) {
-        if (first.kind() != CouplingKind.RIGID || second.kind() != CouplingKind.RIGID) {
-            throw new ConstraintFailure("Articulated joints require their registered constraint adapter");
-        }
-        if (!first.matches(second)) throw new IllegalArgumentException("Coupler models do not match");
+        if (!CouplingRules.canCouple(first, second)) throw new IllegalArgumentException("Coupler models do not match");
+        if (first.kind() == CouplingKind.ARTICULATED) return 0;
         return armLength(first) + armLength(second);
     }
 
@@ -311,8 +373,11 @@ public final class VehicleConstraintSolver {
         FixedEndpoint(CouplingEndpoint definition, BodyPose body) { this(definition, body, null); }
     }
 
-    record SolveStep(CarriageDefinition definition, CarriageDefinition parent,
-                     CouplingConnection connection, CouplingEndpoint parentEndpoint) {}
+    private record Branch(CarriageDefinition definition, CarriageDefinition parent,
+                          CouplingConnection connection, CouplingEndpoint parentEndpoint) {}
+
+    private record SolveStep(List<CarriageDefinition> carriages, List<CouplingConnection> links,
+                             CarriageDefinition parent, CouplingEndpoint parentEndpoint) {}
 
     static Vector vector(Point3 point) { return new Vector(point.x(), point.y(), point.z()); }
     static Vector add(Vector a, Vector b) { return a.subtract(b.scale(-1)); }

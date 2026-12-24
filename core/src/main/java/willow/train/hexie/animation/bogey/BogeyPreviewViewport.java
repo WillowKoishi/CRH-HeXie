@@ -84,8 +84,8 @@ public final class BogeyPreviewViewport {
                                                  boolean includeTrack,
                                                  int viewportW, int viewportH) {
         Objects.requireNonNull(bogey, "bogey");
-        double axleSpan = bogey.model().geometry().axleSpan();
-        double wheelRadius = bogey.model().geometry().wheelRadius();
+        boolean plate = BogeyRenderEmitter.isArticulatedPlate(bogey.id().toString());
+        if (plate) wheelAngleDeg = 0;
 
         List<ModelPartRef> rawParts = BogeyRenderEmitter.emitParts(
                 bogey.id().toString(),
@@ -115,7 +115,8 @@ public final class BogeyPreviewViewport {
         double floorBlockY = blockOriginY + heightOffset;
 
         // Emit authored bolster positioned on top of the bogey (moving with longitudinal offset)
-        if (topBlockStateKey != null && !topBlockStateKey.isBlank()) {
+        String bolster = BogeyRenderEmitter.bolsterGeometry(bogey.id().toString(), topBlockStateKey);
+        if (bolster != null) {
             BogeyRenderEmitter.BogeyTopPlacement tp = BogeyRenderEmitter.computeTopPlacement(
                     bogey.id().toString(), floorHeight, clampedLong, false, false, false, reversed);
             double bolsterY = floorBlockY + tp.bolsterOffset().y();
@@ -125,7 +126,7 @@ public final class BogeyPreviewViewport {
                         .mul(Mat4.scale(1.0, 1.0, -1.0))
                         .mul(Mat4.translation(-0.5 + tp.bolsterOffset().x(), bolsterY, -0.5));
             }
-            parts.add(new ModelPartRef(topBlockStateKey + "#bogey_bolster", "cutout",
+            parts.add(new ModelPartRef(bolster, "cutout",
                     RenderPose.fromMat4(bolsterMat), InstanceParams.DEFAULT));
             if ((hostFloorBlockKey == null || hostFloorBlockKey.isBlank()) && tp.showFloor()) {
                 parts.add(new ModelPartRef(topBlockStateKey + "#bogey_floor", "cutout",
@@ -156,7 +157,7 @@ public final class BogeyPreviewViewport {
         List<ActionGroupFrame> groups = new ArrayList<>(2);
         groups.add(bogeyFrame);
         List<ProceduralMeshSpec> inlineMeshes = List.of();
-        if (includeTrack) {
+        if (includeTrack && !plate) {
             // Scrolling 1.435m standard-gauge track + 16 sleepers (Create-free procedural inline mesh)
             double frac = scrollMeters - Math.floor(scrollMeters);
             ProceduralMeshSpec trackMesh = buildStandardGaugeTrackMesh(frac);
@@ -173,10 +174,19 @@ public final class BogeyPreviewViewport {
             inlineMeshes = List.of(trackMesh);
         }
 
-        String norm = BogeyRenderEmitter.normalizeKey(bogey.id().toString());
-        boolean isLargeLoco = norm.startsWith("qj") || norm.startsWith("df11g");
-        double camDist = isLargeLoco ? Math.max(6.2, axleSpan * 1.35 + 2.6) : Math.max(3.8, axleSpan * 1.45 + 1.8);
-        double lookY = RAIL_HEAD_Y + Math.max(0.45, wheelRadius);
+        double camDist, lookY;
+        if (plate) {
+            // Start below the host so the mating face remains visible on a solid floor block.
+            camDist = 2.8;
+            lookY = floorBlockY + 0.2;
+            pitchDeg = Math.max(-85, pitchDeg - 45);
+        } else {
+            String norm = BogeyRenderEmitter.normalizeKey(bogey.id().toString());
+            boolean isLargeLoco = norm.startsWith("qj") || norm.startsWith("df11g");
+            double axleSpan = bogey.model().geometry().axleSpan();
+            camDist = isLargeLoco ? Math.max(6.2, axleSpan * 1.35 + 2.6) : Math.max(3.8, axleSpan * 1.45 + 1.8);
+            lookY = RAIL_HEAD_Y + Math.max(0.45, bogey.model().geometry().wheelRadius());
+        }
 
         return new Viewport3DRequest(
                 "bogey_select_" + bogey.id().path(),

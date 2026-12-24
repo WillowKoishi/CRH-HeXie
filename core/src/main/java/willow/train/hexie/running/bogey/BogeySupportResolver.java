@@ -30,7 +30,7 @@ import willow.train.hexie.consist.model.CarriageDefinition;
  * {@code SnapshotFloorInteraction} carriage-bogey index matching over unified {@link BlockSpace},
  * {@link BogeyCellData}, {@link HeadCellData.Crh2Head}, and {@link HeadLayoutMath}.
  *
- * <p>Supports BOTH standalone bogey blocks (all 16 built-ins plus registered addon bogeys) AND
+ * <p>Supports BOTH standalone bogey blocks (built-ins plus registered addon bogeys) AND
  * static/running {@code crh2a_head} integrated DT206 bogeys ({@code crh2a_head_floor} with
  * {@code part == 17} resolving to its root {@code crh2a_head} when {@code bogeyEnabled == true}
  * and horizontal {@code facing} matches).
@@ -67,7 +67,8 @@ public final class BogeySupportResolver {
         }
 
         public boolean isStandalone() {
-            return !integratedHead && ownerCell.equals(mountCell);
+            return !integratedHead && ownerCell.equals(mountCell)
+                    && !AttachmentData.KIND_BOGEY.equals(effectiveBogeyState.blockId());
         }
     }
 
@@ -107,12 +108,12 @@ public final class BogeySupportResolver {
 
     private BogeySupportResolver() {}
 
-    /** True if {@code blockId} is one of the 16 built-in standalone bogey blocks. */
+    /** True if {@code blockId} is one of the built-in standalone bogey blocks. */
     public static boolean isBuiltinBogeyBlock(BlockId blockId) {
         return BuiltinBogeyModel.forBlock(blockId) != null;
     }
 
-    /** Resolves the canonical built-in bogey model for one of the 16 standalone bogey blocks, if any. */
+    /** Resolves the canonical built-in bogey model for a standalone bogey block, if any. */
     public static Optional<BuiltinBogeyModel> builtinBogeyModel(BlockId blockId) {
         return Optional.ofNullable(BuiltinBogeyModel.forBlock(blockId));
     }
@@ -385,16 +386,16 @@ public final class BogeySupportResolver {
         return null;
     }
 
-    /** Synthesizes the canonical standalone bogey {@link BlockStateData} for a {@link BogeyAttachmentPayload}. */
+    /** Logical state only. A bogey without a legacy block is identified by its attachment kind and payload. */
     public static BlockStateData effectiveAttachedBogeyState(BogeyCellData data, boolean xAxis, BogeyRegistry registry) {
         BlockId blockId = resolveBogeyBlockId(data != null ? data.bogeyTypeId() : "", registry);
         return new BlockStateData(
-                blockId,
+                blockId == null ? AttachmentData.KIND_BOGEY : blockId,
                 Map.of("axis", xAxis ? "x" : "z", "head_mounted", "false"),
                 Optional.ofNullable(data));
     }
 
-    /** Resolves the canonical standalone bogey block ID for a bogey type ID (for bolster geometry &amp; resolver lookup). */
+    /** Resolves the legacy block ID, or null for a known attachment-only type. */
     public static BlockId resolveBogeyBlockId(String bogeyTypeId, BogeyRegistry registry) {
         if (bogeyTypeId != null && !bogeyTypeId.isBlank()) {
             if (registry != null) {

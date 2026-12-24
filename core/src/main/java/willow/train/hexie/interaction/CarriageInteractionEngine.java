@@ -39,6 +39,7 @@ import willow.train.hexie.consist.model.ConsistEnd;
 import willow.train.hexie.consist.model.ConsistTopology;
 import willow.train.hexie.consist.model.CouplingEndpoint;
 import willow.train.hexie.consist.model.CouplingFacing;
+import willow.train.hexie.consist.model.CouplingRules;
 import willow.train.hexie.consist.sync.CarriageBlockSpace;
 import willow.train.hexie.consist.sync.CarriageInteractionProtocol;
 import willow.train.hexie.custom.asset.CustomAssetLifecyclePolicy;
@@ -54,6 +55,7 @@ import willow.train.hexie.running.bogey.BogeySupportResolver;
 import willow.train.hexie.running.bogey.BogeyTuning;
 import willow.train.hexie.running.bogey.WrenchProtocol;
 import willow.train.hexie.running.bogey.WrenchSessionController;
+import willow.train.hexie.running.coupler.ArticulatedCouplers;
 import willow.train.hexie.running.coupler.CouplerCatalog;
 import willow.train.hexie.running.coupler.CouplerRegistry;
 import willow.train.hexie.running.runtime.TrainSimulationWorld;
@@ -651,6 +653,9 @@ public final class CarriageInteractionEngine {
 
         InteractOutcome dispatch(BiPredicate<CarriageBlockSpace, BlockStateData> platformHandler) {
             if (toolHand(req, CarriageInteractionEngine::isWhiteBrush).isPresent()) return eraseSticker();
+            // An attached plate can live on any floor, including one with its own native use action.
+            if (wrenchHand.isEmpty() && msg.subPart() == PickSubPart.COUPLER_HEAD
+                    && CouplingRules.isPlate(CouplerInteractions.findEndpoint(def, cell))) return coupler();
             if (couplers.isExternal(state, def, cell)) return coupler();
             if (platformHandler != null && platformHandler.test(space, state)) return InteractOutcome.Handled.INSTANCE;
 
@@ -908,7 +913,7 @@ public final class CarriageInteractionEngine {
         if (simulationWorld != null && simulationWorld.runtimeState(trainId).isPresent()) {
             if (!simulationWorld.setCarriageFloorHeight(trainId, carriageId, floorHeight)) {
                 return new InteractOutcome.BogeyWrenchResult(false, carriageId, null, null,
-                        WrenchSessionController.Mode.HEIGHT, floorHeight, null, List.of());
+                        WrenchSessionController.Mode.HEIGHT, floorHeight, TextSpec.literal("请先解开铰接再调整单车地板高度"), List.of());
             }
         } else {
             consists.setCarriageFloorHeight(trainId, carriageId, floorHeight);
@@ -1599,6 +1604,11 @@ public final class CarriageInteractionEngine {
     /** Shared by hand coupling and backend-operated track couplers. */
     public static TextSpec couplingObstruction(Pose firstPose, CouplingEndpoint firstEp, Pose secondPose,
             CouplingEndpoint ep, String dimension, BlockObstructionChecker obstruction) {
+        return couplingObstruction(firstPose, firstEp, secondPose, ep, dimension, obstruction, false);
+    }
+
+    static TextSpec couplingObstruction(Pose firstPose, CouplingEndpoint firstEp, Pose secondPose,
+            CouplingEndpoint ep, String dimension, BlockObstructionChecker obstruction, boolean canApproach) {
         Vec worldFirst = worldCompletePoint(firstPose, firstEp);
         Vec worldSecond = worldCompletePoint(secondPose, ep);
         Vec separation = worldSecond.subtract(worldFirst);
@@ -1610,7 +1620,14 @@ public final class CarriageInteractionEngine {
         Vec firstDir = worldFacingDir(firstPose, firstEp.facing());
         Vec secondDir = worldFacingDir(secondPose, ep.facing());
         boolean facingEachOther;
-        if (distSq <= OVERLAP_DIST_SQ) {
+        if (!firstEp.kind().isRigid() || !ep.kind().isRigid()) {
+            if (!CouplingRules.canCouple(firstEp, ep)) return TextSpec.literal("铰接座只能与铰接盘挂接");
+            // Live trains check the rail path to the shared pin before starting the approach.
+            if (!canApproach && !ArticulatedCouplers.aligned(separation.x(), separation.y(), separation.z())) {
+                return TextSpec.literal("请将铰接盘对准铰接座正上方");
+            }
+            facingEachOther = true;
+        } else if (distSq <= OVERLAP_DIST_SQ) {
             facingEachOther = firstDir.dot(secondDir) <= -FACING_DOT_TOLERANCE;
         } else if (separation.dot(firstDir) >= -1e-5) {
             facingEachOther = true;
@@ -1634,7 +1651,6 @@ public final class CarriageInteractionEngine {
             return TextSpec.literal("两车钩之间有方块阻挡");
         }
 
-        // Flexible couplings are unsupported by this operation.
         return null;
     }
 

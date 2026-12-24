@@ -125,6 +125,13 @@ public final class VehicleContactPreparation {
 
     private VehicleContactPreparation() {}
 
+    static BogeyPosition travelReference(VehicleRuntime runtime, CarriageDefinition carriage) {
+        var placement = runtime.placement();
+        BogeyDefinition ref = placement.railReference(carriage);
+        // With no rail contact, the seat supplies this car's direction of travel.
+        return placement.bogeyPositions().get((ref != null ? ref : carriage.referenceBogey()).id());
+    }
+
     /** Runs broad-phase contact detection across all active consists in {@code world} at 20 Hz. */
     public static List<ContactCandidate> detect(TrainSimulationWorld world) {
         return detect(world, TICK_SECONDS);
@@ -333,7 +340,7 @@ public final class VehicleContactPreparation {
             if (domain.isDerailed(carriageId) || manualConsists.contains(carriageId)) continue;
             BodyPose body = runtime.placement().bodyPoses().get(carriageId);
             if (body == null) continue;
-            BogeyPosition reference = runtime.placement().bogeyPositions().get(carriage.referenceBogey().id());
+            BogeyPosition reference = travelReference(runtime, carriage);
             if (reference == null) continue;
 
             double speed = runtime.speed(carriageId);

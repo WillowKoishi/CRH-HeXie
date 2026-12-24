@@ -127,6 +127,15 @@ final class CarriageFlowModels {
         String bogeyId = (bd.bogeyTypeId() == null || bd.bogeyTypeId().isBlank())
                 ? "hexie:cw2"
                 : bd.bogeyTypeId();
+        if (BogeyRenderEmitter.isArticulatedPlate(bogeyId)) {
+            var offset = BogeyRenderEmitter.computeTopPlacement(bd, bp.xAxis(), false).bolsterOffset();
+            pose.pushPose();
+            pose.translate(offset.x(), offset.y(), offset.z());
+            draw(ModelResourceLocation.standalone(ResourceLocation.parse(BogeyRenderEmitter.ARTICULATED_PLATE_TOP)),
+                    state, pose, buffers);
+            pose.popPose();
+            return;
+        }
         renderBogeyParts(bogeyId, bd, bp.xAxis(), false, 0, 0, 0, state, pose, buffers);
     }
 

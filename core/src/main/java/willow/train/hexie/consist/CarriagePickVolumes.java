@@ -12,6 +12,7 @@ import willow.train.hexie.base.math.BlockRotation;
 import willow.train.hexie.base.picking.CarriagePickVolume;
 import willow.train.hexie.base.picking.PickSubPart;
 import willow.train.hexie.base.space.BlockStateData;
+import willow.train.hexie.base.space.payload.BogeyAttachmentPayload;
 import willow.train.hexie.base.space.payload.BogeyCellData;
 import willow.train.hexie.base.space.payload.CouplerCellData;
 import willow.train.hexie.base.space.payload.DoorCellData;
@@ -253,6 +254,8 @@ public final class CarriagePickVolumes {
                                                  Cell cell, BlockStateData state, Face facing,
                                                  Float doorProgress, boolean liveCoupler) {
         switch (state.blockId().path()) {
+            case "articulated_seat" -> addTranslatedAll(out, cell, PickSubPart.COUPLER_HEAD,
+                    CarriageCollisionShapeCatalog.ARTICULATED_SEAT.get(facing), true);
             case "general_janney_coupler", "universal_coupler" ->
                     appendCoupler(out, cell, state, facing, STANDALONE_COUPLER_HEAD_NORTH, STANDALONE_COUPLER_ADAPTER_NORTH);
             case "scharfenberg_coupler" ->
@@ -449,6 +452,19 @@ public final class CarriagePickVolumes {
                 PickSubPart.DEFAULT,
                 new AABB(x, y, z, x + 1.0, y + 0.75, z + 1.0),
                 true));
+    }
+
+    /** The rim is exposed around the bottom of the floor, even on a solid host. */
+    public static CarriagePickVolume articulatedPlate(Cell cell, BogeyAttachmentPayload plate) {
+        var shift = BogeyTuning.longitudinalDisplacement(plate.xAxis(), plate.bogey().longitudinal());
+        return new CarriagePickVolume(cell, PickSubPart.COUPLER_HEAD,
+                plateBounds(cell.x() + .5 + shift.x(), cell.y(), cell.z() + .5 + shift.z()), true);
+    }
+
+    static AABB plateBounds(double centerX, double bottomY, double centerZ) {
+        double radius = 10.02 / 16;
+        return new AABB(centerX - radius, bottomY - .05 / 16, centerZ - radius,
+                centerX + radius, bottomY + 4.0 / 16, centerZ + radius);
     }
 
     private static void appendWorkbench(List<CarriagePickVolume> out, Cell cell, BlockStateData state,

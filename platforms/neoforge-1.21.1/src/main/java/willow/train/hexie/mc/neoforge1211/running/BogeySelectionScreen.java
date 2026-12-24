@@ -300,7 +300,7 @@ public final class BogeySelectionScreen extends AbstractContainerScreen<BogeySel
             BogeyType sel = entries.get(selectedIdx);
             double distM = BogeyPreviewViewport.previewDistanceMeters(Util.getMillis());
             double wheelDeg = BogeyPreviewViewport.wheelAngleDeg(distM, sel.model().geometry().wheelRadius());
-            String topKey = BogeySelectionMenu.blockStateKeyForBogeyType(sel.id().toString());
+            String topKey = sel.blockId() == null ? null : BogeySelectionMenu.blockStateKeyForBogeyType(sel.id().toString());
             int effectiveHeight = previewFloorHeightForSelected(sel);
             Viewport3DRequest req = BogeyPreviewViewport.buildPreview(
                     sel, previewYaw, previewPitch, wheelDeg, reversed,
@@ -311,7 +311,9 @@ public final class BogeySelectionScreen extends AbstractContainerScreen<BogeySel
 
             Component selName = toComponent(sel.displayName(), sel.id().path());
             drawMarqueeLabel(g, selName, x + 138, y + 20, 150, 18, 3, 0xFFFFFFFF);
-            Component axleLabel = Component.literal(Long.toString(Math.round(sel.model().geometry().axleSpan())));
+            Component axleLabel = !sel.model().geometry().hasWheels()
+                    ? Component.translatable("gui.hexie.bogey_selection.no_wheels")
+                    : Component.literal(Long.toString(Math.round(sel.model().geometry().axleSpan())));
             drawMarqueeLabel(g, axleLabel, x + 156, y + 38, 42, 18, 3, 0xFFFFFFFF);
             Component trackLabel = Component.translatableWithFallback(
                     BogeyRegistry.KEY_GAUGE_STANDARD, "Standard");
@@ -343,7 +345,15 @@ public final class BogeySelectionScreen extends AbstractContainerScreen<BogeySel
     private void renderTooltips(GuiGraphics g, int mouseX, int mouseY) {
         int x = leftPos;
         int y = topPos;
-        if (inRect(mouseX, mouseY, x + 156, y + 38, 42, 18)) {
+        if (selectedIdx >= 0 && selectedIdx < entries.size()
+                && !entries.get(selectedIdx).model().geometry().hasWheels()
+                && (inRect(mouseX, mouseY, x + 156, y + 38, 42, 18)
+                    || inRect(mouseX, mouseY, x + 138, y + 20, 150, 18))) {
+            g.renderComponentTooltip(font, List.of(
+                    Component.translatable("tooltip.hexie.articulated_plate.support").withStyle(ChatFormatting.GRAY),
+                    Component.translatable("tooltip.hexie.articulated_plate.mount").withStyle(ChatFormatting.GRAY)),
+                    mouseX, mouseY);
+        } else if (inRect(mouseX, mouseY, x + 156, y + 38, 42, 18)) {
             g.renderTooltip(font,
                     Component.translatableWithFallback("gui.hexie.bogey_selection.axle_spacing", "Axle Spacing")
                             .withStyle(s -> s.withColor(TOOLTIP_ACCENT)),

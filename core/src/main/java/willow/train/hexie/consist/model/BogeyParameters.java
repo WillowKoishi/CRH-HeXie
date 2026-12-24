@@ -20,14 +20,21 @@ public record BogeyParameters(double loadKg, double tractionForceN, double brake
     }
 
     public BogeyParameters {
-        positive(loadKg, "loadKg");
+        if (wheelRadiusM == 0) {
+            if (loadKg != 0 || tractionForceN != 0 || brakeForceN != 0 || rollingResistanceN != 0
+                    || resistanceLinearNsPerM != 0 || resistanceQuadraticNs2PerM2 != 0 || tractionPowerW != 0) {
+                throw new IllegalArgumentException("A wheel-less support cannot contribute load or wheel forces");
+            }
+        } else {
+            positive(wheelRadiusM, "wheelRadiusM");
+            positive(loadKg, "loadKg");
+        }
         nonnegative(tractionForceN, "tractionForceN");
         nonnegative(brakeForceN, "brakeForceN");
         nonnegative(rollingResistanceN, "rollingResistanceN");
         nonnegative(resistanceLinearNsPerM, "resistanceLinearNsPerM");
         nonnegative(resistanceQuadraticNs2PerM2, "resistanceQuadraticNs2PerM2");
         nonnegative(tractionPowerW, "tractionPowerW");
-        positive(wheelRadiusM, "wheelRadiusM");
         positive(driveRatio, "driveRatio");
     }
 

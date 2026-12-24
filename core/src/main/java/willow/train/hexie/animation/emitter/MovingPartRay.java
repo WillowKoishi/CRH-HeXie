@@ -63,8 +63,8 @@ public final class MovingPartRay {
         var placement = BogeyRenderEmitter.computeTopPlacement(data, xAxis, true);
         var pose = RenderPose.translated(mount.x(), mount.y(), mount.z())
                 .compose(CarriageDynamicVisualEmitter.buildBolsterLocalPose(placement, xAxis));
-        String geometry = CarriageRenderEmitter.blockStateGeometryId(top)
-                + CarriageDynamicVisualEmitter.BOGEY_BOLSTER_SUFFIX;
+        String geometry = BogeyRenderEmitter.bolsterGeometry(data.bogeyTypeId(),
+                CarriageRenderEmitter.blockStateGeometryId(top));
         test(mount, "bogey", pose, meshes.surface(geometry, "cutout"), PickSubPart.DEFAULT);
     }
 

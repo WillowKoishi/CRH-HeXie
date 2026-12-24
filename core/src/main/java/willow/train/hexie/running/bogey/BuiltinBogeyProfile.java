@@ -41,7 +41,10 @@ public enum BuiltinBogeyProfile {
     CRH1A_MOTOR(new BogeyGeometry(7.328 / 16, List.of(-1.35, 1.35)),
             24000, 20000, 42531.79, 600000, 4, BOLSTERLESS, .06),
     CRH1A_TRAILER(new BogeyGeometry(7.328 / 16, List.of(-1.35, 1.35)),
-            24000, 0, 42531.79, 0, 1, BOLSTERLESS, .06);
+            24000, 0, 42531.79, 0, 1, BOLSTERLESS, .06),
+    // Assembly and pose constraint only. The plate has no running gear of its own.
+    ARTICULATED_PLATE(new BogeyGeometry(0, List.of()),
+            0, 0, 0, 0, 1, BOLSTERED, 0);
 
     private final BogeyGeometry geometry;
     private final BogeyParameters operating;

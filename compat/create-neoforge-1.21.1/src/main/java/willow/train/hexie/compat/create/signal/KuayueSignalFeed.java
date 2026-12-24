@@ -33,6 +33,7 @@ public final class KuayueSignalFeed implements ExternalDispatchFeed {
     private final Class<?> shuntSignal;
     private final Method codesAt;
     private final Method getManager;
+    private final Method carriages;
     private final Method getSystem;
     private final Field connector;
     private final Method refresh;
@@ -47,6 +48,7 @@ public final class KuayueSignalFeed implements ExternalDispatchFeed {
         shuntSignal = Class.forName(SIGNAL + "shunt.ShuntSignal", false, loader);
         var managers = Class.forName(DEVICE + "TrainDeviceManager", false, loader);
         getManager = managers.getMethod("getManager", Train.class);
+        carriages = managers.getMethod("carriages");
         connector = Class.forName(SIGNAL + "SignalModule", false, loader).getField("BOGEY_CIRCUIT_CONNECTOR");
         getSystem = managers.getMethod("getOrCreateSystem", connector.getType());
         refresh = Class.forName(SIGNAL + "circuit.BogeyCircuitConnectorDevice", false, loader)
@@ -68,6 +70,21 @@ public final class KuayueSignalFeed implements ExternalDispatchFeed {
             NeoForgeCabBridge.addExternalDispatchFeed(installed);
         } catch (ReflectiveOperationException | LinkageError incompatible) {
             LOGGER.warn("KuaYue circuit API unavailable", incompatible);
+        }
+    }
+
+    /** Lattice marks the consist dirty in addTrain. Bind its carriages before the next
+     * KuaYue coupling scan and the threaded Create earlyTick can both initialize them. */
+    public static void prepareShadow(HexieShadowTrain train) {
+        var feed = installed;
+        if (feed == null) return;
+        try {
+            var manager = feed.getManager.invoke(null, train);
+            if (manager == null) return;
+            feed.carriages.invoke(manager);
+            feed.getSystem.invoke(manager, feed.connector.get(null));
+        } catch (ReflectiveOperationException | LinkageError | RuntimeException failure) {
+            LOGGER.warn("Could not initialize KuaYue devices on shadow train {}", train.id, failure);
         }
     }
 
@@ -135,17 +152,15 @@ public final class KuayueSignalFeed implements ExternalDispatchFeed {
         if (train == null || train.graph == null || train.derailed || train.carriages.isEmpty()) return null;
         var point = direction < 0 ? train.carriages.getLast().getTrailingPoint()
                 : train.carriages.getFirst().getLeadingPoint();
-        String band = TrainAutomation.band(trainId);
-        String code = "";
+        Map<?, ?> codes = Map.of();
         try {
-            if (point != null && point.edge != null && !band.isBlank()
-                    && codesAt.invoke(null, train.graph, point) instanceof Map<?, ?> bands
-                    && bands.get(band) instanceof String current) code = current;
+            if (point != null && point.edge != null
+                    && codesAt.invoke(null, train.graph, point) instanceof Map<?, ?> bands) codes = bands;
         } catch (ReflectiveOperationException | LinkageError | RuntimeException failure) {
             if (!reportedReceiverError) LOGGER.warn("KuaYue circuit sampling failed", failure);
             reportedReceiverError = true;
         }
         return RouteObservation.UNAVAILABLE.withSignal(
-                train.circuitReading.sample(code, band, direction, route.signalPoints()));
+                train.circuitReading.sample(codes, TrainAutomation.band(trainId), direction, route.signalPoints()));
     }
 }

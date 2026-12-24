@@ -22,10 +22,17 @@ public final class KuayueCircuitReading {
 
     public void reset() { stop = null; }
 
-    SignalState sample(String rawCode, String band, int direction, List<SignalPoint> points) {
-        if (direction != this.direction || !band.equals(this.band)) reset();
+    SignalState sample(Map<?, ?> codes, String band, int direction, List<SignalPoint> points) {
+        // CBI publishes a single carrier. Never guess between directional carriers
+        // or substitute another carrier for an explicitly selected one.
+        if (band.isBlank() && codes.size() == 1 && codes.keySet().iterator().next() instanceof String only) {
+            band = only;
+        }
+        String rawCode = !band.isBlank() && codes.get(band) instanceof String value ? value : "";
+        // An empty transmission is not a band change. Keep the last HU reference.
+        if (direction != this.direction || !band.isBlank() && !band.equals(this.band)) reset();
         this.direction = direction;
-        this.band = band;
+        if (!band.isBlank()) this.band = band;
         String code = rawCode.strip().toUpperCase(Locale.ROOT);
         var clearance = switch (code) {
             case "H" -> SignalState.ClearanceKind.STOP;

@@ -75,8 +75,9 @@ final class RigidCarriageSolver {
         }
 
         double distance = cursor(parent == null ? pinned : proposed, first);
-        CoupledShape coupled = closure == null ? new CoupledShape(shape(first, last, distance), false)
-                : coupledShape(first, last, distance, closure);
+        double seatSpan = freeSeatSpan(car);
+        CoupledShape coupled = closure == null ? new CoupledShape(shape(first, last, distance, seatSpan), false)
+                : coupledShape(first, last, distance, closure, seatSpan);
         Shape shape = coupled.shape;
         if (parent != null && !coupled.broken) {
             EndpointPose a = endpoint(parent.definition(), parent.body()), b = endpoint(coupling, shape.pose);
@@ -93,7 +94,7 @@ final class RigidCarriageSolver {
         if (coupled.broken) {
             first = car.referenceBogey();
             last = first.id().equals(high.id()) ? low : high;
-            shape = shape(first, last, cursor(proposed, first));
+            shape = shape(first, last, cursor(proposed, first), seatSpan);
         }
 
         Placed placed = place(car, first, last, shape);
@@ -211,12 +212,13 @@ final class RigidCarriageSolver {
         return best;
     }
 
-    private CoupledShape coupledShape(BogeyDefinition first, BogeyDefinition last, double guess, CouplerClosure closure) {
+    private CoupledShape coupledShape(BogeyDefinition first, BogeyDefinition last, double guess,
+                                      CouplerClosure closure, double seatSpan) {
         if (!Double.isFinite(guess) || guess < path.minimumDistance() || guess > path.maximumDistance()) {
             throw new ConstraintFailure("Support cursor is outside the supplied route: " + guess);
         }
         double s = guess;
-        Shape bestShape = shape(first, last, s);
+        Shape bestShape = shape(first, last, s, seatSpan);
         Vector bestDiff = bestShape.pose.transform(closure.localPivot).subtract(closure.parentPivot);
         double bestDist = length(bestDiff);
         double bestErr = bestDist - closure.length;
@@ -233,10 +235,10 @@ final class RigidCarriageSolver {
             }
             double nextS = MathClamp.clamp(s + step, path.minimumDistance(), path.maximumDistance());
             if (Math.abs(nextS - s) <= 1e-10) break;
-            Shape nextShape = tryShape(first, last, nextS);
+            Shape nextShape = tryShape(first, last, nextS, seatSpan);
             if (nextShape == null) {
                 nextS = (s + nextS) * 0.5;
-                nextShape = tryShape(first, last, nextS);
+                nextShape = tryShape(first, last, nextS, seatSpan);
                 if (nextShape == null) break;
             }
             Vector nextDiff = nextShape.pose.transform(closure.localPivot).subtract(closure.parentPivot);
@@ -252,7 +254,7 @@ final class RigidCarriageSolver {
                 bestDist = nextDist; bestErr = nextErr; bestSlope = nextSlope;
             } else {
                 double halfS = (s + nextS) * 0.5;
-                Shape halfShape = tryShape(first, last, halfS);
+                Shape halfShape = tryShape(first, last, halfS, seatSpan);
                 if (halfShape == null) break;
                 Vector halfDiff = halfShape.pose.transform(closure.localPivot).subtract(closure.parentPivot);
                 double halfDist = length(halfDiff);
@@ -274,9 +276,16 @@ final class RigidCarriageSolver {
         return new CoupledShape(bestShape, bestErr > closure.extension + POSITION_TOLERANCE);
     }
 
-    private Shape tryShape(BogeyDefinition first, BogeyDefinition last, double distance) {
-        try { return shape(first, last, distance); }
+    private Shape tryShape(BogeyDefinition first, BogeyDefinition last, double distance, double seatSpan) {
+        try { return shape(first, last, distance, seatSpan); }
         catch (ConstraintFailure ignored) { return null; }
+    }
+
+    /** Place a real support under a body whose other end is supported by a seat. */
+    BogeyPosition guidedPosition(BogeyDefinition bogey, BodyPose pose, double distance, boolean project) {
+        RailPoint point = project ? projectedReference(bogey, pose.transform(bogey.mount().bodyPoint()), distance, 2)
+                : rail(bogey, distance);
+        return position(bogey, point, pose);
     }
 
     private static BogeyPosition position(BogeyDefinition bogey, RailPoint point, BodyPose pose) {
@@ -294,10 +303,14 @@ final class RigidCarriageSolver {
         return bogey.mount().type() == MountType.BOLSTERLESS ? bogey.mount().lateralLimit() : 0;
     }
 
-    private Shape shape(BogeyDefinition first, BogeyDefinition last, double distance) {
+    private Shape shape(BogeyDefinition first, BogeyDefinition last, double distance, double seatSpan) {
         RailPoint a = rail(first, distance);
         if (first.id().equals(last.id())) {
             BodyPose frame = a.frame;
+            if (Math.abs(seatSpan) > POSITION_TOLERANCE) {
+                Vector heading = seatTangent(path, seatSpan, first, distance, a.pivot, a.sample.tangent());
+                frame = trackFrame(new TrackGeometry.Sample(a.sample.position(), heading, a.sample.normal(), 0));
+            }
             BodyPose pose = new BodyPose(a.pivot.subtract(frame.rotate(first.mount().bodyPoint())),
                     frame.yaw(), frame.pitch(), frame.roll());
             return new Shape(pose, a, a);
@@ -348,9 +361,6 @@ final class RigidCarriageSolver {
         }
 
         Vector firstAttachment = bestAttached.first, lastAttachment = bestAttached.last;
-        Vector localForward = localChord.normalized();
-        Vector localUp = perpendicular(new Vector(0, 1, 0), localForward);
-        Vector localRight = cross(localForward, localUp);
         Vector attachmentChord = lastAttachment.subtract(firstAttachment);
         double attachmentLen = length(attachmentChord);
         if (!Double.isFinite(attachmentLen) || attachmentLen < 1e-9) {
@@ -359,13 +369,7 @@ final class RigidCarriageSolver {
                     frame.yaw(), frame.pitch(), frame.roll());
             return new Shape(pose, a, bestB);
         }
-        Vector forward = attachmentChord.scale(1.0 / attachmentLen);
-        Vector up = perpendicular(add(a.sample.normal(), bestB.sample.normal()), forward);
-        Vector right = cross(forward, up);
-        Vector y = add(add(right.scale(localRight.y()), up.scale(localUp.y())), forward.scale(localForward.y()));
-        Vector z = add(add(right.scale(localRight.z()), up.scale(localUp.z())), forward.scale(localForward.z()));
-        Vector x = add(add(right.scale(localRight.x()), up.scale(localUp.x())), forward.scale(localForward.x()));
-        BodyPose rotation = rotation(x, y, z);
+        BodyPose rotation = chordRotation(localChord, attachmentChord, add(a.sample.normal(), bestB.sample.normal()));
         Vector midAttachment = add(firstAttachment, lastAttachment).scale(0.5);
         Point3 pFirst = first.mount().bodyPoint(), pLast = last.mount().bodyPoint();
         Point3 midBodyPoint = new Point3((pFirst.x() + pLast.x()) * 0.5,
@@ -373,6 +377,20 @@ final class RigidCarriageSolver {
         BodyPose pose = new BodyPose(midAttachment.subtract(rotation.rotate(midBodyPoint)),
                 rotation.yaw(), rotation.pitch(), rotation.roll());
         return new Shape(pose, a, bestB);
+    }
+
+    /** Rotate the local line between any two mounts into the world, retaining their shared up direction. */
+    static BodyPose chordRotation(Vector localChord, Vector attachmentChord, Vector normal) {
+        Vector localForward = localChord.normalized();
+        Vector localUp = perpendicular(new Vector(0, 1, 0), localForward);
+        Vector localRight = cross(localForward, localUp);
+        Vector forward = attachmentChord.normalized();
+        Vector up = perpendicular(normal, forward);
+        Vector right = cross(forward, up);
+        Vector y = add(add(right.scale(localRight.y()), up.scale(localUp.y())), forward.scale(localForward.y()));
+        Vector z = add(add(right.scale(localRight.z()), up.scale(localUp.z())), forward.scale(localForward.z()));
+        Vector x = add(add(right.scale(localRight.x()), up.scale(localUp.x())), forward.scale(localForward.x()));
+        return rotation(x, y, z);
     }
 
     private EndAttachments attachments(BogeyDefinition first, BogeyDefinition last, RailPoint a, RailPoint b) {

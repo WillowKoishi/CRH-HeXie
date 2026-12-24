@@ -58,6 +58,9 @@ public record CouplingEndpoint(UUID id, Point3 blockCenter, CouplingFacing facin
         Objects.requireNonNull(kind, "kind");
         CouplerAdapter.requireIdentifier(model, "coupling model");
         model = CouplerAdapter.canonicalizeModel(model);
+        if (adapter != null && kind == CouplingKind.ARTICULATED) {
+            throw new IllegalArgumentException("Articulations cannot carry coupler adapters");
+        }
         if (adapter != null && adapter.otherModel(model) == null) {
             throw new IllegalArgumentException("Coupler adapter does not fit the registered model");
         }

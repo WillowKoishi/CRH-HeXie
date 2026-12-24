@@ -4,10 +4,13 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
 import java.util.function.UnaryOperator;
 import willow.train.hexie.base.math.Point3;
 import willow.train.hexie.base.space.payload.BogeyCellData;
+import willow.train.hexie.running.bogey.BuiltinBogeyModel;
+import willow.train.hexie.running.coupler.ArticulatedCouplers;
 
 /**
  * One frozen canonical carriage structure. Its UUID is also the corresponding archive/carriage identity.
@@ -22,7 +25,8 @@ import willow.train.hexie.base.space.payload.BogeyCellData;
  *       {@code floorOffset() = floorHeight == 24 ? 0.4074 : (floorHeight - 20) / 10.0}).</li>
  *   <li>Shifted solver geometry ({@link #effectiveBogeyMounts()}, {@link #effectiveBogeys()},
  *       {@link #effectiveCouplings()}, and {@link #bogeys()} / {@link #couplings()}) is derived purely
- *       on read from canonical base geometry minus {@link #floorOffset()}, eliminating cumulative
+ *       on read from canonical base geometry minus {@link #floorOffset()} for rail-height parts.
+ *       The seat and plate stay on their mounting faces. This eliminates cumulative
  *       vertical drift across repeated floor-height adjustments and deploy/pickup cycles.</li>
  * </ul>
  */
@@ -32,6 +36,10 @@ public final class CarriageDefinition {
     public static final int ORIGINAL_FLOOR_HEIGHT = BogeyCellData.ORIGINAL_HEIGHT;
     public static final int MAX_FLOOR_HEIGHT = BogeyCellData.MAX_HEIGHT;
     public static final double RAIL_HEIGHT_INCREASE = BogeyCellData.RAIL_HEIGHT_INCREASE;
+
+    // A suspended car with only articulation plates still needs body inertia when uncoupled.
+    // Use one standard passenger support's load per such car, independent of plate count.
+    private static final double SUSPENDED_BODY_MASS_KG = 24_000;
 
     private final UUID id;
     private final List<BogeyDefinition> baseBogeys;
@@ -105,7 +113,7 @@ public final class CarriageDefinition {
         if (!Double.isFinite(massSum)) {
             throw new IllegalArgumentException("Carriage mass overflow");
         }
-        this.cachedMassKg = massSum;
+        this.cachedMassKg = massSum == 0 ? SUSPENDED_BODY_MASS_KG : massSum;
         this.cachedFloorOffset = BogeyCellData.heightOffset(floorHeight);
 
         List<BogeyMount> baseMounts = new ArrayList<>(this.baseBogeys.size());
@@ -221,7 +229,7 @@ public final class CarriageDefinition {
         return cachedEffectiveBogeys;
     }
 
-    /** Effective coupling endpoints with {@link #floorOffset()} applied to {@code start}/{@code complete} on read. */
+    /** Ordinary couplers retain their rail height. Articulated faces follow the floor. */
     public List<CouplingEndpoint> effectiveCouplings() {
         return cachedEffectiveCouplings;
     }
@@ -242,6 +250,40 @@ public final class CarriageDefinition {
             if (endpoint.id().equals(endpointId)) return endpoint;
         }
         return null;
+    }
+
+    /** Match in unshifted body coordinates, including longitudinal tuning and carriage reversal. */
+    public BogeyDefinition plateMount(CouplingEndpoint endpoint) {
+        if (!CouplingRules.isPlate(endpoint)) return null;
+        Point3 center = endpoint.localPivot().minus(ArticulatedCouplers.PLATE.complete());
+        for (int i = 0; i < baseBogeys.size(); i++) {
+            var mount = baseBogeys.get(i);
+            if (BuiltinBogeyModel.byId(mount.modelId()) == BuiltinBogeyModel.ARTICULATED_PLATE
+                    && mount.mount().bodyPoint().minus(center).lengthSquared() < 1e-12) {
+                return cachedEffectiveBogeys.get(i);
+            }
+        }
+        return null;
+    }
+
+    /** Only engaged plates lose their independent track support. Approaching plates stay on track. */
+    public static Set<UUID> linkedPlateIds(List<CarriageDefinition> cars, List<CouplingConnection> links) {
+        if (links.isEmpty()) return Set.of();
+        Set<UUID> linked = new HashSet<>();
+        for (var link : links) {
+            linked.add(link.first());
+            linked.add(link.second());
+        }
+        Set<UUID> plates = new HashSet<>();
+        for (var car : cars) {
+            for (var ep : car.couplings()) {
+                if (!linked.contains(ep.id()) || !CouplingRules.isPlate(ep)) continue;
+                var mount = car.plateMount(ep);
+                if (mount == null) throw new IllegalArgumentException("Missing articulation plate mount");
+                plates.add(mount.id());
+            }
+        }
+        return plates;
     }
 
     public double massKg() {
@@ -306,7 +348,18 @@ public final class CarriageDefinition {
                 prev.geometry(), prev.parameters(),
                 new BogeyMount(nextPoint, mount.trackPivot(), mount.type(), mount.lateralLimit()),
                 prev.reversed()));
-        return new CarriageDefinition(id, updated, baseCouplings, rearExtent, frontExtent, floorHeight);
+        List<CouplingEndpoint> endpoints = baseCouplings;
+        if (BuiltinBogeyModel.byId(prev.modelId()) == BuiltinBogeyModel.ARTICULATED_PLATE) {
+            Point3 pin = mount.bodyPoint().plus(ArticulatedCouplers.PLATE.complete());
+            endpoints = baseCouplings.stream().map(ep -> {
+                if (!CouplingRules.isPlate(ep) || ep.localPivot().minus(pin).lengthSquared() > 1e-12) return ep;
+                Point3 contact = ep.complete().plus(ep.rotated(delta));
+                return new CouplingEndpoint(ep.id(), ep.blockCenter(), ep.facing(),
+                        new CouplingEndpoint.Axis(contact.x(), contact.z()), contact, contact,
+                        ep.kind(), ep.maxExtension(), ep.model(), ep.adapter(), ep.visual());
+            }).toList();
+        }
+        return new CarriageDefinition(id, updated, endpoints, rearExtent, frontExtent, floorHeight);
     }
 
     /** Updates one canonical coupling endpoint's installed adapter without disturbing floor height. */
@@ -380,6 +433,7 @@ public final class CarriageDefinition {
     }
 
     private static CouplingEndpoint shiftCoupling(CouplingEndpoint e, Point3 shift) {
+        if (CouplingRules.isSeat(e) || CouplingRules.isPlate(e)) return e;
         return new CouplingEndpoint(
                 e.id(),
                 e.blockCenter(),

@@ -76,6 +76,7 @@ import willow.train.hexie.compat.create.cee.CeeCompat;
 import willow.train.hexie.compat.create.railx.RailxCompat;
 import willow.train.hexie.compat.create.signal.CreateOccupancyBridge;
 import willow.train.hexie.compat.create.signal.CreateSignalDispatchBridge;
+import willow.train.hexie.compat.create.signal.KuayueSignalFeed;
 import willow.train.hexie.compat.create.track.CreateTrackGraphBridge;
 import willow.train.hexie.compat.create.track.CreateTrackGraphBridge.CreateEdgeRef;
 import willow.train.hexie.consist.model.ConsistTopology;
@@ -210,6 +211,7 @@ public final class CreateShadowTrainManager implements TrainMotionFeedbackSink, 
         final HexieShadowTrain train;
         final List<ShadowCarriageBinding> carriages;
         final Map<UUID, ShadowCarriageBinding> byCarriage;
+        final int[] railSources;
         final Set<UUID> occupied = new HashSet<>();
         final List<Boolean> reversed;
         String dimensionId;
@@ -241,10 +243,11 @@ public final class CreateShadowTrainManager implements TrainMotionFeedbackSink, 
         String lastDisplayTitle = "";
 
         ShadowRecord(UUID trainId, HexieShadowTrain train, List<ShadowCarriageBinding> carriages,
-                     List<Boolean> reversed, String dimensionId) {
+                     int[] railSources, List<Boolean> reversed, String dimensionId) {
             this.trainId = trainId;
             this.train = train;
             this.carriages = carriages;
+            this.railSources = railSources;
             this.byCarriage = HashMap.newHashMap(carriages.size());
             for (var binding : carriages) byCarriage.put(binding.carriageId, binding);
             this.reversed = List.copyOf(reversed);
@@ -1488,6 +1491,13 @@ public final class CreateShadowTrainManager implements TrainMotionFeedbackSink, 
             var binding = rec.byCarriage.get(point.carriageId());
             if (binding != null) binding.sample(point);
         }
+        // Copy shared contacts before snap() consumes the source car's wheel samples.
+        for (var binding : rec.carriages) {
+            int source = rec.railSources[binding.index];
+            if (source == binding.index) continue;
+            var supported = rec.carriages.get(source);
+            binding.front = binding.rear = source < binding.index ? supported.rear : supported.front;
+        }
         rec.occupied.clear();
         boolean complete = true;
         for (var binding : rec.carriages) {
@@ -1680,7 +1690,7 @@ public final class CreateShadowTrainManager implements TrainMotionFeedbackSink, 
             // CEE reads getPresentDimensions().getFirst() as soon as a train is published.
             binding.createCarriage.getDimensional(level);
         }
-        return new ShadowRecord(topo.trainId(), train, bindings, topo.reversed(), dim);
+        return new ShadowRecord(topo.trainId(), train, bindings, layout.railSources(), topo.reversed(), dim);
     }
 
     private static void publishShadow(MinecraftServer server, GlobalRailwayManager railways, ShadowRecord rec) {
@@ -1691,6 +1701,7 @@ public final class CreateShadowTrainManager implements TrainMotionFeedbackSink, 
         rec.savedData.bind(rec.trainId, () -> snapshotShadow(rec, server.registryAccess()));
 
         railways.addTrain(rec.train);
+        KuayueSignalFeed.prepareShadow(rec.train);
         try {
             CatnipServices.NETWORK.sendToAllClients(new AddTrainPacket(rec.train));
         } catch (RuntimeException ex) {

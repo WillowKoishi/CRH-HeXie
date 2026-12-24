@@ -12,6 +12,7 @@ import java.util.Set;
 import java.util.UUID;
 import willow.train.hexie.base.math.MathClamp;
 import willow.train.hexie.base.math.Point3;
+import willow.train.hexie.consist.model.BogeyGeometry;
 import willow.train.hexie.consist.model.DerailState;
 import willow.train.hexie.consist.sync.CarriagePoseInterpolation;
 import willow.train.hexie.consist.sync.ConsistSyncProtocol;
@@ -536,7 +537,7 @@ public final class ClientTrackMotionSolver {
                         sample.tangent().y() * tanSign,
                         sample.tangent().z() * tanSign);
                 Point3 up = new Point3(sample.normal().x(), sample.normal().y(), sample.normal().z());
-                double wheelRpm = (currentSpeedMps * tanSign) * 60.0 / (2.0 * Math.PI * bm.wheelRadiusM());
+                double wheelRpm = BogeyGeometry.wheelRpm(currentSpeedMps * tanSign, bm.wheelRadiusM());
                 Point3 bodyMount = new Point3(bm.mountX(), bm.mountY(), bm.mountZ());
                 bogeyMap.put(bm.bogeyId(), new ClientCarriagePose.BogeySample(
                         bm.bogeyId(), bm.modelId(), pos, tan, up, wheelRpm, bm.reversed(), bodyMount, s));

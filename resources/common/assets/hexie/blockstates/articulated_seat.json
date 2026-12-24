@@ -1,0 +1,8 @@
+{
+  "variants": {
+    "facing=north": { "model": "hexie:block/articulated_seat" },
+    "facing=east":  { "model": "hexie:block/articulated_seat", "y": 90 },
+    "facing=south": { "model": "hexie:block/articulated_seat", "y": 180 },
+    "facing=west":  { "model": "hexie:block/articulated_seat", "y": 270 }
+  }
+}

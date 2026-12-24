@@ -6,6 +6,9 @@ import net.caffeinemc.mods.sodium.client.gl.attribute.GlVertexFormat;
 import static org.lwjgl.opengl.GL11C.GL_BYTE;
 
 public final class TerrainPrograms {
+    private static final Pattern FRAGMENT_ENTRY = Pattern.compile(
+            "(?m)^[ \\t]*void\\s+\\w+\\s*\\(\\s*(?:void\\s*)?\\)\\s*\\{");
+
     public static boolean veilNormals(GlVertexFormat format) {
         if (format.getStride()!=24) return false;
         for (var input:format.getShaderBindings()) {
@@ -47,15 +50,15 @@ public final class TerrainPrograms {
         String pixel = sample.group(1);
         Matcher fog=Pattern.compile("fragColor\\s*=\\s*_linearFog\\s*\\(\\s*" + pixel + "\\s*,").matcher(source);
         if (!fog.find() || fog.start() < sample.end()) return source;
-        String before=fog.group();
-        source=sample.replaceFirst(Matcher.quoteReplacement("vec4 hexieTexture=" + sample.group(2) + "; vec4 " + pixel + "=hexieTexture;"));
+        // Lattice wraps Sodium's fragment body in ksg_original_main and declares main
+        // afterwards. The varyings and helpers must precede the function using them.
+        Matcher entry = FRAGMENT_ENTRY.matcher(source).region(0, sample.start());
+        int declarationsAt = -1;
+        while (entry.find()) declarationsAt = entry.start();
+        if (declarationsAt < 0) return source;
         String normalExpr="dot(hexiePacked,hexiePacked)>0.1 ? hexiePacked : cross(dFdx(hexiePos),dFdy(hexiePos))";
         String albedoExpr="hexieTexture.rgb*hexieTint";
-        int version=source.indexOf('\n');
-        if (version < 0 || !source.contains("void main()")) return source;
-        return source
-                .replace("void main()", "in vec3 hexiePos, hexieTint, hexiePacked; in float hexieSky; uniform int hexieTranslucentPass;\n" + ForwardLight.FRAGMENT + "\nvoid main()")
-                .replace(before, ("\nvec3 hexieAlb=" + albedoExpr + "; vec3 hexieNrm=" + normalExpr + ";\n"
+        String lighting = ("\nvec3 hexieAlb=" + albedoExpr + "; vec3 hexieNrm=" + normalExpr + ";\n"
                         + "if (hexieEnabled != 0) {\n"
                         + "    vec3 hexieVanillaLight = clamp(color.rgb / max(hexieAlb, vec3(0.008)), vec3(0.0), vec3(1.5));\n"
                         + "    if (hexieTranslucentPass != 0 && color.a < 0.96) {\n"
@@ -66,6 +69,12 @@ public final class TerrainPrograms {
                         + "    } else {\n"
                         + "        color.rgb = hexieShadeSurface(hexiePos, hexieAlb, hexieNrm, hexieVanillaLight, hexieSky, 0.12);\n"
                         + "    }\n"
-                        + "}\n").replace("color", pixel) + before);
+                        + "}\n").replace("color", pixel);
+        return source.substring(0, declarationsAt)
+                + "in vec3 hexiePos, hexieTint, hexiePacked; in float hexieSky; uniform int hexieTranslucentPass;\n"
+                + ForwardLight.FRAGMENT + "\n"
+                + source.substring(declarationsAt, sample.start())
+                + "vec4 hexieTexture=" + sample.group(2) + "; vec4 " + pixel + "=hexieTexture;"
+                + source.substring(sample.end(), fog.start()) + lighting + source.substring(fog.start());
     }
 }

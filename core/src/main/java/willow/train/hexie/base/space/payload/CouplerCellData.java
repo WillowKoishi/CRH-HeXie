@@ -22,6 +22,13 @@ public record CouplerCellData(
     public static final String CANONICAL_KNUCKLE_MODEL = "hexie:knuckle";
     public static final String LEGACY_KNUCKLE_MODEL = "railways:knuckle";
     public static final String RESCUE_COUPLER_ITEM_ID = "hexie:crh2a_rescue_coupler";
+    public static final String ARTICULATED_SEAT = "hexie:articulated_seat";
+    public static final String ARTICULATED_PLATE = "hexie:articulated_plate";
+
+    public static boolean isArticulatedPair(String first, String second) {
+        return ARTICULATED_SEAT.equals(first) && ARTICULATED_PLATE.equals(second)
+                || ARTICULATED_PLATE.equals(first) && ARTICULATED_SEAT.equals(second);
+    }
 
     public static final CouplerCellData EMPTY = new CouplerCellData(
             Optional.empty(), Optional.empty(), Optional.empty());

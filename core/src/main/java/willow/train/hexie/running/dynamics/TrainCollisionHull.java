@@ -6,8 +6,8 @@ import java.util.UUID;
 import willow.train.hexie.base.math.Point3;
 
 /**
- * Other train's ordered carriage endpoints and solved world-space bogey positions in the same
- * dimension, used for Create-style carbody pass-through with bogey-overlap derailment checks.
+ * Other train's ordered carriage endpoints and solved positions of bogeys with wheelsets.
+ * Axleless supports guide the carriage but have no wheelset collision volume.
  */
 public record TrainCollisionHull(UUID trainId, String dimensionId, double speedMps,
                                  List<CarriageSegment> segments,

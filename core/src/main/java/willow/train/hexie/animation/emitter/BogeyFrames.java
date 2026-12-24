@@ -62,6 +62,7 @@ final class BogeyFrames {
     }
 
     Sampling submit(Step step, RenderSubmission.Builder out) {
+        if (BogeyRenderEmitter.isArticulatedPlate(step.to.modelId())) return Sampling.TICK;
         int wheels = BogeyRenderEmitter.trailingWheelPartCount(step.to.modelId());
         boolean articulated = wheels == 0;
         boolean speedChanged = articulated && Double.compare(signedSpeedBpt, step.speed) != 0;

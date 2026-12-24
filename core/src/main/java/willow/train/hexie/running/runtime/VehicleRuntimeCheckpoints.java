@@ -7,6 +7,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import willow.train.hexie.consist.model.BogeyDefinition;
+import willow.train.hexie.consist.model.CarriageDefinition;
 import willow.train.hexie.consist.model.CouplingApproach;
 import willow.train.hexie.consist.model.CouplingConnection;
 import willow.train.hexie.consist.model.CouplingEndpoint;
@@ -101,6 +102,8 @@ final class VehicleRuntimeCheckpoints {
         var savedDistances = VehicleRuntime.distances(runtime.placement);
         try {
             for (var saved : runtime.placement.bogeyPositions().values()) {
+                // A coupled plate carries its seat's frame, not a sample from this route.
+                if (saved.seatDriven()) continue;
                 var current = path.sample(saved.distance());
                 close(saved.track().position(), current.position());
                 close(saved.track().tangent(), current.tangent());
@@ -130,7 +133,7 @@ final class VehicleRuntimeCheckpoints {
             var body = runtime.placement.bodyPoses().get(car.definition.id());
             for (BogeyDefinition bogey : car.definition.bogeys()) {
                 var saved = runtime.placement.bogeyPositions().get(bogey.id());
-                if (!path.allowsBogeyTravel(bogey.modelId(), saved.distance(), saved.distance())) {
+                if (!saved.seatDriven() && !path.allowsBogeyTravel(bogey.modelId(), saved.distance(), saved.distance())) {
                     throw new VehicleConstraintSolver.ConstraintFailure("Bogey model " + bogey.modelId()
                             + " is not allowed on the travelled railway. No position was committed.");
                 }
@@ -170,6 +173,14 @@ final class VehicleRuntimeCheckpoints {
             runtime.motionDistances.put(id, distance);
         });
         runtime.installConnections(checkpoint.connections());
+        // Subsets and route transfers preserve the saved geometry verbatim. Only an
+        // engaged plate can carry a synthetic frame across that boundary.
+        var driven = CarriageDefinition.linkedPlateIds(runtime.definitions(), runtime.connections);
+        runtime.placement.bogeyPositions().forEach((id, support) -> {
+            if (support.seatDriven() != driven.contains(id)) {
+                throw new IllegalArgumentException("Checkpoint plate support does not match its connection");
+            }
+        });
         for (CouplingConnection connection : checkpoint.connections()) {
             double firstSpeed = runtime.car(runtime.owner(connection.first())).speed;
             double secondSpeed = runtime.car(runtime.owner(connection.second())).speed;

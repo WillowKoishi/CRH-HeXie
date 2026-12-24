@@ -1087,6 +1087,7 @@ public final class NeoForgeCabBridge {
             if (other.trainId().equals(st.trainId())) continue;
             if (!other.dimensionId().equals(st.dimensionId()) || other.routeBinding() == null) continue;
             for (var bp : other.runtime().placement().bogeyPositions().values()) {
+                if (bp.seatDriven()) continue;
                 var ep = other.routeBinding().locateEdge(bp.distance());
                 occupied.add(new Z1SignalRouteObserver.OccupiedTrackPoint(ep.edgeId(), ep.edgeArcLengthM()));
             }

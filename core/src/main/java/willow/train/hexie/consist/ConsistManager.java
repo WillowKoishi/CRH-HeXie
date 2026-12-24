@@ -851,8 +851,7 @@ public final class ConsistManager {
      * </ul>
      *
      * <p>Validates distinct consists, identical {@code dimensionId}, non-derailed state, actual end-carriage
-     * ownership &amp; end-facing alignment, unoccupied endpoints, {@link CouplingKind#RIGID}
-     * (throwing {@link UnsupportedOperationException} for non-rigid endpoints), and
+     * ownership &amp; end-facing alignment, unoccupied endpoints, compatible coupling kinds, and
      * {@link CouplingRules#canCouple} / {@link CouplingEndpoint#matches} (including mounted
      * rescue adapters). Canonical {@link #definitions} are never mutated.
      */
@@ -915,8 +914,7 @@ public final class ConsistManager {
 
         CouplingEndpoint epA = effectiveEndpoint(carA, rawEpA);
         CouplingEndpoint epB = effectiveEndpoint(carB, rawEpB);
-        CouplingRules.requireRigid(epA, epB);
-        if (!epA.matches(epB) || !CouplingRules.canCouple(epA, epB)) {
+        if (!CouplingRules.canCouple(epA, epB)) {
             throw new IllegalArgumentException(
                     "Incompatible coupler models: " + epA.effectiveModel() + " / " + epB.effectiveModel());
         }
@@ -1384,8 +1382,7 @@ public final class ConsistManager {
             }
             CouplingEndpoint ep1 = endpointById.get(conn.first());
             CouplingEndpoint ep2 = endpointById.get(conn.second());
-            CouplingRules.requireRigid(ep1, ep2);
-            if (!ep1.matches(ep2) || !CouplingRules.canCouple(ep1, ep2)) {
+            if (!CouplingRules.canCouple(ep1, ep2)) {
                 throw new IllegalArgumentException(
                         "Incompatible coupler models: " + ep1.effectiveModel() + " / " + ep2.effectiveModel());
             }

@@ -51,11 +51,17 @@ public final class BogeySelectionMenu extends AbstractContainerMenu {
     private BogeySelectionMenu(int containerId, Inventory inv, BlockPos bogeyPos, boolean captureTarget) {
         super(NeoForgeRunningRegistries.BOGEY_SELECTION_MENU.get(), containerId);
         this.bogeyPos = bogeyPos.immutable();
-        this.catalog = HexieCore.bogeys().selectionCatalog();
         this.initialSelection = 0;
 
         Level level = inv.player.level();
         BlockState hostState = level.getBlockState(this.bogeyPos);
+        // The plate needs a floor attachment and an unoccupied coupling point.
+        List<BogeyType> choices = HexieCore.bogeys().selectionCatalog();
+        this.catalog = hostState.getBlock() instanceof StandaloneBogeyBlock
+                || hostState.getBlock() instanceof AdapterMountableCoupler
+                || hostState.getBlock() instanceof ArticulatedSeatBlock
+                ? choices.stream().filter(type -> type.blockId() != null).toList()
+                : choices;
         StandaloneBogeyBlockEntity resolvedBe =
                 level.getBlockEntity(this.bogeyPos) instanceof StandaloneBogeyBlockEntity be ? be : null;
         Optional<BogeyAttachmentPayload> attachedOpt = BogeyAttachmentStore.find(level, this.bogeyPos);

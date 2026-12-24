@@ -29,11 +29,12 @@ public final class BogeyRegistry {
     public static final String CATEGORY_LOCO = "loco";
     public static final String CATEGORY_STEAM = "steam";
     public static final String CATEGORY_EMU = "emu";
+    public static final String CATEGORY_ARTICULATED = "articulated";
     public static final String CATEGORY_ADDON = "addon";
 
-    /** Exact 5 bogey selection categories matching {@code BogeySelectionCatalog}. */
+    /** Built-in selection categories followed by add-ons. */
     public static final List<String> CATEGORIES = List.of(
-            CATEGORY_PASSENGER, CATEGORY_LOCO, CATEGORY_STEAM, CATEGORY_EMU, CATEGORY_ADDON);
+            CATEGORY_PASSENGER, CATEGORY_LOCO, CATEGORY_STEAM, CATEGORY_EMU, CATEGORY_ARTICULATED, CATEGORY_ADDON);
 
     private final Map<BlockId, BogeyType> byId = new LinkedHashMap<>();
     private final Map<BlockId, BlockId> byBlockId = new LinkedHashMap<>();
@@ -57,15 +58,15 @@ public final class BogeyRegistry {
         Objects.requireNonNull(type, "type");
         if (frozen) throw new IllegalStateException("Register bogeys during startup before registry freeze");
         if (byId.containsKey(type.id())) throw new IllegalArgumentException("Bogey already registered: " + type.id());
-        if (byBlockId.containsKey(type.blockId())) {
+        if (type.blockId() != null && byBlockId.containsKey(type.blockId())) {
             throw new IllegalArgumentException("Bogey block already registered: " + type.blockId());
         }
         byId.put(type.id(), type);
-        byBlockId.put(type.blockId(), type.id());
+        if (type.blockId() != null) byBlockId.put(type.blockId(), type.id());
         return type;
     }
 
-    /** Registers all 16 built-in HeXie bogey profiles cleanly without Create or Simurail dependencies. */
+    /** Registers the built-in HeXie bogey profiles without Create or Simurail dependencies. */
     public synchronized void registerBuiltins() {
         for (BuiltinBogeyModel builtin : BuiltinBogeyModel.values()) {
             if (byId.containsKey(builtin.id())) continue;
@@ -112,7 +113,7 @@ public final class BogeyRegistry {
     }
 
     /**
-     * Deterministic selection catalog: the 16 built-ins in exact {@link BuiltinBogeyModel} declaration
+     * Deterministic selection catalog: the built-ins in exact {@link BuiltinBogeyModel} declaration
      * order, followed by any additional non-addon entries sorted by ID, followed by {@code "addon"}
      * entries sorted by ID. Ordering is identical on client and server regardless of registration order.
      */
