@@ -15,6 +15,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.core.Direction;
 import net.minecraft.core.HolderLookup;
+import net.minecraft.core.registries.Registries;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.Tag;
 import net.minecraft.network.protocol.game.ClientboundBlockEntityDataPacket;
@@ -39,6 +40,7 @@ import willow.train.hexie.mc.neoforge1211.packs.blocks.Crh2aHeadBlocks;
 import willow.train.hexie.mc.neoforge1211.running.BogeyAttachmentStore;
 import willow.train.hexie.mc.neoforge1211.running.StandaloneBogeyBlock;
 import willow.train.hexie.mc.neoforge1211.running.StandaloneBogeyBlockEntity;
+import willow.train.hexie.mc.neoforge1211.world.LegacySnapshotMigrationHook;
 import willow.train.hexie.mc.neoforge1211.world.NeoForgeHexieServerState;
 import willow.train.hexie.mc.neoforge1211.world.NeoForgeLevelBlockSpace;
 
@@ -394,13 +396,20 @@ public final class CarriageAssemblyBenchBlockEntity extends BlockEntity {
             String message,
             ItemStack floppy,
             int conflictCount,
-            boolean requiresOverwriteConfirm) {
+            boolean requiresOverwriteConfirm,
+            boolean requiresMissingBlockConfirm,
+            int missingBlockCount) {
         public FloppyOpResult(boolean success, String message, ItemStack floppy) {
-            this(success, message, floppy, 0, false);
+            this(success, message, floppy, 0, false, false, 0);
         }
 
         public FloppyOpResult(boolean success, String message, ItemStack floppy, int conflictCount) {
-            this(success, message, floppy, conflictCount, false);
+            this(success, message, floppy, conflictCount, false, false, 0);
+        }
+
+        public FloppyOpResult(boolean success, String message, ItemStack floppy,
+                              int conflictCount, boolean requiresOverwriteConfirm) {
+            this(success, message, floppy, conflictCount, requiresOverwriteConfirm, false, 0);
         }
     }
 
@@ -480,12 +489,13 @@ public final class CarriageAssemblyBenchBlockEntity extends BlockEntity {
             }
             // A converted schematic snapshots the original helper layer before temporarily resizing.
             if (proposal == null || proposal.conversion == null) snapshotVoidHelpersBeforeGeometryChange(level);
-            var result = expand(ref, level, store, overwrite);
+            boolean allowMissing = proposal == null || proposal.missingBlocksApproved();
+            var result = expand(ref, level, store, overwrite, allowMissing);
             // Run the same non-destructive scan after the reply. Only the occupied cells
             // shown by that specific prompt may be overwritten.
             if (result.requiresOverwriteConfirm() && proposal != null
                     && proposal.approved(level, result.conflictingWorldCells())) {
-                result = expand(ref, level, store, true);
+                result = expand(ref, level, store, true, allowMissing);
             }
             installed = result.success();
             if (installed) {
@@ -493,9 +503,12 @@ public final class CarriageAssemblyBenchBlockEntity extends BlockEntity {
                 NeoForgeMediaItemCodec.write(insertedStack, bench.insertedFloppy().orElseThrow());
                 reconcileVoidHelpers(level, false);
             }
-            if (installed || (!result.requiresOverwriteConfirm() && proposal == null)) syncToClients();
+            if (installed || (!result.requiresOverwriteConfirm() && !result.requiresMissingBlockConfirm() && proposal == null)) {
+                syncToClients();
+            }
             return new FloppyOpResult(installed, result.message(), installed ? mirrorFloppyStack() : ItemStack.EMPTY,
-                    result.conflictingWorldCells().size(), result.requiresOverwriteConfirm());
+                    result.conflictingWorldCells().size(), result.requiresOverwriteConfirm(),
+                    result.requiresMissingBlockConfirm(), result.missingBlockCount());
         } catch (IOException e) {
             return new FloppyOpResult(false, "Bench error: " + e.getMessage(), ItemStack.EMPTY);
         } finally {
@@ -505,9 +518,12 @@ public final class CarriageAssemblyBenchBlockEntity extends BlockEntity {
     }
 
     private CarriageAssemblyBench.ExpandResult expand(StorageMediaRef ref, Level level, ContentAssetStore store,
-                                                       boolean overwrite) throws IOException {
+                                                       boolean overwrite, boolean allowMissingBlocks) throws IOException {
+        var capabilities = LegacySnapshotMigrationHook.capabilitiesFor(
+                level.registryAccess().registryOrThrow(Registries.BLOCK));
         return BenchVoidHelperBlock.suppressingOnRemove(() -> bench.insertAndExpand(
-                ref, new NeoForgeLevelBlockSpace(level), store, HexieCore.archives(), overwrite));
+                ref, new NeoForgeLevelBlockSpace(level), store, HexieCore.archives(),
+                capabilities, overwrite, allowMissingBlocks));
     }
 
     public FloppyOpResult extractFloppyStack(Level level, String authorName) {

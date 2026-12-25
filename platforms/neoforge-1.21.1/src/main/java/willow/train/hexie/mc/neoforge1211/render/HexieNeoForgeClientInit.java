@@ -264,6 +264,9 @@ public final class HexieNeoForgeClientInit {
         registerStandalonePath(willow.train.hexie.animation.coupler.InterCarriageVisualEmitter.CR200J_WIND_SHIELD_2);
         registerStandalonePath(CarriageDynamicVisualEmitter.OBJ_CR200J_DOOR_LEFT);
         registerStandalonePath(CarriageDynamicVisualEmitter.OBJ_CR200J_DOOR_RIGHT);
+        for (String modelPath : willow.train.hexie.traincontrol.customconsole.CustomConsoleCatalog.allRequiredModelPaths()) {
+            registerStandalonePath(modelPath);
+        }
         for (ResourceLocation loc : consumer.compiler().standaloneModels()) {
             event.register(ModelResourceLocation.standalone(loc));
         }

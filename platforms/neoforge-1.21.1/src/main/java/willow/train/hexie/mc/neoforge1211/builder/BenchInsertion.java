@@ -57,6 +57,7 @@ final class BenchInsertion {
     private final ItemStack expected;
     private final ContentAssetStore store;
     private List<Conflict> conflicts;
+    private boolean missingBlocksApproved;
     @Nullable final Slot source; // null denotes the stack on the cursor
     @Nullable final ConversionResult conversion;
 
@@ -79,6 +80,14 @@ final class BenchInsertion {
                 && (conversion == null ? AssemblyBenchMenu.isHarmonyFloppy(item) : CreateSchematicBridge.isCreateSchematic(item));
     }
 
+    boolean missingBlocksApproved() {
+        return missingBlocksApproved;
+    }
+
+    void approveMissingBlocks() {
+        missingBlocksApproved = true;
+    }
+
     /** First pass records the prompt. A changed target requires a fresh confirmation. */
     boolean approved(Level level, List<Cell> occupied) {
         List<Conflict> current = new ArrayList<>(occupied.size());
@@ -97,7 +106,9 @@ final class BenchInsertion {
             area.fit(bench, conversion);
             var result = owner.insertFromMenu(player.level(), item, this);
             installed = result.success();
-            if (result.requiresOverwriteConfirm()) BuilderNetworkHandlers.sendBenchState(player, bench);
+            if (result.requiresOverwriteConfirm() || result.requiresMissingBlockConfirm()) {
+                BuilderNetworkHandlers.sendBenchState(player, bench);
+            }
             return result;
         } finally {
             if (!installed) area.restore(bench);

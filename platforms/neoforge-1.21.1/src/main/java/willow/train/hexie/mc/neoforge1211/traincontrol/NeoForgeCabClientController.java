@@ -51,6 +51,7 @@ import willow.train.hexie.base.spatial.model.Quat;
 import willow.train.hexie.base.spatial.model.Vec;
 import willow.train.hexie.mc.neoforge1211.base.HexieSeatEntity;
 import willow.train.hexie.mc.neoforge1211.consist.NeoForgeConsistClientBridge;
+import willow.train.hexie.mc.neoforge1211.customconsole.CustomDrivingConsoleBlockEntity;
 import willow.train.hexie.mc.neoforge1211.host.ClientRayPicker;
 import willow.train.hexie.mc.neoforge1211.host.NeoForgeRayPickBridge;
 import willow.train.hexie.mc.neoforge1211.host.NeoForgeRayPickClientHooks;
@@ -81,6 +82,7 @@ import willow.train.hexie.traincontrol.cab.CabServerSessionManager;
 import willow.train.hexie.traincontrol.cab.ControlSurface;
 import willow.train.hexie.traincontrol.cab.DrivingConsoleVisualEmitter.ConsoleKind;
 import willow.train.hexie.traincontrol.cab.DrivingConsoleVisualEmitter.HandleState;
+import willow.train.hexie.traincontrol.customconsole.CustomConsoleCabHost;
 
 /**
  * Thin NeoForge 1.21.1 client cab controller delegating ALL capture, authoritative {@code simple} mode,
@@ -204,6 +206,9 @@ public final class NeoForgeCabClientController {
             HandleStateMsg msg = CabInteractionProtocol.HANDLE_STATE_CODEC.decode(payload);
             Minecraft mc = Minecraft.getInstance();
             mc.execute(() -> {
+                boolean isBench = mc.level != null && msg.trainId().equals(
+                        CabServerSessionManager.ConsoleKey.benchTrainId(
+                                mc.level.dimension().location().toString(), msg.cell()));
                 if (msg.hasCabKey()) {
                     CabTargetKey key = new CabTargetKey(msg.carriageId(), msg.cell());
                     SYNCED_CAB_KEYS.add(key);
@@ -218,20 +223,26 @@ public final class NeoForgeCabClientController {
                             msg.cell(),
                             msg.toHandleState(),
                             msg.simple());
-                } else {
-                    if (!msg.controlValues().isEmpty()) {
+                    if (isBench) {
                         CabTargetKey benchKey = new CabTargetKey(CabCaptureController.NO_CARRIAGE, msg.cell());
                         SYNCED_CAB_KEYS.add(benchKey);
-                        CONTROLLER.onServerControlState(benchKey, new ControlState(msg.controlValues()));
-                        CONTROLLER.onServerHandleState(
-                                msg.trainId(),
-                                CabCaptureController.NO_CARRIAGE,
-                                msg.cell(),
-                                msg.toHandleState(),
-                                msg.simple());
-                    } else {
-                        CONTROLLER.onServerHandleState(msg.trainId(), msg.toHandleState());
+                        CONTROLLER.onServerControlState(benchKey,
+                                msg.controlValues().isEmpty() ? null : new ControlState(msg.controlValues()));
+                        CONTROLLER.onServerBenchHandleState(
+                                msg.trainId(), msg.cell(), msg.toHandleState(), msg.simple());
                     }
+                } else if (isBench || !msg.controlValues().isEmpty()) {
+                    CabTargetKey benchKey = new CabTargetKey(CabCaptureController.NO_CARRIAGE, msg.cell());
+                    SYNCED_CAB_KEYS.add(benchKey);
+                    CONTROLLER.onServerControlState(benchKey,
+                            msg.controlValues().isEmpty() ? null : new ControlState(msg.controlValues()));
+                    CONTROLLER.onServerBenchHandleState(
+                            msg.trainId(),
+                            msg.cell(),
+                            msg.toHandleState(),
+                            msg.simple());
+                } else {
+                    CONTROLLER.onServerHandleState(msg.trainId(), msg.toHandleState());
                 }
             });
         });
@@ -355,7 +366,7 @@ public final class NeoForgeCabClientController {
             Cell cell = NeoForgeLevelBlockSpace.toCell(consolePos);
             boolean automatic = !simple && syncedHandleStateForCab(carriageId, cell).map(HandleState::automatic)
                     .orElseGet(() -> NeoForgeConsistClientBridge.clientBody(carriageId)
-                            .map(body -> body.cells().get(cell)).flatMap(st -> st.payloadAs(ConsoleCellData.class))
+                            .map(body -> body.cells().get(cell)).flatMap(CabServerSessionManager::extractConsoleCellData)
                             .map(ConsoleCellData::automatic).orElse(false));
             effective = effective.forDesk(fallbackKmh, automatic, simple);
         }
@@ -389,11 +400,12 @@ public final class NeoForgeCabClientController {
 
         // Seated auto-enter / dismount detection matching SurfaceInputClient.tick
         Entity vehicle = mc.player != null ? mc.player.getVehicle() : null;
-        if (gameplay && !blocked && vehicle instanceof HexieSeatEntity seat && seat.isCabSeat()) {
+        if (gameplay && !blocked && vehicle instanceof HexieSeatEntity seat && seat.isCabSeat()
+                && seat.consolePosOptional().isPresent()) {
             boolean inCarriage = seat.cabCarriageId().isPresent();
-            BlockPos consolePos = seat.cabConsolePos();
+            BlockPos consolePos = seat.consolePosOptional().get();
             Cell cell = NeoForgeLevelBlockSpace.toCell(consolePos);
-            UUID targetId = inCarriage ? seat.cabCarriageId().get() : seat.getUUID();
+            UUID targetId = inCarriage ? seat.cabCarriageId().get() : CabCaptureController.NO_CARRIAGE;
             String dimId = mc.level.dimension().location().toString();
             UUID trainId = seat.cabTrainId().orElseGet(
                     () -> inCarriage ? targetId : CabServerSessionManager.ConsoleKey.benchTrainId(dimId, cell));
@@ -519,6 +531,12 @@ public final class NeoForgeCabClientController {
     }
 
     public static boolean shouldBypassDirectClick(Minecraft mc, InteractionHand hand, boolean sneaking) {
+        if (mc != null && mc.player != null) {
+            var consoleItem = willow.train.hexie.mc.neoforge1211.custom.NeoForgeCustomRegistries.CUSTOM_DRIVING_CONSOLE_ITEM.get();
+            if (mc.player.getItemInHand(hand).is(consoleItem)) {
+                return true;
+            }
+        }
         ExternalDirectClickBypassPredicate pred = externalDirectClickBypass;
         return pred != null && pred.shouldBypass(mc, hand, sneaking);
     }
@@ -546,12 +564,31 @@ public final class NeoForgeCabClientController {
 
         boolean sneaking = mc.player != null && mc.player.isShiftKeyDown();
         if (shouldBypassDirectClick(mc, event.getHand(), sneaking)) {
+            if (!sneaking && mc.player != null
+                    && mc.player.getItemInHand(event.getHand()).is(
+                            willow.train.hexie.mc.neoforge1211.custom.NeoForgeCustomRegistries.CUSTOM_DRIVING_CONSOLE_ITEM.get())) {
+                invalidatePointerCache();
+                PointedControlHit customHit = pickPointedConsoleControl(mc);
+                if (customHit != null && !customHit.descriptor().inCarriage()
+                        && customHit.descriptor().kind() == ConsoleKind.CUSTOM) {
+                    willow.train.hexie.mc.neoforge1211.customconsole.CustomConsoleClientHooks.openEditor(
+                            NeoForgeLevelBlockSpace.toBlockPos(customHit.descriptor().cell()));
+                    event.setCanceled(true);
+                    event.setSwingHand(true);
+                }
+            }
             return;
         }
 
         invalidatePointerCache();
         PointedControlHit hit = pickPointedConsoleControl(mc);
-        if (hit == null) return;
+        if (hit == null) {
+            if (!sneaking && mc.player != null && mc.level != null && trySitCustomConsoleSeat(mc)) {
+                event.setCanceled(true);
+                event.setSwingHand(false);
+            }
+            return;
+        }
 
         InputConstants.Key useKey = mc.options.keyUse.getKey();
         Device useDevice = useKey.getType() == InputConstants.Type.MOUSE ? Device.MOUSE : Device.KEY;
@@ -580,6 +617,87 @@ public final class NeoForgeCabClientController {
             event.setCanceled(true);
             event.setSwingHand(false);
         }
+    }
+
+    /** Ray-picks placed driver seats on nearby static &amp; moving custom driving consoles; sits ONLY when clicking a seat. */
+    private static boolean trySitCustomConsoleSeat(Minecraft mc) {
+        if (mc.player == null || mc.level == null) return false;
+        net.minecraft.world.phys.Vec3 eye = mc.player.getEyePosition(1.0f);
+        net.minecraft.world.phys.Vec3 look = mc.player.getViewVector(1.0f);
+        Vec ro = new Vec(eye.x, eye.y, eye.z);
+        Vec rd = new Vec(look.x, look.y, look.z);
+        double maxDist = Math.max(5.5, mc.player.blockInteractionRange() + 1.5);
+        SurfaceRay worldRay = new SurfaceRay(ro, rd);
+
+        double bestDist = maxDist;
+        BlockPos bestStaticPos = null;
+        UUID bestCarriageId = null;
+        Cell bestCarriageCell = null;
+        String bestSeatUid = null;
+
+        // 1. Static world custom driving consoles within reach
+        BlockPos center = mc.player.blockPosition();
+        int r = 5;
+        for (int dx = -r; dx <= r; dx++) {
+            for (int dy = -3; dy <= 3; dy++) {
+                for (int dz = -r; dz <= r; dz++) {
+                    BlockPos pos = center.offset(dx, dy, dz);
+                    if (NeoForgeRayPickBridge.blockEntityIfLoaded(mc.level, pos) instanceof CustomDrivingConsoleBlockEntity cbe) {
+                        var cfg = cbe.config();
+                        if (cfg.seats().isEmpty()) continue;
+                        var st = mc.level.getBlockState(pos);
+                        Direction dir = st.hasProperty(net.minecraft.world.level.block.HorizontalDirectionalBlock.FACING)
+                                ? st.getValue(net.minecraft.world.level.block.HorizontalDirectionalBlock.FACING)
+                                : Direction.NORTH;
+                        Face face = willow.train.hexie.mc.neoforge1211.customconsole.CustomDrivingConsoleBlock.toFace(dir);
+                        var seatHit = willow.train.hexie.traincontrol.customconsole.CustomConsoleRuntime.pickSeatWorld(
+                                cfg, face, new Cell(pos.getX(), pos.getY(), pos.getZ()), worldRay, bestDist);
+                        if (seatHit.isPresent() && seatHit.get().distance() < bestDist) {
+                            bestDist = seatHit.get().distance();
+                            bestStaticPos = pos;
+                            bestCarriageId = null;
+                            bestCarriageCell = null;
+                            bestSeatUid = seatHit.get().seat().uid();
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. Moving carriage custom driving consoles within reach
+        var selection = ClientRayPicker.query(mc, worldRay, 1.0f);
+        for (var cc : selection.carriageConsoles()) {
+            if (ConsoleKind.fromBlockPath(cc.state().blockId().path()) != ConsoleKind.CUSTOM) continue;
+            var cfg = CustomConsoleCabHost.extractConfig(cc.state());
+            if (cfg.seats().isEmpty()) continue;
+            RenderPose renderPose = NeoForgeConsistClientBridge.interpolatedRenderPose(cc.pose().carriageId(), 1.0f).orElse(null);
+            if (renderPose == null) continue;
+            var q = renderPose.rotation();
+            Pose pose = new Pose(renderPose.translation(), new Quat(q.x(), q.y(), q.z(), q.w()));
+            SurfaceRay localRay = worldRay.local(pose);
+            Face face = parseFace(cc.state().properties().get("facing"));
+            var seatHit = willow.train.hexie.traincontrol.customconsole.CustomConsoleRuntime.pickSeatWorld(
+                    cfg, face, cc.cell(), localRay, bestDist);
+            if (seatHit.isPresent() && seatHit.get().distance() < bestDist) {
+                bestDist = seatHit.get().distance();
+                bestStaticPos = null;
+                bestCarriageId = cc.pose().carriageId();
+                bestCarriageCell = cc.cell();
+                bestSeatUid = seatHit.get().seat().uid();
+            }
+        }
+
+        if (bestSeatUid == null) return false;
+        if (bestStaticPos != null) {
+            willow.train.hexie.mc.neoforge1211.customconsole.CustomConsoleNetwork.sendSitSeat(bestStaticPos, bestSeatUid);
+            return true;
+        }
+        if (bestCarriageId != null && bestCarriageCell != null) {
+            willow.train.hexie.mc.neoforge1211.customconsole.CustomConsoleNetwork.sendSitCarriageSeat(
+                    bestCarriageId, bestCarriageCell, bestSeatUid);
+            return true;
+        }
+        return false;
     }
 
     /** exact {@code LOWEST}-priority perspective zoom ({@code 2 * atan(tan(fov / 2) / zoom)}). */
@@ -714,6 +832,13 @@ public final class NeoForgeCabClientController {
         if (desc.inCarriage()) {
             Optional<RenderPose> poseOpt = NeoForgeConsistClientBridge.interpolatedRenderPose(desc.targetId(), partial);
             if (poseOpt.isEmpty()) return Optional.empty();
+            if (desc.kind() == ConsoleKind.CUSTOM) {
+                BlockStateData bsd = NeoForgeConsistClientBridge.clientBody(desc.targetId())
+                        .map(body -> body.cells().get(desc.cell())).orElse(null);
+                ControlSurface surf = CustomConsoleCabHost.INSTANCE.surfaceGeometry(bsd);
+                return pickCustomCarriage(surf, desc.facing(), desc.cell(), poseOpt.get(), worldRay, reach, state, anim)
+                        .map(hit -> toControlPick(mc, hit, pointerMode));
+            }
             return CabConsoleGeometry.pickCarriage(
                     desc.kind(), desc.facing(), desc.cell(), poseOpt.get(), worldRay, reach, state, anim)
                     .map(hit -> toControlPick(mc, hit, pointerMode));
@@ -722,9 +847,50 @@ public final class NeoForgeCabClientController {
         if (!NeoForgeRayPickBridge.isChunkLoaded(mc.level, pos)) {
             return Optional.empty();
         }
+        if (desc.kind() == ConsoleKind.CUSTOM) {
+            BlockStateData bsd = resolveStaticCustomBlockData(mc.level, pos);
+            ControlSurface surf = CustomConsoleCabHost.INSTANCE.surfaceGeometry(bsd);
+            return CabConsoleGeometry.pickSurfaceLocal(surf, desc.facing(), desc.cell(), worldRay, reach, state, anim)
+                    .map(hit -> toControlPick(mc, hit, pointerMode));
+        }
         return CabConsoleGeometry.pickWorld(
                 desc.kind(), desc.facing(), desc.cell(), worldRay, reach, state, anim)
                 .map(hit -> toControlPick(mc, hit, pointerMode));
+    }
+
+    private static BlockStateData resolveStaticCustomBlockData(ClientLevel level, BlockPos pos) {
+        if (level != null && NeoForgeRayPickBridge.blockEntityIfLoaded(level, pos) instanceof CustomDrivingConsoleBlockEntity cbe) {
+            return cbe.currentBlockStateData();
+        }
+        return null;
+    }
+
+    private static Optional<CabConsoleGeometry.ControlHit> pickCustomCarriage(
+            ControlSurface surface, Face facing, Cell localCell, RenderPose renderPose,
+            SurfaceRay worldRay, double reach, ControlState controls, ControlSurface.Animation anim) {
+        if (surface == null || surface.parts().isEmpty() || renderPose == null || worldRay == null) {
+            return Optional.empty();
+        }
+        var q = renderPose.rotation();
+        Pose pose = new Pose(renderPose.translation(), new Quat(q.x(), q.y(), q.z(), q.w()));
+        SurfaceRay localRay = worldRay.local(pose);
+        Optional<CabConsoleGeometry.ControlHit> localHit = CabConsoleGeometry.pickSurfaceLocal(
+                surface, facing, localCell, localRay, reach, controls, anim);
+        if (localHit.isEmpty()) return Optional.empty();
+        var hit = localHit.get();
+        return Optional.of(new CabConsoleGeometry.ControlHit(
+                hit.control(), hit.distance(), pose.transform(hit.point()), hit.blockLocalPoint(), hit.face(), localCell));
+    }
+
+    /** Returns live server-synced control positions for a custom driving console, or empty if not yet synced. */
+    public static java.util.Map<String, Integer> syncedCustomControlValues(UUID carriageId, Cell cell) {
+        if (cell == null) return java.util.Map.of();
+        UUID keyId = carriageId != null ? carriageId : CabCaptureController.NO_CARRIAGE;
+        ConsoleDescriptor dummy = new ConsoleDescriptor(
+                !CabCaptureController.NO_CARRIAGE.equals(keyId), keyId, keyId, cell, Face.NORTH, ConsoleKind.CUSTOM, false);
+        if (!SYNCED_CAB_KEYS.contains(dummy.key())) return java.util.Map.of();
+        ControlState cs = CONTROLLER.controlStateFor(dummy);
+        return cs != null ? cs.positions() : java.util.Map.of();
     }
 
     private static PointedControlHit pickPointedConsoleControl(Minecraft mc) {
@@ -768,8 +934,11 @@ public final class NeoForgeCabClientController {
             ControlState state = CONTROLLER.controlStateFor(desc);
             ControlSurface.Animation anim = CONTROLLER.animationFor(desc.key(), animTime);
 
-            Optional<CabConsoleGeometry.ControlHit> hitOpt = CabConsoleGeometry.pickCarriage(
-                    kind, face, cell, renderPose, worldRay, bestDist, state, anim);
+            Optional<CabConsoleGeometry.ControlHit> hitOpt = (kind == ConsoleKind.CUSTOM)
+                    ? pickCustomCarriage(CustomConsoleCabHost.INSTANCE.surfaceGeometry(cc.state()),
+                            face, cell, renderPose, worldRay, bestDist, state, anim)
+                    : CabConsoleGeometry.pickCarriage(
+                            kind, face, cell, renderPose, worldRay, bestDist, state, anim);
             if (hitOpt.isEmpty()) continue;
 
             CabConsoleGeometry.ControlHit hit = hitOpt.get();
@@ -799,8 +968,11 @@ public final class NeoForgeCabClientController {
                 ControlState cs = resolveStaticWorldControlState(level, pos, cell, kind, desc);
                 ControlSurface.Animation anim = CONTROLLER.animationFor(desc.key(), animTime);
 
-                Optional<CabConsoleGeometry.ControlHit> hitOpt = CabConsoleGeometry.pickWorld(
-                        kind, face, cell, worldRay, bestDist, cs, anim);
+                Optional<CabConsoleGeometry.ControlHit> hitOpt = (kind == ConsoleKind.CUSTOM)
+                        ? CabConsoleGeometry.pickSurfaceLocal(
+                                CustomConsoleCabHost.INSTANCE.surfaceGeometry(resolveStaticCustomBlockData(level, pos)),
+                                face, cell, worldRay, bestDist, cs, anim)
+                        : CabConsoleGeometry.pickWorld(kind, face, cell, worldRay, bestDist, cs, anim);
                 if (hitOpt.isEmpty()) continue;
 
                 CabConsoleGeometry.ControlHit hit = hitOpt.get();
@@ -849,8 +1021,12 @@ public final class NeoForgeCabClientController {
                     true, pose.trainId(), pose.carriageId(), cell, face, kind, false);
             boolean simple = CONTROLLER.isSimpleMode(desc.key(), false);
 
-            Optional<PointedEntryCandidate> pickedOpt = CabCaptureController.pickPointedEntry(
-                    desc, simple, worldRay, reach, spatialPose, entryKey, null, null);
+            Optional<PointedEntryCandidate> pickedOpt = (kind == ConsoleKind.CUSTOM)
+                    ? CabCaptureController.pickPointedEntry(
+                            desc, CabControlLayouts.createInputLayout(CustomConsoleCabHost.INSTANCE, cc.state(), simple),
+                            simple, worldRay, reach, spatialPose, entryKey, null, null)
+                    : CabCaptureController.pickPointedEntry(
+                            desc, simple, worldRay, reach, spatialPose, entryKey, null, null);
             if (pickedOpt.isEmpty()) continue;
 
             PointedEntryCandidate raw = pickedOpt.get();
@@ -890,8 +1066,16 @@ public final class NeoForgeCabClientController {
                         false, benchTrainId, CabCaptureController.NO_CARRIAGE, cell, face, kind, false);
                 boolean simple = CONTROLLER.isSimpleMode(desc.key(), false);
 
-                Optional<PointedEntryCandidate> pickedOpt = CabCaptureController.pickPointedEntry(
-                        desc, simple, worldRay, reach, (Pose) null, entryKey, null, null);
+                Optional<PointedEntryCandidate> pickedOpt;
+                if (kind == ConsoleKind.CUSTOM) {
+                    BlockStateData customBsd = resolveStaticCustomBlockData(capturedLevel, pos);
+                    pickedOpt = CabCaptureController.pickPointedEntry(
+                            desc, CabControlLayouts.createInputLayout(CustomConsoleCabHost.INSTANCE, customBsd, simple),
+                            simple, worldRay, reach, (Pose) null, entryKey, null, null);
+                } else {
+                    pickedOpt = CabCaptureController.pickPointedEntry(
+                            desc, simple, worldRay, reach, (Pose) null, entryKey, null, null);
+                }
                 if (pickedOpt.isEmpty()) continue;
 
                 PointedEntryCandidate raw = pickedOpt.get();
@@ -985,9 +1169,12 @@ public final class NeoForgeCabClientController {
         if (desc.inCarriage() && !SYNCED_CAB_KEYS.contains(desc.key())) {
             Optional<ControlState> fromBody = NeoForgeConsistClientBridge.clientBody(desc.targetId())
                     .map(body -> body.cells().get(desc.cell()))
-                    .flatMap(st -> st.payloadAs(ConsoleCellData.class))
-                    .map(data -> CabConsoleGeometry.surfaceState(desc.kind(),
-                            CabServerSessionManager.fromConsoleCellData(data, desc.kind())));
+                    .flatMap(st -> CabServerSessionManager.extractConsoleCellData(st).map(data -> {
+                        var cab = CabServerSessionManager.fromConsoleCellData(data, desc.kind(), st);
+                        return desc.kind() == ConsoleKind.CUSTOM
+                                ? CustomConsoleCabHost.INSTANCE.surfaceState(st, cab)
+                                : CabConsoleGeometry.surfaceState(desc.kind(), cab);
+                    }));
             if (fromBody.isPresent()) {
                 return fromBody.get();
             }
@@ -1000,8 +1187,11 @@ public final class NeoForgeCabClientController {
         if (SYNCED_CAB_KEYS.contains(desc.key())) {
             return CONTROLLER.controlStateFor(desc);
         }
-        if (NeoForgeRayPickBridge.blockEntityIfLoaded(level, pos)
-                instanceof willow.train.hexie.mc.neoforge1211.packs.blocks.PackDrivingConsoleBlockEntity be) {
+        var loadedBe = NeoForgeRayPickBridge.blockEntityIfLoaded(level, pos);
+        if (loadedBe instanceof CustomDrivingConsoleBlockEntity cbe) {
+            return cbe.surfaceState();
+        }
+        if (loadedBe instanceof willow.train.hexie.mc.neoforge1211.packs.blocks.PackDrivingConsoleBlockEntity be) {
             ControlState surface = be.surfaceState();
             if (surface != null && !surface.positions().isEmpty()) {
                 return surface;
@@ -1035,7 +1225,7 @@ public final class NeoForgeCabClientController {
                     return null;
                 }
             }
-            return CabControlLayouts.physicalControlForConsole(liveKind, drag.handle().id());
+            return CabControlLayouts.physicalControlForConsole(liveKind, cellState, drag.handle().id());
         }
         BlockPos pos = NeoForgeLevelBlockSpace.toBlockPos(desc.cell());
         if (!NeoForgeRayPickBridge.isChunkLoaded(mc.level, pos)) return null;
@@ -1049,7 +1239,8 @@ public final class NeoForgeCabClientController {
                 return null;
             }
         }
-        return CabControlLayouts.physicalControlForConsole(liveKind, drag.handle().id());
+        BlockStateData staticBsd = liveKind == ConsoleKind.CUSTOM ? resolveStaticCustomBlockData(mc.level, pos) : null;
+        return CabControlLayouts.physicalControlForConsole(liveKind, staticBsd, drag.handle().id());
     }
 
     private static boolean activeDragFits(Minecraft mc) {
@@ -1281,7 +1472,10 @@ public final class NeoForgeCabClientController {
         public void onDragStarted(DragSession drag) {
             Minecraft mc = Minecraft.getInstance();
             if (mc == null || mc.getWindow() == null) return;
-            activeDragView = new SurfaceHandleDrag(mc, CONTROLLER, drag, () -> currentControlForDrag(mc, drag));
+            double placementRotDeg = (drag.handle() instanceof CustomConsoleCabHost.CustomHandleControl customHandle)
+                    ? customHandle.spec().rotDeg()
+                    : 0.0;
+            activeDragView = new SurfaceHandleDrag(mc, CONTROLLER, drag, () -> currentControlForDrag(mc, drag), placementRotDeg);
             mouseReleasedByCab = true;
             if (drag.mouseButton() >= 0 && drag.mouseButton() <= GLFW.GLFW_MOUSE_BUTTON_LAST) {
                 KeyMapping.set(InputConstants.Type.MOUSE.getOrCreate(drag.mouseButton()), false);
@@ -1336,6 +1530,30 @@ public final class NeoForgeCabClientController {
                         hintKeys(hint.brakeKeys()),
                         hintKeys(hint.powerKeys())), false);
             }
+        }
+
+        @Override
+        public willow.train.hexie.base.picking.ControlInputLayout resolveCustomLayout(ConsoleDescriptor descriptor, boolean simple) {
+            BlockStateData bsd = resolveDescriptorBlockData(descriptor);
+            if (bsd == null) return null;
+            return CabControlLayouts.createInputLayout(CustomConsoleCabHost.INSTANCE, bsd, simple);
+        }
+
+        @Override
+        public BlockControl resolveCustomControl(ConsoleDescriptor descriptor, String controlId) {
+            BlockStateData bsd = resolveDescriptorBlockData(descriptor);
+            if (bsd == null) return null;
+            return CustomConsoleCabHost.INSTANCE.inputControl(bsd, controlId);
+        }
+
+        private BlockStateData resolveDescriptorBlockData(ConsoleDescriptor desc) {
+            Minecraft mc = Minecraft.getInstance();
+            if (mc == null || mc.level == null || desc == null) return null;
+            if (desc.inCarriage()) {
+                return NeoForgeConsistClientBridge.clientBody(desc.targetId())
+                        .map(body -> body.cells().get(desc.cell())).orElse(null);
+            }
+            return resolveStaticCustomBlockData(mc.level, NeoForgeLevelBlockSpace.toBlockPos(desc.cell()));
         }
     }
 }

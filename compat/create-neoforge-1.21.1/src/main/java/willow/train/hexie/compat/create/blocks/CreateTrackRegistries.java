@@ -28,6 +28,7 @@ import willow.train.hexie.HexieCore;
 import willow.train.hexie.compat.create.HexieCreateCompatBootstrap;
 import willow.train.hexie.compat.create.HexieCreateCompatMod;
 import willow.train.hexie.compat.create.client.BallastTrackModel;
+import willow.train.hexie.compat.create.console.CreateFrequencyPickerMenu;
 import willow.train.hexie.compat.create.railx.RailxCompat;
 
 /**
@@ -97,6 +98,9 @@ public final class CreateTrackRegistries {
 
     public static final DeferredHolder<MenuType<?>, MenuType<StandardTrackPavingMenu>> STANDARD_TRACK_PAVING_MENU =
             MENUS.register("standard_track_paving", () -> IMenuTypeExtension.create(StandardTrackPavingMenu::new));
+
+    public static final DeferredHolder<MenuType<?>, MenuType<CreateFrequencyPickerMenu>> CUSTOM_CONSOLE_CREATE_FREQ_MENU =
+            MENUS.register("custom_console_create_freq", () -> IMenuTypeExtension.create(CreateFrequencyPickerMenu::new));
 
     private CreateTrackRegistries() {}
 

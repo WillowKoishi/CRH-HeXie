@@ -62,6 +62,10 @@ public final class HexieShadowTrain extends Train {
     /** Only set {@code true} by {@link CreateShadowTrainManager} when Z2 removes or rebuilds this consist. */
     public volatile boolean allowRemovalFromManager = false;
 
+    // Create also sets Train.derailed during a failed graph migration. Only a HeXie derailment
+    // is permanent for this shadow and must suppress Create's automatic reattachment.
+    boolean derailedByHeXie;
+
     /** Live count of players standing on or seated in this HeXie consist (for {@code PlayerPassengerCondition}). */
     public int hexiePlayerPassengerCount = 0;
 
@@ -190,9 +194,35 @@ public final class HexieShadowTrain extends Train {
     @Override
     public void earlyTick(Level level) {
         if (invalid) return;
-        // Native earlyTick already publishes both sets and ticks track observers for an attached train.
+        // With no graph or migration points Create re-publishes only occupied sections
+        // before signal evaluation, dropping IDs that no longer exist.
         super.earlyTick(level);
-        if (graph == null) syncSignalGroups(true);
+        if (graph == null && !derailedByHeXie) syncSignalGroups(true);
+    }
+
+    /** Keep the train, actors and occupied sections. Only the route ahead becomes free. */
+    void markDerailed() {
+        derailedByHeXie = derailed = true;
+        releaseReservations();
+        syncSignalGroups(true);
+        occupiedObservers.clear();
+        cachedObserverFiltering.clear();
+        updateSignalBlocks = false;
+        leaveStation();
+        stationStop.clear();
+        waypointTransitionActive = false;
+        waypointTransitionTicks = 0;
+        circuitReading.reset();
+
+        // TrainMapSync uses the live carriage anchors when graph is null. Native trains also
+        // check other trains' wheel points for collisions, even when the other train is derailed.
+        graph = null;
+        ((CreateShadowTrainAccess) (Object) this).hexie$getMigratingPoints().clear();
+        forEachTravellingPoint(point -> {
+            point.edge = null;
+            point.node1 = point.node2 = null;
+            point.position = 0;
+        });
     }
 
     void syncSignalGroups(boolean present) {
@@ -246,6 +276,10 @@ public final class HexieShadowTrain extends Train {
     /** Create stores its integer speed percentage as a float fraction. It never scales traction. */
     public double scheduleSpeedLimitKmh() {
         if (runtime.getSchedule() == null) return -1;
+        return throttleToLimitKmh(throttle);
+    }
+
+    public static double throttleToLimitKmh(double throttle) {
         if (!Double.isFinite(throttle) || throttle < 0) return -1;
         long percent = Math.round(Math.min(throttle, 1.0) * 100);
         return TrainControl.MAX_LINE_SPEED_KMH * percent / 100.0;

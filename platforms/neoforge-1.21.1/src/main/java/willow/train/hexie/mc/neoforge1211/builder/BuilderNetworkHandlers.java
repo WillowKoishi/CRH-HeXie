@@ -112,6 +112,7 @@ public final class BuilderNetworkHandlers {
 
     public static final int CONFIRM_KIND_OVERWRITE_TWO_CLICK = 0;
     public static final int CONFIRM_KIND_CREATE_CONVERT = 1;
+    public static final int CONFIRM_KIND_MISSING_BLOCKS = 2;
 
     /** 256 KiB per streaming chunk (4x below NetworkChannel 1 MiB frame limit, ~10.6x fewer packets than 24 KiB). */
     public static final int STREAM_CHUNK_BYTES = 256 * 1024;

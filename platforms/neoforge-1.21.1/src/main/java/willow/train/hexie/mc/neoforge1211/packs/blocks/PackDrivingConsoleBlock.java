@@ -78,6 +78,7 @@ public final class PackDrivingConsoleBlock extends HorizontalDirectionalBlock im
         return switch (kind) {
             case CRH1A -> PackCollisionShapes.CRH1A_DRIVING_CONSOLE;
             case CRH2A_NONSTANDARD, CRH2A_STANDARD -> PackCollisionShapes.CRH2A_DRIVING_CONSOLE;
+            case CUSTOM -> PackCollisionShapes.DRIVING_CONSOLE;
         };
     }
 

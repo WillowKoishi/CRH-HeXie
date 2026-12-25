@@ -90,8 +90,15 @@ public final class CrhArchiveCodec {
     public static final int FLAG_EXACT_COUPLERS = 0x08;
     /** Optional name following the two credits. Unnamed archives keep the old layout. */
     public static final int FLAG_TRAIN_NAME = 0x10;
+    /** Optional trailing train owner & native schedule state following embedded assets. */
+    public static final int FLAG_TRAIN_STATE = 0x20;
     private static final int KNOWN_FLAGS_MASK = FLAG_GZIP | FLAG_CRC32 | FLAG_TYPED_V31 | FLAG_EXACT_COUPLERS
-            | FLAG_TRAIN_NAME;
+            | FLAG_TRAIN_NAME | FLAG_TRAIN_STATE;
+    private static final int TRAIN_STATE_OWNER_ID = 0x01;
+    private static final int TRAIN_STATE_OWNER_NAME = 0x02;
+    private static final int TRAIN_STATE_NATIVE_SCHEDULE = 0x04;
+    private static final int KNOWN_TRAIN_STATE_MASK = TRAIN_STATE_OWNER_ID | TRAIN_STATE_OWNER_NAME
+            | TRAIN_STATE_NATIVE_SCHEDULE;
 
     /** Marker {@link OpaqueNbtFallback#blockEntityTypeId()} identifying legacy v3.0 UTF-8 block-entity bytes. */
     public static final String LEGACY_V30_BE_MARKER = "hexie:legacy_v3_be";
@@ -127,6 +134,20 @@ public final class CrhArchiveCodec {
                                 int carriageCount, int floorHeight) {
         public HeaderSummary(CrhArchive.Kind kind, String title, String author, int carriageCount, int floorHeight) {
             this(kind, title, author, "", carriageCount, floorHeight);
+        }
+    }
+
+    /** Result of decoding an archive with {@link MissingBlockMigration.BlockCapabilities}, including how many missing block cells were skipped. */
+    public record DecodedArchive(CrhArchive archive, int missingBlockCount) {
+        public DecodedArchive {
+            Objects.requireNonNull(archive, "archive");
+            if (missingBlockCount < 0) {
+                throw new IllegalArgumentException("missingBlockCount must be >= 0");
+            }
+        }
+
+        public boolean hasMissingBlocks() {
+            return missingBlockCount > 0;
         }
     }
 
@@ -191,7 +212,8 @@ public final class CrhArchiveCodec {
         boolean exact = archive.couplings().stream().anyMatch(link -> link.frontEndpoint() >= 0)
                 || archive.carriages().stream().anyMatch(car -> car.couplers().stream().anyMatch(ep -> ep.start() != null));
         int flags = FLAG_GZIP | FLAG_CRC32 | FLAG_TYPED_V31 | (exact ? FLAG_EXACT_COUPLERS : 0)
-                | (archive.trainName().isEmpty() ? 0 : FLAG_TRAIN_NAME);
+                | (archive.trainName().isEmpty() ? 0 : FLAG_TRAIN_NAME)
+                | (archive.trainState().isEmpty() ? 0 : FLAG_TRAIN_STATE);
         ArchiveOutput frame = new ArchiveOutput();
         try (GZIPOutputStream gz = new GZIPOutputStream(frame, STREAM_BUFFER_BYTES);
              DataOutputStream out = new DataOutputStream(new BufferedOutputStream(gz, STREAM_BUFFER_BYTES))) {
@@ -255,6 +277,60 @@ public final class CrhArchiveCodec {
             out.writeInt(asset.byteLength());
             asset.writeTo(out);
         }
+
+        if (!archive.trainState().isEmpty()) {
+            writeTrainState(out, archive.trainState());
+        }
+    }
+
+    private static void writeTrainState(DataOutputStream out, CrhArchive.TrainState state) throws IOException {
+        int subFlags = 0;
+        if (state.ownerId() != null) subFlags |= TRAIN_STATE_OWNER_ID;
+        if (!state.ownerName().isEmpty()) subFlags |= TRAIN_STATE_OWNER_NAME;
+        if (state.hasNativeSchedule()) subFlags |= TRAIN_STATE_NATIVE_SCHEDULE;
+        out.writeByte(subFlags);
+        if (state.ownerId() != null) {
+            out.writeLong(state.ownerId().getMostSignificantBits());
+            out.writeLong(state.ownerId().getLeastSignificantBits());
+        }
+        if (!state.ownerName().isEmpty()) {
+            writeUtf(out, state.ownerName(), CrhArchive.TrainState.MAX_OWNER_NAME_BYTES);
+        }
+        if (state.hasNativeSchedule()) {
+            writeUtf(out, state.nativeScheduleFormat(), CrhArchive.TrainState.MAX_SCHEDULE_FORMAT_BYTES);
+            int len = state.nativeScheduleByteLength();
+            if (len <= 0 || len > CrhArchive.TrainState.MAX_NATIVE_SCHEDULE_BYTES) {
+                throw new IOException("Invalid native schedule payload length: " + len);
+            }
+            out.writeInt(len);
+            state.writeNativeScheduleTo(out);
+        }
+    }
+
+    private static CrhArchive.TrainState readTrainState(DataInputStream in) throws IOException {
+        int subFlags = in.readUnsignedByte();
+        if (subFlags == 0 || (subFlags & ~KNOWN_TRAIN_STATE_MASK) != 0) {
+            throw new IOException("Invalid train state sub-flags: 0x" + Integer.toHexString(subFlags));
+        }
+        UUID ownerId = (subFlags & TRAIN_STATE_OWNER_ID) != 0
+                ? new UUID(in.readLong(), in.readLong())
+                : null;
+        String ownerName = (subFlags & TRAIN_STATE_OWNER_NAME) != 0
+                ? TrainName.normalize(readUtf(in, CrhArchive.TrainState.MAX_OWNER_NAME_BYTES))
+                : "";
+        String format = "";
+        byte[] scheduleData = new byte[0];
+        if ((subFlags & TRAIN_STATE_NATIVE_SCHEDULE) != 0) {
+            format = readUtf(in, CrhArchive.TrainState.MAX_SCHEDULE_FORMAT_BYTES).trim();
+            if (format.isEmpty()) {
+                throw new IOException("Missing native schedule format in train state");
+            }
+            scheduleData = readBytes(in, CrhArchive.TrainState.MAX_NATIVE_SCHEDULE_BYTES, "native schedule payload");
+            if (scheduleData.length == 0) {
+                throw new IOException("Empty native schedule payload in train state");
+            }
+        }
+        return new CrhArchive.TrainState(ownerId, ownerName, format, scheduleData);
     }
 
     private static void checkAssetLength(AssetKind kind, int length) throws IOException {
@@ -314,17 +390,25 @@ public final class CrhArchiveCodec {
      * materializing full compressed or decompressed {@code byte[]} copies in RAM.
      */
     public static CrhArchive decode(Path file) throws IOException {
-        return decodeFileInternal(file, null, null);
+        return decodeFileInternal(file, null, null, null);
     }
 
     /** Verify a content-addressed file in the same pass as the archive's own checksum. */
     public static CrhArchive decodeVerified(Path file, AssetHash expectedHash) throws IOException {
-        return decodeFileInternal(file, null, Objects.requireNonNull(expectedHash, "expectedHash"));
+        return decodeFileInternal(file, null, Objects.requireNonNull(expectedHash, "expectedHash"), null);
     }
 
     public static CrhArchive decode(Path file, MissingBlockMigration.BlockCapabilities capabilities) throws IOException {
         Objects.requireNonNull(capabilities, "capabilities");
-        return decodeFileInternal(file, capabilities, null);
+        return decodeFileInternal(file, capabilities, null, null);
+    }
+
+    public static DecodedArchive decodeWithReport(Path file, MissingBlockMigration.BlockCapabilities capabilities)
+            throws IOException {
+        Objects.requireNonNull(capabilities, "capabilities");
+        int[] missingCount = new int[1];
+        CrhArchive archive = decodeFileInternal(file, capabilities, null, missingCount);
+        return new DecodedArchive(archive, missingCount[0]);
     }
 
     /**
@@ -333,7 +417,7 @@ public final class CrhArchiveCodec {
      * and trailing bytes.
      */
     public static CrhArchive decode(byte[] raw) throws IOException {
-        return decodeInternal(raw, null);
+        return decodeInternal(raw, null, null);
     }
 
     /**
@@ -343,7 +427,19 @@ public final class CrhArchiveCodec {
     public static CrhArchive decode(byte[] raw, MissingBlockMigration.BlockCapabilities capabilities)
             throws IOException {
         Objects.requireNonNull(capabilities, "capabilities");
-        return decodeInternal(raw, capabilities);
+        return decodeInternal(raw, capabilities, null);
+    }
+
+    /**
+     * Decodes a {@code .crh} archive with {@link MissingBlockMigration} rules and reports how many
+     * non-air block cells had to be skipped because their block ID was missing from {@code capabilities}.
+     */
+    public static DecodedArchive decodeWithReport(byte[] raw, MissingBlockMigration.BlockCapabilities capabilities)
+            throws IOException {
+        Objects.requireNonNull(capabilities, "capabilities");
+        int[] missingCount = new int[1];
+        CrhArchive archive = decodeInternal(raw, capabilities, missingCount);
+        return new DecodedArchive(archive, missingCount[0]);
     }
 
     private record FileFrame(int flags, int payloadLen) {
@@ -417,11 +513,12 @@ public final class CrhArchiveCodec {
     }
 
     private static CrhArchive decodeFileInternal(Path file,
-            MissingBlockMigration.BlockCapabilities migrationCapabilities, AssetHash expectedHash) throws IOException {
+            MissingBlockMigration.BlockCapabilities migrationCapabilities, AssetHash expectedHash,
+            int[] missingBlockCounter) throws IOException {
         try (SeekableByteChannel source = Files.newByteChannel(file)) {
             FileFrame frame = readFrame(source, true, expectedHash);
             try (DataInputStream in = frame.body(Channels.newInputStream(source), STREAM_BUFFER_BYTES)) {
-                return readArchiveBody(in, frame.flags(), migrationCapabilities);
+                return readArchiveBody(in, frame.flags(), migrationCapabilities, missingBlockCounter);
             }
         }
     }
@@ -488,7 +585,8 @@ public final class CrhArchiveCodec {
 
     private static CrhArchive decodeInternal(
             byte[] raw,
-            MissingBlockMigration.BlockCapabilities migrationCapabilities) throws IOException {
+            MissingBlockMigration.BlockCapabilities migrationCapabilities,
+            int[] missingBlockCounter) throws IOException {
         FileFrame frame = parseFrame(raw, raw == null ? 0 : raw.length);
         if (frame.hasCrc()) {
             int bodyEnd = raw.length - Integer.BYTES;
@@ -498,14 +596,15 @@ public final class CrhArchiveCodec {
         }
         InputStream payload = new ByteArrayInputStream(raw, FRAME_BYTES, frame.payloadLen());
         try (DataInputStream in = frame.body(payload, STREAM_BUFFER_BYTES)) {
-            return readArchiveBody(in, frame.flags(), migrationCapabilities);
+            return readArchiveBody(in, frame.flags(), migrationCapabilities, missingBlockCounter);
         }
     }
 
     private static CrhArchive readArchiveBody(
             DataInputStream in,
             int flags,
-            MissingBlockMigration.BlockCapabilities migrationCapabilities) throws IOException {
+            MissingBlockMigration.BlockCapabilities migrationCapabilities,
+            int[] missingBlockCounter) throws IOException {
         boolean isTypedV31 = (flags & FLAG_TYPED_V31) != 0;
         boolean exact = (flags & FLAG_EXACT_COUPLERS) != 0;
         try {
@@ -514,7 +613,7 @@ public final class CrhArchiveCodec {
             int carriageCount = summary.carriageCount();
             List<CrhArchive.CarriageEntry> carriages = new ArrayList<>(Math.min(carriageCount, INITIAL_SMALL_CAP));
             for (int i = 0; i < carriageCount; i++) {
-                carriages.add(readCarriage(in, isTypedV31, exact, summary.floorHeight(), migrationCapabilities));
+                carriages.add(readCarriage(in, isTypedV31, exact, summary.floorHeight(), migrationCapabilities, missingBlockCounter));
             }
 
             int couplingCount = readNonNegativeCount(in, "couplings");
@@ -555,6 +654,10 @@ public final class CrhArchiveCodec {
                 assets.put(expectedHash, new CrhArchive.EmbeddedAsset(assetKind, blob));
             }
 
+            CrhArchive.TrainState trainState = (flags & FLAG_TRAIN_STATE) != 0
+                    ? readTrainState(in)
+                    : CrhArchive.TrainState.EMPTY;
+
             if (in.read() != -1) {
                 throw new IOException("Trailing bytes at end of .crh archive body");
             }
@@ -562,7 +665,7 @@ public final class CrhArchiveCodec {
             return new CrhArchive(
                     summary.kind(), summary.title(), summary.author(), summary.trainName(),
                     metadata.createdAt(), metadata.modVersion(),
-                    carriages.get(0).floorHeight(), carriages, couplings, assets);
+                    carriages.get(0).floorHeight(), carriages, couplings, assets, trainState);
         } catch (IllegalArgumentException e) {
             throw new IOException("Invalid .crh archive structure: " + e.getMessage(), e);
         }
@@ -597,7 +700,8 @@ public final class CrhArchiveCodec {
             boolean isTypedV31,
             boolean exact,
             int headerFloorHeight,
-            MissingBlockMigration.BlockCapabilities migrationCapabilities) throws IOException {
+            MissingBlockMigration.BlockCapabilities migrationCapabilities,
+            int[] missingBlockCounter) throws IOException {
         int sx = in.readInt();
         int sy = in.readInt();
         int sz = in.readInt();
@@ -615,7 +719,7 @@ public final class CrhArchiveCodec {
             carFloorHeight = headerFloorHeight;
         }
 
-        Map<Cell, BlockStateData> blocks = readBlockMapWithPalette(in, isTypedV31, migrationCapabilities);
+        Map<Cell, BlockStateData> blocks = readBlockMapWithPalette(in, isTypedV31, migrationCapabilities, missingBlockCounter);
 
         CrhArchive.RunningGear gear = readRunningGear(in, exact);
 
@@ -636,7 +740,7 @@ public final class CrhArchiveCodec {
             }
             ArchiveParticipant.SectionData sectionData;
             if (isTypedV31) {
-                sectionData = readSectionData(in, migrationCapabilities);
+                sectionData = readSectionData(in, migrationCapabilities, missingBlockCounter);
             } else {
                 byte[] legacyBlob = readBytes(in, MAX_LEGACY_SECTION_BYTES, "legacy section payload");
                 if (legacyBlob.length == 0) {
@@ -796,10 +900,12 @@ public final class CrhArchiveCodec {
     private static Map<Cell, BlockStateData> readBlockMapWithPalette(
             DataInputStream in,
             boolean isTypedV31,
-            MissingBlockMigration.BlockCapabilities migrationCapabilities) throws IOException {
+            MissingBlockMigration.BlockCapabilities migrationCapabilities,
+            int[] missingBlockCounter) throws IOException {
         int paletteSize = readNonNegativeCount(in, "palette");
         List<BlockStateData> palette = new ArrayList<>(Math.min(paletteSize, INITIAL_COLLECTION_CAP));
         BitSet migratedToAir = migrationCapabilities == null ? null : new BitSet();
+        BitSet missingPalette = (migrationCapabilities == null || missingBlockCounter == null) ? null : new BitSet();
 
         for (int i = 0; i < paletteSize; i++) {
             String rawBlockId = readUtf(in, MAX_BLOCK_ID_BYTES);
@@ -834,6 +940,9 @@ public final class CrhArchiveCodec {
                 palette.add(report.migrated());
                 if (report.changed() && report.migrated().isAir()) {
                     migratedToAir.set(i);
+                    if (missingPalette != null && !isRawAirId(rawBlockId)) {
+                        missingPalette.set(i);
+                    }
                 }
             }
         }
@@ -856,6 +965,9 @@ public final class CrhArchiveCodec {
                 throw new IOException("Duplicate cell position in carriage blocks: " + cell);
             }
             if (migratedToAir != null && migratedToAir.get(pIdx)) {
+                if (missingPalette != null && missingPalette.get(pIdx)) {
+                    missingBlockCounter[0]++;
+                }
                 continue;
             }
             if (blocks.putIfAbsent(cell, palette.get(pIdx)) != null) {
@@ -863,6 +975,17 @@ public final class CrhArchiveCodec {
             }
         }
         return blocks;
+    }
+
+    private static boolean isRawAirId(String rawBlockId) {
+        if (rawBlockId == null || rawBlockId.isBlank()) {
+            return false;
+        }
+        try {
+            return BlockId.parse(rawBlockId.trim()).isAir();
+        } catch (IllegalArgumentException invalid) {
+            return false;
+        }
     }
 
     private static Optional<CellPayload> readOptionalCellPayloadStrict(DataInputStream in) throws IOException {
@@ -904,8 +1027,9 @@ public final class CrhArchiveCodec {
 
     private static ArchiveParticipant.SectionData readSectionData(
             DataInputStream in,
-            MissingBlockMigration.BlockCapabilities migrationCapabilities) throws IOException {
-        Map<Cell, BlockStateData> blocks = readBlockMapWithPalette(in, true, migrationCapabilities);
+            MissingBlockMigration.BlockCapabilities migrationCapabilities,
+            int[] missingBlockCounter) throws IOException {
+        Map<Cell, BlockStateData> blocks = readBlockMapWithPalette(in, true, migrationCapabilities, missingBlockCounter);
 
         int attCellCount = readNonNegativeCount(in, "section attachment cells");
         Map<Cell, List<AttachmentData>> attachments = attCellCount == 0

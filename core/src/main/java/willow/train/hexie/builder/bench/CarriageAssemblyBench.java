@@ -59,11 +59,21 @@ public final class CarriageAssemblyBench {
             boolean success,
             List<Cell> conflictingWorldCells,
             String message,
-            boolean requiresOverwriteConfirm) {
-        public ExpandResult { conflictingWorldCells = List.copyOf(conflictingWorldCells); }
+            boolean requiresOverwriteConfirm,
+            boolean requiresMissingBlockConfirm,
+            int missingBlockCount) {
+        public ExpandResult {
+            conflictingWorldCells = List.copyOf(conflictingWorldCells);
+            missingBlockCount = Math.max(0, missingBlockCount);
+        }
 
         public ExpandResult(boolean success, List<Cell> conflictingWorldCells, String message) {
-            this(success, conflictingWorldCells, message, false);
+            this(success, conflictingWorldCells, message, false, false, 0);
+        }
+
+        public ExpandResult(boolean success, List<Cell> conflictingWorldCells, String message,
+                            boolean requiresOverwriteConfirm) {
+            this(success, conflictingWorldCells, message, requiresOverwriteConfirm, false, 0);
         }
     }
 
@@ -380,6 +390,23 @@ public final class CarriageAssemblyBench {
             ArchiveParticipant.Registry participants,
             MissingBlockMigration.BlockCapabilities migrationCapabilities,
             boolean allowOverwrite) throws IOException {
+        return insertAndExpand(
+                floppy, worldSpace, assetStore, participants, migrationCapabilities, allowOverwrite, true);
+    }
+
+    /**
+     * Inserts a loaded Harmony Floppy and expands its carriage into {@code worldSpace} with optional
+     * {@link MissingBlockMigration.BlockCapabilities}, overwrite-and-merge control, and missing-block
+     * confirmation gating.
+     */
+    public ExpandResult insertAndExpand(
+            StorageMediaRef floppy,
+            BlockSpace worldSpace,
+            ContentAssetStore assetStore,
+            ArchiveParticipant.Registry participants,
+            MissingBlockMigration.BlockCapabilities migrationCapabilities,
+            boolean allowOverwrite,
+            boolean allowMissingBlocks) throws IOException {
         Objects.requireNonNull(floppy, "floppy");
         Objects.requireNonNull(worldSpace, "worldSpace");
         Objects.requireNonNull(assetStore, "assetStore");
@@ -404,9 +431,15 @@ public final class CarriageAssemblyBench {
             return new ExpandResult(false, List.of(),
                     "Missing .crh archive blob in ContentAssetStore: " + floppy.archiveHash());
         }
-        CrhArchive archive = migrationCapabilities != null
-                ? CrhArchiveCodec.decode(rawOpt.get(), migrationCapabilities)
-                : CrhArchiveCodec.decode(rawOpt.get());
+        CrhArchive archive;
+        int missingBlockCount = 0;
+        if (migrationCapabilities != null) {
+            CrhArchiveCodec.DecodedArchive decoded = CrhArchiveCodec.decodeWithReport(rawOpt.get(), migrationCapabilities);
+            archive = decoded.archive();
+            missingBlockCount = decoded.missingBlockCount();
+        } else {
+            archive = CrhArchiveCodec.decode(rawOpt.get());
+        }
         if (archive.kind() != CrhArchive.Kind.CARRIAGE) {
             return new ExpandResult(false, List.of(), "Harmony Floppy archive is not a single CARRIAGE");
         }
@@ -425,6 +458,11 @@ public final class CarriageAssemblyBench {
             slotState = SlotState.CONFLICT_BLOCKED;
             return new ExpandResult(false, outside,
                     "Expansion blocked: " + outside.size() + " cell(s) out of world bounds", false);
+        }
+        if (!allowMissingBlocks && missingBlockCount > 0) {
+            return new ExpandResult(false, List.of(),
+                    "Expansion requires confirmation: " + missingBlockCount + " missing block(s) in floppy",
+                    false, true, missingBlockCount);
         }
         if (!allowOverwrite) {
             List<Cell> conflicts = targets.conflicts(worldSpace);

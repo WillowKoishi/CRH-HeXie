@@ -84,7 +84,16 @@ public final class DeployAndPickupService {
 
     public record RailHit(DirectedEdge edge, double arcOffsetMeters, Point3 hitPoint) {}
 
-    public record DeployResult(boolean success, ConsistTopology spawnedConsist, String message) {}
+    public record DeployResult(boolean success, ConsistTopology spawnedConsist, String message,
+                               CrhArchive.TrainState trainState) {
+        public DeployResult(boolean success, ConsistTopology spawnedConsist, String message) {
+            this(success, spawnedConsist, message, CrhArchive.TrainState.EMPTY);
+        }
+
+        public DeployResult {
+            trainState = trainState == null ? CrhArchive.TrainState.EMPTY : trainState;
+        }
+    }
 
     public record PickupResult(boolean success, StorageMediaRef populatedMedia, CrhArchive archive, String message) {}
 
@@ -228,6 +237,17 @@ public final class DeployAndPickupService {
             ContentAssetStore assetStore,
             ArchiveParticipant.Registry participants,
             String title, String author, long nowMs, String modVersion) throws IOException {
+        return pickUpCarriageWithFloppy(carriageId, consistManager, assetStore, participants,
+                title, author, nowMs, modVersion, CrhArchive.TrainState.EMPTY);
+    }
+
+    public static PickupResult pickUpCarriageWithFloppy(
+            UUID carriageId,
+            ConsistManager consistManager,
+            ContentAssetStore assetStore,
+            ArchiveParticipant.Registry participants,
+            String title, String author, long nowMs, String modVersion,
+            CrhArchive.TrainState trainState) throws IOException {
         Objects.requireNonNull(carriageId, "carriageId");
         Objects.requireNonNull(consistManager, "consistManager");
         Objects.requireNonNull(assetStore, "assetStore");
@@ -248,7 +268,7 @@ public final class DeployAndPickupService {
         Map<AssetHash, CrhArchive.EmbeddedAsset> embedded = gatherEmbeddedAssets(refs, assetStore);
         CrhArchive archive = new CrhArchive(
                 CrhArchive.Kind.CARRIAGE, title, author, existing.get().trainName(), nowMs, modVersion,
-                entry.floorHeight(), List.of(entry), List.of(), embedded);
+                entry.floorHeight(), List.of(entry), List.of(), embedded, trainState);
         byte[] encoded = CrhArchiveCodec.encode(archive);
         AssetHash hash = assetStore.put(AssetKind.CRH_ARCHIVE, encoded);
         assetStore.retain(hash);
@@ -287,6 +307,17 @@ public final class DeployAndPickupService {
             ContentAssetStore assetStore,
             ArchiveParticipant.Registry participants,
             String title, String author, long nowMs, String modVersion) throws IOException {
+        return pickUpConsistWithMagnetoOpticalDisc(trainId, consistManager, assetStore, participants,
+                title, author, nowMs, modVersion, CrhArchive.TrainState.EMPTY);
+    }
+
+    public static PickupResult pickUpConsistWithMagnetoOpticalDisc(
+            UUID trainId,
+            ConsistManager consistManager,
+            ContentAssetStore assetStore,
+            ArchiveParticipant.Registry participants,
+            String title, String author, long nowMs, String modVersion,
+            CrhArchive.TrainState trainState) throws IOException {
         Objects.requireNonNull(trainId, "trainId");
         Objects.requireNonNull(consistManager, "consistManager");
         Objects.requireNonNull(assetStore, "assetStore");
@@ -332,7 +363,7 @@ public final class DeployAndPickupService {
         Map<AssetHash, CrhArchive.EmbeddedAsset> embedded = gatherEmbeddedAssets(refs, assetStore);
         CrhArchive archive = new CrhArchive(
                 CrhArchive.Kind.CONSIST, title, author, topology.trainName(), nowMs, modVersion,
-                entries.get(0).floorHeight(), entries, couplings, embedded);
+                entries.get(0).floorHeight(), entries, couplings, embedded, trainState);
         byte[] encoded = CrhArchiveCodec.encode(archive);
         AssetHash hash = assetStore.put(AssetKind.CRH_ARCHIVE, encoded);
         assetStore.retain(hash);
@@ -437,7 +468,8 @@ public final class DeployAndPickupService {
             ConsistTopology spawned = instantiate(archive, consistManager, participants, bogeyRegistry,
                     couplerRegistry, effectiveDimension);
             return new DeployResult(true, spawned,
-                    "Deployed " + spawned.orderedCarriages().size() + " carriage(s) standalone onto edge " + targetRail.edge().edgeId());
+                    "Deployed " + spawned.orderedCarriages().size() + " carriage(s) standalone onto edge " + targetRail.edge().edgeId(),
+                    archive.trainState());
         } catch (MissingLegacyCoupling failure) {
             assetStore.releaseAll(retainedAssets);
             return new DeployResult(false, null, failure.getMessage());

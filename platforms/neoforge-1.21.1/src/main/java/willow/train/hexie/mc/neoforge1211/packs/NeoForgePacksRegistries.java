@@ -23,6 +23,7 @@ import willow.train.hexie.mc.neoforge1211.carbody.HexieSeatBlock;
 import willow.train.hexie.mc.neoforge1211.carbody.PantographBlock;
 import willow.train.hexie.mc.neoforge1211.carbody.PartStructures;
 import willow.train.hexie.mc.neoforge1211.custom.FreePlaceBlock;
+import willow.train.hexie.mc.neoforge1211.customconsole.CustomDrivingConsoleBlock;
 import willow.train.hexie.mc.neoforge1211.packs.blocks.Carriage25GBlocks;
 import willow.train.hexie.mc.neoforge1211.packs.blocks.Cr200jFrontBlocks;
 import willow.train.hexie.mc.neoforge1211.packs.blocks.Crh1aAndSs7dHeadBlocks;
@@ -325,7 +326,8 @@ public final class NeoForgePacksRegistries {
                 for (Direction dir : Direction.Plane.HORIZONTAL) {
                     BlockPos probe = seatPos.relative(dir);
                     BlockState ps = level.getBlockState(probe);
-                    if (ps.getBlock() instanceof PackDrivingConsoleBlock
+                    if ((ps.getBlock() instanceof PackDrivingConsoleBlock
+                            || ps.getBlock() instanceof CustomDrivingConsoleBlock)
                             && ps.getValue(HorizontalDirectionalBlock.FACING) == dir) {
                         return dir;
                     }
@@ -343,6 +345,10 @@ public final class NeoForgePacksRegistries {
                 if (fs.getBlock() instanceof PackDrivingConsoleBlock c
                         && fs.getValue(HorizontalDirectionalBlock.FACING) == seatFacing) {
                     return new HexieSeatBlock.ConsoleInfo(front, c.isSimpleMode());
+                }
+                if (fs.getBlock() instanceof CustomDrivingConsoleBlock
+                        && fs.getValue(HorizontalDirectionalBlock.FACING) == seatFacing) {
+                    return new HexieSeatBlock.ConsoleInfo(front, false);
                 }
                 return null;
             }

@@ -28,6 +28,7 @@ import willow.train.hexie.base.util.MiniJson;
 import willow.train.hexie.render.RenderPose;
 import willow.train.hexie.traincontrol.cab.DrivingConsoleVisualEmitter.ConsoleKind;
 import willow.train.hexie.traincontrol.ctcs2.Ctcs2Panel;
+import willow.train.hexie.traincontrol.customconsole.CustomConsoleCabHost;
 
 /**
  * Pure-Java authored geometry and 3D control-surface ray-picking catalog for CRH1A and CRH2A
@@ -156,10 +157,17 @@ public final class CabConsoleGeometry {
      * {@link ConsoleKind#CRH2A_STANDARD} returns {@link ControlSurface#EMPTY}.
      */
     public static ControlSurface surface(ConsoleKind kind) {
-        if (kind == null || kind == ConsoleKind.CRH2A_STANDARD) {
+        if (kind == null || kind == ConsoleKind.CRH2A_STANDARD || kind == ConsoleKind.CUSTOM) {
             return ControlSurface.EMPTY;
         }
         return kind == ConsoleKind.CRH1A ? crh1aSurface() : crh2aNonstandardSurface();
+    }
+
+    public static ControlSurface surface(ConsoleKind kind, willow.train.hexie.base.space.BlockStateData block) {
+        if (kind == ConsoleKind.CUSTOM) {
+            return CustomConsoleCabHost.INSTANCE.surfaceGeometry(block);
+        }
+        return surface(kind);
     }
 
     public static ControlSurface surfaceForBlockPath(String blockPath) {
@@ -168,7 +176,7 @@ public final class CabConsoleGeometry {
 
     /** Returns the mounted CTCS2-200H DMI screen transform spec, or {@code null} for {@link ConsoleKind#CRH2A_STANDARD}. */
     public static DmiMountSpec dmiMount(ConsoleKind kind) {
-        if (kind == null || kind == ConsoleKind.CRH2A_STANDARD) {
+        if (kind == null || kind == ConsoleKind.CRH2A_STANDARD || kind == ConsoleKind.CUSTOM) {
             return null;
         }
         return kind == ConsoleKind.CRH1A ? Crh1aHolder.DATA.dmiMount() : Crh2aNonstandardHolder.DATA.dmiMount();
@@ -185,14 +193,14 @@ public final class CabConsoleGeometry {
     }
 
     public static CabTrainControl trainControl(ConsoleKind kind) {
-        if (kind == null || kind == ConsoleKind.CRH2A_STANDARD) {
+        if (kind == null || kind == ConsoleKind.CRH2A_STANDARD || kind == ConsoleKind.CUSTOM) {
             return CabTrainControl.NONE;
         }
         return kind == ConsoleKind.CRH1A ? Crh1CabControls.INSTANCE : Crh2CabControls.INSTANCE;
     }
 
     public static CabNeutralPositions neutralPositions(ConsoleKind kind) {
-        if (kind == null || kind == ConsoleKind.CRH2A_STANDARD) {
+        if (kind == null || kind == ConsoleKind.CRH2A_STANDARD || kind == ConsoleKind.CUSTOM) {
             return CabNeutralPositions.FROM_REQUEST;
         }
         return kind == ConsoleKind.CRH1A ? Crh1CabControls.NEUTRAL_POSITIONS : Crh2CabControls.NEUTRAL_POSITIONS;
@@ -206,6 +214,7 @@ public final class CabConsoleGeometry {
 
     /** Returns a pure-Java {@link CabControlHost} wired to {@code kind}'s authored {@link ControlSurface} &amp; train control. */
     public static CabControlHost hostFor(ConsoleKind kind) {
+        if (kind == ConsoleKind.CUSTOM) return CustomConsoleCabHost.INSTANCE;
         if (kind == ConsoleKind.CRH1A) return CRH1A_HOST;
         if (kind == ConsoleKind.CRH2A_NONSTANDARD) return CRH2A_NONSTANDARD_HOST;
         return CRH2A_STANDARD_HOST;
@@ -234,6 +243,9 @@ public final class CabConsoleGeometry {
     public static AABB controlBounds(ConsoleKind kind, Face facing) {
         if (kind == null || kind == ConsoleKind.CRH2A_STANDARD) {
             return null;
+        }
+        if (kind == ConsoleKind.CUSTOM) {
+            return CabControlLayouts.controlBounds(ConsoleKind.CUSTOM, facing);
         }
         Face f = normalizeHorizontal(facing);
         return kind == ConsoleKind.CRH1A ? CRH1A_BOUNDS.get(f) : CRH2A_BOUNDS.get(f);

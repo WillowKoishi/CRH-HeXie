@@ -1,9 +1,12 @@
 package willow.train.hexie.compat.create.shadow;
 
 import com.simibubi.create.Create;
+import com.simibubi.create.api.behaviour.interaction.ConductorBlockInteractionBehavior;
+import com.simibubi.create.api.behaviour.interaction.MovingInteractionBehaviour;
 import com.simibubi.create.content.contraptions.minecart.TrainCargoManager;
 import com.simibubi.create.content.decoration.slidingDoor.DoorControl;
 import com.simibubi.create.content.decoration.slidingDoor.SlidingDoorBlock;
+import com.simibubi.create.content.processing.burner.BlazeBurnerBlock;
 import com.simibubi.create.content.trains.GlobalRailwayManager;
 import com.simibubi.create.content.trains.entity.AddTrainPacket;
 import com.simibubi.create.content.trains.entity.Carriage;
@@ -28,6 +31,9 @@ import com.simibubi.create.content.trains.signal.SignalEdgeGroup;
 import com.simibubi.create.content.trains.signal.TrackEdgePoint;
 import com.simibubi.create.content.trains.station.GlobalStation;
 import com.simibubi.create.content.trains.station.StationBlockEntity;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -42,12 +48,15 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import net.createmod.catnip.data.Couple;
 import net.createmod.catnip.data.Pair;
+import net.createmod.catnip.nbt.NBTHelper;
 import net.createmod.catnip.platform.CatnipServices;
 import net.minecraft.ChatFormatting;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.HolderLookup;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.NbtAccounter;
+import net.minecraft.nbt.NbtIo;
 import net.minecraft.nbt.Tag;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceKey;
@@ -57,6 +66,7 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemplate.StructureBlockInfo;
 import net.minecraft.world.phys.Vec3;
@@ -72,6 +82,8 @@ import willow.train.hexie.base.space.BlockStateData;
 import willow.train.hexie.base.spatial.model.Cell;
 import willow.train.hexie.base.spatial.model.Pose;
 import willow.train.hexie.base.spatial.model.Vec;
+import willow.train.hexie.builder.archive.CrhArchive;
+import willow.train.hexie.builder.carrier.StorageMediaRef;
 import willow.train.hexie.compat.create.cee.CeeCompat;
 import willow.train.hexie.compat.create.railx.RailxCompat;
 import willow.train.hexie.compat.create.signal.CreateOccupancyBridge;
@@ -80,8 +92,10 @@ import willow.train.hexie.compat.create.signal.KuayueSignalFeed;
 import willow.train.hexie.compat.create.track.CreateTrackGraphBridge;
 import willow.train.hexie.compat.create.track.CreateTrackGraphBridge.CreateEdgeRef;
 import willow.train.hexie.consist.model.ConsistTopology;
+import willow.train.hexie.consist.model.TrainName;
 import willow.train.hexie.consist.sync.CarriageBlockSpace;
 import willow.train.hexie.consist.sync.CarriageInteractionProtocol.InteractMsg;
+import willow.train.hexie.mc.neoforge1211.builder.MediaTrainStateBridge;
 import willow.train.hexie.mc.neoforge1211.codec.BlockStateCodec;
 import willow.train.hexie.mc.neoforge1211.base.HexieSeatEntity;
 import willow.train.hexie.mc.neoforge1211.consist.ConsistSavedData;
@@ -115,8 +129,10 @@ import willow.train.hexie.traincontrol.cab.StationStopControl;
  * third-party addons, runs Create's native {@link ScheduleRuntime} + {@link Navigation}, and feeds route
  * plans &amp; dispatch observations back into V3 Z3/Z5 without ever letting Create own lifecycle or physics.</p>
  */
-public final class CreateShadowTrainManager implements TrainMotionFeedbackSink, AutomationBackend {
+public final class CreateShadowTrainManager implements TrainMotionFeedbackSink, AutomationBackend, MediaTrainStateBridge.Provider {
     private static final Logger LOGGER = LoggerFactory.getLogger("HeXie-Create-Shadow");
+    private static final String NATIVE_SCHEDULE_FORMAT_V1 = "create:schedule_runtime_v1";
+    private static final long MAX_NATIVE_SCHEDULE_UNCOMPRESSED_NBT_BYTES = 4L * 1024L * 1024L;
     private static final double DEFAULT_SERVICE_DECEL_MPS2 = 0.8;
     private static final double RESERVATION_MARGIN_M = 20.0;
     private static final double STOP_SPEED_EPS = 1e-4;
@@ -125,7 +141,7 @@ public final class CreateShadowTrainManager implements TrainMotionFeedbackSink, 
     private static final AtomicBoolean REGISTERED = new AtomicBoolean(false);
 
     private static final Map<UUID, ShadowRecord> SHADOWS = new ConcurrentHashMap<>();
-    // Index only active Create-track carriages. The dynamics solver queries by HeXie carriage UUID.
+    // Index published carriages, including derailed trains whose equipment remains live.
     private static final Map<UUID, Carriage> SHADOW_CARRIAGES = new ConcurrentHashMap<>();
     // Local assemblies never appear in the Create registry, occupancy reports or schedule queries.
     private static final Map<UUID, ShadowRecord> LOCAL_ASSEMBLIES = new ConcurrentHashMap<>();
@@ -227,6 +243,7 @@ public final class CreateShadowTrainManager implements TrainMotionFeedbackSink, 
         final Set<UUID> conflictNotifiedPlayers = new HashSet<>();
         boolean hadApproachingLastTick = false;
         String lastSyncedTrainName = "";
+        String ownerName = "";
         private record ConsoleRevision(CarriageBlockSpace space, long revision) {}
         ConsoleRevision[] consoleRevisions;
         long lastEntityCargoSyncTick = Long.MIN_VALUE;
@@ -264,6 +281,15 @@ public final class CreateShadowTrainManager implements TrainMotionFeedbackSink, 
 
         boolean matches(ConsistTopology topology) {
             return train.carriageIds.equals(topology.orderedCarriages()) && reversed.equals(topology.reversed());
+        }
+
+        boolean needsRepair(boolean derailed) {
+            var railways = Create.RAILWAYS;
+            if (train.invalid || railways == null || railways.trains.get(trainId) != train) return true;
+            // An intentionally graphless train can stay registered indefinitely.
+            if (derailed) return false;
+            return train.graph == null || (railways.trackNetworks != null
+                    && !railways.trackNetworks.containsKey(train.graph.id));
         }
 
         boolean consolesChanged(TrainSimulationWorld sim) {
@@ -331,6 +357,7 @@ public final class CreateShadowTrainManager implements TrainMotionFeedbackSink, 
         }
         ConsistSavedData.setLegacyNameResolver(id ->
                 ShadowTrainSavedData.legacyName(ServerLifecycleHooks.getCurrentServer(), id));
+        MediaTrainStateBridge.register(INSTANCE);
         NeoForgeCarriageInteractionAdapter.addExternalHandler(CreateShadowTrainManager::handleCreateBlockInteraction);
         NeoForgeCabBridge.setExternalPassengerDisplaySource(INSTANCE::readPassengerDisplay);
         NeoForge.EVENT_BUS.addListener(EventPriority.NORMAL, CreateShadowTrainManager::onServerTickPost);
@@ -339,11 +366,11 @@ public final class CreateShadowTrainManager implements TrainMotionFeedbackSink, 
         NeoForge.EVENT_BUS.addListener(EventPriority.HIGH, CreateShadowTrainManager::onServerStopping);
     }
 
-    /** Returns the active passive {@link HexieShadowTrain} for {@code trainId}, if running on Create tracks. */
     public static boolean hasActiveShadows() {
         return !SHADOWS.isEmpty();
     }
 
+    /** A published shadow can be derailed and have no railway graph. */
     public static Optional<HexieShadowTrain> shadowTrain(UUID trainId) {
         if (trainId == null) return Optional.empty();
         ShadowRecord rec = SHADOWS.get(trainId);
@@ -367,7 +394,10 @@ public final class CreateShadowTrainManager implements TrainMotionFeedbackSink, 
         HexieShadowTrain train = rec.train;
         suspendNativeSchedule(rec, registries);
         rec.resetConsoleNavigation();
-        if (train.owner == null) train.owner = playerId;
+        if (train.owner == null && playerId != null) {
+            train.owner = playerId;
+            rec.ownerName = resolveOwnerName(ServerLifecycleHooks.getCurrentServer(), playerId, rec.ownerName);
+        }
         train.runtime.setSchedule(nextSchedule, false);
         train.restoreScheduleThrottle();
         rec.hadLoadedConsoleSchedule = true;
@@ -429,7 +459,10 @@ public final class CreateShadowTrainManager implements TrainMotionFeedbackSink, 
         Schedule before = rec.train.runtime.getSchedule();
         binding.entity.handlePlayerInteraction(player, pos, net.minecraft.core.Direction.valueOf(msg.hitFace().name()), hand);
         if (rec.savedData != null && before != rec.train.runtime.getSchedule()) {
-            if (rec.train.owner == null && rec.train.runtime.getSchedule() != null) rec.train.owner = player.getUUID();
+            if (rec.train.owner == null && rec.train.runtime.getSchedule() != null) {
+                rec.train.owner = player.getUUID();
+                rec.ownerName = TrainName.normalize(player.getGameProfile().getName());
+            }
             rec.savedData.setDirty();
         }
         syncChangedBlocks(binding, space);
@@ -479,28 +512,20 @@ public final class CreateShadowTrainManager implements TrainMotionFeedbackSink, 
         TrainSimulationWorld.ConsistState state = sim.runtimeState(trainId).orElse(null);
         if (topo == null || state == null) return;
 
-        if (topo.derailState().isDerailed() || !isConsistOnCreateTrack(state)) {
-            ShadowRecord active = SHADOWS.get(trainId);
-            if (active != null) {
-                MinecraftServer server = ServerLifecycleHooks.getCurrentServer();
-                if (topo.derailState().isDerailed() && server != null) {
-                    // This shadow is leaving Create before its next earlyTick can drain TrainStatus.
-                    var status = active.train.status;
-                    switch (topo.derailState().reason()) {
-                        case COLLISION -> status.crash();
-                        case HIGH_STRESS -> status.highStress();
-                        case MISSING_TRACK_EDGE -> status.failedMigration();
-                        default -> { }
-                    }
-                    status.tick(server.overworld());
-                }
-                tickLocalAssembly(server, sim, topo, state);
+        ShadowRecord rec = SHADOWS.get(trainId);
+        if (topo.derailState().isDerailed()) {
+            // Withdraw the route immediately. The server tick maintains the detached carriages.
+            if (rec != null && !rec.train.derailedByHeXie) {
+                onDerailment(ServerLifecycleHooks.getCurrentServer(), sim, topo, rec);
             }
             return;
         }
+        if (!isConsistOnCreateTrack(state)) {
+            if (rec != null) tickLocalAssembly(ServerLifecycleHooks.getCurrentServer(), sim, topo, state);
+            return;
+        }
 
-        ShadowRecord rec = SHADOWS.get(trainId);
-        if (rec == null || !rec.matches(topo) || PENDING_REBUILDS.contains(trainId)) {
+        if (rec == null || rec.train.derailedByHeXie || !rec.matches(topo) || PENDING_REBUILDS.contains(trainId)) {
             rec = rebuildShadow(sim, topo, state);
             if (rec == null) return;
         }
@@ -526,18 +551,10 @@ public final class CreateShadowTrainManager implements TrainMotionFeedbackSink, 
             rec.pointsSnapped = snapPointsToBogeySamples(state.routeBinding().network(), rec, step, dim);
         }
 
-        // 3. Mirror scalar state (speed in blocks/tick, direction, derailment, passenger count, PSI stall).
-        train.speed = step.speedMps() / 20.0;
-        if (Math.abs(step.speedMps()) > STOP_SPEED_EPS) {
-            train.currentlyBackwards = step.speedMps() < 0.0;
-        }
+        // 3. Mirror scalar state and track status.
+        syncMotion(server, topo, rec, step.speedMps());
         if (step.derailState().isAtTrackEnd()) train.status.endOfTrack();
         else if (Math.abs(step.speedMps()) > STOP_SPEED_EPS) train.status.trackOK();
-        long srvTick = server != null ? server.getTickCount() : Long.MIN_VALUE;
-        if (rec.lastPassengerCountTick == Long.MIN_VALUE || (srvTick - rec.lastPassengerCountTick) >= 10L) {
-            rec.lastPassengerCountTick = srvTick;
-            train.hexiePlayerPassengerCount = countPlayersOnConsist(server, topo);
-        }
 
         // 4. Leave station cleanly once moving away from it.
         if (!StationStopControl.stopped(step.speedMps()) && train.getCurrentStation() != null) {
@@ -556,6 +573,36 @@ public final class CreateShadowTrainManager implements TrainMotionFeedbackSink, 
         // 5. Update Create Carriage anchors (for Track Map / CRN / chunks), manage ShadowCarriageEntity,
         //    sync dirty cargo back into V3 CarriageBlockSpace, and mirror PSI stall state.
         syncShadowEntitiesAndCargo(sim, level, rec);
+    }
+
+    private static void syncMotion(MinecraftServer server, ConsistTopology topo, ShadowRecord rec, double speedMps) {
+        rec.train.speed = speedMps / 20.0;
+        if (Math.abs(speedMps) > STOP_SPEED_EPS) rec.train.currentlyBackwards = speedMps < 0.0;
+        long tick = server.getTickCount();
+        if (rec.lastPassengerCountTick == Long.MIN_VALUE || tick - rec.lastPassengerCountTick >= 10L) {
+            rec.lastPassengerCountTick = tick;
+            rec.train.hexiePlayerPassengerCount = countPlayersOnConsist(server, topo);
+        }
+    }
+
+    private static void onDerailment(MinecraftServer server, TrainSimulationWorld sim,
+                                     ConsistTopology topo, ShadowRecord rec) {
+        var train = rec.train;
+        // Save the in-flight instruction before cancelling navigation. Do not discard the
+        // schedule or change the player's pause setting. No schedule ticks run off track.
+        suspendAutomation(sim, rec);
+        train.markDerailed();
+        rec.lastReserveLeadEdge = null;
+        rec.lastReserveDest = null;
+        CreateSignalDispatchBridge.forgetTrain(rec.trainId);
+        persistRuntimeProgressToConsole(server, sim, rec);
+        rec.savedData.setDirty();
+        switch (topo.derailState().reason()) {
+            case COLLISION -> train.status.crash();
+            case HIGH_STRESS -> train.status.highStress();
+            case MISSING_TRACK_EDGE -> train.status.failedMigration();
+            default -> { }
+        }
     }
 
     // =========================================================================
@@ -585,21 +632,28 @@ public final class CreateShadowTrainManager implements TrainMotionFeedbackSink, 
             UUID trainId = topo.trainId();
             TrainSimulationWorld.ConsistState state = sim.runtimeState(trainId).orElse(null);
             if (state == null) continue;
-            if (topo.derailState().isDerailed() || !isConsistOnCreateTrack(state)) {
+            ShadowRecord rec = SHADOWS.get(trainId);
+            boolean derailed = topo.derailState().isDerailed();
+            // On reload HeXie restores derailed poses without a route binding. A previous
+            // schedule alone does not prove the train was on Create track when it derailed.
+            boolean keepDerailed = derailed && (rec != null || (state.routeBinding() == null
+                    && !LOCAL_ASSEMBLIES.containsKey(trainId)
+                    && ShadowTrainSavedData.get(server).wasDerailedOnCreate(trainId)));
+            if (!keepDerailed && !isConsistOnCreateTrack(state)) {
                 tickLocalAssembly(server, sim, topo, state);
                 continue;
             }
-            ShadowRecord rec = SHADOWS.get(trainId);
-            boolean needsHeal = rec != null && (rec.train.invalid
-                    || rec.train.graph == null
-                    || Create.RAILWAYS == null
-                    || Create.RAILWAYS.trains.get(trainId) != rec.train
-                    || (Create.RAILWAYS.trackNetworks != null
-                            && !Create.RAILWAYS.trackNetworks.containsKey(rec.train.graph.id)));
-            if (rec == null || !rec.matches(topo) || PENDING_REBUILDS.contains(trainId) || needsHeal) {
+            if (rec == null || !rec.matches(topo) || PENDING_REBUILDS.contains(trainId) || rec.needsRepair(derailed)) {
                 rec = rebuildShadow(sim, topo, state);
             }
-            if (rec != null) {
+            if (rec == null) continue;
+            if (derailed) {
+                if (!rec.train.derailedByHeXie) onDerailment(server, sim, topo, rec);
+                syncMotion(server, topo, rec, topo.speedMps());
+                syncTrainName(sim, rec, true);
+                ServerLevel level = levelForDimension(server, rec.dimensionId);
+                if (level != null) syncShadowEntitiesAndCargo(sim, level, rec);
+            } else {
                 tickShadowAutomation(server, sim, topo, state, rec);
             }
         }
@@ -973,7 +1027,10 @@ public final class CreateShadowTrainManager implements TrainMotionFeedbackSink, 
             if (exec.contains("Runtime")) {
                 restoreExecution(rec, exec, registries);
             } else {
-                if (rec.train.owner == null && exec.hasUUID("Owner")) rec.train.owner = exec.getUUID("Owner");
+                if (rec.train.owner == null && exec.hasUUID("Owner")) {
+                    rec.train.owner = exec.getUUID("Owner");
+                    rec.ownerName = resolveOwnerName(ServerLifecycleHooks.getCurrentServer(), rec.train.owner, rec.ownerName);
+                }
                 rec.train.runtime.setSchedule(schedule, false);
                 rec.train.restoreScheduleThrottle();
             }
@@ -991,6 +1048,11 @@ public final class CreateShadowTrainManager implements TrainMotionFeedbackSink, 
         HexieShadowTrain train = rec.train;
         var tag = new CompoundTag();
         if (train.owner != null) tag.putUUID("Owner", train.owner);
+        String resolvedOwnerName = resolveOwnerName(ServerLifecycleHooks.getCurrentServer(), train.owner, rec.ownerName);
+        if (!resolvedOwnerName.isEmpty()) {
+            rec.ownerName = resolvedOwnerName;
+            tag.putString("OwnerName", resolvedOwnerName);
+        }
         tag.putBoolean("Backwards", train.currentlyBackwards);
         tag.putDouble("Throttle", train.throttle);
         if (train.currentStation != null) tag.putUUID("Station", train.currentStation);
@@ -1019,6 +1081,7 @@ public final class CreateShadowTrainManager implements TrainMotionFeedbackSink, 
     private static CompoundTag snapshotShadow(ShadowRecord rec, HolderLookup.Provider registries) {
         boolean temporary = rec.train.runtime.isAutoSchedule && rec.hadLoadedConsoleSchedule;
         var tag = writeExecution(rec, registries, !rec.hadLoadedConsoleSchedule || temporary);
+        if (rec.train.derailedByHeXie) ShadowTrainSavedData.writeDerailment(tag, rec.train.occupiedSignalBlocks);
         if (rec.train.name != null) tag.putString("Name", Component.Serializer.toJson(rec.train.name, registries));
         if (temporary) tag.putBoolean("SuspendedConsole", true);
         if (rec.suspendedNative != null) tag.put("SuspendedNative", rec.suspendedNative.copy());
@@ -1029,6 +1092,12 @@ public final class CreateShadowTrainManager implements TrainMotionFeedbackSink, 
         HexieShadowTrain train = rec.train;
         if (tag.contains("SuspendedNative")) rec.suspendedNative = tag.getCompound("SuspendedNative").copy();
         if (train.owner == null && tag.hasUUID("Owner")) train.owner = tag.getUUID("Owner");
+        if (rec.ownerName.isEmpty() && tag.contains("OwnerName", Tag.TAG_STRING)) {
+            rec.ownerName = TrainName.normalize(tag.getString("OwnerName"));
+        }
+        if (train.owner != null && rec.ownerName.isEmpty()) {
+            rec.ownerName = resolveOwnerName(ServerLifecycleHooks.getCurrentServer(), train.owner, "");
+        }
         if (tag.contains("Backwards")) train.currentlyBackwards = tag.getBoolean("Backwards");
         double throttle = tag.getDouble("Throttle");
         boolean hasThrottle = tag.contains("Throttle", Tag.TAG_ANY_NUMERIC) && Double.isFinite(throttle) && throttle >= 0;
@@ -1573,11 +1642,10 @@ public final class CreateShadowTrainManager implements TrainMotionFeedbackSink, 
                 dce.rotationAnchors = Couple.create(worldVec, backVec);
                 RailxCompat.synchronizePose(dce, extractRollRadians(pose));
 
-                // Maintain a lightweight zero-collision, non-saved ShadowCarriageEntity whenever this
-                // carriage hosts Create-managed blocks/actors OR is the lead carriage (so addons calling
-                // carriage.anyAvailableEntity() for weather/biome/sound/proximity conditions always see a host).
-                boolean needsShadowEntity = (binding.index == 0 && rec.train.graph != null)
-                    || binding.contraption.hasManagedContent();
+                // Addons need a lead host. Without a graph Create's map also needs an entity
+                // per loaded carriage to find its dimensional anchors, even on an empty car.
+                boolean needsShadowEntity = rec.train.derailedByHeXie || (binding.index == 0 && rec.savedData != null)
+                        || binding.contraption.hasManagedContent();
                 BlockPos blockPos = BlockPos.containing(worldVec);
                 boolean chunkTicking = needsShadowEntity && level.isPositionEntityTicking(blockPos);
                 if (chunkTicking) {
@@ -1648,12 +1716,13 @@ public final class CreateShadowTrainManager implements TrainMotionFeedbackSink, 
         String dim = CreateTrackGraphBridge.normalizeDimension(state.dimensionId());
         ServerLevel level = levelForDimension(server, dim);
         if (level == null) return null;
-        TrackGraph graph = onCreate ? findPrimaryCreateGraph(dim, state) : null;
-        if (onCreate && graph == null) return null;
+        boolean attached = onCreate && !topo.derailState().isDerailed();
+        TrackGraph graph = attached ? findPrimaryCreateGraph(dim, state) : null;
+        if (attached && graph == null) return null;
 
         // During a graph refresh the replacement points may arrive over multiple ticks.
         // Prepare every carriage before releasing the live controls, schedule and cargo.
-        var layout = ShadowCarriageLayout.prepare(topo, state.runtime(), dim, onCreate ? state.routeBinding() : null);
+        var layout = ShadowCarriageLayout.prepare(topo, state.runtime(), dim, attached ? state.routeBinding() : null);
         if (layout == null) return null;
         UUID id = topo.trainId();
         ShadowRecord previous = assembly(id);
@@ -1665,8 +1734,12 @@ public final class CreateShadowTrainManager implements TrainMotionFeedbackSink, 
             record.train.strictSignals = previous.train.strictSignals;
             CeeCompat.restore(previous.train, record.train);
         }
-        if (onCreate) publishShadow(server, railways, record);
-        else LOCAL_ASSEMBLIES.put(id, record);
+        if (onCreate) {
+            if (!attached) record.train.markDerailed();
+            publishShadow(server, railways, record);
+        } else {
+            LOCAL_ASSEMBLIES.put(id, record);
+        }
         PENDING_REBUILDS.remove(id);
         return record;
     }
@@ -1696,7 +1769,12 @@ public final class CreateShadowTrainManager implements TrainMotionFeedbackSink, 
     private static void publishShadow(MinecraftServer server, GlobalRailwayManager railways, ShadowRecord rec) {
         RailxCompat.synchronizeGraph(rec.train);
         rec.savedData = ShadowTrainSavedData.get(server);
-        restoreExecution(rec, rec.savedData.snapshot(rec.trainId), server.registryAccess());
+        var snapshot = rec.savedData.snapshot(rec.trainId);
+        restoreExecution(rec, snapshot, server.registryAccess());
+        if (rec.train.derailedByHeXie) {
+            ShadowTrainSavedData.restoreOccupancy(snapshot, rec.train.occupiedSignalBlocks);
+            rec.train.syncSignalGroups(true);
+        }
         updatePassengerDisplayCache(rec.train);
         rec.savedData.bind(rec.trainId, () -> snapshotShadow(rec, server.registryAccess()));
 
@@ -1945,6 +2023,307 @@ public final class CreateShadowTrainManager implements TrainMotionFeedbackSink, 
     }
 
     // =========================================================================
+    // Storage Media Pickup / Deploy Bridge (Native Schedule & Train Owner)
+    // =========================================================================
+
+    @Override
+    public MediaTrainStateBridge.CapturedPickup captureForPickup(
+            MinecraftServer server,
+            UUID trainId,
+            UUID carriageId,
+            StorageMediaRef.MediaKind mediaKind) {
+        if (server == null || trainId == null || mediaKind == null) {
+            return MediaTrainStateBridge.CapturedPickup.EMPTY;
+        }
+        TrainSimulationWorld sim = NeoForgeHexieServerState.simulationWorld();
+        ConsistTopology topo = sim != null ? sim.consists().consist(trainId).orElse(null) : null;
+        ShadowRecord liveShadow = SHADOWS.get(trainId);
+        ShadowRecord anyLive = liveShadow != null ? liveShadow : LOCAL_ASSEMBLIES.get(trainId);
+        if (anyLive != null && sim != null) {
+            syncTrainName(sim, anyLive, false);
+            if (liveShadow != null) {
+                persistRuntimeProgressToConsole(server, sim, liveShadow);
+            }
+        }
+
+        ShadowTrainSavedData savedData = ShadowTrainSavedData.get(server);
+        CompoundTag savedSnap = savedData.snapshot(trainId);
+
+        UUID ownerId = liveShadow != null ? liveShadow.train.owner : null;
+        String cachedOwnerName = liveShadow != null ? liveShadow.ownerName : "";
+        if (ownerId == null && anyLive != null) ownerId = anyLive.train.owner;
+        if (cachedOwnerName.isEmpty() && anyLive != null) cachedOwnerName = anyLive.ownerName;
+        if (ownerId == null && savedSnap.hasUUID("Owner")) ownerId = savedSnap.getUUID("Owner");
+        if (cachedOwnerName.isEmpty() && savedSnap.contains("OwnerName", Tag.TAG_STRING)) {
+            cachedOwnerName = TrainName.normalize(savedSnap.getString("OwnerName"));
+        }
+        if (ownerId == null && sim != null && topo != null) {
+            ownerId = findConsoleOwner(sim, topo);
+        }
+        String ownerName = resolveOwnerName(server, ownerId, cachedOwnerName);
+
+        boolean dissolvesConsist = mediaKind == StorageMediaRef.MediaKind.MAGNETO_OPTICAL_DISC
+                || (topo != null && topo.carriageCount() <= 1);
+        boolean transferSoleConductor = !dissolvesConsist
+                && sim != null && topo != null && carriageId != null
+                && isSoleConductorCarriage(sim, topo, carriageId);
+
+        byte[] scheduleBytes = new byte[0];
+        String scheduleFormat = "";
+        if (dissolvesConsist || transferSoleConductor) {
+            CompoundTag sourceExec = extractNativeScheduleSource(liveShadow, savedSnap, server.registryAccess());
+            CompoundTag portable = sanitizeNativeScheduleForArchive(sourceExec, server.registryAccess());
+            if (portable != null) {
+                byte[] encoded = compressScheduleTag(portable);
+                if (encoded.length > 0 && encoded.length <= CrhArchive.TrainState.MAX_NATIVE_SCHEDULE_BYTES) {
+                    scheduleBytes = encoded;
+                    scheduleFormat = NATIVE_SCHEDULE_FORMAT_V1;
+                }
+            }
+        }
+
+        CrhArchive.TrainState trainState = new CrhArchive.TrainState(ownerId, ownerName, scheduleFormat, scheduleBytes);
+        Runnable onCommit = (transferSoleConductor && trainState.hasNativeSchedule())
+                ? () -> clearTransferredNativeSchedule(server, trainId)
+                : null;
+        return new MediaTrainStateBridge.CapturedPickup(trainState, onCommit);
+    }
+
+    @Override
+    public void restoreOnDeploy(
+            MinecraftServer server,
+            UUID trainId,
+            CrhArchive.TrainState trainState,
+            UUID deployingPlayerId,
+            String deployingPlayerName) {
+        if (server == null || trainId == null) return;
+        CrhArchive.TrainState state = trainState == null ? CrhArchive.TrainState.EMPTY : trainState;
+
+        UUID ownerId;
+        String ownerName;
+        if (state.hasOwner()) {
+            ownerId = state.ownerId();
+            ownerName = state.ownerName();
+            if (ownerId == null && !ownerName.isEmpty()) {
+                ownerId = resolveOwnerIdByName(server, ownerName);
+            }
+            if (ownerId != null) {
+                ownerName = resolveOwnerName(server, ownerId, ownerName);
+            }
+        } else {
+            ownerId = deployingPlayerId;
+            ownerName = resolveOwnerName(server, deployingPlayerId, deployingPlayerName);
+        }
+
+        CompoundTag seed = new CompoundTag();
+        if (ownerId != null) seed.putUUID("Owner", ownerId);
+        if (!ownerName.isEmpty()) seed.putString("OwnerName", ownerName);
+
+        if (state.hasNativeSchedule() && NATIVE_SCHEDULE_FORMAT_V1.equals(state.nativeScheduleFormat())) {
+            CompoundTag decoded = decompressScheduleTag(state.nativeScheduleData());
+            CompoundTag sanitized = sanitizeNativeScheduleForArchive(decoded, server.registryAccess());
+            if (sanitized != null) {
+                seed.put("Runtime", sanitized.getCompound("Runtime").copy());
+                if (sanitized.contains("Throttle", Tag.TAG_ANY_NUMERIC)) {
+                    seed.putDouble("Throttle", sanitized.getDouble("Throttle"));
+                }
+                String title = sanitized.getString("CurrentTitle");
+                if (!title.isEmpty()) seed.putString("CurrentTitle", title);
+            }
+        }
+
+        if (seed.isEmpty()) return;
+        ShadowTrainSavedData savedData = ShadowTrainSavedData.get(server);
+        savedData.seed(trainId, seed);
+
+        ShadowRecord live = SHADOWS.get(trainId);
+        if (live != null) {
+            restoreExecution(live, seed, server.registryAccess());
+            updatePassengerDisplayCache(live.train);
+            savedData.bind(trainId, () -> snapshotShadow(live, server.registryAccess()));
+        }
+    }
+
+    private static CompoundTag extractNativeScheduleSource(
+            ShadowRecord liveShadow, CompoundTag savedSnap, HolderLookup.Provider registries) {
+        if (liveShadow != null) {
+            if (!liveShadow.hadLoadedConsoleSchedule && liveShadow.train.runtime.getSchedule() != null) {
+                return writeExecution(liveShadow, registries, true);
+            }
+            if (liveShadow.suspendedNative != null && !liveShadow.suspendedNative.isEmpty()) {
+                return liveShadow.suspendedNative;
+            }
+            return null;
+        }
+        if (savedSnap == null || savedSnap.isEmpty()) return null;
+        if (savedSnap.contains("Runtime", Tag.TAG_COMPOUND) && !savedSnap.getBoolean("SuspendedConsole")) {
+            return savedSnap;
+        }
+        if (savedSnap.contains("SuspendedNative", Tag.TAG_COMPOUND)) {
+            return savedSnap.getCompound("SuspendedNative");
+        }
+        return null;
+    }
+
+    private static CompoundTag sanitizeNativeScheduleForArchive(
+            CompoundTag sourceExec, HolderLookup.Provider registries) {
+        if (sourceExec == null || !sourceExec.contains("Runtime", Tag.TAG_COMPOUND)) return null;
+        CompoundTag rawRuntime = sourceExec.getCompound("Runtime");
+        if (!rawRuntime.contains("Schedule", Tag.TAG_COMPOUND)) return null;
+        try {
+            Schedule schedule = Schedule.fromTag(registries, rawRuntime.getCompound("Schedule"));
+            if (schedule == null || schedule.entries == null || schedule.entries.isEmpty()) return null;
+            boolean autoSchedule = rawRuntime.getBoolean("AutoSchedule");
+            boolean completed = rawRuntime.getBoolean("Completed");
+            if (autoSchedule && completed) return null;
+
+            int entryCount = schedule.entries.size();
+            int currentEntry = Math.max(0, Math.min(rawRuntime.getInt("CurrentEntry"), entryCount - 1));
+            schedule.savedProgress = currentEntry;
+
+            CompoundTag cleanRuntime = new CompoundTag();
+            cleanRuntime.put("Schedule", schedule.write(registries));
+            cleanRuntime.putInt("CurrentEntry", currentEntry);
+            cleanRuntime.putBoolean("AutoSchedule", autoSchedule);
+            cleanRuntime.putBoolean("Paused", rawRuntime.getBoolean("Paused"));
+            cleanRuntime.putBoolean("Completed", completed);
+            NBTHelper.writeEnum(cleanRuntime, "State", ScheduleRuntime.State.PRE_TRANSIT);
+
+            CompoundTag portable = new CompoundTag();
+            portable.put("Runtime", cleanRuntime);
+            if (sourceExec.contains("Throttle", Tag.TAG_ANY_NUMERIC)) {
+                double throttle = sourceExec.getDouble("Throttle");
+                if (Double.isFinite(throttle) && throttle >= 0.0) {
+                    portable.putDouble("Throttle", throttle);
+                }
+            }
+            String title = sourceExec.getString("CurrentTitle");
+            if (!title.isEmpty()) {
+                portable.putString("CurrentTitle", title);
+            }
+            return portable;
+        } catch (RuntimeException ex) {
+            LOGGER.warn("Failed to sanitize Create native schedule for storage media", ex);
+            return null;
+        }
+    }
+
+    private static byte[] compressScheduleTag(CompoundTag tag) {
+        if (tag == null || tag.isEmpty()) return new byte[0];
+        try {
+            ByteArrayOutputStream baos = new ByteArrayOutputStream(512);
+            NbtIo.writeCompressed(tag, baos);
+            return baos.toByteArray();
+        } catch (IOException ex) {
+            LOGGER.warn("Failed to encode Create native schedule for storage media", ex);
+            return new byte[0];
+        }
+    }
+
+    private static CompoundTag decompressScheduleTag(byte[] bytes) {
+        if (bytes == null || bytes.length == 0) return null;
+        try {
+            return NbtIo.readCompressed(
+                    new ByteArrayInputStream(bytes),
+                    NbtAccounter.create(MAX_NATIVE_SCHEDULE_UNCOMPRESSED_NBT_BYTES));
+        } catch (IOException | RuntimeException ex) {
+            LOGGER.warn("Failed to decode Create native schedule from storage media", ex);
+            return null;
+        }
+    }
+
+    private static boolean isSoleConductorCarriage(
+            TrainSimulationWorld sim, ConsistTopology topo, UUID targetCarriageId) {
+        boolean targetHasConductor = sim.consists().blockSpace(targetCarriageId)
+                .map(CreateShadowTrainManager::hasConductorBlock)
+                .orElse(false);
+        if (!targetHasConductor) return false;
+        for (UUID otherId : topo.orderedCarriages()) {
+            if (otherId.equals(targetCarriageId)) continue;
+            if (sim.consists().blockSpace(otherId).map(CreateShadowTrainManager::hasConductorBlock).orElse(false)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean hasConductorBlock(CarriageBlockSpace space) {
+        if (space == null) return false;
+        for (BlockStateData data : space.cells().values()) {
+            if (data == null || data.isAir() || data.blockId().isHexie()) continue;
+            BlockState state = BlockStateCodec.resolveOrAir(data);
+            if (state.isAir()) continue;
+            Block block = state.getBlock();
+            if (block instanceof BlazeBurnerBlock
+                    || MovingInteractionBehaviour.REGISTRY.get(block) instanceof ConductorBlockInteractionBehavior) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static void clearTransferredNativeSchedule(MinecraftServer server, UUID trainId) {
+        if (server == null || trainId == null) return;
+        ShadowRecord rec = SHADOWS.get(trainId);
+        if (rec != null) {
+            boolean dirty = false;
+            if (rec.suspendedNative != null) {
+                rec.suspendedNative = null;
+                dirty = true;
+            }
+            if (!rec.hadLoadedConsoleSchedule && rec.train.runtime.getSchedule() != null) {
+                rec.train.runtime.discardSchedule();
+                rec.train.cancelRoute();
+                rec.train.stationStop.clear();
+                rec.train.throttle = 1.0;
+                rec.resumeDestination = null;
+                updatePassengerDisplayCache(rec.train);
+                dirty = true;
+            }
+            if (dirty && rec.savedData != null) {
+                rec.savedData.setDirty();
+            }
+            return;
+        }
+        ShadowTrainSavedData.get(server).clearNativeSchedule(trainId);
+    }
+
+    private static UUID findConsoleOwner(TrainSimulationWorld sim, ConsistTopology topo) {
+        for (var slot : CreateConsoleTimetableBridge.enumerateConsistConsoles(sim, topo)) {
+            if (slot.stored().isEmpty()) continue;
+            CompoundTag exec = ShadowTrainSavedData.readConsoleExecution(slot.stored());
+            if (exec.hasUUID("Owner")) return exec.getUUID("Owner");
+        }
+        return null;
+    }
+
+    private static String resolveOwnerName(MinecraftServer server, UUID ownerId, String fallbackName) {
+        if (server != null && ownerId != null) {
+            ServerPlayer online = server.getPlayerList().getPlayer(ownerId);
+            if (online != null) {
+                String liveName = TrainName.normalize(online.getGameProfile().getName());
+                if (!liveName.isEmpty()) return liveName;
+            }
+            var cache = server.getProfileCache();
+            if (cache != null) {
+                var profile = cache.get(ownerId);
+                if (profile.isPresent()) {
+                    String cached = TrainName.normalize(profile.get().getName());
+                    if (!cached.isEmpty()) return cached;
+                }
+            }
+        }
+        return TrainName.normalize(fallbackName);
+    }
+
+    private static UUID resolveOwnerIdByName(MinecraftServer server, String ownerName) {
+        if (server == null || ownerName == null || ownerName.isBlank()) return null;
+        // Avoid GameProfileCache#get(String) on the server tick thread since cache misses do blocking Mojang HTTP I/O.
+        ServerPlayer online = server.getPlayerList().getPlayerByName(ownerName);
+        return online != null ? online.getUUID() : null;
+    }
+
+    // =========================================================================
     // AutomationBackend SPI (#7)
     // =========================================================================
 
@@ -1958,7 +2337,7 @@ public final class CreateShadowTrainManager implements TrainMotionFeedbackSink, 
             return Optional.empty();
         }
         ShadowRecord rec = trainId != null ? SHADOWS.get(trainId) : null;
-        if (rec == null || !TrainAutomation.allowsSchedule(trainId, "create")) return Optional.empty();
+        if (rec == null || rec.train.derailed || !TrainAutomation.allowsSchedule(trainId, "create")) return Optional.empty();
         HexieShadowTrain train = rec.train;
         if (!train.navigation.isActive() && !train.stationStop.state().waitingForDeparture()) {
             return Optional.empty();
@@ -2013,7 +2392,7 @@ public final class CreateShadowTrainManager implements TrainMotionFeedbackSink, 
     public Optional<RoutePreviewQuery> routePreview() {
         return Optional.of((trainId, lookaheadMeters) -> {
             ShadowRecord rec = trainId != null ? SHADOWS.get(trainId) : null;
-            if (rec == null || !TrainAutomation.allowsSchedule(trainId, "create")
+            if (rec == null || rec.train.derailed || !TrainAutomation.allowsSchedule(trainId, "create")
                     || !rec.train.navigation.isActive()) return Optional.empty();
             List<DirectedEdge> edges = extractPlannedHexieEdgesCached(rec);
             String nextStation = rec.train.navigation.destination != null

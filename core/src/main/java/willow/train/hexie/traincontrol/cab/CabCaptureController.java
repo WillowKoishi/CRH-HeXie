@@ -429,6 +429,12 @@ public final class CabCaptureController {
             return Optional.empty();
         }
         default void onKeyHint(KeyHintSpec hint) {}
+        default ControlInputLayout resolveCustomLayout(ConsoleDescriptor descriptor, boolean simple) {
+            return null;
+        }
+        default BlockControl resolveCustomControl(ConsoleDescriptor descriptor, String controlId) {
+            return null;
+        }
     }
 
     /** Resolves an uncaptured pointed {@link ControlInputLayout.Entry} hit for {@code keyCode} (e.g. {@code 'E'}). */
@@ -455,8 +461,11 @@ public final class CabCaptureController {
     private double zoom = DEFAULT_ZOOM;
     private double renderedFovDegrees = DEFAULT_FOV_DEGREES;
 
-    // Active handle drag state (works both captured and unseated via directClick)
+    // Active handle drag & momentary button hold state (works both captured and unseated via directClick)
     private DragSession activeDrag;
+    private record HeldMomentaryButton(ConsoleDescriptor descriptor, String controlId,
+                                       Device device, int code, Vec hitPoint) {}
+    private HeldMomentaryButton heldMomentaryButton;
     private long lastGameTime;
     private BiPredicate<Device, Integer> currentPhysicallyDown = (device, code) -> false;
     private final Set<Long> capturedPhysicalKeys = new HashSet<>();
@@ -469,6 +478,11 @@ public final class CabCaptureController {
     private final CaptureSession.Callbacks sessionCallbacks = new CaptureSession.Callbacks() {
         @Override
         public boolean onRawMouseButton(int button, boolean pressed) {
+            if (!pressed && heldMomentaryButton != null
+                    && heldMomentaryButton.device() == Device.MOUSE
+                    && heldMomentaryButton.code() == button) {
+                releaseHeldMomentaryButton(true);
+            }
             DragSession drag = activeDrag;
             if (drag == null || button != drag.mouseButton()) {
                 return false;
@@ -781,8 +795,7 @@ public final class CabCaptureController {
         Objects.requireNonNull(descriptor, "descriptor");
         ConsoleDescriptor seatedDescriptor = descriptor.seated() ? descriptor : descriptor.withSeated(true);
         boolean effectiveSimple = resolveEffectiveSimple(seatedDescriptor.kind(), seatedDescriptor.key(), initialSimple);
-        ControlInputLayout layout = CabControlLayouts.forConsole(
-                seatedDescriptor.kind(), seatedDescriptor.facing(), effectiveSimple);
+        ControlInputLayout layout = resolveLayoutFor(seatedDescriptor, effectiveSimple);
         ActiveCaptureTarget target = new ActiveCaptureTarget(
                 seatedDescriptor, layout, effectiveSimple, anchorPoint, validityCheck, canCaptureCheck);
         zoom = DEFAULT_ZOOM;
@@ -801,11 +814,10 @@ public final class CabCaptureController {
         boolean effectiveSimple = resolveEffectiveSimple(worldDescriptor.kind(), worldDescriptor.key(), initialSimple);
         ControlInputLayout layout;
         if (layoutOverride == null) {
-            layout = CabControlLayouts.forConsole(worldDescriptor.kind(), worldDescriptor.facing(), effectiveSimple);
+            layout = resolveLayoutFor(worldDescriptor, effectiveSimple);
         } else if (effectiveSimple != initialSimple
-                && layoutOverride.equals(CabControlLayouts.forConsole(
-                        worldDescriptor.kind(), worldDescriptor.facing(), initialSimple))) {
-            layout = CabControlLayouts.forConsole(worldDescriptor.kind(), worldDescriptor.facing(), effectiveSimple);
+                && layoutOverride.equals(resolveLayoutFor(worldDescriptor, initialSimple))) {
+            layout = resolveLayoutFor(worldDescriptor, effectiveSimple);
         } else {
             layout = layoutOverride;
         }
@@ -838,7 +850,7 @@ public final class CabCaptureController {
         }
         ConsoleDescriptor seated = seatedCandidate.seated() ? seatedCandidate : seatedCandidate.withSeated(true);
         boolean effectiveSimple = resolveEffectiveSimple(seated.kind(), seated.key(), initialSimple);
-        ControlInputLayout layout = CabControlLayouts.forConsole(seated.kind(), seated.facing(), effectiveSimple);
+        ControlInputLayout layout = resolveLayoutFor(seated, effectiveSimple);
         if (!layout.seatedCapture()) {
             ActiveCaptureTarget active = activeCaptureTarget();
             if (active != null && active.seated()) {
@@ -883,6 +895,14 @@ public final class CabCaptureController {
             if (!hadActive && session.activeTarget() == null
                     && gameplayActive && !blocked && !capturedPhysicalKeys.isEmpty()) {
                 capturedPhysicalKeys.removeIf(id -> !down.test(Device.KEY, keyCodeOf(id)));
+            }
+        }
+
+        HeldMomentaryButton heldBtn = heldMomentaryButton;
+        if (heldBtn != null) {
+            boolean stillDown = gameplayActive && !blocked && down.test(heldBtn.device(), heldBtn.code());
+            if (!stillDown) {
+                releaseHeldMomentaryButton(true);
             }
         }
 
@@ -1033,10 +1053,14 @@ public final class CabCaptureController {
             }
             return DirectClickResult.CONSUMED_DRAG_BEGIN;
         }
-        if (resolved instanceof BlockControl.Button && resolved.accepts(0)) {
-            Set<String> held = heldFor(unseatedDescriptor);
-            sendCommand(DispatchPhase.OPERATE, unseatedDescriptor, -1,
-                    new ControlInput(resolved.id(), 0, ControlInput.Kind.PRESS, held), 0L, hit.hitPoint());
+        if (resolved instanceof BlockControl.Button btn && btn.accepts(0)) {
+            if (btn.isMomentary()) {
+                pressMomentaryButton(unseatedDescriptor, btn.id(), useDevice, useCode, hit.hitPoint());
+            } else {
+                Set<String> held = heldFor(unseatedDescriptor);
+                sendCommand(DispatchPhase.OPERATE, unseatedDescriptor, -1,
+                        new ControlInput(btn.id(), 0, ControlInput.Kind.PRESS, held), 0L, hit.hitPoint());
+            }
             return DirectClickResult.CONSUMED_BUTTON;
         }
         return DirectClickResult.IGNORED;
@@ -1062,10 +1086,15 @@ public final class CabCaptureController {
         if (resolved instanceof BlockControl.Handle handle) {
             return beginHandleDrag(descriptor, handle, effectiveState, mouseButton, pointerMode, hit, gameTime, down);
         }
-        if (resolved instanceof BlockControl.Button && resolved.accepts(0)) {
-            Set<String> held = heldFor(descriptor);
-            sendCommand(DispatchPhase.OPERATE, descriptor, -1,
-                    new ControlInput(resolved.id(), 0, ControlInput.Kind.PRESS, held), 0L, hit.hitPoint());
+        if (resolved instanceof BlockControl.Button btn && btn.accepts(0)) {
+            if (btn.isMomentary()) {
+                Device dev = mouseButton >= 0 ? Device.MOUSE : Device.KEY;
+                pressMomentaryButton(descriptor, btn.id(), dev, mouseButton, hit.hitPoint());
+            } else {
+                Set<String> held = heldFor(descriptor);
+                sendCommand(DispatchPhase.OPERATE, descriptor, -1,
+                        new ControlInput(btn.id(), 0, ControlInput.Kind.PRESS, held), 0L, hit.hitPoint());
+            }
             return true;
         }
         return false;
@@ -1137,6 +1166,31 @@ public final class CabCaptureController {
     /** Verbatim {@code SurfaceInteraction.openingScreen}: ends active drag cleanly without restoring pointer. */
     public void onScreenOpening() {
         finishDrag(false);
+        releaseHeldMomentaryButton(true);
+    }
+
+    private void pressMomentaryButton(ConsoleDescriptor desc, String controlId, Device device, int code, Vec hitPoint) {
+        releaseHeldMomentaryButton(true);
+        java.util.LinkedHashSet<String> held = new java.util.LinkedHashSet<>(heldFor(desc));
+        held.add(controlId);
+        if (code >= 0) {
+            heldMomentaryButton = new HeldMomentaryButton(desc, controlId, device, code, hitPoint);
+        }
+        sendCommand(DispatchPhase.OPERATE, desc, -1,
+                new ControlInput(controlId, 0, ControlInput.Kind.PRESS, Set.copyOf(held)), 0L, hitPoint);
+    }
+
+    private void releaseHeldMomentaryButton(boolean sendRelease) {
+        HeldMomentaryButton heldBtn = heldMomentaryButton;
+        if (heldBtn == null) return;
+        heldMomentaryButton = null;
+        if (sendRelease) {
+            java.util.LinkedHashSet<String> remaining = new java.util.LinkedHashSet<>(heldFor(heldBtn.descriptor()));
+            remaining.remove(heldBtn.controlId());
+            sendCommand(DispatchPhase.OPERATE, heldBtn.descriptor(), -1,
+                    new ControlInput(heldBtn.controlId(), 1, ControlInput.Kind.PRESS, Set.copyOf(remaining)),
+                    0L, heldBtn.hitPoint());
+        }
     }
 
     // =========================================================================
@@ -1164,6 +1218,21 @@ public final class CabCaptureController {
                 currVisualHandles.putIfAbsent(key, hs);
                 syncAuthoritativeSimpleMode(key, simple);
             }
+        }
+    }
+
+    /** Authoritative static world bench {@code HandleState} update keyed cleanly at {@code (NO_CARRIAGE, cell)}. */
+    public void onServerBenchHandleState(UUID trainId, Cell cell, HandleState handleState, boolean simple) {
+        HandleState hs = handleState != null ? handleState : HandleState.NEUTRAL;
+        if (trainId != null) {
+            trainHandles.put(trainId, hs);
+        }
+        if (cell != null) {
+            CabTargetKey key = new CabTargetKey(NO_CARRIAGE, cell);
+            cabHandles.put(key, hs);
+            prevVisualHandles.putIfAbsent(key, hs);
+            currVisualHandles.putIfAbsent(key, hs);
+            syncAuthoritativeSimpleMode(key, simple);
         }
     }
 
@@ -1524,6 +1593,7 @@ public final class CabCaptureController {
      */
     public void reset() {
         finishDrag(false);
+        releaseHeldMomentaryButton(false);
         session.close(CaptureSession.Phase.CLOSE, sessionCallbacks);
         session.clearExitedSeat();
         zoom = DEFAULT_ZOOM;
@@ -1614,7 +1684,16 @@ public final class CabCaptureController {
 
     private void sendCommand(DispatchPhase phase, ConsoleDescriptor descriptor, int entryKey,
                              ControlInput input, long requestId, Vec hitPoint) {
-        hostCallbacks.sendCommand(new DispatchedCommand(phase, descriptor, entryKey, input, requestId, hitPoint));
+        ControlInput effectiveInput = input;
+        HeldMomentaryButton heldBtn = heldMomentaryButton;
+        if (phase == DispatchPhase.OPERATE && heldBtn != null && input != null
+                && matchesIdentity(descriptor, heldBtn.descriptor().captureIdentity())
+                && !input.held().contains(heldBtn.controlId())) {
+            java.util.LinkedHashSet<String> merged = new java.util.LinkedHashSet<>(input.held());
+            merged.add(heldBtn.controlId());
+            effectiveInput = new ControlInput(input.controlId(), input.value(), input.kind(), Set.copyOf(merged));
+        }
+        hostCallbacks.sendCommand(new DispatchedCommand(phase, descriptor, entryKey, effectiveInput, requestId, hitPoint));
     }
 
     private static boolean matchesIdentity(ConsoleDescriptor descriptor, Object identity) {
@@ -1716,6 +1795,14 @@ public final class CabCaptureController {
         return new RayHit(tMin, origin.add(unit.scale(tMin)));
     }
 
+    private ControlInputLayout resolveLayoutFor(ConsoleDescriptor descriptor, boolean simple) {
+        if (descriptor != null && descriptor.kind() == ConsoleKind.CUSTOM && hostCallbacks != null) {
+            ControlInputLayout custom = hostCallbacks.resolveCustomLayout(descriptor, simple);
+            if (custom != null) return custom;
+        }
+        return CabControlLayouts.forConsole(descriptor.kind(), descriptor.facing(), simple);
+    }
+
     private final class ActiveCaptureTarget implements CaptureSession.Target {
         private final ConsoleDescriptor descriptor;
         private final Vec anchorPoint;
@@ -1738,7 +1825,7 @@ public final class CabCaptureController {
 
         void updateSimpleMode(boolean nextSimple) {
             this.simple = nextSimple;
-            this.layout = CabControlLayouts.forConsole(descriptor.kind(), descriptor.facing(), nextSimple);
+            this.layout = resolveLayoutFor(descriptor, nextSimple);
         }
 
         @Override public Object identity() { return descriptor.captureIdentity(); }
@@ -1749,6 +1836,10 @@ public final class CabCaptureController {
 
         @Override
         public BlockControl control(String id) {
+            if (descriptor.kind() == ConsoleKind.CUSTOM && hostCallbacks != null) {
+                BlockControl custom = hostCallbacks.resolveCustomControl(descriptor, id);
+                if (custom != null) return custom;
+            }
             return CabControlLayouts.controlForConsole(descriptor.kind(), id);
         }
 

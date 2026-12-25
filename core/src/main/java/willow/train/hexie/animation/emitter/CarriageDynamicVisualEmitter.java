@@ -39,6 +39,7 @@ import willow.train.hexie.base.space.BlockStateData;
 import willow.train.hexie.base.space.payload.BogeyAttachmentPayload;
 import willow.train.hexie.base.space.payload.BogeyCellData;
 import willow.train.hexie.base.space.payload.ConsoleCellData;
+import willow.train.hexie.base.space.payload.CustomConsoleCellData;
 import willow.train.hexie.base.space.payload.CouplerCellData;
 import willow.train.hexie.base.space.payload.DoorCellData;
 import willow.train.hexie.base.space.payload.FreePaintOmniCellData;
@@ -112,6 +113,10 @@ import willow.train.hexie.traincontrol.cab.DrivingConsoleVisualEmitter.ConsoleKi
 import willow.train.hexie.traincontrol.cab.DrivingConsoleVisualEmitter.HandleState;
 import willow.train.hexie.traincontrol.cab.DrivingConsoleVisualEmitter;
 import willow.train.hexie.traincontrol.ctcs2.Ctcs2DmiSurface;
+import willow.train.hexie.traincontrol.customconsole.CustomConsoleBinaryCodec;
+import willow.train.hexie.traincontrol.customconsole.CustomConsoleCatalog;
+import willow.train.hexie.traincontrol.customconsole.CustomConsoleConfig;
+import willow.train.hexie.traincontrol.customconsole.CustomConsoleVisualEmitter;
 
 /**
  * Emits live carriage components from a shared body layout and the latest motion state.
@@ -161,6 +166,13 @@ public final class CarriageDynamicVisualEmitter {
 
         default boolean simple(UUID carriageId, Cell cell, BlockStateData state) {
             return state.payloadAs(ConsoleCellData.class).map(ConsoleCellData::simple).orElse(false);
+        }
+
+        /** Live control positions map for custom driving consoles (synced via HANDLE_STATE_S2C). */
+        default Map<String, Integer> forCustomConsole(UUID trainId, UUID carriageId, Cell cell, BlockStateData state) {
+            return state.payloadAs(CustomConsoleCellData.class)
+                    .map(cc -> cc.cabState().controlValues())
+                    .orElse(Map.of());
         }
 
         /** Train-level handle lookup used for stationary headlight direction fallback (reverser). */
@@ -558,6 +570,8 @@ public final class CarriageDynamicVisualEmitter {
     private final Map<Long, WiperAndPartKinematics.Cr200jWiperChaser> cr200jWipers = new HashMap<>();
     private final Map<Long, HandleState> prevCabHandles = new HashMap<>();
     private final Map<Long, HandleState> currCabHandles = new HashMap<>();
+    private final Map<Long, Map<String, Double>> prevCustomHandles = new HashMap<>();
+    private final Map<Long, Map<String, Double>> currCustomHandles = new HashMap<>();
     private final Map<Long, Long> meshRevs = new HashMap<>();
     private final Map<Long, Long> groupSigs = new HashMap<>();
     private final Map<Long, Long> groupRevs = new HashMap<>();
@@ -843,6 +857,8 @@ public final class CarriageDynamicVisualEmitter {
         cr200jWipers.clear();
         prevCabHandles.clear();
         currCabHandles.clear();
+        prevCustomHandles.clear();
+        currCustomHandles.clear();
         meshRevs.clear();
         groupSigs.clear();
         groupRevs.clear();
@@ -884,6 +900,8 @@ public final class CarriageDynamicVisualEmitter {
         cr200jWipers.remove(gid);
         prevCabHandles.remove(gid);
         currCabHandles.remove(gid);
+        prevCustomHandles.remove(gid);
+        currCustomHandles.remove(gid);
         meshRevs.remove(gid);
         groupSigs.remove(gid);
         groupRevs.remove(gid);
@@ -1709,11 +1727,24 @@ public final class CarriageDynamicVisualEmitter {
                     stepLinearChaser(gid, open ? 1f : 0f, COUPLER_STEP);
                 }
                 case HANDLES -> {
-                    HandleState next = safeHandles.forConsole(trainId, carId, cell, b);
-                    if (next == null) next = HandleState.NEUTRAL;
-                    HandleState prev = currCabHandles.getOrDefault(gid, next);
-                    prevCabHandles.put(gid, prev);
-                    currCabHandles.put(gid, prev.smoothToward(next));
+                    if ("custom_driving_console".equals(b.blockId().path())) {
+                        Map<String, Integer> nextInts = safeHandles.forCustomConsole(trainId, carId, cell, b);
+                        Map<String, Double> prev = currCustomHandles.get(gid);
+                        if (prev == null) {
+                            Map<String, Double> init = toDoubleControls(nextInts);
+                            prevCustomHandles.put(gid, init);
+                            currCustomHandles.put(gid, init);
+                        } else {
+                            prevCustomHandles.put(gid, prev);
+                            currCustomHandles.put(gid, smoothCustomControls(prev, nextInts));
+                        }
+                    } else {
+                        HandleState next = safeHandles.forConsole(trainId, carId, cell, b);
+                        if (next == null) next = HandleState.NEUTRAL;
+                        HandleState prev = currCabHandles.getOrDefault(gid, next);
+                        prevCabHandles.put(gid, prev);
+                        currCabHandles.put(gid, prev.smoothToward(next));
+                    }
                 }
                 case WORKBENCH_DOOR -> {
                     boolean open = props.containsKey("open")
@@ -1759,6 +1790,10 @@ public final class CarriageDynamicVisualEmitter {
             }
             HandleState currH = currCabHandles.get(gid);
             if (currH != null && !currH.equals(prevCabHandles.get(gid))) {
+                return true;
+            }
+            Map<String, Double> currC = currCustomHandles.get(gid);
+            if (currC != null && !currC.equals(prevCustomHandles.get(gid))) {
                 return true;
             }
         }
@@ -2410,6 +2445,10 @@ public final class CarriageDynamicVisualEmitter {
             String cKey = entry.cellKey();
             Face facing = entry.facing();
             String path = b.blockId().path();
+            if ("custom_driving_console".equals(path)) {
+                emitCustomConsole(entry, b);
+                return;
+            }
             ConsoleKind kind = ConsoleKind.fromBlockPath(path);
             if (kind == ConsoleKind.CRH2A_STANDARD) return;
             if (!mergeRigid) {
@@ -2489,6 +2528,82 @@ public final class CarriageDynamicVisualEmitter {
                         DrivingConsoleVisualEmitter.emitConsoleDmiSurface(
                                 surfaceId, bodyGid, dmiRev, cell, facing, kind, finalDisplay, planRange, gameTick));
             }
+        }
+
+        private void emitCustomConsole(DynamicCellEntry entry, BlockStateData b) {
+            Cell cell = entry.cell();
+            String cKey = entry.cellKey();
+            Face facing = entry.facing();
+            CustomConsoleCellData payload = b.payloadAs(CustomConsoleCellData.class)
+                    .orElse(CustomConsoleCellData.EMPTY);
+            CustomConsoleConfig cfg;
+            try {
+                cfg = CustomConsoleBinaryCodec.decode(payload.configBytes());
+            } catch (Exception e) {
+                cfg = CustomConsoleConfig.DEFAULT;
+            }
+            long tickGid = ActionGroupId.forMovingPart(carId, "cab:" + cKey);
+            Map<String, Integer> liveVals = ctx.handleLookup().forCustomConsole(ctx.trainId(), carId, cell, b);
+            Map<String, Integer> ctrlValues = (liveVals != null && !liveVals.isEmpty())
+                    ? liveVals
+                    : payload.cabState().controlValues();
+            Map<String, Double> prevSmooth = prevCustomHandles.get(tickGid);
+            Map<String, Double> currSmooth = currCustomHandles.get(tickGid);
+            Map<String, Double> smoothVals = (prevSmooth != null && currSmooth != null)
+                    ? lerpCustomControls(prevSmooth, currSmooth, partialTick)
+                    : toDoubleControls(ctrlValues);
+
+            // Publish built-in cutout desk texture or custom workbench textures if needed
+            if (cfg.hasCustomModel() && cfg.customDesk() != null) {
+                for (String texHash : cfg.customDesk().textureHashes()) {
+                    if (texHash != null && !texHash.isEmpty() && ctx.assets().hasWorkbenchTexture(texHash)) {
+                        queueTexture(CustomSceneEmitter.workbenchSmoothTextureId(texHash, false), texHash, assets, texSink);
+                        queueTexture(CustomSceneEmitter.workbenchSmoothTextureId(texHash, true), texHash, assets, texSink);
+                    }
+                }
+            } else if (cfg.hasDmi()) {
+                CustomConsoleCatalog.DeskStyleDef style = CustomConsoleCatalog.deskStyle(cfg.deskStyleId());
+                if (!style.paintTextureId().isEmpty()) {
+                    DynamicTextureSpec builtinTex = ctx.assets().builtinDefaultTextures().get(style.paintTextureId());
+                    if (builtinTex != null) {
+                        if (texSink != null) texSink.putIfAbsent(style.paintTextureId(), builtinTex);
+                        else builder.addDynamicTexture(builtinTex);
+                    }
+                }
+            }
+
+            long deskGid = ActionGroupId.forMovingPart(carId, "cc_desk:" + cKey);
+            long ctrlGid = ActionGroupId.forMovingPart(carId, "cc_ctrl:" + cKey);
+            liveChildren.add(deskGid);
+            liveChildren.add(ctrlGid);
+
+            int cfgHash = Arrays.hashCode(payload.configBytes());
+            long deskSig = Objects.hash(cfgHash, facing.ordinal(), ctx.assets().assetGeneration());
+            long ctrlSig = Objects.hash(cfgHash, facing.ordinal(), hashSmoothControls(smoothVals));
+            long deskRev = nextRev(deskGid, deskSig);
+            long ctrlRev = nextRev(ctrlGid, ctrlSig);
+
+            CabDisplayState display = DrivingConsoleVisualEmitter.staticBenchDisplayState(
+                    payload.cabState().automatic(), payload.cabState().simple(),
+                    payload.cabState().power(), payload.cabState().brake());
+            int planRange = Ctcs2DmiSurface.RANGE_16KM;
+            if (mergeRigid) {
+                Optional<CabDmiClientState.Entry> dmiOpt = ctx.dmiLookup().apply(ctx.trainId());
+                double liveSpeedKmh = Math.round(Math.abs(ctx.speedMps()) * 3.6 * 2.0) * 0.5;
+                display = dmiOpt.map(CabDmiClientState.Entry::displayState)
+                        .orElseGet(() -> CabDisplayState.speedOnly(liveSpeedKmh))
+                        .forDesk(liveSpeedKmh, payload.cabState().automatic(), payload.cabState().simple());
+                planRange = dmiOpt.map(CabDmiClientState.Entry::planningRangeM).orElse(Ctcs2DmiSurface.RANGE_16KM);
+            }
+
+            CustomConsoleVisualEmitter.emitIntoSmooth(
+                    builder, deskGid, ctrlGid, bodyGid,
+                    attachmentKind(),
+                    deskRev, ctrlRev, cell, facing, cfg, smoothVals,
+                    ctx.assets()::meshForHash,
+                    display, planRange, ctx.gameTimeTicks(),
+                    "ccdmi_" + carKey + "_" + cellUnderscoreKey(cell),
+                    !cfg.hasCustomModel());
         }
 
         private void emitFreePlace(DynamicCellEntry entry, BlockStateData b) {
@@ -3012,6 +3127,8 @@ public final class CarriageDynamicVisualEmitter {
                 rigidSig = rigidSig * 31L + Objects.hash(cell, geometry, floorOffset);
             } else if (isStandaloneCouplerPath(path)) {
                 addCouplerBase(cell, facing, defaultCouplerModelId(path));
+                nonRigid.add(entry);
+            } else if ("custom_driving_console".equals(path)) {
                 nonRigid.add(entry);
             } else if (path.endsWith("_driving_console")) {
                 var kind = ConsoleKind.fromBlockPath(path);
@@ -3888,6 +4005,75 @@ public final class CarriageDynamicVisualEmitter {
     static Vec rotatedBlockPoint(Cell cell, Face facing, Vec northLocal) {
         Vec p = InterCarriageVisualEmitter.blockFacingTransform(facing).transformPosition(northLocal);
         return new Vec(cell.x() + p.x(), cell.y() + p.y(), cell.z() + p.z());
+    }
+
+    private static Map<String, Double> toDoubleControls(Map<String, Integer> ints) {
+        if (ints == null || ints.isEmpty()) return Map.of();
+        Map<String, Double> out = new LinkedHashMap<>(ints.size());
+        for (Map.Entry<String, Integer> e : ints.entrySet()) {
+            if (e.getKey() != null && e.getValue() != null) {
+                out.put(e.getKey(), e.getValue().doubleValue());
+            }
+        }
+        return out;
+    }
+
+    private static Map<String, Double> smoothCustomControls(Map<String, Double> prev, Map<String, Integer> targetInts) {
+        if ((prev == null || prev.isEmpty()) && (targetInts == null || targetInts.isEmpty())) return Map.of();
+        Map<String, Double> next = new LinkedHashMap<>();
+        boolean anyMoved = false;
+        if (targetInts != null) {
+            for (Map.Entry<String, Integer> e : targetInts.entrySet()) {
+                String k = e.getKey();
+                if (k == null || e.getValue() == null) continue;
+                double target = e.getValue().doubleValue();
+                double cur = prev != null && prev.containsKey(k) ? prev.get(k) : target;
+                double diff = target - cur;
+                double stepVal;
+                if (Math.abs(diff) <= 0.015) {
+                    stepVal = target;
+                } else {
+                    stepVal = cur + diff * 0.45;
+                    anyMoved = true;
+                }
+                if (Math.abs(stepVal - cur) > 1e-6) anyMoved = true;
+                next.put(k, stepVal);
+            }
+        }
+        if (!anyMoved && prev != null && prev.size() == next.size()) {
+            boolean identical = true;
+            for (Map.Entry<String, Double> e : next.entrySet()) {
+                Double pv = prev.get(e.getKey());
+                if (pv == null || Math.abs(pv - e.getValue()) > 1e-6) {
+                    identical = false;
+                    break;
+                }
+            }
+            if (identical) return prev;
+        }
+        return next;
+    }
+
+    private static Map<String, Double> lerpCustomControls(Map<String, Double> prev, Map<String, Double> curr, float partialTick) {
+        if (curr == null || curr.isEmpty()) return Map.of();
+        if (prev == null || prev == curr || partialTick >= 0.999f) return curr;
+        Map<String, Double> out = new LinkedHashMap<>(curr.size());
+        for (Map.Entry<String, Double> e : curr.entrySet()) {
+            double c = e.getValue();
+            double p = prev.getOrDefault(e.getKey(), c);
+            out.put(e.getKey(), p + (c - p) * partialTick);
+        }
+        return out;
+    }
+
+    private static int hashSmoothControls(Map<String, Double> vals) {
+        if (vals == null || vals.isEmpty()) return 0;
+        int h = 1;
+        for (Map.Entry<String, Double> e : vals.entrySet()) {
+            h = 31 * h + e.getKey().hashCode();
+            h = 31 * h + (int) Math.round(e.getValue() * 1000.0);
+        }
+        return h;
     }
 
     static String cellKey(Cell cell) {

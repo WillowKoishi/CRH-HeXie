@@ -13,11 +13,14 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.EnumMap;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
+import willow.train.hexie.base.asset.AssetHash;
 import willow.train.hexie.base.math.Point3;
 import willow.train.hexie.base.space.payload.CouplerCellData.AdapterRecord;
 import willow.train.hexie.base.space.payload.CouplerCellData.EndFace25gMarkingsData;
@@ -125,6 +128,8 @@ public final class CellPayloadBinaryCodec {
             writeDoor(out, d);
         } else if (payload instanceof ConsoleCellData c) {
             writeConsole(out, c);
+        } else if (payload instanceof CustomConsoleCellData cc) {
+            writeCustomConsole(out, cc);
         } else if (payload instanceof SignageCellData s) {
             writeSignage(out, s);
         } else if (payload instanceof FreePaintPanelCellData p) {
@@ -180,6 +185,7 @@ public final class CellPayloadBinaryCodec {
             case CellPayload.TAG_COUPLER -> readCoupler(in);
             case CellPayload.TAG_DOOR -> readDoor(in);
             case CellPayload.TAG_CONSOLE -> readConsole(in);
+            case CellPayload.TAG_CUSTOM_CONSOLE -> readCustomConsole(in);
             case CellPayload.TAG_SIGNAGE -> readSignage(in);
             case CellPayload.TAG_FREE_PAINT_PANEL -> readFreePaintPanel(in);
             case CellPayload.TAG_FREE_PAINT_ROOF -> readFreePaintRoof(in);
@@ -510,6 +516,34 @@ public final class CellPayloadBinaryCodec {
         return new ConsoleCellData(enabled, automatic, simple, power, brake, reverser,
                 serviceBrake, parking, emergencyHandle, emergencyLatched, brakeReleased,
                 controls, timetable);
+    }
+
+    // -------------------------------------------------------------------------
+    // 0x0F CustomConsoleCellData
+    // -------------------------------------------------------------------------
+
+    private static void writeCustomConsole(DataOutput out, CustomConsoleCellData cc) throws IOException {
+        writeConsole(out, cc.cabState());
+        writeBytes(out, cc.configBytes(), CustomConsoleCellData.MAX_CONFIG_BYTES);
+        Set<AssetHash> assets = cc.assetHashes();
+        out.writeInt(assets.size());
+        for (AssetHash hash : assets) {
+            writeUtf(out, hash.hex(), 128);
+        }
+    }
+
+    private static CustomConsoleCellData readCustomConsole(DataInput in) throws IOException {
+        ConsoleCellData cab = readConsole(in);
+        byte[] configBytes = readBytes(in, CustomConsoleCellData.MAX_CONFIG_BYTES);
+        int assetCount = readCount(in, CustomConsoleCellData.MAX_ASSETS, "CustomConsoleCellData assets");
+        Set<AssetHash> assets = new LinkedHashSet<>(assetCount);
+        for (int i = 0; i < assetCount; i++) {
+            String hex = readUtf(in, 128);
+            if (AssetHash.isValidHex(hex)) {
+                assets.add(new AssetHash(hex));
+            }
+        }
+        return new CustomConsoleCellData(cab, configBytes, assets);
     }
 
     // -------------------------------------------------------------------------

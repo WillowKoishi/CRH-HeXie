@@ -46,6 +46,11 @@ final class CabInputChange implements CabControlLayouts.InputSink {
         } else if (before.simple() != state.simple()) {
             mask &= SimpleCabControls.APPROACH;
         }
+        CabState afterHeld = CabDeskControls.applyHeldUpdate(host, block, state, normalized.held(), target.speedMps());
+        if (afterHeld != null && !afterHeld.equals(state)) {
+            state = afterHeld;
+            physical = true;
+        }
         return true;
     }
 

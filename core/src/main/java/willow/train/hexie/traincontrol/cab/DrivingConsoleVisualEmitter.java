@@ -35,10 +35,12 @@ public final class DrivingConsoleVisualEmitter {
     public enum ConsoleKind {
         CRH1A,
         CRH2A_NONSTANDARD,
-        CRH2A_STANDARD;
+        CRH2A_STANDARD,
+        CUSTOM;
 
         public static ConsoleKind fromBlockPath(String path) {
             if (path == null) return CRH2A_STANDARD;
+            if ("custom_driving_console".equals(path)) return CUSTOM;
             if (path.contains("crh1a")) return CRH1A;
             if (path.contains("nonstandard")) return CRH2A_NONSTANDARD;
             return CRH2A_STANDARD;

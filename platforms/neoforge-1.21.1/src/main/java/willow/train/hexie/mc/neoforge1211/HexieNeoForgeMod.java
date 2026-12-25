@@ -47,6 +47,7 @@ import willow.train.hexie.mc.neoforge1211.consist.NeoForgeConsistRuntimeBridge;
 import willow.train.hexie.mc.neoforge1211.custom.CustomNetworkHandlers;
 import willow.train.hexie.mc.neoforge1211.custom.FreePlaceBlock;
 import willow.train.hexie.mc.neoforge1211.custom.NeoForgeCustomRegistries;
+import willow.train.hexie.mc.neoforge1211.customconsole.CustomConsoleNetwork;
 import willow.train.hexie.mc.neoforge1211.itrains.NeoForgeITrainsBridge;
 import willow.train.hexie.mc.neoforge1211.network.NeoForgeNetworkChannel;
 import willow.train.hexie.mc.neoforge1211.packs.Crh1AndCrh2DoorBlocks;
@@ -109,6 +110,7 @@ public final class HexieNeoForgeMod {
         StationNetworkHandlers.register();
         SignageNetworkHandlers.register();
         CustomNetworkHandlers.register();
+        CustomConsoleNetwork.register();
         willow.train.hexie.mc.neoforge1211.host.NeoForgeRayPickBridge.registerNetwork();
         NeoForgeITrainsBridge.register();
         PackUiNetworkHandlers.register();

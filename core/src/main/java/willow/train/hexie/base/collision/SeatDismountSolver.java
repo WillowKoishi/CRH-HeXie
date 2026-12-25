@@ -20,6 +20,7 @@ import willow.train.hexie.base.space.BlockId;
 import willow.train.hexie.base.space.BlockSpace;
 import willow.train.hexie.base.space.BlockStateData;
 import willow.train.hexie.base.space.payload.ConsoleCellData;
+import willow.train.hexie.base.space.payload.CustomConsoleCellData;
 import willow.train.hexie.base.space.payload.FreePlaceCellData;
 import willow.train.hexie.base.spatial.model.AABB;
 import willow.train.hexie.base.spatial.model.Cell;
@@ -94,6 +95,7 @@ public final class SeatDismountSolver {
     public static final BlockId BLOCK_CRH2A_DRIVING_CONSOLE = BlockId.hexie("crh2a_driving_console");
     public static final BlockId BLOCK_CRH2A_NONSTANDARD_DRIVING_CONSOLE = BlockId.hexie("crh2a_nonstandard_driving_console");
     public static final BlockId BLOCK_CRH1A_DRIVING_CONSOLE = BlockId.hexie("crh1a_driving_console");
+    public static final BlockId BLOCK_CUSTOM_DRIVING_CONSOLE = BlockId.hexie("custom_driving_console");
 
     private static final String FREE_PLACE_HARD_SEAT_MODEL = "hard_seat";
     private static final String FREE_PLACE_SOFT_SEAT_MODEL = "soft_seat";
@@ -387,18 +389,23 @@ public final class SeatDismountSolver {
         BlockId id = state.blockId();
         return BLOCK_CRH2A_DRIVING_CONSOLE.equals(id)
                 || BLOCK_CRH2A_NONSTANDARD_DRIVING_CONSOLE.equals(id)
-                || BLOCK_CRH1A_DRIVING_CONSOLE.equals(id);
+                || BLOCK_CRH1A_DRIVING_CONSOLE.equals(id)
+                || BLOCK_CUSTOM_DRIVING_CONSOLE.equals(id);
     }
 
     /**
      * Resolves the {@code simple} mode flag of a driving console: reads live {@link ConsoleCellData#simple()}
      * when present, otherwise defaults to {@code true} for the standard {@code crh2a_driving_console}
      * and {@code false} for detailed consoles ({@code crh2a_nonstandard_driving_console},
-     * {@code crh1a_driving_console}).
+     * {@code crh1a_driving_console}, {@code custom_driving_console}).
      */
     public static boolean resolveConsoleSimpleMode(BlockStateData consoleState) {
         if (consoleState == null) {
             return false;
+        }
+        Optional<CustomConsoleCellData> customPayload = consoleState.payloadAs(CustomConsoleCellData.class);
+        if (customPayload.isPresent()) {
+            return customPayload.get().cabState().simple();
         }
         Optional<ConsoleCellData> payload = consoleState.payloadAs(ConsoleCellData.class);
         if (payload.isPresent()) {

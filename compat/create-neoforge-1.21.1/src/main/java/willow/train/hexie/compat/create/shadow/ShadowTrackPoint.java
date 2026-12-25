@@ -37,11 +37,14 @@ record ShadowTrackPoint(TrackGraph graph, TrackNode from, TrackNode to, TrackEdg
         TrackNode to = forward ? ref.to() : ref.from();
         TrackEdge edge = CreateWaypointSupport.edgeBetween(ref.graph(), from, to);
         if (edge == null) {
-            // Only the published direction may be available while a graph is being refreshed.
+            // Only the published direction may be available during a graph refresh. If both
+            // disappeared, the batched bridge still has a stale edge. Keep the live carriage
+            // until the simulation resolves the replacement or reports derailment.
             forward = !ref.edgeInverted();
             from = forward ? ref.from() : ref.to();
             to = forward ? ref.to() : ref.from();
-            edge = ref.edge();
+            edge = CreateWaypointSupport.edgeBetween(ref.graph(), from, to);
+            if (edge == null) return null;
         }
         var table = network != null && network.hasEdge(id) ? network.arcLength(id).table() : null;
         double length = table == null ? ref.edge().getLength() : table.lengthM();

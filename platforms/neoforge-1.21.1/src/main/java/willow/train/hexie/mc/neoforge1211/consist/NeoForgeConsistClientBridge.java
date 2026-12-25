@@ -189,6 +189,15 @@ public final class NeoForgeConsistClientBridge {
             HandleState synced = NeoForgeCabClientController.handleStateForTrain(trainId);
             return synced != null ? synced : HandleState.NEUTRAL;
         }
+
+        @Override
+        public Map<String, Integer> forCustomConsole(UUID trainId, UUID carriageId, Cell cell, BlockStateData state) {
+            if (cell != null) {
+                Map<String, Integer> synced = NeoForgeCabClientController.syncedCustomControlValues(carriageId, cell);
+                if (!synced.isEmpty()) return synced;
+            }
+            return HandleLookup.super.forCustomConsole(trainId, carriageId, cell, state);
+        }
     };
 
     private static final AssetAvailability ASSET_AVAILABILITY = CustomClientAssetCache.renderAssets(() -> {});

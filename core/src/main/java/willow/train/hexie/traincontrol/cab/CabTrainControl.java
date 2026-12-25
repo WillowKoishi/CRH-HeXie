@@ -32,6 +32,12 @@ public interface CabTrainControl {
         return operate(control, value, before, after, current);
     }
 
+    /** Synchronizes held-state momentary controls from {@link willow.train.hexie.base.picking.ControlInput#held()}. */
+    default Result updateHeld(Set<String> heldControls, ControlState currentSurface,
+                              CabTrainRequest current, double speed) {
+        return new Result(currentSurface, current);
+    }
+
     default TrainCommand output(boolean enabled, TrainCommand handles, TrainCommand controlled) {
         return controlled;
     }

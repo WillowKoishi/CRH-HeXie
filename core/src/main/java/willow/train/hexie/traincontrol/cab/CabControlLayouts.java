@@ -36,6 +36,7 @@ import willow.train.hexie.traincontrol.cab.CabControlHost.MouseAction;
 import willow.train.hexie.traincontrol.cab.CabControlHost.MouseBinding;
 import willow.train.hexie.traincontrol.cab.DrivingConsoleVisualEmitter.ConsoleKind;
 import willow.train.hexie.traincontrol.ctcs2.Ctcs2Panel;
+import willow.train.hexie.traincontrol.customconsole.CustomConsoleCabHost;
 
 /**
  * Pure-Java 1:1 port of original {@code CabBlockInteract.ForDrivingConsoleBlock},
@@ -128,11 +129,16 @@ public final class CabControlLayouts {
         void updateKeyboard(boolean toggleSimple, int keyboardMask);
     }
 
+    /** Conservative north-facing envelope fallback for custom driving consoles. */
+    public static final AABB CUSTOM_BOUNDS_NORTH = new AABB(-0.95, 0.0, -0.15, 1.95, 1.55, 1.25);
+
     private static final ControlInputLayout CRH2A_STANDARD_LAYOUT = buildStandardLayout();
     private static final Map<Face, ControlInputLayout> CRH1A_DETAILED = buildFacingCache(ConsoleKind.CRH1A, false);
     private static final Map<Face, ControlInputLayout> CRH1A_SIMPLE = buildFacingCache(ConsoleKind.CRH1A, true);
     private static final Map<Face, ControlInputLayout> CRH2A_DETAILED = buildFacingCache(ConsoleKind.CRH2A_NONSTANDARD, false);
     private static final Map<Face, ControlInputLayout> CRH2A_SIMPLE = buildFacingCache(ConsoleKind.CRH2A_NONSTANDARD, true);
+    private static final Map<Face, ControlInputLayout> CUSTOM_DETAILED = buildFacingCache(ConsoleKind.CUSTOM, false);
+    private static final Map<Face, ControlInputLayout> CUSTOM_SIMPLE = buildFacingCache(ConsoleKind.CUSTOM, true);
 
     private static final Map<String, BlockControl> CRH1A_PHYSICAL = Map.of(
             Crh1CabHandle.INSTANCE.id(), Crh1CabHandle.INSTANCE,
@@ -193,6 +199,7 @@ public final class CabControlLayouts {
         return switch (kind) {
             case CRH1A -> rotateBoundsFromNorth(CRH1A_BOUNDS_NORTH, facing);
             case CRH2A_NONSTANDARD -> rotateBoundsFromNorth(CRH2A_BOUNDS_NORTH, facing);
+            case CUSTOM -> rotateBoundsFromNorth(CUSTOM_BOUNDS_NORTH, facing);
             case CRH2A_STANDARD -> null;
         };
     }
@@ -228,6 +235,7 @@ public final class CabControlLayouts {
         return switch (kind) {
             case CRH1A -> crh1a(facing, simple);
             case CRH2A_NONSTANDARD -> crh2aNonstandard(facing, simple);
+            case CUSTOM -> (simple ? CUSTOM_SIMPLE : CUSTOM_DETAILED).get(normalizeHorizontal(facing));
             case CRH2A_STANDARD -> crh2aStandard();
         };
     }
@@ -253,7 +261,15 @@ public final class CabControlLayouts {
      */
     public static ControlInputLayout createInputLayout(CabControlHost host, BlockStateData block, boolean simple) {
         ControlInputLayout base = createBaseInputLayout(host, block, simple);
-        if (base == ControlInputLayout.EMPTY) return base;
+        if (base == ControlInputLayout.EMPTY) {
+            if (host == CustomConsoleCabHost.INSTANCE) {
+                return forConsole(ConsoleKind.CUSTOM, host.cabFacing(block), simple);
+            }
+            return base;
+        }
+        if (host == CustomConsoleCabHost.INSTANCE) {
+            return CustomConsoleCabHost.augmentInputLayout(base, block, simple);
+        }
         CabTrainControl desk = host.trainControl(block);
         if (desk == Crh1CabControls.INSTANCE) {
             return augmentCrh1a(base, simple);
@@ -269,7 +285,7 @@ public final class CabControlLayouts {
         return switch (kind) {
             case CRH1A -> Crh1CabControls.INSTANCE;
             case CRH2A_NONSTANDARD -> Crh2CabControls.INSTANCE;
-            case CRH2A_STANDARD -> CabTrainControl.NONE;
+            case CRH2A_STANDARD, CUSTOM -> CabTrainControl.NONE;
         };
     }
 
@@ -278,7 +294,7 @@ public final class CabControlLayouts {
         return switch (kind) {
             case CRH1A -> Crh1CabControls.NEUTRAL_POSITIONS;
             case CRH2A_NONSTANDARD -> Crh2CabControls.NEUTRAL_POSITIONS;
-            case CRH2A_STANDARD -> CabNeutralPositions.FROM_REQUEST;
+            case CRH2A_STANDARD, CUSTOM -> CabNeutralPositions.FROM_REQUEST;
         };
     }
 
@@ -300,8 +316,15 @@ public final class CabControlLayouts {
         return switch (kind) {
             case CRH1A -> CRH1A_PHYSICAL.get(id);
             case CRH2A_NONSTANDARD -> CRH2A_PHYSICAL.get(id);
-            case CRH2A_STANDARD -> null;
+            case CRH2A_STANDARD, CUSTOM -> null;
         };
+    }
+
+    public static BlockControl physicalControlForConsole(ConsoleKind kind, BlockStateData block, String id) {
+        if (kind == ConsoleKind.CUSTOM && block != null && id != null && !id.isEmpty()) {
+            return CustomConsoleCabHost.INSTANCE.control(block, id);
+        }
+        return physicalControlForConsole(kind, id);
     }
 
     /** Resolves both logical {@link InputAction}s and physical surface controls (verbatim {@code CabBlockInteract.inputControl}). */
@@ -523,16 +546,23 @@ public final class CabControlLayouts {
         Objects.requireNonNull(sink, "sink");
         InputAction logical = InputAction.find(input.controlId());
         boolean toggle = logical == InputAction.TOGGLE_SIMPLE;
-        if ((logical != null || !input.held().isEmpty()) && !occupied) {
+        if (logical != null && !occupied) {
             return false;
         }
         int mask = 0;
         for (String held : input.held()) {
             InputAction action = InputAction.find(held);
-            if (action == null || action == InputAction.TOGGLE_SIMPLE) {
+            if (action != null) {
+                if (action == InputAction.TOGGLE_SIMPLE || !occupied) {
+                    return false;
+                }
+                mask |= action.keyboardMaskBit();
+                continue;
+            }
+            BlockControl heldControl = host.control(block, held);
+            if (!(heldControl instanceof BlockControl.Button btn) || !btn.isMomentary()) {
                 return false;
             }
-            mask |= action.keyboardMaskBit();
         }
         // A mode toggle carries only the docking hold, just as the existing keyboard gesture did.
         if (toggle) {
@@ -605,6 +635,7 @@ public final class CabControlLayouts {
             ControlInputLayout layout = switch (kind) {
                 case CRH1A -> augmentCrh1a(base, simple);
                 case CRH2A_NONSTANDARD -> simple ? base : augmentCrh2aDetailed(base);
+                case CUSTOM -> base;
                 case CRH2A_STANDARD -> CRH2A_STANDARD_LAYOUT;
             };
             map.put(facing, layout);

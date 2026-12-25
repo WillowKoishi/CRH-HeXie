@@ -65,6 +65,7 @@ import willow.train.hexie.traincontrol.cab.CabConsoleGeometry;
 import willow.train.hexie.traincontrol.cab.ControlSurface;
 import willow.train.hexie.traincontrol.cab.DrivingConsoleVisualEmitter.ConsoleKind;
 import willow.train.hexie.traincontrol.cab.DrivingConsoleVisualEmitter.HandleState;
+import willow.train.hexie.traincontrol.customconsole.CustomConsoleCabHost;
 
 /**
  * Client-side Z0 {@link PickableTarget} registered into {@code HexieCore.rayPicker()} providing exact geometric
@@ -261,6 +262,14 @@ public final class StaticWorldGeometricPickTarget implements PickableTarget {
         Face face = NeoForgeLevelBlockSpace.toFace(horizontalFacing(state));
         Cell cell = NeoForgeLevelBlockSpace.toCell(pos);
         ConsolePoseState pose = resolveConsolePose(level, pos, state, kind, partialTick);
+        if (kind == ConsoleKind.CUSTOM) {
+            var be = NeoForgeRayPickBridge.blockEntityIfLoaded(level, pos);
+            var bsd = be instanceof willow.train.hexie.mc.neoforge1211.customconsole.CustomDrivingConsoleBlockEntity cbe
+                    ? cbe.currentBlockStateData() : null;
+            return CabConsoleGeometry.pickSurfaceLocal(
+                    CustomConsoleCabHost.INSTANCE.surfaceGeometry(bsd),
+                    face, cell, ray, maxDistance, pose.controls(), pose.animation());
+        }
         return CabConsoleGeometry.pickWorld(kind, face, cell, ray, maxDistance, pose.controls(), pose.animation());
     }
 
@@ -594,8 +603,18 @@ public final class StaticWorldGeometricPickTarget implements PickableTarget {
             if (!broadphase.contains(eye) && broadphase.clip(eye, end).isEmpty()) return;
 
             ConsolePoseState pose = resolveConsolePose(level, pos, state, kind, partialTick);
-            var hit = CabConsoleGeometry.pickWorld(kind, face, cell, surfaceRay, limit, pose.controls(), pose.animation())
-                    .orElse(null);
+            CabConsoleGeometry.ControlHit hit;
+            if (kind == ConsoleKind.CUSTOM) {
+                var be = NeoForgeRayPickBridge.blockEntityIfLoaded(level, pos);
+                var bsd = be instanceof willow.train.hexie.mc.neoforge1211.customconsole.CustomDrivingConsoleBlockEntity cbe
+                        ? cbe.currentBlockStateData() : null;
+                hit = CabConsoleGeometry.pickSurfaceLocal(
+                        CustomConsoleCabHost.INSTANCE.surfaceGeometry(bsd),
+                        face, cell, surfaceRay, limit, pose.controls(), pose.animation()).orElse(null);
+            } else {
+                hit = CabConsoleGeometry.pickWorld(kind, face, cell, surfaceRay, limit, pose.controls(), pose.animation())
+                        .orElse(null);
+            }
             if (hit == null || hit.distance() >= limit) return;
             var payload = new StaticHitPayload(pos, NeoForgeLevelBlockSpace.toDirection(hit.face()),
                     NeoForgeRayPickBridge.toVec3(hit.point()), "driving_console", hit, PickSubPart.CONSOLE, null, -1);

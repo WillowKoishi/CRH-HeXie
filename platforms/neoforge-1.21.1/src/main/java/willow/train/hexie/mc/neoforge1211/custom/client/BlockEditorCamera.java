@@ -33,8 +33,8 @@ public final class BlockEditorCamera {
     }
 
     /** Convert camera-relative vectors only. Keep the camera origin out of the float matrix. */
-    static Vec3 capture(Camera camera, BlockPos anchor, Vec3 eye, Matrix4f modelView, float[] out,
-                        Quaternionf localRotation) {
+    public static Vec3 capture(Camera camera, BlockPos anchor, Vec3 eye, Matrix4f modelView, float[] out,
+                               Quaternionf localRotation) {
         var frame = SableCompatHooks.render(Minecraft.getInstance().level, anchor, camera.getPartialTickTime());
         if (frame == SableCompatHooks.WORLD_FRAME) {
             if (localRotation != null) localRotation.set(camera.rotation());

@@ -52,6 +52,7 @@ import willow.train.hexie.consist.sync.CarriageBlockSpace;
 import willow.train.hexie.mc.neoforge1211.base.HexieSeatEntity;
 import willow.train.hexie.mc.neoforge1211.consist.NeoForgeConsistRuntimeBridge;
 import willow.train.hexie.mc.neoforge1211.consist.ServerCarriagePlayerManager;
+import willow.train.hexie.mc.neoforge1211.customconsole.CustomDrivingConsoleBlockEntity;
 import willow.train.hexie.mc.neoforge1211.packs.Crh1AndCrh2DoorBlocks;
 import willow.train.hexie.mc.neoforge1211.world.NeoForgeHexieServerState;
 import willow.train.hexie.mc.neoforge1211.world.NeoForgeLevelBlockSpace;
@@ -76,6 +77,7 @@ import willow.train.hexie.traincontrol.cab.CabServerSessionManager.SessionTickCh
 import willow.train.hexie.traincontrol.cab.Crh1CabControls;
 import willow.train.hexie.traincontrol.cab.DrivingConsoleVisualEmitter.ConsoleKind;
 import willow.train.hexie.traincontrol.cab.StationStopControl;
+import willow.train.hexie.traincontrol.customconsole.CustomConsoleCabHost;
 import willow.train.hexie.traincontrol.spi.DispatchSources;
 import willow.train.hexie.traincontrol.spi.RouteLimits;
 import willow.train.hexie.traincontrol.ctcs2.Z1SignalRouteObserver;
@@ -212,11 +214,11 @@ public final class NeoForgeCabBridge {
         ConsoleKey key = ConsoleKey.carriage(dimensionId, carriageId, cell);
         // Timetable progress must not persist a keyboard-only desk's runtime mode over a saved choice.
         var live = SESSIONS.updatePendingTimetable(key, opaqueBytes);
-        ConsoleCellData updated = existing.payloadAs(ConsoleCellData.class)
+        ConsoleCellData updated = CabServerSessionManager.extractConsoleCellData(existing)
                 .or(() -> live)
                 .orElse(ConsoleCellData.NEUTRAL)
                 .withPendingTimetableOpaque(opaqueBytes);
-        if (space.setBlock(cell, existing.withPayload(updated))) {
+        if (space.setBlock(cell, CabServerSessionManager.mergeConsolePayload(existing, updated))) {
             NeoForgeHexieServerState.markSavedDirty();
         }
         return true;
@@ -361,6 +363,13 @@ public final class NeoForgeCabBridge {
         ActionResult result = SESSIONS.handleCaptureAction(resolved.auth(), resolved.target(), msg, nowTick);
         if (result.accepted() && resolved.target() != null && phase == ActionPhase.OPERATE) {
             Crh1CabControls.DoorButton doorButton = Crh1CabControls.DoorButton.find(msg.input().controlId());
+            if (doorButton == null && resolved.target().kind() == ConsoleKind.CUSTOM) {
+                var afterState = result.updatedCellData() != null
+                        ? new willow.train.hexie.base.picking.ControlState(result.updatedCellData().controlValues())
+                        : willow.train.hexie.base.picking.ControlState.EMPTY;
+                doorButton = CustomConsoleCabHost.doorButtonForOperation(
+                        resolved.target().blockState(), msg.input().controlId(), afterState);
+            }
             if (doorButton != null) {
                 toggleCrh1aCabDoors(player, sim, resolved.topology(), resolved.target(), doorButton);
             }
@@ -763,7 +772,7 @@ public final class NeoForgeCabBridge {
         sim.consists().blockSpace(carriageId).ifPresent(space -> {
             BlockStateData existing = space.getBlock(cell);
             if (CabServerSessionManager.isDrivingConsoleBlock(existing)) {
-                if (space.setBlock(cell, existing.withPayload(cellData))) {
+                if (space.setBlock(cell, CabServerSessionManager.mergeConsolePayload(existing, cellData))) {
                     NeoForgeHexieServerState.markSavedDirty();
                 }
             }
@@ -780,10 +789,15 @@ public final class NeoForgeCabBridge {
         if (chunk == null) return;
         BlockEntity be = chunk.getBlockEntity(pos, LevelChunk.EntityCreationType.CHECK);
         if (be != null && be.isRemoved()) return;
+        if (be instanceof CustomDrivingConsoleBlockEntity customBe) {
+            // Preserves CustomConsoleConfig + immediately broadcasts live Create wireless & 16 SableWire channels!
+            customBe.applyCabState(cellData);
+            return;
+        }
         BlockSpace worldSpace = new NeoForgeLevelBlockSpace(level);
         BlockStateData existing = worldSpace.getBlock(cell);
         if (CabServerSessionManager.isDrivingConsoleBlock(existing)) {
-            BlockStateData updated = existing.withPayload(cellData);
+            BlockStateData updated = CabServerSessionManager.mergeConsolePayload(existing, cellData);
             if (!updated.equals(existing)) {
                 worldSpace.setBlock(cell, updated);
             }
@@ -1066,6 +1080,8 @@ public final class NeoForgeCabBridge {
     private static ExternalDispatchFeed.RouteObservation observeRoute(
             TrainSimulationWorld sim, ConsistTopology topo, int cabDir,
             willow.train.hexie.traincontrol.spi.AutomationConfig config) {
+        // Derailed poses can retain the last route binding even after its rail edges were removed.
+        if (topo.derailState().isDerailed()) return ExternalDispatchFeed.RouteObservation.UNAVAILABLE;
         var external = DispatchSources.observe(EXTERNAL_DISPATCH_FEEDS, topo.trainId(), cabDir, config);
         var st = sim.runtimeState(topo.trainId()).orElse(null);
         if (st == null || st.routeBinding() == null)
@@ -1209,7 +1225,7 @@ public final class NeoForgeCabBridge {
             ConsoleTarget target,
             Crh1CabControls.DoorButton button) {
         if (player == null || !player.isAlive() || player.isSpectator() || !player.mayBuild()
-                || target == null || target.kind() != ConsoleKind.CRH1A) {
+                || target == null || (target.kind() != ConsoleKind.CRH1A && target.kind() != ConsoleKind.CUSTOM)) {
             return;
         }
         Face sourceSide = button.doorSideFacing(target.facing());

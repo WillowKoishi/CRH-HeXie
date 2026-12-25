@@ -4,6 +4,7 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
 import java.util.function.Supplier;
+import net.createmod.catnip.nbt.NBTHelper;
 import net.minecraft.core.HolderLookup;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.Tag;
@@ -86,6 +87,30 @@ public final class ShadowTrainSavedData extends SavedData {
         return source == null ? new CompoundTag() : source.get().copy();
     }
 
+    boolean wasDerailedOnCreate(UUID id) {
+        var source = trains.get(id);
+        return source != null && source.get().getBoolean("DerailedOnCreate");
+    }
+
+    // Use Create's SignalBlocks format. Only the world snapshot owns occupancy, never a schedule item.
+    static void writeDerailment(CompoundTag state, Map<UUID, UUID> occupied) {
+        state.putBoolean("DerailedOnCreate", true);
+        state.put("SignalBlocks", NBTHelper.writeCompoundList(occupied.entrySet(), entry -> {
+            var group = new CompoundTag();
+            group.putUUID("Id", entry.getKey());
+            if (entry.getValue() != null) group.putUUID("Boundary", entry.getValue());
+            return group;
+        }));
+    }
+
+    static void restoreOccupancy(CompoundTag state, Map<UUID, UUID> occupied) {
+        NBTHelper.iterateCompoundList(state.getList("SignalBlocks", Tag.TAG_COMPOUND), group -> {
+            if (group.hasUUID("Id")) {
+                occupied.put(group.getUUID("Id"), group.hasUUID("Boundary") ? group.getUUID("Boundary") : null);
+            }
+        });
+    }
+
     void bind(UUID id, Supplier<CompoundTag> source) {
         trains.put(id, source);
         setDirty();
@@ -93,6 +118,34 @@ public final class ShadowTrainSavedData extends SavedData {
 
     void detach(UUID id) {
         CompoundTag frozen = snapshot(id);
+        if (frozen.isEmpty()) remove(id);
+        else bind(id, () -> frozen);
+    }
+
+    void seed(UUID id, CompoundTag state) {
+        if (id == null || state == null || state.isEmpty()) return;
+        CompoundTag frozen = state.copy();
+        bind(id, () -> frozen);
+    }
+
+    void clearNativeSchedule(UUID id) {
+        if (id == null) return;
+        CompoundTag frozen = snapshot(id);
+        if (frozen.isEmpty()) return;
+        boolean changed = false;
+        if (!frozen.getBoolean("SuspendedConsole") && frozen.contains("Runtime")) {
+            frozen.remove("Runtime");
+            frozen.remove("CurrentTitle");
+            frozen.remove("TicksInTransit");
+            frozen.remove("WaypointTransitionTicks");
+            frozen.remove("Destination");
+            changed = true;
+        }
+        if (frozen.contains("SuspendedNative")) {
+            frozen.remove("SuspendedNative");
+            changed = true;
+        }
+        if (!changed) return;
         if (frozen.isEmpty()) remove(id);
         else bind(id, () -> frozen);
     }
@@ -113,10 +166,17 @@ public final class ShadowTrainSavedData extends SavedData {
     void migrate(UUID id, CompoundTag raw, boolean ownsSchedule, boolean derailed) {
         var state = new CompoundTag();
         if (raw.hasUUID("Owner")) state.putUUID("Owner", raw.getUUID("Owner"));
+        if (raw.contains("OwnerName", Tag.TAG_STRING)) {
+            String ownerName = TrainName.normalize(raw.getString("OwnerName"));
+            if (!ownerName.isEmpty()) state.putString("OwnerName", ownerName);
+        }
         if (raw.contains("Name", Tag.TAG_STRING)) state.putString("Name", raw.getString("Name"));
         if (raw.contains("Throttle")) state.putDouble("Throttle", raw.getDouble("Throttle"));
         state.putBoolean("Backwards", raw.getBoolean("Backwards"));
-        if (!derailed) {
+        if (derailed) {
+            state.putBoolean("DerailedOnCreate", true);
+            state.put("SignalBlocks", raw.getList("SignalBlocks", Tag.TAG_COMPOUND).copy());
+        } else {
             if (raw.hasUUID("Station")) state.putUUID("Station", raw.getUUID("Station"));
             if (raw.hasUUID("HeXieAwaitingDeparture")) {
                 CompoundTag stop = new CompoundTag();

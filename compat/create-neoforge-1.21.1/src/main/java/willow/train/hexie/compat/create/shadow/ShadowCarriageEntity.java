@@ -48,6 +48,7 @@ import willow.train.hexie.mc.neoforge1211.codec.BlockEntityPayloadCodec;
 import willow.train.hexie.compat.create.client.CreateCompatClientInit;
 import willow.train.hexie.mc.neoforge1211.traincontrol.ManualCabInput;
 import willow.train.hexie.mc.neoforge1211.traincontrol.NeoForgeCabBridge;
+import willow.train.hexie.consist.model.DerailState;
 import willow.train.hexie.consist.sync.CarriageBlockSpace;
 import willow.train.hexie.mc.neoforge1211.consist.CarriageChunkAccess;
 import willow.train.hexie.mc.neoforge1211.consist.NeoForgeConsistClientBridge;
@@ -107,7 +108,8 @@ public final class ShadowCarriageEntity extends CarriageContraptionEntity
         entity.trainId = trainId;
         entity.carriageIndex = carriageIndex;
         entity.setHexieCarriageId(carriageId);
-        entity.localAssembly = carriage.train.graph == null;
+        // A derailed shadow is still registered and has a real client-side train.
+        entity.localAssembly = CreateShadowTrainManager.shadowTrain(trainId).orElse(null) != carriage.train;
         entity.setCarriage(carriage);
         entity.initialized = true;
         entity.prevPosInvalid = false;
@@ -443,6 +445,15 @@ public final class ShadowCarriageEntity extends CarriageContraptionEntity
     private void tickClient() {
         ensureInitializedAndBound();
         Carriage carriage = getCarriage();
+        if (!localAssembly && carriage != null) {
+            // AddTrainPacket omits derailment. Use HeXie's authoritative pose even after a
+            // rename rebinds the entity or Create's old TRACK_GRAPH arrives late.
+            var pose = hexieCarriageId().flatMap(NeoForgeConsistClientBridge::latestCarriagePose).orElse(null);
+            if (pose != null && pose.trainId().equals(trainId)) {
+                carriage.train.derailed = pose.derailStatus() == DerailState.Status.DERAILED;
+                if (carriage.train.derailed) carriage.train.graph = null;
+            }
+        }
         var pose = clientBasis(1);
         if (pose != null) {
             Vec p = pose.position();

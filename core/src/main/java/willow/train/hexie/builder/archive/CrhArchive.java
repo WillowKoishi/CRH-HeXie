@@ -12,6 +12,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.UUID;
 import willow.train.hexie.base.archive.ArchiveParticipant;
 import willow.train.hexie.base.asset.AssetHash;
 import willow.train.hexie.base.asset.AssetKind;
@@ -59,7 +60,8 @@ public record CrhArchive(
         int floorHeight,
         List<CarriageEntry> carriages,
         List<CouplingSpec> couplings,
-        Map<AssetHash, EmbeddedAsset> embeddedAssets
+        Map<AssetHash, EmbeddedAsset> embeddedAssets,
+        TrainState trainState
 ) {
     public static final int MIN_FLOOR_HEIGHT = BogeyTuning.MIN_HEIGHT;          // 10
     public static final int MAX_FLOOR_HEIGHT = BogeyTuning.MAX_HEIGHT;          // 30
@@ -371,6 +373,97 @@ public record CrhArchive(
     }
 
     /**
+     * Optional train-level owner identity and native backend schedule preserved when picking up a live
+     * consist/carriage into storage media (e.g. Create {@code Train.owner} + resolved player name and
+     * conductor/blaze-burner {@code ScheduleRuntime} outside HeXie driving consoles).
+     */
+    public record TrainState(
+            UUID ownerId,
+            String ownerName,
+            String nativeScheduleFormat,
+            byte[] nativeScheduleData
+    ) {
+        public static final int MAX_OWNER_NAME_BYTES = TrainName.MAX_UTF8_BYTES;
+        public static final int MAX_SCHEDULE_FORMAT_BYTES = 128;
+        public static final int MAX_NATIVE_SCHEDULE_BYTES = 2 * 1024 * 1024;
+        public static final TrainState EMPTY = new TrainState(null, "", "", new byte[0]);
+
+        public TrainState {
+            ownerName = TrainName.normalize(ownerName);
+            nativeScheduleFormat = nativeScheduleFormat == null ? "" : nativeScheduleFormat.trim();
+            if (nativeScheduleData == null || nativeScheduleData.length == 0) {
+                nativeScheduleData = new byte[0];
+                nativeScheduleFormat = "";
+            } else {
+                if (nativeScheduleFormat.isEmpty()) {
+                    throw new IllegalArgumentException("nativeScheduleFormat must be non-blank when nativeScheduleData is non-empty");
+                }
+                if (nativeScheduleData.length > MAX_NATIVE_SCHEDULE_BYTES) {
+                    throw new IllegalArgumentException("nativeScheduleData exceeds max bytes: " + nativeScheduleData.length);
+                }
+                nativeScheduleData = nativeScheduleData.clone();
+            }
+        }
+
+        public static TrainState ofOwner(UUID ownerId, String ownerName) {
+            String normalized = TrainName.normalize(ownerName);
+            if (ownerId == null && normalized.isEmpty()) return EMPTY;
+            return new TrainState(ownerId, normalized, "", new byte[0]);
+        }
+
+        @Override
+        public byte[] nativeScheduleData() {
+            return nativeScheduleData.clone();
+        }
+
+        int nativeScheduleByteLength() {
+            return nativeScheduleData.length;
+        }
+
+        void writeNativeScheduleTo(OutputStream out) throws IOException {
+            out.write(nativeScheduleData);
+        }
+
+        public boolean hasOwner() {
+            return ownerId != null || !ownerName.isEmpty();
+        }
+
+        public boolean hasNativeSchedule() {
+            return nativeScheduleData.length > 0 && !nativeScheduleFormat.isEmpty();
+        }
+
+        public boolean isEmpty() {
+            return !hasOwner() && !hasNativeSchedule();
+        }
+
+        public TrainState withoutNativeSchedule() {
+            return hasNativeSchedule() ? ofOwner(ownerId, ownerName) : this;
+        }
+
+        @Override
+        public boolean equals(Object o) {
+            return this == o || o instanceof TrainState that
+                    && Objects.equals(ownerId, that.ownerId)
+                    && ownerName.equals(that.ownerName)
+                    && nativeScheduleFormat.equals(that.nativeScheduleFormat)
+                    && Arrays.equals(nativeScheduleData, that.nativeScheduleData);
+        }
+
+        @Override
+        public int hashCode() {
+            int h = Objects.hash(ownerId, ownerName, nativeScheduleFormat);
+            return 31 * h + Arrays.hashCode(nativeScheduleData);
+        }
+
+        @Override
+        public String toString() {
+            return "TrainState[ownerId=" + ownerId + ", ownerName=" + ownerName
+                    + ", nativeScheduleFormat=" + nativeScheduleFormat
+                    + ", nativeScheduleBytes=" + nativeScheduleData.length + "B]";
+        }
+    }
+
+    /**
      * Convenience constructor deriving archive-level summary {@link #floorHeight()} directly from
      * {@code carriages.get(0).floorHeight()}.
      */
@@ -393,7 +486,13 @@ public record CrhArchive(
     public CrhArchive(Kind kind, String title, String author, long createdAtMs, String modVersion,
                       int floorHeight, List<CarriageEntry> carriages, List<CouplingSpec> couplings,
                       Map<AssetHash, EmbeddedAsset> embeddedAssets) {
-        this(kind, title, author, "", createdAtMs, modVersion, floorHeight, carriages, couplings, embeddedAssets);
+        this(kind, title, author, "", createdAtMs, modVersion, floorHeight, carriages, couplings, embeddedAssets, TrainState.EMPTY);
+    }
+
+    public CrhArchive(Kind kind, String title, String author, String trainName, long createdAtMs, String modVersion,
+                      int floorHeight, List<CarriageEntry> carriages, List<CouplingSpec> couplings,
+                      Map<AssetHash, EmbeddedAsset> embeddedAssets) {
+        this(kind, title, author, trainName, createdAtMs, modVersion, floorHeight, carriages, couplings, embeddedAssets, TrainState.EMPTY);
     }
 
     public CrhArchive {
@@ -404,6 +503,7 @@ public record CrhArchive(
         modVersion = modVersion == null ? "3.0.0" : modVersion.trim();
         carriages = List.copyOf(Objects.requireNonNull(carriages, "carriages"));
         couplings = List.copyOf(Objects.requireNonNull(couplings, "couplings"));
+        trainState = trainState == null ? TrainState.EMPTY : trainState;
         Objects.requireNonNull(embeddedAssets, "embeddedAssets");
         if (embeddedAssets.isEmpty()) {
             embeddedAssets = Map.of();

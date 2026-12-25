@@ -12,6 +12,7 @@ import willow.train.hexie.base.collision.SeatDismountSolver.SeatMountSpec;
 import willow.train.hexie.base.space.BlockStateData;
 import willow.train.hexie.base.space.payload.FreePlaceCellData;
 import willow.train.hexie.base.spatial.model.Cell;
+import willow.train.hexie.base.spatial.model.Face;
 import willow.train.hexie.base.spatial.model.Vec;
 import willow.train.hexie.consist.player.ServerCarriagePlayerTracker.RestorePlan;
 import willow.train.hexie.consist.sync.CarriageBlockSpace;
@@ -19,9 +20,12 @@ import willow.train.hexie.custom.freeplace.FreePlaceConfig;
 import willow.train.hexie.interaction.CarriageInteractionEngine.InteractOutcome.MountSeat;
 import willow.train.hexie.mc.neoforge1211.base.HexieSeatEntity;
 import willow.train.hexie.mc.neoforge1211.world.NeoForgeLevelBlockSpace;
+import willow.train.hexie.traincontrol.customconsole.CustomConsoleCabHost;
+import willow.train.hexie.traincontrol.customconsole.CustomConsoleConfig;
+import willow.train.hexie.traincontrol.customconsole.CustomConsoleRuntime;
 
 /** Resolves the same carriage, block and slot for interaction and reconnection. */
-final class CarriageSeats {
+public final class CarriageSeats {
     private CarriageSeats() {}
 
     static List<HexieSeatEntity> at(ServerLevel level, CarriageBlockSpace space, Cell cell) {
@@ -44,6 +48,22 @@ final class CarriageSeats {
         }
         var spec = placement(space, cell, request.localSeatPos(), request.eyeHeight(), request.seatSlot());
         mount(player, trainId, space, cell, spec, space.worldPose().transform(request.localSeatPos()), 0, false);
+    }
+
+    /** Mounts {@code player} onto a placed driver seat belonging to a moving carriage's custom driving console. */
+    public static void interactCustomConsoleSeat(
+            ServerPlayer player, UUID trainId, CarriageBlockSpace space, Cell consoleCell,
+            Face consoleFacing, CustomConsoleConfig.PlacedSeat seat, int slot) {
+        if (player == null || space == null || consoleCell == null || seat == null || slot < 0) return;
+        if (player.getVehicle() instanceof HexieSeatEntity current && current.seatSlot() == slot
+                && current.attachedCarriageId().filter(space.spaceId()::equals).isPresent()
+                && current.seatAnchor().equals(NeoForgeLevelBlockSpace.toBlockPos(consoleCell))) {
+            player.stopRiding();
+            return;
+        }
+        Vec localSeatPos = CustomConsoleRuntime.seatWorldPosition(consoleFacing, consoleCell, seat);
+        var spec = new SeatMountSpec(localSeatPos, seat.eyeHeight(), true, false, consoleCell, null, null, slot);
+        mount(player, trainId, space, consoleCell, spec, space.worldPose().transform(localSeatPos), 0, false);
     }
 
     static boolean isFreePlace(BlockStateData state) {
@@ -76,6 +96,19 @@ final class CarriageSeats {
 
     private static SeatMountSpec matchingSeat(CarriageBlockSpace space, Cell cell, RestorePlan.RestoreSeated plan) {
         BlockStateData block = space.getBlock(cell);
+        if ("custom_driving_console".equals(block.blockId().path())) {
+            CustomConsoleConfig cfg = CustomConsoleCabHost.extractConfig(block);
+            Face facing = CustomConsoleCabHost.INSTANCE.cabFacing(block);
+            for (int slot = 0; slot < cfg.seats().size(); slot++) {
+                if (plan.seatSlot() >= 0 && plan.seatSlot() != slot) continue;
+                CustomConsoleConfig.PlacedSeat s = cfg.seats().get(slot);
+                Vec localPos = CustomConsoleRuntime.seatWorldPosition(facing, cell, s);
+                if (samePosition(localPos, plan.localPos())) {
+                    return new SeatMountSpec(localPos, s.eyeHeight(), true, false, cell, null, null, slot);
+                }
+            }
+            return null;
+        }
         if (isFreePlace(block)) {
             var positions = FreePlaceConfig.seatPositions(block, cell);
             for (int slot = 0; slot < positions.size(); slot++) {

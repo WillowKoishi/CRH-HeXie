@@ -22,7 +22,9 @@ public record StorageMediaRef(
         int carriageCount,
         int blockCount,
         double totalLengthMeters,
-        int floorHeight
+        int floorHeight,
+        String ownerName,
+        boolean hasNativeSchedule
 ) {
     public enum MediaKind {
         /** Harmony Floppy (和谐软盘): stores a single carriage (.crh CARRIAGE). */
@@ -40,6 +42,7 @@ public record StorageMediaRef(
         title = title == null ? "" : title.trim();
         author = author == null ? "" : author.trim();
         trainName = TrainName.normalize(trainName);
+        ownerName = TrainName.normalize(ownerName);
         if (carriageCount < 0 || blockCount < 0 || !Double.isFinite(totalLengthMeters) || totalLengthMeters < 0.0) {
             throw new IllegalArgumentException("Invalid StorageMediaRef metrics");
         }
@@ -62,16 +65,21 @@ public record StorageMediaRef(
     }
 
     public static StorageMediaRef draft(MediaKind kind, String title, String author, String trainName) {
-        return new StorageMediaRef(kind, null, title, author, trainName, 0, 0, 0.0, BogeyTuning.DEFAULT_HEIGHT);
+        return new StorageMediaRef(kind, null, title, author, trainName, 0, 0, 0.0, BogeyTuning.DEFAULT_HEIGHT, "", false);
+    }
+
+    public StorageMediaRef(MediaKind kind, AssetHash hash, String title, String author, String trainName,
+                           int cars, int blocks, double length, int floor) {
+        this(kind, hash, title, author, trainName, cars, blocks, length, floor, "", false);
     }
 
     public StorageMediaRef(MediaKind kind, AssetHash hash, String title, String author,
                            int cars, int blocks, double length, int floor) {
-        this(kind, hash, title, author, "", cars, blocks, length, floor);
+        this(kind, hash, title, author, "", cars, blocks, length, floor, "", false);
     }
 
     public StorageMediaRef(MediaKind kind, AssetHash hash, String title, int cars, int blocks, double length, int floor) {
-        this(kind, hash, title, "", cars, blocks, length, floor);
+        this(kind, hash, title, "", "", cars, blocks, length, floor, "", false);
     }
 
     public static StorageMediaRef fromArchive(MediaKind kind, AssetHash archiveHash, CrhArchive archive) {
@@ -89,7 +97,9 @@ public record StorageMediaRef(
                 archive.carriages().size(),
                 archive.totalBlockCount(),
                 archive.totalLengthMeters(),
-                archive.floorHeight()
+                archive.floorHeight(),
+                archive.trainState().ownerName(),
+                archive.trainState().hasNativeSchedule()
         );
     }
 

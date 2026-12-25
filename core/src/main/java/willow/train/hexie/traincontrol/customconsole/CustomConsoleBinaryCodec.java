@@ -1,0 +1,321 @@
+package willow.train.hexie.traincontrol.customconsole;
+
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.DataInput;
+import java.io.DataInputStream;
+import java.io.DataOutput;
+import java.io.DataOutputStream;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Objects;
+import willow.train.hexie.base.spatial.model.Vec;
+import willow.train.hexie.traincontrol.customconsole.CustomConsoleConfig.*;
+
+/**
+ * Pure-Java big-endian binary codec for {@link CustomConsoleConfig} used by {@code CustomConsoleCellData},
+ * network packets, NBT persistence, and {@link CustomConsoleShareCode}.
+ */
+public final class CustomConsoleBinaryCodec {
+    public static final int FORMAT_VERSION = 4;
+    private static final int LEGACY_VERSION_3 = 3;
+    private static final int LEGACY_VERSION_2 = 2;
+    private static final int LEGACY_VERSION_1 = 1;
+    public static final int MAX_ENCODED_BYTES = 256 * 1024;
+    private static final int BINDING_CREATE = 1;
+    private static final int BINDING_SABLE = 2;
+
+    private CustomConsoleBinaryCodec() {}
+
+    public static byte[] encode(CustomConsoleConfig config) throws IOException {
+        Objects.requireNonNull(config, "config");
+        ByteArrayOutputStream baos = new ByteArrayOutputStream(256);
+        try (DataOutputStream out = new DataOutputStream(baos)) {
+            write(out, config);
+        }
+        byte[] bytes = baos.toByteArray();
+        if (bytes.length > MAX_ENCODED_BYTES) {
+            throw new IOException("CustomConsoleConfig exceeds max bytes: " + bytes.length);
+        }
+        return bytes;
+    }
+
+    public static CustomConsoleConfig decode(byte[] bytes) throws IOException {
+        if (bytes == null || bytes.length == 0) {
+            return CustomConsoleConfig.DEFAULT;
+        }
+        if (bytes.length > MAX_ENCODED_BYTES) {
+            throw new IOException("CustomConsoleConfig payload too large: " + bytes.length);
+        }
+        try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(bytes))) {
+            return read(in);
+        }
+    }
+
+    public static void write(DataOutput out, CustomConsoleConfig cfg) throws IOException {
+        out.writeByte(FORMAT_VERSION);
+        writeStr(out, cfg.deskStyleId());
+        out.writeByte(cfg.consoleMode().ordinal());
+        CustomDeskMeshRef ref = cfg.customDesk();
+        out.writeBoolean(ref != null);
+        if (ref != null) {
+            writeStr(out, ref.meshHash());
+            out.writeShort(ref.textureHashes().size());
+            for (String th : ref.textureHashes()) writeStr(out, th);
+            out.writeFloat((float) ref.scale());
+            out.writeFloat((float) ref.offsetX());
+            out.writeFloat((float) ref.offsetY());
+            out.writeFloat((float) ref.offsetZ());
+            out.writeFloat((float) ref.yawDeg());
+        }
+        List<PlacedControl> ctrls = cfg.controls();
+        out.writeShort(ctrls.size());
+        for (PlacedControl c : ctrls) {
+            writeControl(out, c);
+        }
+        List<PlacedSeat> seats = cfg.seats();
+        out.writeByte(seats.size());
+        for (PlacedSeat s : seats) {
+            writeStr(out, s.uid());
+            writeStr(out, s.seatStyleId());
+            out.writeFloat((float) s.pos().x());
+            out.writeFloat((float) s.pos().y());
+            out.writeFloat((float) s.pos().z());
+            out.writeFloat((float) s.yawDeg());
+            out.writeFloat((float) s.eyeHeight());
+        }
+    }
+
+    public static CustomConsoleConfig read(DataInput in) throws IOException {
+        int ver = in.readUnsignedByte();
+        if (ver != FORMAT_VERSION && ver != LEGACY_VERSION_3 && ver != LEGACY_VERSION_2 && ver != LEGACY_VERSION_1) {
+            throw new IOException("Unsupported CustomConsoleConfig version: " + ver);
+        }
+        String deskStyleId = readStr(in, 64);
+        OutputMode consoleMode = ver >= 2
+                ? readEnum(OutputMode.values(), in.readUnsignedByte(), OutputMode.TRAIN)
+                : null;
+        CustomDeskMeshRef ref = null;
+        if (in.readBoolean()) {
+            String meshHash = readStr(in, 128);
+            int texCount = in.readUnsignedShort();
+            if (texCount > 64) throw new IOException("Too many custom desk textures: " + texCount);
+            List<String> texHashes = new ArrayList<>(texCount);
+            for (int i = 0; i < texCount; i++) texHashes.add(readStr(in, 128));
+            double scale = in.readFloat();
+            double ox = in.readFloat();
+            double oy = in.readFloat();
+            double oz = in.readFloat();
+            double yaw = in.readFloat();
+            ref = new CustomDeskMeshRef(meshHash, texHashes, scale, ox, oy, oz, yaw);
+        }
+        int ctrlCount = in.readUnsignedShort();
+        if (ctrlCount > CustomConsoleConfig.MAX_CONTROLS) {
+            throw new IOException("Too many placed controls: " + ctrlCount);
+        }
+        List<PlacedControl> ctrls = new ArrayList<>(ctrlCount);
+        for (int i = 0; i < ctrlCount; i++) {
+            ctrls.add(readControl(in, ver));
+        }
+        if (consoleMode == null) {
+            // Legacy v1 compatibility: default to REDSTONE only if every interactive control was REDSTONE
+            boolean anyInteractive = false;
+            boolean allRedstone = true;
+            for (PlacedControl c : ctrls) {
+                if (c.kind() == ControlKind.DMI) continue;
+                anyInteractive = true;
+                if (c.outputMode() != OutputMode.REDSTONE) {
+                    allRedstone = false;
+                    break;
+                }
+            }
+            consoleMode = (anyInteractive && allRedstone) ? OutputMode.REDSTONE : OutputMode.TRAIN;
+        }
+        List<PlacedSeat> seats = List.of();
+        if (ver >= 3) {
+            int seatCount = in.readUnsignedByte();
+            if (seatCount > CustomConsoleConfig.MAX_SEATS) {
+                throw new IOException("Too many placed seats: " + seatCount);
+            }
+            if (seatCount > 0) {
+                List<PlacedSeat> sList = new ArrayList<>(seatCount);
+                for (int i = 0; i < seatCount; i++) {
+                    String sUid = readStr(in, 64);
+                    String sStyle = readStr(in, 64);
+                    Vec sPos = new Vec(in.readFloat(), in.readFloat(), in.readFloat());
+                    double sYaw = in.readFloat();
+                    double sEye = in.readFloat();
+                    sList.add(new PlacedSeat(sUid, sStyle, sPos, sYaw, sEye));
+                }
+                seats = sList;
+            }
+        }
+        return new CustomConsoleConfig(deskStyleId, consoleMode, ref, ctrls, seats);
+    }
+
+    private static void writeControl(DataOutput out, PlacedControl c) throws IOException {
+        writeStr(out, c.uid());
+        writeStr(out, c.partId());
+        out.writeByte(c.kind().ordinal());
+        writeStr(out, c.name());
+        out.writeFloat((float) c.pos().x());
+        out.writeFloat((float) c.pos().y());
+        out.writeFloat((float) c.pos().z());
+        out.writeFloat((float) c.normal().x());
+        out.writeFloat((float) c.normal().y());
+        out.writeFloat((float) c.normal().z());
+        out.writeFloat((float) c.rotDeg());
+        out.writeFloat((float) c.scale());
+        out.writeByte(c.outputMode().ordinal());
+
+        switch (c.kind()) {
+            case HANDLE -> {
+                out.writeByte(c.notches().size());
+                out.writeByte(c.defaultNotch());
+                out.writeInt(c.keyUpCode());
+                out.writeInt(c.keyDownCode());
+                for (NotchSpec n : c.notches()) {
+                    writeStr(out, n.name());
+                    out.writeByte(n.action().ordinal());
+                    out.writeFloat((float) n.param());
+                    out.writeByte(n.returnTo());
+                    writeBindings(out, n.bindings());
+                }
+            }
+            case BUTTON -> {
+                out.writeByte(c.buttonColor().ordinal());
+                out.writeByte(c.pressMode().ordinal());
+                out.writeByte(c.buttonAction().ordinal());
+                out.writeFloat((float) c.buttonParam());
+                out.writeInt(c.keyCode());
+                writeBindings(out, c.buttonBindings());
+            }
+            case DMI -> {
+                out.writeBoolean(c.darkShell());
+                writeStr(out, c.dmiSystem());
+            }
+        }
+    }
+
+    private static PlacedControl readControl(DataInput in, int ver) throws IOException {
+        String uid = readStr(in, 64);
+        String partId = readStr(in, 64);
+        ControlKind kind = readEnum(ControlKind.values(), in.readUnsignedByte(), ControlKind.HANDLE);
+        String name = readStr(in, 64);
+        Vec pos = new Vec(in.readFloat(), in.readFloat(), in.readFloat());
+        Vec normal = new Vec(in.readFloat(), in.readFloat(), in.readFloat());
+        double rotDeg = in.readFloat();
+        double scale = in.readFloat();
+        OutputMode outputMode = readEnum(OutputMode.values(), in.readUnsignedByte(), OutputMode.TRAIN);
+
+        List<NotchSpec> notches = List.of();
+        int defaultNotch = 0;
+        int keyUp = 0, keyDown = 0;
+        ButtonColor btnColor = ButtonColor.RED;
+        ButtonPressMode pressMode = ButtonPressMode.MOMENTARY;
+        TrainAction btnAction = TrainAction.NONE;
+        double btnParam = 1.0;
+        List<RedstoneBinding> btnBindings = List.of();
+        int keyCode = 0;
+        boolean darkShell = false;
+        String dmiSystem = "ctcs2_200h";
+
+        switch (kind) {
+            case HANDLE -> {
+                int nCount = in.readUnsignedByte();
+                if (nCount > CustomConsoleConfig.MAX_NOTCHES) {
+                    throw new IOException("Too many notches: " + nCount);
+                }
+                defaultNotch = in.readUnsignedByte();
+                keyUp = in.readInt();
+                keyDown = in.readInt();
+                List<NotchSpec> list = new ArrayList<>(nCount);
+                for (int i = 0; i < nCount; i++) {
+                    String nName = readStr(in, 64);
+                    TrainAction act = readEnum(TrainAction.values(), in.readUnsignedByte(), TrainAction.NONE);
+                    double param = in.readFloat();
+                    int ret = in.readByte();
+                    List<RedstoneBinding> binds = readBindings(in);
+                    list.add(new NotchSpec(nName, act, param, ret, binds));
+                }
+                notches = list;
+            }
+            case BUTTON -> {
+                btnColor = readEnum(ButtonColor.values(), in.readUnsignedByte(), ButtonColor.RED);
+                pressMode = readEnum(ButtonPressMode.values(), in.readUnsignedByte(), ButtonPressMode.MOMENTARY);
+                btnAction = readEnum(TrainAction.values(), in.readUnsignedByte(), TrainAction.NONE);
+                btnParam = ver >= 4 ? in.readFloat() : 1.0;
+                keyCode = in.readInt();
+                btnBindings = readBindings(in);
+            }
+            case DMI -> {
+                darkShell = in.readBoolean();
+                dmiSystem = readStr(in, 64);
+            }
+        }
+        return new PlacedControl(uid, partId, kind, name, pos, normal, rotDeg, scale, outputMode,
+                notches, defaultNotch, keyUp, keyDown, btnColor, pressMode, btnAction, btnParam, btnBindings,
+                keyCode, darkShell, dmiSystem);
+    }
+
+    private static void writeBindings(DataOutput out, List<RedstoneBinding> bindings) throws IOException {
+        out.writeByte(bindings.size());
+        for (RedstoneBinding b : bindings) {
+            if (b instanceof CreateLinkBinding cl) {
+                out.writeByte(BINDING_CREATE);
+                writeStr(out, cl.freqItem1());
+                writeStr(out, cl.freqItem2());
+                out.writeByte(cl.strength());
+            } else if (b instanceof SableChannelBinding sb) {
+                out.writeByte(BINDING_SABLE);
+                out.writeByte(sb.channel());
+                out.writeByte(sb.strength());
+            }
+        }
+    }
+
+    private static List<RedstoneBinding> readBindings(DataInput in) throws IOException {
+        int count = in.readUnsignedByte();
+        if (count > CustomConsoleConfig.MAX_BINDINGS_PER_SLOT) {
+            throw new IOException("Too many redstone bindings: " + count);
+        }
+        if (count == 0) return List.of();
+        List<RedstoneBinding> out = new ArrayList<>(count);
+        for (int i = 0; i < count; i++) {
+            int tag = in.readUnsignedByte();
+            if (tag == BINDING_CREATE) {
+                String f1 = readStr(in, 128);
+                String f2 = readStr(in, 128);
+                int str = in.readUnsignedByte();
+                out.add(new CreateLinkBinding(f1, f2, str));
+            } else if (tag == BINDING_SABLE) {
+                int ch = in.readUnsignedByte();
+                int str = in.readUnsignedByte();
+                out.add(new SableChannelBinding(ch, str));
+            } else {
+                throw new IOException("Unknown redstone binding tag: " + tag);
+            }
+        }
+        return out;
+    }
+
+    private static void writeStr(DataOutput out, String s) throws IOException {
+        byte[] bytes = s == null ? new byte[0] : s.getBytes(StandardCharsets.UTF_8);
+        out.writeShort(bytes.length);
+        out.write(bytes);
+    }
+
+    private static String readStr(DataInput in, int maxBytes) throws IOException {
+        int len = in.readUnsignedShort();
+        if (len > maxBytes * 4) throw new IOException("String length exceeds cap: " + len);
+        byte[] buf = new byte[len];
+        in.readFully(buf);
+        return new String(buf, StandardCharsets.UTF_8);
+    }
+
+    private static <E extends Enum<E>> E readEnum(E[] values, int ord, E fallback) {
+        return ord >= 0 && ord < values.length ? values[ord] : fallback;
+    }
+}

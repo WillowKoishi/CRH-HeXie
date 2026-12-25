@@ -27,6 +27,7 @@ public final class SableCompatBootstrap {
     private SableCompatBootstrap() {}
 
     public static void init(IEventBus modBus, boolean isClient) {
+        modBus.addListener((FMLCommonSetupEvent event) -> event.enqueueWork(SableWireConsoleBridge::register));
         if (isClient) {
             SableClientCompatBootstrap.init(modBus);
             return;

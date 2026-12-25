@@ -37,7 +37,7 @@ public final class AssemblyBenchMenu extends AbstractContainerMenu {
 
     static final int MAX_TITLE_LENGTH = willow.train.hexie.builder.archive.CrhArchiveCodec.MAX_TITLE_BYTES;
 
-    private record PendingInsert(int id, BenchInsertion insertion) {}
+    private record PendingInsert(int id, int confirmKind, BenchInsertion insertion) {}
 
     private final BlockPos benchPos;
     private ContainerLevelAccess access;
@@ -366,7 +366,7 @@ public final class AssemblyBenchMenu extends AbstractContainerMenu {
     }
 
     private void prompt(ServerPlayer player, BenchInsertion insertion, int conflicts, int kind) {
-        pendingInsert = new PendingInsert(nextConfirmRequestId++, insertion);
+        pendingInsert = new PendingInsert(nextConfirmRequestId++, kind, insertion);
         syncFloppySlotFromBench();
         BuilderNetworkHandlers.sendBenchOverwriteConfirm(player, containerId, benchPos, pendingInsert.id(), conflicts, kind);
         broadcastFullState();
@@ -375,7 +375,8 @@ public final class AssemblyBenchMenu extends AbstractContainerMenu {
     void handleOverwriteResponse(ServerPlayer player, int requestId, boolean confirmed) {
         // A delayed or duplicate reply must not consume a newer prompt.
         if (pendingInsert == null || pendingInsert.id() != requestId) return;
-        var insertion = pendingInsert.insertion();
+        var pending = pendingInsert;
+        var insertion = pending.insertion();
         var bench = resolveBenchEntity(player);
         if (!confirmed || !insertion.matches(bench, item(insertion.source))) {
             cancelPendingInsert(player);
@@ -384,6 +385,9 @@ public final class AssemblyBenchMenu extends AbstractContainerMenu {
             return;
         }
         pendingInsert = null;
+        if (pending.confirmKind() == BuilderNetworkHandlers.CONFIRM_KIND_MISSING_BLOCKS) {
+            insertion.approveMissingBlocks();
+        }
         insert(player, bench, insertion);
     }
 
@@ -393,6 +397,10 @@ public final class AssemblyBenchMenu extends AbstractContainerMenu {
         boolean committed = false;
         try {
             var result = insertion.apply(player, stack);
+            if (result.requiresMissingBlockConfirm()) {
+                prompt(player, insertion, result.missingBlockCount(), BuilderNetworkHandlers.CONFIRM_KIND_MISSING_BLOCKS);
+                return;
+            }
             if (result.requiresOverwriteConfirm()) {
                 prompt(player, insertion, result.conflictCount(), BuilderNetworkHandlers.CONFIRM_KIND_OVERWRITE_TWO_CLICK);
                 return;

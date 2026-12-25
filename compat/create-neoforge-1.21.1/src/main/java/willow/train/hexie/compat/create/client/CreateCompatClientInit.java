@@ -88,6 +88,7 @@ public final class CreateCompatClientInit {
 
     private static void onRegisterMenuScreens(RegisterMenuScreensEvent event) {
         event.register(CreateTrackRegistries.STANDARD_TRACK_PAVING_MENU.get(), StandardTrackPavingScreen::new);
+        event.register(CreateTrackRegistries.CUSTOM_CONSOLE_CREATE_FREQ_MENU.get(), CreateFrequencyPickerScreen::new);
     }
 
     private static void onRegisterRenderers(EntityRenderersEvent.RegisterRenderers event) {

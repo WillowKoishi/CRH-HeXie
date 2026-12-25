@@ -200,16 +200,20 @@ public class HexieSeatBlock extends HorizontalDirectionalBlock implements Simple
         }
         Direction facing = state.getValue(FACING);
         Vec3 eye = seatEyeOffset(state);
+        ConsoleInfo console = consoleResolver.adjacentConsole(level, pos, facing);
+        boolean bindCab = console != null && !SableCompatHooks.contains(level, pos);
         HexieSeatEntity seat;
         if (!existing.isEmpty()) {
             seat = existing.getFirst();
+            if (bindCab) {
+                seat.bindCab(null, null, console.consolePos(), console.simpleMode());
+            }
         } else {
             seat = new HexieSeatEntity(NeoForgeBaseRegistries.SEAT_ENTITY.get(), level);
             seat.setPos(pos.getX() + eye.x, pos.getY(), pos.getZ() + eye.z);
             seat.setYRot(facing.toYRot());
             seat.setSeatAnchor(pos, eye.y);
-            ConsoleInfo console = consoleResolver.adjacentConsole(level, pos, facing);
-            if (console != null && !SableCompatHooks.contains(level, pos)) {
+            if (bindCab) {
                 seat.bindCab(null, null, console.consolePos(), console.simpleMode());
             }
             level.addFreshEntity(seat);

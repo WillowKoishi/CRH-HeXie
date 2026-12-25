@@ -368,7 +368,7 @@ public final class CreateSignalDispatchBridge implements ExternalDispatchFeed {
         double limit = shadow != null && TrainAutomation.selectsSchedule(trainId, sourceId())
                 ? shadow.scheduleSpeedLimitKmh() : -1;
         if (schedule && hasNavigation(shadow)) {
-            RouteObservation active = observeShadowNavigation(dim, trainId, shadow, cabDirection);
+            RouteObservation active = observeShadowNavigation(dim, trainId, shadow, cabDirection, limit);
             if (active != null) return active.withScheduleLimit(limit);
         }
 
@@ -444,7 +444,7 @@ public final class CreateSignalDispatchBridge implements ExternalDispatchFeed {
      * Never fabricates a station target when no schedule or explicit approach destination is active.
      */
     private static RouteObservation observeShadowNavigation(
-            String dim, UUID trainId, HexieShadowTrain shadow, int cabDirection) {
+            String dim, UUID trainId, HexieShadowTrain shadow, int cabDirection, double scheduleLimitKmh) {
         Schedule schedule = shadow.runtime.getSchedule();
         var nav = shadow.navigation;
         GlobalStation destination = nav.destination;
@@ -457,8 +457,21 @@ public final class CreateSignalDispatchBridge implements ExternalDispatchFeed {
         if (start == null || start.edge == null) return null;
 
         var scan = new NavigationScan(trainId, stop);
+        List<SpeedTarget> speedRestrictions = List.of();
         if (preview != null && forward == (preview.direction() > 0)) {
-            preview.traverse(MAX_LOOKAHEAD_METERS, scan);
+            if (scheduleLimitKmh >= 0.0) {
+                var limits = new ArrayList<SpeedTarget>();
+                double[] ceiling = {scheduleLimitKmh};
+                preview.traverse(MAX_LOOKAHEAD_METERS, scan, (distanceM, limitKmh) -> {
+                    if (limitKmh < ceiling[0]) {
+                        limits.add(new SpeedTarget(distanceM, limitKmh));
+                        ceiling[0] = limitKmh;
+                    }
+                });
+                speedRestrictions = limits;
+            } else {
+                preview.traverse(MAX_LOOKAHEAD_METERS, scan);
+            }
         } else if (destination != null) {
             var scout = CreateWaypointSupport.copyPoint(start);
             double range = Math.min(MAX_LOOKAHEAD_METERS, Math.max(0.0, nav.distanceToDestination) + 50.0);
@@ -474,7 +487,7 @@ public final class CreateSignalDispatchBridge implements ExternalDispatchFeed {
                 stationLabel(shadow, schedule, stop, waypoint),
                 scan.blocked ? "Create / 前方待信号" : "Create",
                 shadow.displayTrainTitle != null ? shadow.displayTrainTitle : "",
-                "", "", scan.sections, List.of(), destination != null && !shadow.cabConflict,
+                "", "", scan.sections, speedRestrictions, destination != null && !shadow.cabConflict,
                 shadow.waypointTransitionActive, shadow.departurePermitted(), arrival, true, -1, direction);
         if (scan.signalPath != null) route = scan.signalPath.attach(route);
         return withSignals(dim, trainId, scan.signals, route);

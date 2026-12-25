@@ -305,16 +305,19 @@ public final class HarmonyMediaItem extends Item {
             }
             try {
                 String author = ref.author().isBlank() ? player.getGameProfile().getName() : ref.author();
+                MediaTrainStateBridge.CapturedPickup captured = MediaTrainStateBridge.captureForPickup(
+                        level.getServer(), payload.trainId(), payload.carriageId(), mediaKind);
                 DeployAndPickupService.PickupResult res = mediaKind == StorageMediaRef.MediaKind.FLOPPY
                         ? DeployAndPickupService.pickUpCarriageWithFloppy(
                                 payload.carriageId(), sim.consists(), assetStore,
                                 HexieCore.archives(), ref.title(), author,
-                                System.currentTimeMillis(), "3.0.0")
+                                System.currentTimeMillis(), "3.0.0", captured.trainState())
                         : DeployAndPickupService.pickUpConsistWithMagnetoOpticalDisc(
                                 payload.trainId(), sim.consists(), assetStore,
                                 HexieCore.archives(), ref.title(), author,
-                                System.currentTimeMillis(), "3.0.0");
+                                System.currentTimeMillis(), "3.0.0", captured.trainState());
                 if (res.success() && res.populatedMedia() != null) {
+                    captured.commit();
                     writeRef(stack, res.populatedMedia());
                     NeoForgeHexieServerState.markSavedDirty();
                     player.displayClientMessage(Component.literal(res.message()).withStyle(ChatFormatting.GREEN), true);
@@ -342,6 +345,12 @@ public final class HarmonyMediaItem extends Item {
                     ref, effectiveHit, sim.consists(), assetStore,
                     HexieCore.archives(), HexieCore.bogeys(), HexieCore.couplers(), dimId);
             if (res.success() && res.spawnedConsist() != null) {
+                MediaTrainStateBridge.restoreOnDeploy(
+                        level.getServer(),
+                        res.spawnedConsist().trainId(),
+                        res.trainState(),
+                        player.getUUID(),
+                        player.getGameProfile().getName());
                 try {
                     sim.attachConsistToTrack(res.spawnedConsist(), dimId,
                             network, effectiveHit.edge(), effectiveHit.arcOffsetMeters());
@@ -381,6 +390,14 @@ public final class HarmonyMediaItem extends Item {
         if (ref.isLoaded() || !ref.trainName().isBlank()) {
             tooltip.add(Component.translatable("tooltip.hexie.media.train_name", ref.trainName().isBlank()
                     ? Component.translatable("gui.hexie.media.unnamed_train") : ref.trainName()).withStyle(ChatFormatting.GREEN));
+        }
+        if (!ref.ownerName().isBlank()) {
+            tooltip.add(Component.translatable("tooltip.hexie.media.owner", ref.ownerName())
+                    .withStyle(ChatFormatting.YELLOW));
+        }
+        if (ref.hasNativeSchedule()) {
+            tooltip.add(Component.translatable("tooltip.hexie.media.native_schedule")
+                    .withStyle(ChatFormatting.GOLD));
         }
         if (ref.isLoaded() || !ref.title().isBlank() || !ref.author().isBlank()) {
             tooltip.add(Component.translatable("tooltip.hexie.media.title", ref.title().isBlank()

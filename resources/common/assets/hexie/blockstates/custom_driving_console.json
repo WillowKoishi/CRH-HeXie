@@ -1,0 +1,19 @@
+{
+  "variants": {
+    "facing=north": {
+      "model": "hexie:block/custom_console/empty_anchor"
+    },
+    "facing=east": {
+      "model": "hexie:block/custom_console/empty_anchor",
+      "y": 90
+    },
+    "facing=south": {
+      "model": "hexie:block/custom_console/empty_anchor",
+      "y": 180
+    },
+    "facing=west": {
+      "model": "hexie:block/custom_console/empty_anchor",
+      "y": 270
+    }
+  }
+}

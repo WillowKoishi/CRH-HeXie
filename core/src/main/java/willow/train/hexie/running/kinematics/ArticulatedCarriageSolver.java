@@ -255,6 +255,22 @@ final class ArticulatedCarriageSolver extends SimultaneousConstraintSolver.Const
         return "articulation span residual=" + max;
     }
 
+    @Override Solution resolveResidual(double[] residual) {
+        if (ordinary.isEmpty()) return null;
+        int spanRows = rows - ordinary.size();
+        for (int i = 0; i < spanRows; i++) {
+            if (Math.abs(residual[i]) > SimultaneousConstraintSolver.COMPONENT_TOLERANCE) return null;
+        }
+        for (int i = 0; i < ordinary.size(); i++) {
+            Link link = ordinary.get(i);
+            double gap = Math.abs(residual[spanRows + i]);
+            if (gap > allowedCouplerGap(link.a.hook, link.b.hook) + POSITION_TOLERANCE) {
+                throw new ConstraintFailure("Coupled heads exceed their extension after vertical-axis rotation", true);
+            }
+        }
+        return solution();
+    }
+
     @Override Solution solution() {
         var poses = new LinkedHashMap<UUID, BodyPose>();
         var positions = new LinkedHashMap<UUID, BogeyPosition>();

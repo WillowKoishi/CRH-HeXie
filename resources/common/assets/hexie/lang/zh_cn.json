@@ -18,6 +18,8 @@
   "gui.hexie.media.train_name": "列车名称",
   "gui.hexie.media.unnamed_train": "未命名列车",
   "tooltip.hexie.media.train_name": "列车：%s",
+  "tooltip.hexie.media.owner": "列车所有者：%s",
+  "tooltip.hexie.media.native_schedule": "包含原生时刻表",
   "gui.hexie.media.author": "作者",
   "gui.hexie.media.nickname": "留空使用游戏昵称",
   "gui.hexie.media.suffix": "加后缀",
@@ -205,6 +207,9 @@
   "gui.hexie.assembly_bench.overwrite_confirm_yes_1": "按1次确认",
   "gui.hexie.assembly_bench.overwrite_confirm_no": "否",
   "gui.hexie.assembly_bench.create_confirm_message": "加载机械动力的蓝图会去除当前蓝图所有的胶水（蓝图原本不会被改变），并将转向架转变为和谐模组的转向架，确认继续吗？",
+  "gui.hexie.assembly_bench.missing_blocks_confirm_title": "警告",
+  "gui.hexie.assembly_bench.missing_blocks_confirm_message": "该软盘存在缺失的方块，是否继续展开？",
+  "gui.hexie.assembly_bench.missing_blocks_confirm_no": "不要",
   "gui.hexie.blueprint_table.window_title": "蓝图档案管理器",
   "gui.hexie.mac.unsupported_floppy_only": "不支持的物品：仅接受和谐软盘",
   "gui.hexie.mac.unsupported_media": "不支持的物品：仅接受和谐软盘或磁光盘",
@@ -451,5 +456,9 @@
   "gui.hexie.free_paint_omni.share_empty": "CRHpanel 目录中暂无万象方块 .crhpanel 文件",
   "gui.hexie.free_paint_omni.share_code_copied": "已复制万象方块分享码（共 %d 字符）",
   "message.hexie.asset.transfer_failed": "资源传输失败或队列已满，请稍后重试。",
-  "message.hexie.paint.missing_image": "图片缺失或保存失败，未应用更改。请重新导入图片后再试。"
+  "message.hexie.paint.missing_image": "图片缺失或保存失败，未应用更改。请重新导入图片后再试。",
+  "block.hexie.custom_driving_console": "自定义驾驶台",
+  "item.hexie.custom_driving_console": "自定义驾驶台",
+  "gui.hexie.custom_console.title": "自定义驾驶台",
+  "gui.hexie.custom_console.create_freq.title": "机械动力无线频率"
 }

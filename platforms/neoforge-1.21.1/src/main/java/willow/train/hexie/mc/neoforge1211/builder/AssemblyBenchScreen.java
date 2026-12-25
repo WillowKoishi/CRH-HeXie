@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.function.IntConsumer;
+import javax.annotation.Nullable;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.renderer.RenderType;
@@ -335,9 +336,9 @@ public final class AssemblyBenchScreen extends TextInputScreen<AssemblyBenchMenu
         if (overwriteConfirmOpen) {
             if (button == 0) {
                 ConfirmDialogLayout layout = computeConfirmDialogLayout();
-                if (isInRect(mouseX, mouseY, layout.yesX(), layout.btnY(), CONFIRM_YES_BTN_W, CONFIRM_BTN_H)) {
+                if (isInRect(mouseX, mouseY, layout.yesX(), layout.btnY(), layout.yesW(), CONFIRM_BTN_H)) {
                     playUiClickSound();
-                    int requiredClicks = overwriteConfirmKind == BuilderNetworkHandlers.CONFIRM_KIND_CREATE_CONVERT ? 1 : 2;
+                    int requiredClicks = overwriteConfirmKind == BuilderNetworkHandlers.CONFIRM_KIND_OVERWRITE_TWO_CLICK ? 2 : 1;
                     if (++overwriteConfirmClicks >= requiredClicks) {
                         resolveOverwriteConfirm(true);
                     }
@@ -501,25 +502,38 @@ public final class AssemblyBenchScreen extends TextInputScreen<AssemblyBenchMenu
 
     private record ConfirmDialogLayout(
             int dx, int dy, int dw, int dh,
+            @Nullable Component title, int titleY,
             List<FormattedCharSequence> lines,
-            int textStartY, int yesX, int noX, int btnY) {}
+            int textStartY, int yesX, int yesW, int noX, int btnY) {}
 
     private ConfirmDialogLayout computeConfirmDialogLayout() {
-        Component msg = Component.translatable(
-                overwriteConfirmKind == BuilderNetworkHandlers.CONFIRM_KIND_CREATE_CONVERT
-                        ? "gui.hexie.assembly_bench.create_confirm_message"
-                        : "gui.hexie.assembly_bench.overwrite_confirm_message");
+        boolean missingBlocks = overwriteConfirmKind == BuilderNetworkHandlers.CONFIRM_KIND_MISSING_BLOCKS;
+        Component dialogTitle = missingBlocks
+                ? Component.translatable("gui.hexie.assembly_bench.missing_blocks_confirm_title")
+                : null;
+        Component msg = Component.translatable(switch (overwriteConfirmKind) {
+            case BuilderNetworkHandlers.CONFIRM_KIND_CREATE_CONVERT ->
+                    "gui.hexie.assembly_bench.create_confirm_message";
+            case BuilderNetworkHandlers.CONFIRM_KIND_MISSING_BLOCKS ->
+                    "gui.hexie.assembly_bench.missing_blocks_confirm_message";
+            default -> "gui.hexie.assembly_bench.overwrite_confirm_message";
+        });
         List<FormattedCharSequence> lines = font.split(msg, CONFIRM_DIALOG_W - 24);
         int textHeight = Math.max(1, lines.size()) * 11;
-        int dh = Math.max(76, 16 + textHeight + 12 + CONFIRM_BTN_H + 12);
+        int topPadding = dialogTitle != null ? 28 : 16;
+        int minHeight = dialogTitle != null ? 82 : 76;
+        int dh = Math.max(minHeight, topPadding + textHeight + 12 + CONFIRM_BTN_H + 12);
         int dx = leftPos + MacClassicUi.SCREEN_X + (MacClassicUi.SCREEN_W - CONFIRM_DIALOG_W) / 2;
         int dy = topPos + MacClassicUi.SCREEN_Y + (MacClassicUi.SCREEN_H - dh) / 2;
-        int textStartY = dy + 16;
+        int titleY = dy + 13;
+        int textStartY = dy + topPadding;
         int btnY = dy + dh - CONFIRM_BTN_H - 11;
-        int totalBtnW = CONFIRM_YES_BTN_W + CONFIRM_BTN_GAP + CONFIRM_NO_BTN_W;
+        int yesW = missingBlocks ? CONFIRM_NO_BTN_W : CONFIRM_YES_BTN_W;
+        int totalBtnW = yesW + CONFIRM_BTN_GAP + CONFIRM_NO_BTN_W;
         int yesX = dx + (CONFIRM_DIALOG_W - totalBtnW) / 2;
-        int noX = yesX + CONFIRM_YES_BTN_W + CONFIRM_BTN_GAP;
-        return new ConfirmDialogLayout(dx, dy, CONFIRM_DIALOG_W, dh, lines, textStartY, yesX, noX, btnY);
+        int noX = yesX + yesW + CONFIRM_BTN_GAP;
+        return new ConfirmDialogLayout(
+                dx, dy, CONFIRM_DIALOG_W, dh, dialogTitle, titleY, lines, textStartY, yesX, yesW, noX, btnY);
     }
 
     private void renderOverwriteConfirmDialog(GuiGraphics gui, int mouseX, int mouseY) {
@@ -539,6 +553,11 @@ public final class AssemblyBenchScreen extends TextInputScreen<AssemblyBenchMenu
             gui.renderOutline(dx, dy, dw, dh, MacClassicUi.COL_INK);
             gui.renderOutline(dx + 2, dy + 2, dw - 4, dh - 4, MacClassicUi.COL_INK);
 
+            if (layout.title() != null) {
+                int tw = font.width(layout.title());
+                gui.drawString(font, layout.title(), dx + (dw - tw) / 2, layout.titleY(), MacClassicUi.COL_ALERT_RED, false);
+            }
+
             int ty = layout.textStartY();
             for (FormattedCharSequence line : layout.lines()) {
                 int lw = font.width(line);
@@ -546,21 +565,24 @@ public final class AssemblyBenchScreen extends TextInputScreen<AssemblyBenchMenu
                 ty += 11;
             }
 
-            boolean yesHovered = isInRect(mouseX, mouseY, layout.yesX(), layout.btnY(), CONFIRM_YES_BTN_W, CONFIRM_BTN_H);
+            boolean yesHovered = isInRect(mouseX, mouseY, layout.yesX(), layout.btnY(), layout.yesW(), CONFIRM_BTN_H);
             boolean noHovered = isInRect(mouseX, mouseY, layout.noX(), layout.btnY(), CONFIRM_NO_BTN_W, CONFIRM_BTN_H);
-            Component yesLabel = overwriteConfirmKind == BuilderNetworkHandlers.CONFIRM_KIND_CREATE_CONVERT
-                    ? Component.translatable("gui.hexie.assembly_bench.overwrite_confirm_yes")
-                    : Component.translatable(overwriteConfirmClicks == 0
+            Component yesLabel = overwriteConfirmKind == BuilderNetworkHandlers.CONFIRM_KIND_OVERWRITE_TWO_CLICK
+                    ? Component.translatable(overwriteConfirmClicks == 0
                             ? "gui.hexie.assembly_bench.overwrite_confirm_yes_2"
-                            : "gui.hexie.assembly_bench.overwrite_confirm_yes_1");
+                            : "gui.hexie.assembly_bench.overwrite_confirm_yes_1")
+                    : Component.translatable("gui.hexie.assembly_bench.overwrite_confirm_yes");
+            Component noLabel = overwriteConfirmKind == BuilderNetworkHandlers.CONFIRM_KIND_MISSING_BLOCKS
+                    ? Component.translatable("gui.hexie.assembly_bench.missing_blocks_confirm_no")
+                    : Component.translatable("gui.hexie.assembly_bench.overwrite_confirm_no");
 
             MacClassicUi.drawMacButton(gui, font,
-                    layout.yesX(), layout.btnY(), CONFIRM_YES_BTN_W, CONFIRM_BTN_H,
+                    layout.yesX(), layout.btnY(), layout.yesW(), CONFIRM_BTN_H,
                     yesLabel,
                     true, yesHovered, false);
             MacClassicUi.drawMacButton(gui, font,
                     layout.noX(), layout.btnY(), CONFIRM_NO_BTN_W, CONFIRM_BTN_H,
-                    Component.translatable("gui.hexie.assembly_bench.overwrite_confirm_no"),
+                    noLabel,
                     true, noHovered, true);
         } finally {
             gui.pose().popPose();

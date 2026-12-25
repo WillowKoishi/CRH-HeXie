@@ -693,9 +693,47 @@ public final class CustomClientAssetCache {
             String texId = CustomSceneEmitter.defaultOmniFaceTexId(pf);
             map.put(texId, toTextureSpec(texId, defaultOmniFaceRgba(pf)));
         }
+        for (var desk : willow.train.hexie.traincontrol.customconsole.CustomConsoleCatalog.deskStyles()) {
+            if (desk.customModel() || desk.paintTextureId().isEmpty() || desk.resourceTexturePath().isEmpty()) continue;
+            DynamicTextureSpec spec = loadResourceTextureSpec(desk.paintTextureId(), desk.resourceTexturePath());
+            if (spec != null) map.put(desk.paintTextureId(), spec);
+        }
         Map<String, DynamicTextureSpec> immutable = java.util.Collections.unmodifiableMap(map);
         cachedBuiltinDefaultSpecs = immutable;
         return immutable;
+    }
+
+    private static DynamicTextureSpec loadResourceTextureSpec(String textureId, String resourcePath) {
+        DynamicTextureSpec cached = CACHED_TEXTURE_SPECS.get(textureId);
+        if (cached != null) return cached;
+        Minecraft mc = safeMinecraft();
+        if (mc == null || mc.getResourceManager() == null) return null;
+        ResourceLocation rl = ResourceLocation.fromNamespaceAndPath(HexieCore.MOD_ID, resourcePath);
+        try {
+            var resOpt = mc.getResourceManager().getResource(rl);
+            if (resOpt.isEmpty()) return null;
+            try (InputStream in = resOpt.get().open()) {
+                BufferedImage img = ImageIO.read(in);
+                if (img == null) return null;
+                int w = img.getWidth(), h = img.getHeight();
+                byte[] rgba = new byte[w * h * 4];
+                int idx = 0;
+                for (int y = 0; y < h; y++) {
+                    for (int x = 0; x < w; x++) {
+                        int argb = img.getRGB(x, y);
+                        rgba[idx++] = (byte) ((argb >>> 16) & 0xFF);
+                        rgba[idx++] = (byte) ((argb >>> 8) & 0xFF);
+                        rgba[idx++] = (byte) (argb & 0xFF);
+                        rgba[idx++] = (byte) ((argb >>> 24) & 0xFF);
+                    }
+                }
+                DynamicTextureSpec built = DynamicTextureSpec.tightTopDown(textureId, 1L, w, h, rgba);
+                CACHED_TEXTURE_SPECS.put(textureId, built);
+                return built;
+            }
+        } catch (Exception ignored) {
+            return null;
+        }
     }
 
     public static DynamicTextureSpec toTextureSpec(String textureId, CustomClientAssetManager.RgbaImage img) {

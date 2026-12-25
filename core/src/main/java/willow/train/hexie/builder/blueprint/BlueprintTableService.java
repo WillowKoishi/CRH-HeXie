@@ -226,7 +226,8 @@ public final class BlueprintTableService {
             return StorageMediaRef.fromArchive(ref.mediaKind(), ref.archiveHash(), source);
         }
         CrhArchive updated = new CrhArchive(source.kind(), title, author, trainName, source.createdAtMs(),
-                source.modVersion(), source.floorHeight(), source.carriages(), source.couplings(), source.embeddedAssets());
+                source.modVersion(), source.floorHeight(), source.carriages(), source.couplings(),
+                source.embeddedAssets(), source.trainState());
         byte[] bytes = CrhArchiveCodec.encode(updated);
         CrhArchiveCodec.decode(bytes);
         AssetHash hash = store.put(AssetKind.CRH_ARCHIVE, bytes);

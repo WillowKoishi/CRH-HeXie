@@ -189,24 +189,46 @@ public final class NeoForgeWorldRenderBridge {
     private long lastFreePaintPreviewSig = Long.MIN_VALUE;
     private MediaDeployPreview mediaPreview;
 
-    private static final HandleLookup WORLD_HANDLE_LOOKUP = (trainId, carriageId, cell, stateData) -> {
-        if (cell != null) {
-            Optional<HandleState> synced = NeoForgeCabClientController.syncedHandleStateForCab(
-                    CabCaptureController.NO_CARRIAGE, cell);
-            if (synced.isEmpty()) {
-                Minecraft mc = Minecraft.getInstance();
-                ClientLevel level = mc != null ? mc.level : null;
-                if (level != null) {
-                    UUID benchTrainId = CabServerSessionManager.ConsoleKey.benchTrainId(
-                            level.dimension().location().toString(), cell);
-                    synced = NeoForgeCabClientController.syncedHandleStateForCab(benchTrainId, cell);
+    private static final HandleLookup WORLD_HANDLE_LOOKUP = new HandleLookup() {
+        @Override
+        public HandleState forConsole(UUID trainId, UUID carriageId, Cell cell, BlockStateData stateData) {
+            if (cell != null) {
+                Optional<HandleState> synced = NeoForgeCabClientController.syncedHandleStateForCab(
+                        CabCaptureController.NO_CARRIAGE, cell);
+                if (synced.isEmpty()) {
+                    Minecraft mc = Minecraft.getInstance();
+                    ClientLevel level = mc != null ? mc.level : null;
+                    if (level != null) {
+                        UUID benchTrainId = CabServerSessionManager.ConsoleKey.benchTrainId(
+                                level.dimension().location().toString(), cell);
+                        synced = NeoForgeCabClientController.syncedHandleStateForCab(benchTrainId, cell);
+                    }
+                }
+                if (synced.isPresent()) {
+                    return synced.get();
                 }
             }
-            if (synced.isPresent()) {
-                return synced.get();
-            }
+            return CarriageDynamicVisualEmitter.handleStateFromCellData(stateData);
         }
-        return CarriageDynamicVisualEmitter.handleStateFromCellData(stateData);
+
+        @Override
+        public Map<String, Integer> forCustomConsole(UUID trainId, UUID carriageId, Cell cell, BlockStateData stateData) {
+            if (cell != null) {
+                Map<String, Integer> synced = NeoForgeCabClientController.syncedCustomControlValues(
+                        CabCaptureController.NO_CARRIAGE, cell);
+                if (synced.isEmpty()) {
+                    Minecraft mc = Minecraft.getInstance();
+                    ClientLevel level = mc != null ? mc.level : null;
+                    if (level != null) {
+                        UUID benchTrainId = CabServerSessionManager.ConsoleKey.benchTrainId(
+                                level.dimension().location().toString(), cell);
+                        synced = NeoForgeCabClientController.syncedCustomControlValues(benchTrainId, cell);
+                    }
+                }
+                if (!synced.isEmpty()) return synced;
+            }
+            return HandleLookup.super.forCustomConsole(trainId, carriageId, cell, stateData);
+        }
     };
 
     // Client-thread only. Track unresolved dependencies during each static chunk submission.
@@ -1004,8 +1026,36 @@ public final class NeoForgeWorldRenderBridge {
             BlockRenderFrame frame = blockFrame(key);
             var emitter = frame == BlockRenderFrame.WORLD ? worldEmitter
                     : sablePlotBridge.emitterForSubmission(key, worldEmitter);
-            HexieCore.renderer().submit(frame.attach(emitter.emitStaticChunk(key, worldGameTime, b.cells.values(),
-                    chunkStickers, b.benchGizmos.values(), emitter == worldEmitter ? camera : null)));
+            RenderSubmission built = emitter.emitStaticChunk(key, worldGameTime, b.cells.values(),
+                    chunkStickers, b.benchGizmos.values(), emitter == worldEmitter ? camera : null);
+            // Ensure any custom-model driving console textures in this chunk are uploaded to BakedPaintTextureCache
+            java.util.List<DynamicTextureSpec> customConsoleTex = null;
+            for (var wc : b.cells.values()) {
+                var ccOpt = wc.state().payloadAs(willow.train.hexie.base.space.payload.CustomConsoleCellData.class);
+                if (ccOpt.isEmpty() || ccOpt.get().configBytes().length == 0) continue;
+                var ccCfg = willow.train.hexie.traincontrol.customconsole.CustomConsoleCabHost.extractConfig(wc.state());
+                if (ccCfg.hasCustomModel() && ccCfg.customDesk() != null) {
+                    for (String th : ccCfg.customDesk().textureHashes()) {
+                        var rgba = CustomClientAssetCache.rgbaForHash(th);
+                        if (rgba == null) continue;
+                        if (customConsoleTex == null) customConsoleTex = new ArrayList<>();
+                        customConsoleTex.add(CustomClientAssetCache.toWorkbenchSmoothTextureSpec("paint:sm_" + th, th, rgba, false));
+                        customConsoleTex.add(CustomClientAssetCache.toWorkbenchSmoothTextureSpec("paint:sm_tr_" + th, th, rgba, true));
+                    }
+                }
+            }
+            if (customConsoleTex != null && !customConsoleTex.isEmpty()) {
+                List<DynamicTextureSpec> mergedTex = new ArrayList<>(built.dynamicTextures().size() + customConsoleTex.size());
+                mergedTex.addAll(built.dynamicTextures());
+                mergedTex.addAll(customConsoleTex);
+                built = new RenderSubmission(
+                        built.sourceId(), built.frameId(), built.partialTick(),
+                        built.groups(), built.deformedMeshes(), built.lights(),
+                        mergedTex, built.vectorTextSurfaces(), built.viewport3DRequests(),
+                        built.gizmoOverlays(), built.openings(), built.removedGroupIds(),
+                        built.proceduralMeshes());
+            }
+            HexieCore.renderer().submit(frame.attach(built));
         } finally {
             collectingMissing = null;
         }

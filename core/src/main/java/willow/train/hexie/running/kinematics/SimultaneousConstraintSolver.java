@@ -33,7 +33,7 @@ final class SimultaneousConstraintSolver {
 
     private static final int MAX_ITERATIONS = 80;
     // Bound each component so the full XYZ error also fits the saved mount tolerance.
-    private static final double COMPONENT_TOLERANCE = VehicleConstraintSolver.POSITION_TOLERANCE / Math.sqrt(3);
+    static final double COMPONENT_TOLERANCE = VehicleConstraintSolver.POSITION_TOLERANCE / Math.sqrt(3);
 
     Solution solve(List<CarriageDefinition> definitions, List<CouplingConnection> connections,
                    Map<UUID, Double> proposed, Map<UUID, Double> pinned, Solution previous, FixedEndpoint fixedEndpoint) {
@@ -51,6 +51,7 @@ final class SimultaneousConstraintSolver {
         abstract void propose(double[] x, double[] step, double[] candidate);
         abstract Solution solution();
         abstract String worst(double[] residual);
+        Solution resolveResidual(double[] residual) { return null; }
     }
 
     private Solution solve(Constraints problem) {
@@ -83,6 +84,8 @@ final class SimultaneousConstraintSolver {
             if (!accepted) break;
             if (maxAbs(residual) <= COMPONENT_TOLERANCE) return problem.solution();
         }
+        Solution relaxed = problem.resolveResidual(residual);
+        if (relaxed != null) return relaxed;
         throw new ConstraintFailure("Position constraints are incompatible or exceed the solve budget; "
                 + problem.worst(residual) + ". No position was committed.");
     }
@@ -444,7 +447,8 @@ final class SimultaneousConstraintSolver {
             if (VehicleConstraintSolver.length(a.complete().subtract(b.complete()))
                     > VehicleConstraintSolver.allowedCouplerGap(link.first(), link.second())
                     + VehicleConstraintSolver.POSITION_TOLERANCE) {
-                throw new ConstraintFailure("Coupled heads exceed their extension after vertical-axis rotation");
+                throw new ConstraintFailure("Coupled heads exceed their extension after vertical-axis rotation",
+                        link.first().kind().isRigid());
             }
         }
 

@@ -24,6 +24,9 @@ import willow.train.hexie.custom.freeplace.FreePlaceModel;
 import willow.train.hexie.custom.sticker.StickerData.StickerMode;
 import willow.train.hexie.mc.neoforge1211.base.ItemData;
 import willow.train.hexie.mc.neoforge1211.carbody.PanelExtensionBridge;
+import willow.train.hexie.mc.neoforge1211.customconsole.CustomDrivingConsoleBlock;
+import willow.train.hexie.mc.neoforge1211.customconsole.CustomDrivingConsoleBlockEntity;
+import willow.train.hexie.mc.neoforge1211.customconsole.CustomDrivingConsoleItem;
 import willow.train.hexie.mc.neoforge1211.itrains.ITrainsItem;
 
 /**
@@ -63,6 +66,10 @@ public final class NeoForgeCustomRegistries {
             "model_workbench_collider", () -> new ModelWorkbenchColliderBlock(BlockBehaviour.Properties.of()
                     .mapColor(MapColor.NONE).strength(-1.0f, 3600000.0f).noOcclusion().noLootTable().dynamicShape().forceSolidOn()));
 
+    public static final DeferredBlock<CustomDrivingConsoleBlock> CUSTOM_DRIVING_CONSOLE = BLOCKS.register(
+            "custom_driving_console", () -> new CustomDrivingConsoleBlock(BlockBehaviour.Properties.of()
+                    .mapColor(MapColor.METAL).strength(2.0f, 6.0f).sound(SoundType.METAL).noOcclusion().dynamicShape().forceSolidOn()));
+
     // ---- Z9 + Z0-iTrains Items ----
 
     public static final DeferredItem<FreePlaceItem> FREE_PLACE_ITEM = ITEMS.register(
@@ -82,6 +89,9 @@ public final class NeoForgeCustomRegistries {
 
     public static final DeferredItem<ModelWorkbenchItem> MODEL_WORKBENCH_ITEM = ITEMS.register(
             "model_workbench", () -> new ModelWorkbenchItem(MODEL_WORKBENCH.get(), new Item.Properties().stacksTo(1)));
+
+    public static final DeferredItem<CustomDrivingConsoleItem> CUSTOM_DRIVING_CONSOLE_ITEM = ITEMS.register(
+            "custom_driving_console", () -> new CustomDrivingConsoleItem(CUSTOM_DRIVING_CONSOLE.get(), new Item.Properties()));
 
     public static final DeferredItem<FreePaintBrushItem> FREE_PAINT_BRUSH = ITEMS.register(
             "free_paint_brush", () -> new FreePaintBrushItem(new Item.Properties().stacksTo(1)));
@@ -150,6 +160,10 @@ public final class NeoForgeCustomRegistries {
     public static final DeferredHolder<BlockEntityType<?>, BlockEntityType<ModelWorkbenchColliderBlockEntity>> MODEL_WORKBENCH_COLLIDER_BE =
             BLOCK_ENTITIES.register("model_workbench_collider", () -> BlockEntityType.Builder.of(
                     ModelWorkbenchColliderBlockEntity::new, MODEL_WORKBENCH_COLLIDER.get()).build(null));
+
+    public static final DeferredHolder<BlockEntityType<?>, BlockEntityType<CustomDrivingConsoleBlockEntity>> CUSTOM_DRIVING_CONSOLE_BE =
+            BLOCK_ENTITIES.register("custom_driving_console", () -> BlockEntityType.Builder.of(
+                    CustomDrivingConsoleBlockEntity::new, CUSTOM_DRIVING_CONSOLE.get()).build(null));
 
     private NeoForgeCustomRegistries() {}
 

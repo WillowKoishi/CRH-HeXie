@@ -233,7 +233,7 @@ public final class LegacySnapshotMigrationHook {
         }
     }
 
-    private static MissingBlockMigration.BlockCapabilities capabilitiesFor(Registry<Block> registry) {
+    public static MissingBlockMigration.BlockCapabilities capabilitiesFor(Registry<Block> registry) {
         return new MissingBlockMigration.BlockCapabilities() {
             @Override
             public boolean isKnownBlock(BlockId id) {

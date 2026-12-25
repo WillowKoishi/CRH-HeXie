@@ -82,5 +82,7 @@ public interface BlockControl {
 
     interface Button extends BlockControl {
         @Override default boolean accepts(int value) { return value == 0; }
+        /** True for momentary push-buttons held active while pressed and released on mouse/key up. */
+        default boolean isMomentary() { return false; }
     }
 }

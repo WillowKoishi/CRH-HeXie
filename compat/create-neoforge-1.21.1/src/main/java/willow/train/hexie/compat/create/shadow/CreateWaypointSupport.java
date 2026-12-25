@@ -9,6 +9,7 @@ import com.simibubi.create.content.trains.graph.TrackEdge;
 import com.simibubi.create.content.trains.graph.TrackGraph;
 import com.simibubi.create.content.trains.graph.TrackNode;
 import com.simibubi.create.content.trains.schedule.Schedule;
+import com.simibubi.create.content.trains.schedule.destination.ChangeThrottleInstruction;
 import com.simibubi.create.content.trains.schedule.destination.DestinationInstruction;
 import com.simibubi.create.content.trains.signal.TrackEdgePoint;
 import com.simibubi.create.content.trains.station.GlobalStation;
@@ -50,13 +51,22 @@ public final class CreateWaypointSupport {
                 && currentInstruction(train);
     }
 
+    private record Step(DestinationInstruction instruction, double exitLimitKmh) {}
+    private record Following(double firstExitLimitKmh, List<Step> steps) {}
+
     public static List<DestinationInstruction> followingDestinations(Train train) {
-        if (train == null || train.runtime == null) return List.of();
+        return followingSteps(train).steps().stream().map(Step::instruction).toList();
+    }
+
+    private static Following followingSteps(Train train) {
+        if (train == null || train.runtime == null) return new Following(-1.0, List.of());
         Schedule schedule = train.runtime.getSchedule();
-        if (schedule == null || schedule.entries.isEmpty()) return List.of();
+        if (schedule == null || schedule.entries.isEmpty()) return new Following(-1.0, List.of());
         int start = train.runtime.currentEntry;
-        if (start < 0 || start >= schedule.entries.size()) return List.of();
-        List<DestinationInstruction> result = new ArrayList<>();
+        if (start < 0 || start >= schedule.entries.size()) return new Following(-1.0, List.of());
+        double firstExitLimit = -1.0;
+        List<DestinationInstruction> destinations = new ArrayList<>();
+        List<Double> exitLimits = new ArrayList<>();
         for (int offset = 1; offset <= schedule.entries.size(); offset++) {
             int index = start + offset;
             if (index >= schedule.entries.size()) {
@@ -64,11 +74,27 @@ public final class CreateWaypointSupport {
                 index %= schedule.entries.size();
             }
             var instruction = schedule.entries.get(index).instruction;
+            if (instruction instanceof ChangeThrottleInstruction throttle) {
+                double limitKmh = HexieShadowTrain.throttleToLimitKmh(throttle.getThrottle());
+                if (limitKmh >= 0.0) {
+                    if (destinations.isEmpty()) {
+                        firstExitLimit = limitKmh;
+                    } else {
+                        exitLimits.set(exitLimits.size() - 1, limitKmh);
+                    }
+                }
+                continue;
+            }
             if (!(instruction instanceof DestinationInstruction destination)) continue;
-            result.add(destination);
+            destinations.add(destination);
+            exitLimits.add(-1.0);
             if (!WAYPOINT.equals(instruction.getId())) break;
         }
-        return List.copyOf(result);
+        List<Step> steps = new ArrayList<>(destinations.size());
+        for (int i = 0; i < destinations.size(); i++) {
+            steps.add(new Step(destinations.get(i), exitLimits.get(i)));
+        }
+        return new Following(firstExitLimit, List.copyOf(steps));
     }
 
     public static String nextStationLabel(Train train) {
@@ -142,14 +168,14 @@ public final class CreateWaypointSupport {
 
     /** Reuse the search beyond a waypoint. Always start signal traversal from the live train. */
     static final class PreviewCache {
-        private record Stop(boolean waypoint, String filter) {
-            Stop(DestinationInstruction instruction) {
-                this(isWaypointInstruction(instruction), instruction.getFilter());
+        private record Stop(boolean waypoint, String filter, double exitLimitKmh) {
+            Stop(Step step) {
+                this(isWaypointInstruction(step.instruction()), step.instruction().getFilter(), step.exitLimitKmh());
             }
         }
 
         private record Route(TrackGraph graph, Schedule schedule, int entry, long generation, long revision,
-                             Turnouts path, List<Stop> stops, Preview base) {}
+                             Turnouts path, double firstExitLimitKmh, List<Stop> stops, Preview base) {}
         private Route route;
 
         Preview observe(Train train, long generation, long revision) {
@@ -158,19 +184,28 @@ public final class CreateWaypointSupport {
                 return null;
             }
             var choices = currentPath(train.navigation);
-            var next = followingDestinations(train).stream().map(Stop::new).toList();
+            var following = followingSteps(train);
+            var next = following.steps().stream().map(Stop::new).toList();
             if (route != null && route.graph == train.graph && route.schedule == train.runtime.getSchedule()
                     && route.entry == train.runtime.currentEntry && route.generation == generation
-                    && route.revision == revision && route.path.matches(choices) && route.stops.equals(next)) {
+                    && route.revision == revision && route.path.matches(choices)
+                    && Double.compare(route.firstExitLimitKmh, following.firstExitLimitKmh()) == 0
+                    && route.stops.equals(next)) {
                 var moved = route.base.fromCurrentPosition(train);
                 if (moved != null) return moved;
             }
             var preview = preview(train);
-            route = preview == null || preview.station() == null || !preview.legs().getLast().reached() ? null
+            route = preview == null || !preview.legs().getLast().reached()
+                    || (preview.station() == null && !following.steps().isEmpty()) ? null
                     : new Route(train.graph, train.runtime.getSchedule(), train.runtime.currentEntry,
-                            generation, revision, new Turnouts(choices), next, preview);
+                            generation, revision, new Turnouts(choices), following.firstExitLimitKmh(), next, preview);
             return preview;
         }
+    }
+
+    @FunctionalInterface
+    public interface LimitListener {
+        void onSpeedLimit(double distanceM, double limitKmh);
     }
 
     private record Leg(
@@ -178,7 +213,8 @@ public final class CreateWaypointSupport {
             Navigation navigation,
             GlobalStation destination,
             double distance,
-            boolean reached) {}
+            boolean reached,
+            double exitLimitKmh) {}
 
     public record Preview(
             TrackGraph graph,
@@ -206,11 +242,16 @@ public final class CreateWaypointSupport {
             double remaining = first.distance() - travelled;
             if (!(remaining >= 0 && remaining <= DISPLAY_DISTANCE)) return null;
             var updated = new ArrayList<>(legs);
-            updated.set(0, new Leg(copyPoint(now), nav, first.destination(), remaining, true));
+            updated.set(0, new Leg(copyPoint(now), nav, first.destination(), remaining, true, first.exitLimitKmh()));
             return new Preview(graph, direction, List.copyOf(updated), station, stationDistance - travelled, blocked);
         }
 
         public void traverse(double maximumDistance, TravellingPoint.IEdgePointListener listener) {
+            traverse(maximumDistance, listener, null);
+        }
+
+        public void traverse(double maximumDistance, TravellingPoint.IEdgePointListener listener,
+                             LimitListener limitListener) {
             double offset = 0.0;
             Map<TrackEdgePoint, Double> seen = new IdentityHashMap<>();
             for (Leg leg : legs) {
@@ -224,19 +265,26 @@ public final class CreateWaypointSupport {
                         leg.navigation().controlSignalScout(),
                         (distance, event) -> {
                             if (base + distance > maximumDistance || distance > leg.distance() + 1e-7) return true;
+                            boolean atLegDest = event.getFirst() == leg.destination()
+                                    && leg.destination().canApproachFrom(event.getSecond().getSecond());
                             Double previous = seen.put(event.getFirst(), base + distance);
                             if (previous != null && Math.abs(previous - base - distance) < 1e-7) {
-                                return event.getFirst() == leg.destination();
+                                return atLegDest;
                             }
                             if (listener.test(base + distance, event)) {
                                 stopped[0] = true;
                                 return true;
                             }
-                            return event.getFirst() == leg.destination();
+                            return atLegDest;
                         },
                         point.ignoreTurns());
-                if (stopped[0] || !leg.reached() || offset + leg.distance() >= maximumDistance) break;
+                if (stopped[0] || !leg.reached()) break;
                 offset += leg.distance();
+                if (offset > maximumDistance) break;
+                if (limitListener != null && leg.exitLimitKmh() >= 0.0) {
+                    limitListener.onSpeedLimit(offset, leg.exitLimitKmh());
+                }
+                if (offset >= maximumDistance) break;
             }
         }
     }
@@ -269,18 +317,22 @@ public final class CreateWaypointSupport {
 
         @Override
         public boolean test(Double distance, Pair<TrackEdgePoint, Couple<TrackNode>> event) {
-            if (event.getFirst() != destination) return false;
+            if (event.getFirst() != destination || !destination.canApproachFrom(event.getSecond().getSecond())) {
+                return false;
+            }
             measured = distance;
             return true;
         }
 
-        Leg measure(TravellingPoint point, TrackGraph graph, Navigation navigation, int direction, double remaining) {
+        Leg measure(TravellingPoint point, TrackGraph graph, Navigation navigation, int direction,
+                    double remaining, double exitLimitKmh) {
             var origin = copyPoint(point);
             double estimate = Math.max(0.0, navigation.distanceToDestination);
             point.travel(graph, Math.min(remaining, estimate + 50.0) * direction,
                     navigation.controlSignalScout(), this, point.ignoreTurns());
             boolean reached = Double.isFinite(measured);
-            return new Leg(origin, navigation, destination, reached ? measured : Math.min(remaining, estimate), reached);
+            return new Leg(origin, navigation, destination,
+                    reached ? measured : Math.min(remaining, estimate), reached, exitLimitKmh);
         }
     }
 
@@ -292,9 +344,10 @@ public final class CreateWaypointSupport {
         if (start == null || start.edge == null) return null;
 
         TrackGraph graph = RailxCompat.connected(train.graph);
+        Following following = followingSteps(train);
         TravellingPoint probe = copyPoint(start);
         var first = new LegSearch(train.navigation.destination).measure(
-                probe, graph, train.navigation, direction, DISPLAY_DISTANCE);
+                probe, graph, train.navigation, direction, DISPLAY_DISTANCE, following.firstExitLimitKmh());
         if (!first.reached()) return null;
         List<Leg> legs = new ArrayList<>();
         legs.add(first);
@@ -303,7 +356,8 @@ public final class CreateWaypointSupport {
         double stopDist = Double.NaN;
         boolean blocked = false;
 
-        for (DestinationInstruction nextInst : followingDestinations(train)) {
+        for (Step step : following.steps()) {
+            DestinationInstruction nextInst = step.instruction();
             if (totalDist >= DISPLAY_DISTANCE) break;
             var filter = Pattern.compile(nextInst.getFilterForRegex());
             ArrayList<GlobalStation> candidates = new ArrayList<>();
@@ -324,7 +378,7 @@ public final class CreateWaypointSupport {
             }
             previewNav.select(discovered);
             var leg = new LegSearch(discovered.destination).measure(
-                    probe, graph, previewNav, direction, DISPLAY_DISTANCE - totalDist);
+                    probe, graph, previewNav, direction, DISPLAY_DISTANCE - totalDist, step.exitLimitKmh());
             legs.add(leg);
             totalDist += leg.distance();
             if (!isWaypointInstruction(nextInst)) {

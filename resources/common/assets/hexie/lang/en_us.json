@@ -18,6 +18,8 @@
   "gui.hexie.media.train_name": "Train name",
   "gui.hexie.media.unnamed_train": "Unnamed Train",
   "tooltip.hexie.media.train_name": "Train · %s",
+  "tooltip.hexie.media.owner": "Train owner: %s",
+  "tooltip.hexie.media.native_schedule": "Includes native schedule",
   "gui.hexie.media.author": "Author",
   "gui.hexie.media.nickname": "Use player name",
   "gui.hexie.media.suffix": "Suffix",
@@ -205,6 +207,9 @@
   "gui.hexie.assembly_bench.overwrite_confirm_yes_1": "Confirm (1x)",
   "gui.hexie.assembly_bench.overwrite_confirm_no": "No",
   "gui.hexie.assembly_bench.create_confirm_message": "Loading a Create schematic will remove all glue from the loaded copy (the original schematic will not be modified) and convert its bogeys into HeXie bogeys. Continue?",
+  "gui.hexie.assembly_bench.missing_blocks_confirm_title": "Warning",
+  "gui.hexie.assembly_bench.missing_blocks_confirm_message": "This floppy disk contains missing blocks. Continue expanding?",
+  "gui.hexie.assembly_bench.missing_blocks_confirm_no": "No",
   "gui.hexie.blueprint_table.window_title": "Blueprint Disk Manager",
   "gui.hexie.mac.unsupported_floppy_only": "Unsupported item: Harmony Floppy only",
   "gui.hexie.mac.unsupported_media": "Unsupported item: Floppy or Magneto-Optical Disc only",
@@ -451,5 +456,9 @@
   "gui.hexie.free_paint_omni.share_empty": "No omni .crhpanel files in CRHpanel folder",
   "gui.hexie.free_paint_omni.share_code_copied": "Copied omni share code (%d chars)",
   "message.hexie.asset.transfer_failed": "Asset transfer failed or the queue is full. Please try again shortly.",
-  "message.hexie.paint.missing_image": "An image is missing or could not be saved. Reimport it and try again; changes were not applied."
+  "message.hexie.paint.missing_image": "An image is missing or could not be saved. Reimport it and try again; changes were not applied.",
+  "block.hexie.custom_driving_console": "Custom Driving Console",
+  "item.hexie.custom_driving_console": "Custom Driving Console",
+  "gui.hexie.custom_console.title": "Custom Driving Console",
+  "gui.hexie.custom_console.create_freq.title": "Create Wireless Frequency"
 }

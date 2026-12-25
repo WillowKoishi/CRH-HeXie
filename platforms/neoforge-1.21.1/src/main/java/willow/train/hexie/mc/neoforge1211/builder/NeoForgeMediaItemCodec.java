@@ -114,8 +114,10 @@ public final class NeoForgeMediaItemCodec {
                 ? BogeyTuning.clampHeight(tag.getInt("FloorHeight"))
                 : BogeyTuning.DEFAULT_HEIGHT;
         if (kind == StorageMediaRef.MediaKind.FLOPPY) carriages = 1;
+        String ownerName = tag.contains("TrainOwner", Tag.TAG_STRING) ? tag.getString("TrainOwner") : "";
+        boolean hasNativeSchedule = tag.getBoolean("NativeSchedule");
         return new StorageMediaRef(kind, hash, title, tag.getString("Author"), tag.getString("TrainName"),
-                carriages, blocks, len, floorH);
+                carriages, blocks, len, floorH, ownerName, hasNativeSchedule);
     }
 
     public static CompoundTag writeTag(StorageMediaRef ref) {
@@ -129,6 +131,8 @@ public final class NeoForgeMediaItemCodec {
         tag.putString("Title", ref.title());
         tag.putString("Author", ref.author());
         if (!ref.trainName().isEmpty()) tag.putString("TrainName", ref.trainName());
+        if (!ref.ownerName().isEmpty()) tag.putString("TrainOwner", ref.ownerName());
+        if (ref.hasNativeSchedule()) tag.putBoolean("NativeSchedule", true);
         tag.putInt("CarriageCount", ref.carriageCount());
         tag.putInt("BlockCount", ref.blockCount());
         tag.putDouble("TotalLength", ref.totalLengthMeters());

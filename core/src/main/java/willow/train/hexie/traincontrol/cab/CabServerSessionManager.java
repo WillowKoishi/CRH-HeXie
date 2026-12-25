@@ -19,9 +19,11 @@ import willow.train.hexie.base.picking.BlockControl;
 import willow.train.hexie.base.picking.CaptureSession;
 import willow.train.hexie.base.picking.ControlInput;
 import willow.train.hexie.base.picking.ControlInputLayout;
+import willow.train.hexie.base.picking.ControlState;
 import willow.train.hexie.base.space.BlockId;
 import willow.train.hexie.base.space.BlockStateData;
 import willow.train.hexie.base.space.payload.ConsoleCellData;
+import willow.train.hexie.base.space.payload.CustomConsoleCellData;
 import willow.train.hexie.base.spatial.model.Cell;
 import willow.train.hexie.base.spatial.model.Face;
 import willow.train.hexie.base.spatial.model.Vec;
@@ -34,6 +36,8 @@ import willow.train.hexie.traincontrol.cab.CabInteractionProtocol.CaptureResultM
 import willow.train.hexie.traincontrol.cab.CabInteractionProtocol.HandleStateMsg;
 import willow.train.hexie.traincontrol.cab.CabInteractionProtocol.KeyboardStateMsg;
 import willow.train.hexie.traincontrol.cab.DrivingConsoleVisualEmitter.ConsoleKind;
+import willow.train.hexie.traincontrol.customconsole.CustomConsoleCabHost;
+import willow.train.hexie.traincontrol.spi.CabTerminalModule;
 import willow.train.hexie.traincontrol.spi.TrainControlInput;
 
 /**
@@ -523,14 +527,46 @@ public final class CabServerSessionManager {
                 false, normalized.deskEnabled(), false, normalized.surface(desk).positions());
     }
 
+    /** Extracts {@link ConsoleCellData} from either a standard console or a {@link CustomConsoleCellData} block. */
+    public static Optional<ConsoleCellData> extractConsoleCellData(BlockStateData state) {
+        if (state == null) return Optional.empty();
+        var cc = state.payloadAs(CustomConsoleCellData.class);
+        if (cc.isPresent()) return Optional.of(cc.get().cabState());
+        return state.payloadAs(ConsoleCellData.class);
+    }
+
+    /** Updates a console block's cab state while preserving any {@link CustomConsoleCellData} config &amp; asset hashes. */
+    public static BlockStateData mergeConsolePayload(BlockStateData existing, ConsoleCellData cabData) {
+        if (existing == null || cabData == null) return existing;
+        var cc = existing.payloadAs(CustomConsoleCellData.class);
+        if (cc.isPresent()) {
+            return existing.withPayload(cc.get().withCabState(cabData));
+        }
+        return existing.withPayload(cabData);
+    }
+
     /** Restores a normalized {@link CabState} from Z0 typed {@link ConsoleCellData}. */
     public static CabState fromConsoleCellData(ConsoleCellData data, ConsoleKind kind) {
+        return fromConsoleCellData(data, kind, null);
+    }
+
+    /** Restores a normalized {@link CabState} using the block's live {@link CabControlHost#trainControl(BlockStateData)}. */
+    public static CabState fromConsoleCellData(ConsoleCellData data, ConsoleKind kind, BlockStateData blockState) {
         ConsoleKind effective = kind == null ? ConsoleKind.CRH2A_STANDARD : kind;
         if (data == null) {
+            if (effective == ConsoleKind.CUSTOM && blockState != null) {
+                CabTrainControl desk = CustomConsoleCabHost.INSTANCE.trainControl(blockState);
+                CabState base = hostFor(effective).createCabModule().state();
+                CabState normalized = CabDeskControls.normalize(desk, base);
+                return new CabState(normalized.input(), normalized.mode(), normalized.brakes(),
+                        false, normalized.deskEnabled(), false, normalized.surface(desk).positions());
+            }
             return defaultCabState(effective);
         }
-        CabTrainControl desk = CabControlLayouts.trainControlFor(effective);
-        boolean simple = desk == CabTrainControl.NONE || data.simple();
+        CabTrainControl desk = (effective == ConsoleKind.CUSTOM && blockState != null)
+                ? CustomConsoleCabHost.INSTANCE.trainControl(blockState)
+                : CabControlLayouts.trainControlFor(effective);
+        boolean simple = (effective == ConsoleKind.CRH2A_STANDARD) || data.simple();
         Map<String, Integer> rawControls = data.controlValues();
         Map<String, Integer> handlePositions = rawControls;
         if (rawControls.containsKey(ConsoleCellData.INPUT_SEQUENCE_KEY)
@@ -542,7 +578,7 @@ public final class CabServerSessionManager {
         }
         CabState raw = new CabState(
                 new CabState.Input(data.power(), data.brake(), data.reverser()),
-                desk != CabTrainControl.NONE && data.automatic() ? CabState.Mode.AUTOMATIC : CabState.Mode.MANUAL,
+                effective != ConsoleKind.CRH2A_STANDARD && data.automatic() ? CabState.Mode.AUTOMATIC : CabState.Mode.MANUAL,
                 new CabState.BrakeState(
                         data.serviceBrake(),
                         data.emergencyHandle(),
@@ -690,7 +726,7 @@ public final class CabServerSessionManager {
             if (!(control instanceof BlockControl.Handle handle) || !handle.hasSpringReturn()) return noChange();
 
             CabState state = peekState(target);
-            Set<String> held = acceptsHeld(validSession(), layout(state)) ? msg.input().held() : Set.of();
+            Set<String> held = acceptsHeld(validSession(), layout(state), host) ? msg.input().held() : Set.of();
             ControlInput release = CabControlLayouts.normalizeInput(host, target.blockState(), state,
                     new ControlInput(handle.id(), 0, ControlInput.Kind.RELEASE_HANDLE, held));
             return release == null ? noChange() : execute(release, state);
@@ -746,8 +782,10 @@ public final class CabServerSessionManager {
             ActionPhase phase = msg.actionPhase();
             ControlInput input = msg.input();
             ControlInputLayout layout = layout(state);
-            boolean bound = phase == ActionPhase.OPERATE && session != null && layout.accepts(input, msg.seated());
-            if (!bound && (!acceptsHeld(session, layout) || !allowsPhysical(host))) return reject();
+            boolean bound = phase == ActionPhase.OPERATE && session != null
+                    && (layout.accepts(input, msg.seated())
+                            || (!input.hasCommand() && acceptsHeld(session, layout, host)));
+            if (!bound && (!acceptsHeld(session, layout, host) || !allowsPhysical(host))) return reject();
 
             ControlInput normalized = CabControlLayouts.normalizeInput(host, target.blockState(), state, input);
             if (normalized == null) return reject();
@@ -789,13 +827,23 @@ public final class CabServerSessionManager {
         }
 
         private ControlInputLayout layout(CabState state) {
-            return CabControlLayouts.forConsole(target.kind(), target.facing(), state.simple());
+            return layoutFor(target, state.simple());
         }
 
-        private boolean acceptsHeld(ActiveSession session, ControlInputLayout layout) {
+        private boolean acceptsHeld(ActiveSession session, ControlInputLayout layout, CabControlHost host) {
             Set<String> held = msg.input().held();
-            return held.isEmpty() || (session != null
-                    && layout.accepts(new ControlInput("", 0, ControlInput.Kind.NONE, held), msg.seated()));
+            if (held.isEmpty()) return true;
+            for (String id : held) {
+                if (session != null
+                        && layout.accepts(new ControlInput("", 0, ControlInput.Kind.NONE, Set.of(id)), msg.seated())) {
+                    continue;
+                }
+                BlockControl control = host.control(target.blockState(), id);
+                if (!(control instanceof BlockControl.Button btn) || !btn.isMomentary()) {
+                    return false;
+                }
+            }
+            return true;
         }
 
         private ActionResult execute(ControlInput input, CabState before) {
@@ -1164,7 +1212,7 @@ public final class CabServerSessionManager {
                                 || (r.keyboardMask & SimpleCabControls.APPROACH) != 0;
                         return new TrainControlInput.DeskInput(
                                 r.state,
-                                CabControlLayouts.trainControlFor(r.kind),
+                                hostFor(r.kind).trainControl(r.blockState),
                                 r.directionRelativeToTrain,
                                 r.keyboardMask,
                                 approach);
@@ -1398,9 +1446,11 @@ public final class CabServerSessionManager {
                 broadcasts, releases, false, !record.key.inCarriage());
     }
 
-    /** Verbatim {@code AssembledVehicleCabControl.synchronizeCabDemands}: propagate changed demands to sibling desks. */
+    /** Propagate changed demands to sibling desks. */
     private void synchronizeSiblingCabs(UUID trainId, ConsoleRecord source, CabState before, CabState after,
                                         Set<CabTrainControl.Demand> operated, List<HandleStateMsg> broadcasts) {
+        boolean automaticChanged = before.automatic() != after.automatic();
+        boolean shuntingChanged = before.simple() != after.simple();
         boolean powerChanged = operated.contains(CabTrainControl.Demand.POWER)
                 || before.input().power() != after.input().power();
         boolean brakeChanged = operated.contains(CabTrainControl.Demand.BRAKE)
@@ -1408,7 +1458,7 @@ public final class CabServerSessionManager {
                 || !before.brakes().equals(after.brakes());
         boolean directionChanged = operated.contains(CabTrainControl.Demand.REVERSER)
                 || before.input().reverser() != after.input().reverser();
-        if (!powerChanged && !brakeChanged && !directionChanged) {
+        if (!automaticChanged && !shuntingChanged && !powerChanged && !brakeChanged && !directionChanged) {
             return;
         }
         LinkedHashMap<ConsoleKey, ConsoleRecord> desks = trainDesks.get(trainId);
@@ -1421,6 +1471,30 @@ public final class CabServerSessionManager {
                 continue;
             }
             CabState prev = other.state;
+            if (shuntingChanged) {
+                if (prev.simple() == after.simple() || !hostFor(other.kind).keyboardActions(other.blockState, prev.simple())
+                        .contains(CabControlHost.KeyboardAction.TOGGLE_SIMPLE)) continue;
+                // Match the local toggle without carrying directional keys across layouts.
+                other.state = prev.withSimple(after.simple());
+                other.keyboardMask &= SimpleCabControls.APPROACH;
+                broadcasts.add(other.handleState());
+                continue;
+            }
+            if (automaticChanged) {
+                // The DMI switch must not rebuild handle detents or reset a desk's speed setting.
+                if (prev.mode() == after.mode() || !CabConsoleGeometry.hasDmi(other.kind)) continue;
+                var surface = new ControlState(prev.handlePositions());
+                var request = prev.request().withAutomatic(after.automatic());
+                for (var mount : hostFor(other.kind).surfaceGeometry(other.blockState).mounts()) {
+                    if (mount.module() instanceof CabTerminalModule terminal) {
+                        surface = terminal.restore(surface, request);
+                    }
+                }
+                other.state = new CabState(prev.input(), after.mode(), prev.brakes(), prev.approachHeld(),
+                        prev.deskEnabled(), prev.simple(), surface.positions());
+                broadcasts.add(other.handleState());
+                continue;
+            }
             int relDir = sourceDir * other.directionRelativeToTrain;
             CabState.Input demand = new CabState.Input(
                     powerChanged ? after.input().power() : prev.input().power(),
@@ -1463,6 +1537,10 @@ public final class CabServerSessionManager {
         int beforeMask = rec.keyboardMask;
         CabState released = CabDeskControls.releaseSpringHandles(host, block, before, speed)
                 .withApproach(false);
+        CabState clearedHeld = CabDeskControls.applyHeldUpdate(host, block, released, Set.of(), speed);
+        if (clearedHeld != null) {
+            released = clearedHeld;
+        }
         rec.state = released;
         rec.keyboardMask = 0;
         if (!before.equals(released) || beforeMask != 0) {
@@ -1532,10 +1610,21 @@ public final class CabServerSessionManager {
         }
     }
 
+    private static ControlInputLayout layoutFor(ConsoleTarget target, boolean simple) {
+        if (target.kind() == ConsoleKind.CUSTOM) {
+            ControlInputLayout custom = CabControlLayouts.createInputLayout(
+                    CustomConsoleCabHost.INSTANCE, target.blockState(), simple);
+            if (custom != ControlInputLayout.EMPTY) {
+                return custom;
+            }
+        }
+        return CabControlLayouts.forConsole(target.kind(), target.facing(), simple);
+    }
+
     private boolean isCaptureValid(PlayerAuthContext auth, ActiveSession session,
                                    ConsoleTarget target, long nowTick) {
         if (session == null || !session.valid(auth, target, nowTick)) return false;
-        ControlInputLayout layout = CabControlLayouts.forConsole(target.kind(), target.facing(), peekState(target).simple());
+        ControlInputLayout layout = layoutFor(target, peekState(target).simple());
         if (session.seated) return auth.matchesSeatedTarget(target.key()) && layout.seatedCapture();
         return CaptureSession.allowsCapture(layout, false, auth.mayBuild(),
                 hostFor(target.kind()).allowsWorldControl(), session.entryKey)
@@ -1568,7 +1657,8 @@ public final class CabServerSessionManager {
         if (record != null && record.sameInstance(target.blockState().blockId(), target.targetInstanceToken())) {
             return record.state;
         }
-        return fromConsoleCellData(target.blockState().payloadAs(ConsoleCellData.class).orElse(null), target.kind());
+        return fromConsoleCellData(extractConsoleCellData(target.blockState()).orElse(null),
+                target.kind(), target.blockState());
     }
 
     private ConsoleRecord ensureRecord(ConsoleTarget target) {
@@ -1584,7 +1674,7 @@ public final class CabServerSessionManager {
         boolean known = existing != null
                 && existing.sameInstance(target.blockState().blockId(), target.targetInstanceToken());
         if (saved == null && (!known || (carriage && existing.inputSequence == 0L))) {
-            saved = target.blockState().payloadAs(ConsoleCellData.class).orElse(null);
+            saved = extractConsoleCellData(target.blockState()).orElse(null);
         }
         long sequence = carriage && saved != null ? saved.persistedInputSequence() : 0L;
         inputSequenceCounter = Math.max(inputSequenceCounter, sequence);
@@ -1594,7 +1684,7 @@ public final class CabServerSessionManager {
             return existing;
         }
 
-        ConsoleRecord created = new ConsoleRecord(target, fromConsoleCellData(saved, target.kind()),
+        ConsoleRecord created = new ConsoleRecord(target, fromConsoleCellData(saved, target.kind(), target.blockState()),
                 saved == null ? null : saved.pendingTimetableOpaque(), sequence);
         desks.put(target.key(), created);
         return created;
@@ -1622,7 +1712,11 @@ public final class CabServerSessionManager {
     private static Map<ConsoleKind, CabControlHost> buildHosts() {
         EnumMap<ConsoleKind, CabControlHost> map = new EnumMap<>(ConsoleKind.class);
         for (ConsoleKind kind : ConsoleKind.values()) {
-            map.put(kind, CabControlLayouts.hostFor(kind, () -> CabConsoleGeometry.surface(kind)));
+            if (kind == ConsoleKind.CUSTOM) {
+                map.put(kind, CustomConsoleCabHost.INSTANCE);
+            } else {
+                map.put(kind, CabControlLayouts.hostFor(kind, () -> CabConsoleGeometry.surface(kind)));
+            }
         }
         return Map.copyOf(map);
     }

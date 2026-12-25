@@ -50,7 +50,8 @@ public final class CabDeskControls {
         String cid = input.controlId();
         if (cid == null || cid.isEmpty() || input.kind() == ControlInput.Kind.NONE) {
             if (!Double.isFinite(speedMps)) throw new IllegalArgumentException("Non-finite cab speed");
-            return current.withApproach(hasApproachHeld(input.held()));
+            CabState updated = current.withApproach(hasApproachHeld(input.held()));
+            return applyHeldUpdate(host, block, updated, input.held(), speedMps);
         }
         if (isToggleSimpleId(cid)) {
             if (input.kind() != ControlInput.Kind.PRESS || input.value() != 0) {
@@ -70,7 +71,21 @@ public final class CabDeskControls {
         CabState after = operateControls(host, block, cid, normalized.value(), current, speedMps);
         if (after == null) return null;
         boolean modeChanged = current.simple() != after.simple() || current.automatic() != after.automatic();
-        return after.withApproach(!modeChanged && hasApproachHeld(input.held()));
+        CabState updated = after.withApproach(!modeChanged && hasApproachHeld(input.held()));
+        return applyHeldUpdate(host, block, updated, input.held(), speedMps);
+    }
+
+    static CabState applyHeldUpdate(CabControlHost host, BlockStateData block,
+                                    CabState state, Set<String> held, double speedMps) {
+        CabTrainControl desk = host.trainControl(block);
+        if (desk == null || desk == CabTrainControl.NONE) return state;
+        ControlState before = host.surfaceState(block, state);
+        CabTrainRequest req = state.request();
+        CabTrainControl.Result res = desk.updateHeld(held != null ? held : Set.of(), before, req, speedMps);
+        if (res == null || (res.surface().equals(before) && res.request().equals(req))) {
+            return state;
+        }
+        return accept(state, res.request(), res.surface().positions(), speedMps);
     }
 
     /**
@@ -86,7 +101,8 @@ public final class CabDeskControls {
         String cid = input.controlId();
         if (cid == null || cid.isEmpty() || input.kind() == ControlInput.Kind.NONE) {
             if (!Double.isFinite(speedMps)) throw new IllegalArgumentException("Non-finite cab speed");
-            return current.withApproach(hasApproachHeld(input.held()));
+            CabState updated = current.withApproach(hasApproachHeld(input.held()));
+            return applyHeldUpdate(desk, updated, input.held(), speedMps);
         }
         if (isToggleSimpleId(cid)) {
             if (input.kind() != ControlInput.Kind.PRESS || input.value() != 0) {
@@ -109,7 +125,19 @@ public final class CabDeskControls {
         CabState after = operateControls(controls, effectiveDesk, cid, value, current, speedMps);
         if (after == null) return null;
         boolean modeChanged = current.simple() != after.simple() || current.automatic() != after.automatic();
-        return after.withApproach(!modeChanged && hasApproachHeld(input.held()));
+        CabState updated = after.withApproach(!modeChanged && hasApproachHeld(input.held()));
+        return applyHeldUpdate(effectiveDesk, updated, input.held(), speedMps);
+    }
+
+    private static CabState applyHeldUpdate(CabTrainControl desk, CabState state, Set<String> held, double speedMps) {
+        if (desk == null || desk == CabTrainControl.NONE) return state;
+        ControlState before = state.surface(desk);
+        CabTrainRequest req = state.request();
+        CabTrainControl.Result res = desk.updateHeld(held != null ? held : Set.of(), before, req, speedMps);
+        if (res == null || (res.surface().equals(before) && res.request().equals(req))) {
+            return state;
+        }
+        return accept(state, res.request(), res.surface().positions(), speedMps);
     }
 
     /**
