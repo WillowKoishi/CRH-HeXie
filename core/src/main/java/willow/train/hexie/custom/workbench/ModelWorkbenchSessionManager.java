@@ -295,7 +295,7 @@ public final class ModelWorkbenchSessionManager {
         if (s == null || !(t instanceof WorkbenchTarget.WorldCell wc)) {
             return Optional.empty();
         }
-        return Optional.of(new CustomNetOps.WorkbenchApplyMsg(wc.pos(), s.currentDraft()));
+        return Optional.of(new CustomNetOps.WorkbenchApplyMsg(wc.pos(), s.currentDraft(), s.sourceOrientationChange()));
     }
 
     /** Builds the C2S moving-carriage apply payload for the active session when targeting a carriage cell. */

@@ -227,6 +227,22 @@ final class ImageTransfers {
         }, session::reject));
     }
 
+    static boolean projection(byte[] edit) {
+        Session session = client();
+        if (session == null || edit.length > DATA_BYTES * CustomNetOps.MAX_CHUNKS) return false;
+        Supplier<Stream<Frame>> prepare = () -> {
+            String hash = AssetHash.ofBytes(edit).hex();
+            return slices(edit, (i, n, part) -> toServer(CustomNetOps.DECAL_PROJECTION_C2S,
+                    CustomBinaryCodec.encodeAssetChunkDownload(new AssetChunkDownloadMsg(hash, i, n, part))));
+        };
+        if (session.awaitStickerRepair) {
+            return session.accept(session.decals.afterPending(edit.length,
+                    () -> session.accept(session.repairs.submit(null, edit.length, prepare, session::reject)),
+                    session::reject));
+        }
+        return session.accept(session.decals.submit(null, edit.length, prepare, session::reject));
+    }
+
     static Stream<Frame> download(UUID player, String hash, byte[] bytes) {
         return slices(bytes, (i, n, part) -> toPlayer(player, CustomNetOps.ASSET_CHUNK_DN_S2C,
                 CustomBinaryCodec.encodeAssetChunkDownload(new AssetChunkDownloadMsg(hash, i, n, part))));

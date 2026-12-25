@@ -42,7 +42,7 @@ import willow.train.hexie.custom.workbench.ModelWorkbenchEditorState.TransformSp
 import willow.train.hexie.custom.workbench.ModelWorkbenchGizmoEngine;
 import willow.train.hexie.custom.workbench.ModelWorkbenchSessionManager;
 import willow.train.hexie.custom.workbench.ModelWorkbenchSessionManager.WorkbenchTarget;
-import willow.train.hexie.custom.workbench.WorkbenchModels;
+import willow.train.hexie.custom.workbench.WorkbenchModels.AnchorProperty;
 import willow.train.hexie.custom.workbench.WorkbenchModels.CouplerSpec;
 import willow.train.hexie.custom.workbench.WorkbenchModels.DoorDirection;
 import willow.train.hexie.custom.workbench.WorkbenchModels.DoorMotionType;
@@ -61,6 +61,7 @@ import willow.train.hexie.mc.neoforge1211.custom.client.WorkbenchSidebarLayout.O
 import willow.train.hexie.mc.neoforge1211.custom.client.WorkbenchSidebarLayout.Row;
 import willow.train.hexie.mc.neoforge1211.custom.client.WorkbenchSidebarLayout.VectorField;
 import willow.train.hexie.mc.neoforge1211.custom.CustomNetworkHandlers;
+import willow.train.hexie.mc.neoforge1211.custom.ModelWorkbenchBlock;
 import willow.train.hexie.mc.neoforge1211.host.NeoForgeWorldRenderBridge;
 import willow.train.hexie.render.DynamicTextureSpec;
 
@@ -165,6 +166,7 @@ public final class ModelWorkbenchScreen extends Screen {
     private static final DoorDirection[] DOOR_DIRECTIONS = DoorDirection.values();
     private static final RenderLayer[] RENDER_LAYERS = RenderLayer.values();
     private static final LampMode[] LAMP_MODES = LampMode.values();
+    private static final AnchorProperty[] ANCHOR_PROPERTIES = AnchorProperty.values();
     private static final int KF_TIME_W = 34;
     private static final int[][] OUTLINER_ACTION_ICONS = {
             {0, 1}, {2, 1}, {3, 1}, {7, 0}, {4, 2}, {2, 2}, {3, 2}
@@ -198,7 +200,8 @@ public final class ModelWorkbenchScreen extends Screen {
                 ? mc.level.dimension().location().toString()
                 : ModelWorkbenchSessionManager.DEFAULT_DIMENSION;
         this.target = WorkbenchTarget.world(dimId, cell);
-        this.state = new ModelWorkbenchEditorState(cell, initial);
+        this.state = new ModelWorkbenchEditorState(cell, initial, ModelWorkbenchBlock.orientation(
+                mc != null && mc.level != null ? mc.level.getBlockState(this.anchorPos) : null));
     }
 
     public static ModelWorkbenchSessionManager sessionManager() {
@@ -285,13 +288,12 @@ public final class ModelWorkbenchScreen extends Screen {
         return SESSION.fillCameraOverride(out);
     }
 
-    private static float computeUiScale() {
+    private float computeUiScale() {
         Minecraft mc = Minecraft.getInstance();
         double guiScale = (mc != null && mc.getWindow() != null) ? mc.getWindow().getGuiScale() : 2.0;
-        if (guiScale <= 1.0) return 1.0f;
-        if (guiScale <= 2.0) return 0.78f;
-        if (guiScale <= 3.0) return 0.74f;
-        return 0.70f;
+        float preferred = guiScale <= 1 ? 1f : guiScale <= 2 ? 0.78f : guiScale <= 3 ? 0.74f : 0.70f;
+        // Keep two outliner rows reachable even with all door, glass, lamp and anchor controls open.
+        return Math.min(preferred, Math.max(1, height) / 420f);
     }
 
     private int uiWidth() {
@@ -706,9 +708,9 @@ public final class ModelWorkbenchScreen extends Screen {
             case INTERMEDIATE -> intermediateFrames(gui, mx, my, layout, y);
             case COUPLER_TYPE -> renderCouplerType(gui, mx, my, x, y, w, root);
             case COUPLER_HANDLES -> renderCouplerHandles(gui, mx, my, x, y, w, root);
-            case ANCHOR -> renderAnchor(gui, mx, my, x, y, w, root);
+            case ANCHOR -> renderAnchor(gui, mx, my, x, y, w, layout.anchorRoot);
             case OFFSET -> renderAnchorOffsetRow(gui, mx, my, layout, y);
-            case ANCHOR_ORIENTATION -> renderAnchorOrientation(gui, mx, my, x, y, w, root);
+            case ANCHOR_PROPERTIES, ANCHOR_ORIENTATION -> renderAnchorProperties(gui, mx, my, layout, row);
         }
     }
 
@@ -960,41 +962,69 @@ public final class ModelWorkbenchScreen extends Screen {
         if (conHov) hoverTooltip = "编辑车钩连挂接触面位置（可在3D视图拖动箭头）";
     }
 
-    private void renderAnchor(GuiGraphics gui, int mx, int my, int x, int y, int w, Node topRoot) {
-        WorkbenchModels.AnchorTag at = topRoot.anchorTag();
+    private void renderAnchor(GuiGraphics gui, int mx, int my, int x, int y, int w, Node group) {
+        boolean enabled = group == null || group.anchorTag().enabled();
         gui.fill(x + 1, y - 1, x + w, y, BB_BORDER);
         gui.fill(x + 1, y, x + w, y + 16, BB_BACK);
         gui.fill(x + 1, y + 15, x + w, y + 16, BB_BORDER);
         AquaTheme.drawText(gui, this.font, "基准块标签", x + 6, y + 3.5f,
-                at.enabled() ? BB_ANCHOR_PURPLE : BB_TEXT_STRONG);
+                enabled ? BB_ANCHOR_PURPLE : BB_TEXT_STRONG);
         int tbX = x + w - 52, tbW = 46;
+        if (group == null) {
+            AquaTheme.drawTextCentered(gui, font, "当前方块", tbX + tbW / 2, y + 3.5f, BB_TEXT_SUBTLE);
+            if (hit(mx, my, x, y, w, 16)) hoverTooltip = "设置当前随心导方块的复制放置基准";
+            return;
+        }
         boolean tbHov = hit(mx, my, tbX, y + 2, tbW, 12);
-        gui.fill(tbX, y + 2, tbX + tbW, y + 14, at.enabled() ? BB_ANCHOR_PURPLE : (tbHov ? BB_SELECTED_HOV : BB_UI));
-        drawBorder(gui, tbX, y + 2, tbW, 12, at.enabled() ? 0xFF5D2D96 : BB_BORDER);
-        if (at.enabled()) drawWhiteButtonTextCentered(gui, "已启用", tbX + tbW / 2, y + 3.5f);
+        gui.fill(tbX, y + 2, tbX + tbW, y + 14, enabled ? BB_ANCHOR_PURPLE : (tbHov ? BB_SELECTED_HOV : BB_UI));
+        drawBorder(gui, tbX, y + 2, tbW, 12, enabled ? 0xFF5D2D96 : BB_BORDER);
+        if (enabled) drawWhiteButtonTextCentered(gui, "已启用", tbX + tbW / 2, y + 3.5f);
         else AquaTheme.drawTextCentered(gui, this.font, "未启用", tbX + tbW / 2, y + 3.5f, BB_TEXT);
-        if (tbHov) hoverTooltip = "启用后保存时将以此基准块生成新的随心导方块";
+        if (tbHov) hoverTooltip = "启用后，保存时按偏移为根组「" + group.name() + "」设置基准块";
     }
 
-    private void renderAnchorOrientation(GuiGraphics gui, int mx, int my, int x, int y, int w, Node topRoot) {
-        WorkbenchModels.AnchorTag at = topRoot.anchorTag();
-        int fW = (w - 14) / 2;
-        int hW = w - 10 - fW - 4;
-        int fX = x + 5;
-        int hX = fX + fW + 4;
-        boolean fHov = hit(mx, my, fX, y, fW, 14);
-        gui.fill(fX, y, fX + fW, y + 14, fHov ? BB_SELECTED_HOV : BB_UI);
-        drawBorder(gui, fX, y, fW, 14, BB_ANCHOR_PURPLE);
-        AquaTheme.drawTextCentered(gui, this.font, "朝向:" + facingLabel(at.facing()),
-                fX + fW / 2, y + 3f, BB_TEXT_STRONG);
-        if (fHov) hoverTooltip = "点击切换基准块朝向 (北/东/南/西)";
-
-        boolean hHov = hit(mx, my, hX, y, hW, 14);
-        gui.fill(hX, y, hX + hW, y + 14, hHov ? BB_SELECTED_HOV : BB_UI);
-        drawBorder(gui, hX, y, hW, 14, BB_ANCHOR_PURPLE);
-        AquaTheme.drawTextCentered(gui, this.font, at.topHalf() ? "顶部" : "底部",
-                hX + hW / 2, y + 3f, BB_TEXT_STRONG);
-        if (hHov) hoverTooltip = "点击切换基准块顶部 / 底部";
+    private void renderAnchorProperties(GuiGraphics gui, int mx, int my, WorkbenchSidebarLayout layout, Row row) {
+        var buttons = layout.anchorButtons();
+        var orientation = layout.orientation;
+        boolean switches = row.control() == Control.ANCHOR_PROPERTIES;
+        int y = row.y();
+        for (int i = 0; i < ANCHOR_PROPERTIES.length; i++) {
+            AnchorProperty property = ANCHOR_PROPERTIES[i];
+            String label = switch (property) {
+                case FACING -> "朝向";
+                case HALF -> "上下";
+                case MIRROR -> "镜像";
+            };
+            int x = buttons.x(i), w = buttons.width(i);
+            boolean hover = hit(mx, my, x, y, w, 14);
+            boolean enabled = orientation.enabled(property);
+            if (switches) {
+                drawWidgetNineSlice(gui, x, y, w, 14, hover ? W_BTN_HOVER : W_BTN_NORMAL);
+                int boxX = x + (w - AquaTheme.textWidth(font, label) - 11) / 2;
+                drawBorder(gui, boxX, y + 3, 8, 8, enabled ? BB_ANCHOR_PURPLE : BB_TEXT_SUBTLE);
+                if (enabled) gui.fill(boxX + 2, y + 5, boxX + 6, y + 9, BB_ANCHOR_PURPLE);
+                AquaTheme.drawText(gui, font, label, boxX + 11, y + 3f, enabled ? BB_ANCHOR_PURPLE : BB_TEXT);
+                if (hover) hoverTooltip = (enabled ? "禁用" : "启用") + label + "标签" + switch (property) {
+                    case FACING -> "，启用后复制放置时随方向旋转";
+                    case HALF -> "，启用后复制放置时按落点上下翻转";
+                    case MIRROR -> "，启用后复制放置时按落点左右镜像";
+                };
+            } else {
+                String value = switch (property) {
+                    case FACING -> facingLabel(orientation.facing());
+                    case HALF -> orientation.topHalf() ? "顶部" : "底部";
+                    case MIRROR -> orientation.rightSide() ? "右侧" : "左侧";
+                };
+                gui.fill(x, y, x + w, y + 14, !enabled ? BB_DARK : hover ? BB_SELECTED_HOV : BB_UI);
+                drawBorder(gui, x, y, w, 14, enabled ? BB_ANCHOR_PURPLE : BB_BORDER);
+                AquaTheme.drawTextCentered(gui, font, value, x + w / 2, y + 3f, enabled ? BB_TEXT_STRONG : 0xFF94969B);
+                if (hover) hoverTooltip = !enabled ? "请先启用上方的" + label + "标签" : switch (property) {
+                    case FACING -> "切换基准朝向（北、东、南、西）";
+                    case HALF -> "切换基准位置（顶部、底部）";
+                    case MIRROR -> "切换镜像基准侧，复制放置在另一侧时左右翻转";
+                };
+            }
+        }
     }
 
     private void renderSlider(GuiGraphics gui, int mx, int my, WorkbenchSidebarLayout layout, Row row) {
@@ -1154,20 +1184,10 @@ public final class ModelWorkbenchScreen extends Screen {
         }
     }
 
-    private boolean isSelected(OutlinerRow row) {
-        if (row.isDoorHinge()) return row.ownerRootId().equals(state.selectedDoorHingeRootId());
-        if (row.isCouplerPivot()) return state.isEditingCouplerPivot()
-                && row.ownerRootId().equals(state.selectedCouplerHandleRootId());
-        if (row.isCouplerContact()) return state.isEditingCouplerContact()
-                && row.ownerRootId().equals(state.selectedCouplerHandleRootId());
-        if (row.isCollisionBox()) return row.id().equals(state.selectedCollisionBoxId());
-        return state.isNodeSelected(row.id());
-    }
-
     private void renderOutlinerRow(GuiGraphics gui, Outline view, OutlinerRow row, int ry,
                                    boolean dragged, boolean dropInto, int mouseX) {
         int x = view.x(), listRight = view.right(), rowH = ModelWorkbenchEditorState.ROW_H;
-        boolean selected = isSelected(row);
+        boolean selected = state.isOutlinerRowSelected(row);
         boolean hovered = mouseX >= 0;
         if (dropInto) {
             gui.fill(x + 1, ry, listRight, ry + rowH, 0x383E88F5);
@@ -1444,6 +1464,7 @@ public final class ModelWorkbenchScreen extends Screen {
             return true;
         }
 
+        if (state.tryOutlinerRenameAt(uiMx, uiMy, button == 0 && !hasControlDown() && !hasShiftDown())) return true;
         state.beginPointerAt(uiMx, uiMy);
         if (state.activeFieldId() != -1) state.commitActiveField();
         if (state.isRenaming()) state.commitRename();
@@ -1789,7 +1810,7 @@ public final class ModelWorkbenchScreen extends Screen {
                 state.beginScrubField(offset.field(), offset.value());
             } else {
                 int delta = mx < offset.valueX() ? -1 : 1;
-                state.nudgeRootAnchorOffset(layout.root.id(), axis == 0 ? delta : 0,
+                state.nudgeRootAnchorOffset(layout.anchorRoot.id(), axis == 0 ? delta : 0,
                         axis == 1 ? delta : 0, axis == 2 ? delta : 0);
             }
             return;
@@ -1957,13 +1978,18 @@ public final class ModelWorkbenchScreen extends Screen {
                 else if (hit(mx, my, doorModePillX(x, w, 2), y, doorModePillW(w, 2), 14)) state.selectCouplerContact(root.id());
             }
             case ANCHOR -> {
-                if (hit(mx, my, x + w - 52, y + 2, 46, 12)) state.toggleRootAnchorTag(root.id());
+                if (layout.anchorRoot != null && hit(mx, my, x + w - 52, y + 2, 46, 12)) {
+                    state.toggleRootAnchorTag(layout.anchorRoot.id());
+                }
             }
             case OFFSET -> clickAnchorOffset(mx, layout);
-            case ANCHOR_ORIENTATION -> {
-                int fW = (w - 14) / 2;
-                if (hit(mx, my, x + 5, y, fW, 14)) state.cycleRootAnchorFacing(root.id());
-                else if (hit(mx, my, x + 9 + fW, y, w - 14 - fW, 14)) state.toggleRootAnchorHalf(root.id());
+            case ANCHOR_PROPERTIES, ANCHOR_ORIENTATION -> {
+                int index = layout.anchorButtons().indexAt(mx);
+                if (index < 0) return;
+                String id = layout.anchorRoot == null ? null : layout.anchorRoot.id();
+                AnchorProperty property = ANCHOR_PROPERTIES[index];
+                if (row.control() == Control.ANCHOR_PROPERTIES) state.toggleAnchorProperty(id, property);
+                else if (layout.orientation.enabled(property)) state.cycleAnchorProperty(id, property);
             }
         }
     }
@@ -2156,7 +2182,7 @@ public final class ModelWorkbenchScreen extends Screen {
         commitCouplerIdEdit();
         state.commitActiveField();
         state.commitRename();
-        if (!CustomNetworkHandlers.sendWorkbenchApply(anchorPos, state.currentDraft())) return;
+        if (!SESSION.planWorldApplyMessage().map(CustomNetworkHandlers::sendWorkbenchApply).orElse(false)) return;
         super.onClose();
     }
 

@@ -20,26 +20,35 @@ import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.properties.Half;
 import org.jetbrains.annotations.Nullable;
+import willow.train.hexie.custom.workbench.WorkbenchModels.AnchorOrientation;
 import willow.train.hexie.custom.workbench.WorkbenchModels.SceneConfig;
 import willow.train.hexie.mc.neoforge1211.base.ItemData;
+import willow.train.hexie.mc.neoforge1211.world.NeoForgeLevelBlockSpace;
 
 /** Model Workbench ("忘了") tool item: edits existing anchor/collider or places a new/copied anchor. */
 public class ModelWorkbenchItem extends BlockItem {
     public static final String COPIED_SCENE_KEY = "WorkbenchCopy";
     public static final String SRC_FACING_KEY = "wb_src_facing";
     public static final String SRC_HALF_KEY = "wb_src_half";
+    private static final String SRC_FLAGS_KEY = "wb_src_flags";
 
     public ModelWorkbenchItem(Block block, Properties properties) {
         super(block, properties);
     }
 
     public static ItemStack withConfig(Item item, SceneConfig config, Direction srcFacing, Half srcHalf) {
+        return withConfig(item, config, sourceOrientation(srcFacing, srcHalf == Half.TOP, 0));
+    }
+
+    public static ItemStack withConfig(Item item, SceneConfig config, AnchorOrientation source) {
         ItemStack stack = new ItemStack(item);
         if (config != null && !config.isEmpty()) {
             CompoundTag copyTag = new CompoundTag();
             WorkbenchNbtCodec.writeScene(copyTag, config);
-            copyTag.putString(SRC_FACING_KEY, (srcFacing != null ? srcFacing : Direction.NORTH).getName());
-            copyTag.putBoolean(SRC_HALF_KEY, srcHalf == Half.TOP);
+            copyTag.putString(SRC_FACING_KEY, NeoForgeLevelBlockSpace.toDirection(source.facing()).getName());
+            copyTag.putBoolean(SRC_HALF_KEY, source.topHalf());
+            int flags = source.flags();
+            if (flags != 0) copyTag.putByte(SRC_FLAGS_KEY, (byte) flags);
             ItemData.setTagElement(stack, COPIED_SCENE_KEY, copyTag);
         }
         return stack;
@@ -52,28 +61,42 @@ public class ModelWorkbenchItem extends BlockItem {
         return (data != null && data.contains(COPIED_SCENE_KEY)) ? data : null;
     }
 
-    public static boolean hasCopiedScene(ItemStack stack) {
-        if (copiedSceneData(stack) == null) return false;
+    static @Nullable CompoundTag copiedSceneTag(ItemStack stack) {
+        if (copiedSceneData(stack) == null) return null;
         CompoundTag tag = ItemData.getTagElement(stack, COPIED_SCENE_KEY);
-        return tag != null && !tag.isEmpty();
+        return tag == null || tag.isEmpty() ? null : tag;
+    }
+
+    public static boolean hasCopiedScene(ItemStack stack) {
+        return copiedSceneTag(stack) != null;
     }
 
     public static SceneConfig readCopiedScene(ItemStack stack) {
-        CompoundTag tag = ItemData.getTagElement(stack, COPIED_SCENE_KEY);
-        if (tag == null || tag.isEmpty()) return SceneConfig.EMPTY;
-        return WorkbenchNbtCodec.readScene(tag);
+        CompoundTag tag = copiedSceneTag(stack);
+        return tag == null ? SceneConfig.EMPTY : WorkbenchNbtCodec.readScene(tag);
+    }
+
+    public static AnchorOrientation readSourceOrientation(ItemStack stack) {
+        return readSourceOrientation(copiedSceneTag(stack));
+    }
+
+    public static AnchorOrientation readSourceOrientation(@Nullable CompoundTag tag) {
+        if (tag == null) return AnchorOrientation.DEFAULT;
+        return sourceOrientation(Direction.byName(tag.getString(SRC_FACING_KEY)), tag.getBoolean(SRC_HALF_KEY),
+                tag.getByte(SRC_FLAGS_KEY));
+    }
+
+    private static AnchorOrientation sourceOrientation(@Nullable Direction direction, boolean topHalf, int flags) {
+        Direction facing = direction != null && direction.getAxis().isHorizontal() ? direction : Direction.NORTH;
+        return AnchorOrientation.fromFlags(NeoForgeLevelBlockSpace.toFace(facing), topHalf, flags);
     }
 
     public static Direction readSourceFacing(ItemStack stack) {
-        CompoundTag tag = ItemData.getTagElement(stack, COPIED_SCENE_KEY);
-        if (tag == null) return Direction.NORTH;
-        Direction d = Direction.byName(tag.getString(SRC_FACING_KEY));
-        return (d != null && d.getAxis().isHorizontal()) ? d : Direction.NORTH;
+        return NeoForgeLevelBlockSpace.toDirection(readSourceOrientation(stack).facing());
     }
 
     public static Half readSourceHalf(ItemStack stack) {
-        CompoundTag tag = ItemData.getTagElement(stack, COPIED_SCENE_KEY);
-        return (tag != null && tag.getBoolean(SRC_HALF_KEY)) ? Half.TOP : Half.BOTTOM;
+        return readSourceOrientation(stack).topHalf() ? Half.TOP : Half.BOTTOM;
     }
 
     @Override

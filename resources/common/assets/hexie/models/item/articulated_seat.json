@@ -4,7 +4,7 @@
     "gui": {
       "rotation": [25, 135, 0],
       "scale": [0.73, 0.73, 0.73],
-      "translation": [0, -1.5, 0]
+      "translation": [0, 0.33, 0]
     }
   }
 }

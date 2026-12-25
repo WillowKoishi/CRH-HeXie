@@ -32,6 +32,7 @@ import willow.train.hexie.carbody.geometry.PackShapeCatalog;
 import willow.train.hexie.carbody.geometry.PackShapeCatalog.BuiltinShape;
 import willow.train.hexie.consist.collision.CarriageCollisionBaker;
 import willow.train.hexie.running.bogey.BogeyTuning;
+import willow.train.hexie.running.bogey.BuiltinBogeyModel;
 
 /**
  * Pure-Java 17 builder producing unified carriage-local {@link CarriagePickVolume} ranges from a
@@ -454,17 +455,29 @@ public final class CarriagePickVolumes {
                 true));
     }
 
-    /** The rim is exposed around the bottom of the floor, even on a solid host. */
-    public static CarriagePickVolume articulatedPlate(Cell cell, BogeyAttachmentPayload plate) {
+    /** Fallback while the bolster mesh loads. Leave the gap between the springs clear. */
+    public static List<CarriagePickVolume> articulatedPlate(Cell cell, BogeyAttachmentPayload plate) {
         var shift = BogeyTuning.longitudinalDisplacement(plate.xAxis(), plate.bogey().longitudinal());
-        return new CarriagePickVolume(cell, PickSubPart.COUPLER_HEAD,
-                plateBounds(cell.x() + .5 + shift.x(), cell.y(), cell.z() + .5 + shift.z()), true);
+        double x = cell.x() + .5 + shift.x(), z = cell.z() + .5 + shift.z();
+        if (BuiltinBogeyModel.byId(plate.bogey().bogeyTypeId()) == BuiltinBogeyModel.ARTICULATED_PLATE_AIR_SPRINGS) {
+            return List.of(spring(cell, x, z, plate.xAxis(), -1), spring(cell, x, z, plate.xAxis(), 1));
+        }
+        return List.of(new CarriagePickVolume(cell, PickSubPart.COUPLER_HEAD, plateBounds(x, cell.y(), z), true));
     }
 
-    static AABB plateBounds(double centerX, double bottomY, double centerZ) {
-        double radius = 10.02 / 16;
-        return new AABB(centerX - radius, bottomY - .05 / 16, centerZ - radius,
-                centerX + radius, bottomY + 4.0 / 16, centerZ + radius);
+    private static CarriagePickVolume spring(Cell cell, double x, double z, boolean xAxis, int side) {
+        double offset = side * 15.15 / 16;
+        double dx = (xAxis ? 5 : 5.26) / 16, dz = (xAxis ? 5.26 : 5) / 16;
+        if (xAxis) z += offset;
+        else x += offset;
+        return new CarriagePickVolume(cell, PickSubPart.COUPLER_HEAD,
+                new AABB(x - dx, cell.y() + .5, z - dz, x + dx, cell.y() + 11.0 / 16, z + dz), true);
+    }
+
+    private static AABB plateBounds(double centerX, double bottomY, double centerZ) {
+        double radius = 10.0 / 16;
+        return new AABB(centerX - radius, bottomY + 8.0 / 16, centerZ - radius,
+                centerX + radius, bottomY + 12.0 / 16, centerZ + radius);
     }
 
     private static void appendWorkbench(List<CarriagePickVolume> out, Cell cell, BlockStateData state,

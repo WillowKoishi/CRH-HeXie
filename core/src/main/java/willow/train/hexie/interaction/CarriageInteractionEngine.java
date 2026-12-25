@@ -913,7 +913,7 @@ public final class CarriageInteractionEngine {
         if (simulationWorld != null && simulationWorld.runtimeState(trainId).isPresent()) {
             if (!simulationWorld.setCarriageFloorHeight(trainId, carriageId, floorHeight)) {
                 return new InteractOutcome.BogeyWrenchResult(false, carriageId, null, null,
-                        WrenchSessionController.Mode.HEIGHT, floorHeight, TextSpec.literal("请先解开铰接再调整单车地板高度"), List.of());
+                        WrenchSessionController.Mode.HEIGHT, floorHeight, TextSpec.literal("无法调整地板高度"), List.of());
             }
         } else {
             consists.setCarriageFloorHeight(trainId, carriageId, floorHeight);
@@ -1624,7 +1624,7 @@ public final class CarriageInteractionEngine {
             if (!CouplingRules.canCouple(firstEp, ep)) return TextSpec.literal("铰接座只能与铰接盘挂接");
             // Live trains check the rail path to the shared pin before starting the approach.
             if (!canApproach && !ArticulatedCouplers.aligned(separation.x(), separation.y(), separation.z())) {
-                return TextSpec.literal("请将铰接盘对准铰接座正上方");
+                return TextSpec.literal("请将铰接盘与铰接座同高安装并对准中心");
             }
             facingEachOther = true;
         } else if (distSq <= OVERLAP_DIST_SQ) {
@@ -1830,7 +1830,7 @@ public final class CarriageInteractionEngine {
         }
         StickerAttachmentPayload sticker = att.payloadAs(StickerAttachmentPayload.class).orElse(null);
         return sticker != null
-                && sticker.kind() == StickerAttachmentPayload.Kind.DECAL
+                && sticker.fragment() == null && sticker.kind() == StickerAttachmentPayload.Kind.DECAL
                 && sticker.faceDir() == hitFace;
     }
 

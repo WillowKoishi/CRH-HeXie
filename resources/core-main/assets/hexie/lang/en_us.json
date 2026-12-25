@@ -147,6 +147,8 @@
   "gui.hexie.sticker.image_too_large": "Image still exceeds 768KB after compression",
   "gui.hexie.sticker.read_failed": "Failed to read image: %s",
   "gui.hexie.sticker.select_image_first": "Right-click the air to select a local image first",
+  "gui.hexie.sticker.no_opaque_surface": "No opaque surface in the projection area",
+  "gui.hexie.sticker.projection_too_complex": "Projection too complex. Scale down the image and try again.",
   "gui.hexie.render.page_title": "HeXie Renderer",
   "gui.hexie.render.preset": "Quality Preset",
   "gui.hexie.render.preset.off": "OFF (Vanilla)",

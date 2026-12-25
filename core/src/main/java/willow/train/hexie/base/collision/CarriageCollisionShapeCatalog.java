@@ -470,13 +470,9 @@ public final class CarriageCollisionShapeCatalog {
             {-8, 24, 24, 43}
     };
 
-    /** The lower seat supports the plate at the top of its cell. The bracket extends back into the carriage. */
-    public static final DirectionalShape ARTICULATED_SEAT = new DirectionalShape(List.of(
-            boxPx(2, 13, 4, 14, 16, 12),
-            boxPx(4, 13, 2, 12, 16, 14),
-            boxPx(4, 11, 4, 12, 13, 12),
-            boxPx(3, 5, 3, 13, 11, 16),
-            boxPx(1, 4, 14, 15, 12, 16)));
+    /** Thin bearing surface just below the contact plane. */
+    public static final DirectionalShape ARTICULATED_SEAT = new DirectionalShape(
+            List.of(boxPx(0, 7, 0, 16, 8, 16)));
 
     private static final Set<String> BOGEY_BLOCK_PATHS = Set.of(
             "hx_standard_bogey",

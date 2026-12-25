@@ -447,6 +447,10 @@ public final class ConsistVisualOrchestrator {
         return dynamics.workbenchDoorProgress(car, cell, state, partial);
     }
 
+    public void visitMovingParts(UUID car, Cell cell, BlockStateData state, CarriageDynamicVisualEmitter.PartVisitor sink) {
+        dynamics.visitMovingParts(car, cell, state, true, sink);
+    }
+
     public MovingPartRay pickMovingParts(UUID carriageId, Cell cell, BlockStateData state, SurfaceRay localRay, double reach, float partial) {
         if (triangles == null) return null;
         MovingPartRay ray = new MovingPartRay(localRay, reach, partial, triangles);

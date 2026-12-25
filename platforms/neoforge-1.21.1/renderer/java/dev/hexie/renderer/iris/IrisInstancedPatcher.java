@@ -13,7 +13,8 @@ import static dev.hexie.renderer.iris.VertexShaderSource.Input.*;
  *       automatically enabling {@code GL_ARB_explicit_attrib_location} when GLSL {@code #version < 330}.</li>
  *   <li>Adds compact 64-byte {@code std430} auxiliary style SSBO at {@link #STYLE_SSBO_BINDING}
  *       ({@code GL_ARB_shader_storage_buffer_object} injected whenever GLSL {@code #version < 430},
- *       with {@code GL_ARB_shading_language_420pack} when {@code < 420}) carrying per-instance tint,
+ *       with {@code GL_ARB_shading_language_420pack} and {@code GL_ARB_shader_image_load_store}
+ *       when GLSL {@code < 420}) carrying per-instance tint,
  *       UV offset/scale, emissive, block/sky light overrides, cutout threshold, and shader parameters.</li>
  *   <li>Transforms normals via signed cofactor {@code sign(det) * cof(hRot)} and flips {@code at_tangent.w * hDet}
  *       so mirrored/scaled/sheared PBR geometry preserves exact lighting and normal-map bitangent handedness.</li>
@@ -30,7 +31,7 @@ public final class IrisInstancedPatcher {
             uniform int hexie_Styled;
             uniform int hexie_BlockShade;
             uniform vec4 hexie_Tint;
-            uniform sampler3D hexie_LightVol;
+            layout(binding = HEXIE_LIGHT_UNIT) uniform sampler3D hexie_LightVol;
             uniform vec3 hexie_VolOrigin;
             uniform vec3 hexie_VolSize;
             layout(location = 12) in vec4 hexie_Col0;
@@ -57,19 +58,20 @@ public final class IrisInstancedPatcher {
     private IrisInstancedPatcher() {}
 
     /** Patches Iris {@code TransformPatcher.patchVanilla} vertex shaders ({@code iris_Position}, etc.). */
-    public static String patchVertexShader(String vsh) {
-        return patch(vsh, false);
+    public static String patchVertexShader(String vsh, int lightUnit) {
+        return patch(vsh, false, lightUnit);
     }
 
     /** Patches Iris {@code ShaderSynthesizer.vsh} fallback vertex shaders ({@code Position}, etc.). */
-    public static String patchFallbackVertexShader(String vsh) {
-        return patch(vsh, true);
+    public static String patchFallbackVertexShader(String vsh, int lightUnit) {
+        return patch(vsh, true, lightUnit);
     }
 
-    private static String patch(String source, boolean fallback) {
-        if (source == null) return null;
+    private static String patch(String source, boolean fallback, int lightUnit) {
+        if (source == null || lightUnit <= 0) return source;
         var shader = new VertexShaderSource(source, fallback);
-        StringBuilder out = shader.redirect(HEADER_DECLS);
+        // Iris may use this program long before the first HeXie draw. Never alias its sampler2D on unit 0.
+        StringBuilder out = shader.redirect(HEADER_DECLS.replace("HEXIE_LIGHT_UNIT", Integer.toString(lightUnit)));
         if (out == null) return source;
         transform(out, shader);
         style(out);

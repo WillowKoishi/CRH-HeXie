@@ -345,11 +345,12 @@ public final class CreateSchematicConverter implements CreateSchematicBridge.Pro
                                  Map<String, ArchiveParticipant.SectionData> sections) {
             var attachments = new LinkedHashMap<Cell, List<AttachmentData>>();
             var usedImages = new HashSet<String>();
+            var placements = new java.util.HashMap<UUID, UUID>();
             for (StickerData.StickerEntry entry : captured.entries()) {
                 var payload = entry.toAttachmentPayload();
                 if (!layout.contains(payload.anchorCell())) continue;
                 Cell anchor = layout.local(payload.anchorCell());
-                var sticker = payload.rotateCW(layout.turns(), anchor).withNewId(UUID.randomUUID());
+                var sticker = payload.rotateCW(layout.turns(), anchor).withNewId(UUID.randomUUID()).copyPlacement(placements);
                 attachments.computeIfAbsent(anchor, ignored -> new ArrayList<>(2)).add(AttachmentData.sticker(sticker));
                 if (sticker.kind() == StickerAttachmentPayload.Kind.DECAL && sticker.decal().hasImage()) {
                     usedImages.add(sticker.decal().imageHash());

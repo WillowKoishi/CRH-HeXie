@@ -381,22 +381,13 @@ public final class VehicleRuntime {
         CarriageDefinition old = car.definition;
         CarriageDefinition adjusted = old.withFloorOffset(offset);
         if (adjusted == old) return;
-        var endpoints = new LinkedHashMap<>(placement.endpointPoses());
         var body = placement.bodyPoses().get(carriageId);
         var shift = body.rotate(new Point3(0, adjusted.floorOffset() - old.floorOffset(), 0));
         var bodies = new LinkedHashMap<>(placement.bodyPoses());
         bodies.put(carriageId, new BodyPose(body.position().subtract(shift.scale(-1)),
                 body.yaw(), body.pitch(), body.roll()));
-        for (var ep : adjusted.couplings()) {
-            if (ep.kind() != CouplingKind.ARTICULATED) continue;
-            if (couplingPartner(ep.id()) != null || isCouplingInProgress(ep.id())) {
-                throw new IllegalStateException("请先解开铰接再调整单车地板高度");
-            }
-            var pin = bodies.get(carriageId).transform(ep.localPivot());
-            endpoints.put(ep.id(), new VehicleConstraintSolver.EndpointPose(pin, pin, pin));
-        }
         car.definition = adjusted;
-        placement = new Solution(bodies, placement.bogeyPositions(), endpoints, placement.brokenConnections());
+        placement = new Solution(bodies, placement.bogeyPositions(), placement.endpointPoses(), placement.brokenConnections());
     }
 
     public void shiftBogeyMount(UUID carriageId, int index, Point3 shift) {

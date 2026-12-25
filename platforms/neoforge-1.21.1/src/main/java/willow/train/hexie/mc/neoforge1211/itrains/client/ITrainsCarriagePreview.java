@@ -121,7 +121,9 @@ final class ITrainsCarriagePreview implements AutoCloseable {
     }
 
     private void refreshDynamic(ITrains3DStageState state) {
-        if (dynamicRevision == state.dynamicRevision() || !state.hasDraggableItems()) return;
+        if (dynamicRevision == state.dynamicRevision()) return;
+        // Frozen image fragments are drawn in this layer but are never independent drag targets.
+        if (!state.hasDraggableItems() && state.currentScene().stickers().isEmpty()) return;
         pendingDecals.clear();
         CarriageFlowRenderLayer nextInterior = ITrainsDynamicLayer.bake(state, false, origin, pendingDecals);
         CarriageFlowRenderLayer nextShell;

@@ -14,6 +14,7 @@ import net.minecraft.client.renderer.texture.SpriteContents;
 import net.minecraft.client.renderer.texture.TextureAtlasSprite;
 import net.minecraft.resources.ResourceLocation;
 import willow.train.hexie.mc.neoforge1211.HexieNeoForgeMod;
+import willow.train.hexie.custom.sticker.DecalOpacity;
 
 /** Converts baked faces to triangles, separating opaque, cutout and translucent texels. */
 final class BakedQuadCompiler {
@@ -152,6 +153,12 @@ final class BakedQuadCompiler {
 
     static long alphaFingerprint(TextureAtlasSprite sprite) {
         return sprite == null ? 0L : resolveSpriteAlpha(sprite.contents()).fingerprint;
+    }
+
+    static DecalOpacity decalOpacity(TextureAtlasSprite sprite) {
+        var a = resolveSpriteAlpha(sprite.contents());
+        if (a == SpriteAlphaMap.UNKNOWN) return DecalOpacity.CLEAR;
+        return a.allOpaque ? DecalOpacity.SOLID : DecalOpacity.of(a.width, a.height, a::alphaAt);
     }
 
     private static SpriteAlphaMap resolveSpriteAlpha(SpriteContents contents) {

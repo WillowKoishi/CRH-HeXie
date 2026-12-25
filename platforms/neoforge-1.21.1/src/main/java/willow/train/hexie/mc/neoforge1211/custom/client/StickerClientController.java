@@ -31,7 +31,6 @@ import net.neoforged.neoforge.common.NeoForge;
 import net.neoforged.neoforge.event.level.ChunkEvent;
 import net.neoforged.neoforge.event.level.LevelEvent;
 import willow.train.hexie.HexieCore;
-import willow.train.hexie.base.asset.AssetKind;
 import willow.train.hexie.base.spatial.model.Cell;
 import willow.train.hexie.base.spatial.model.Face;
 import willow.train.hexie.base.spatial.model.Vec;
@@ -46,6 +45,7 @@ import willow.train.hexie.custom.sticker.StickerToolState;
 import willow.train.hexie.custom.sticker.StickerWindowPreviewClipper.SurfaceQuad;
 import willow.train.hexie.mc.neoforge1211.custom.CustomNetworkHandlers;
 import willow.train.hexie.mc.neoforge1211.custom.CustomStickerItem;
+import willow.train.hexie.mc.neoforge1211.host.NeoForgeWorldRenderBridge;
 import willow.train.hexie.mc.neoforge1211.custom.FreePaintOmniBlock;
 import willow.train.hexie.mc.neoforge1211.custom.FreePaintPanelBlock;
 import willow.train.hexie.mc.neoforge1211.custom.FreePaintRoofBlock;
@@ -188,20 +188,7 @@ public final class StickerClientController {
                 }
                 yield true;
             }
-            case InteractionOutcome.PlaceDecal pd -> {
-                byte[] png = pd.pngBytes();
-                if (carriageId != null) {
-                    CustomNetworkHandlers.sendCarriageStickerUpsert(carriageId, pd.entry(), png);
-                    yield true;
-                }
-                CustomClientAssetCache.putLocalBlob(AssetKind.STICKER_PNG, pd.imageHash(), png);
-                if (!pd.alreadyUploadedInSession() && mc.getConnection() != null
-                        && !CustomNetworkHandlers.sendAssetUpload(AssetKind.STICKER_PNG, pd.imageHash(), png)) {
-                    yield true;
-                }
-                if (CustomNetworkHandlers.sendStickerUpsert(pd.entry())) applyOptimisticLocalEntry(pd.entry());
-                yield true;
-            }
+            case InteractionOutcome.PlaceDecal ignored -> NeoForgeWorldRenderBridge.confirmImageProjection();
             case InteractionOutcome.RequireLocalImage req -> {
                 if (mc.player != null) {
                     mc.player.displayClientMessage(Component.translatable(req.messageKey()), true);
@@ -413,19 +400,22 @@ public final class StickerClientController {
     }
 
     private static void cancelUnreferencedDecals(List<StickerEntry> removed) {
+        if (removed.isEmpty()) return;
+        var seen = new LinkedHashSet<String>();
         for (StickerEntry entry : removed) {
             if (entry.mode() != StickerMode.DECAL || !entry.decal().hasImage()) continue;
             String hash = entry.decal().imageHash();
-            if (!isKnownDecalHash(hash)) CustomClientAssetCache.manager().cancelQueuedSticker(hash);
+            if (seen.add(hash) && !isKnownDecalHash(hash)) CustomClientAssetCache.manager().cancelQueuedSticker(hash);
         }
     }
 
     private static void enqueueMissingDecalImages(List<StickerEntry> entries) {
         if (entries == null || entries.isEmpty()) return;
+        var seen = new LinkedHashSet<String>();
         for (StickerEntry e : entries) {
             if (e != null && e.mode() == StickerMode.DECAL && e.decal().hasImage()) {
                 String hash = e.decal().imageHash();
-                if (CustomClientAssetCache.textureForHash("decal:" + hash, hash) == null) {
+                if (seen.add(hash) && CustomClientAssetCache.textureForHash("decal:" + hash, hash) == null) {
                     CustomClientAssetCache.requestMissingStickerHash(hash);
                 }
             }
@@ -472,7 +462,7 @@ public final class StickerClientController {
         return CORE.allWindows();
     }
 
-    private static List<StickerEntry> visibleWindows() {
+    public static List<StickerEntry> visibleWindows() {
         var windows = allWindows();
         var edit = CORE.liveOverride();
         if (edit == null) return windows;
@@ -590,14 +580,20 @@ public final class StickerClientController {
         if (mc.screen != null || mc.player == null || mc.level == null) return;
         StickerMode mode = heldMode(mc.player);
         if (mode == null) return;
-        if (!(mc.hitResult instanceof BlockHitResult bhr) || bhr.getType() != HitResult.Type.BLOCK) return;
-        HudOverlayInfo hud = CORE.activeHudInfo(
-                mode,
-                NeoForgeLevelBlockSpace.toCell(bhr.getBlockPos()),
-                NeoForgeLevelBlockSpace.toFace(bhr.getDirection()),
-                new Vec(bhr.getLocation().x, bhr.getLocation().y, bhr.getLocation().z),
-                Screen.hasControlDown(),
-                false);
+        HudOverlayInfo hud;
+        if (mode == StickerMode.DECAL) {
+            if (!NeoForgeWorldRenderBridge.hasImagePreview()) return;
+            hud = CORE.imageHudInfo();
+        } else {
+            if (!(mc.hitResult instanceof BlockHitResult bhr) || bhr.getType() != HitResult.Type.BLOCK) return;
+            hud = CORE.activeHudInfo(
+                    mode,
+                    NeoForgeLevelBlockSpace.toCell(bhr.getBlockPos()),
+                    NeoForgeLevelBlockSpace.toFace(bhr.getDirection()),
+                    new Vec(bhr.getLocation().x, bhr.getLocation().y, bhr.getLocation().z),
+                    Screen.hasControlDown(),
+                    false);
+        }
         if (hud == null) return;
         GuiGraphics gui = event.getGuiGraphics();
         int cx = mc.getWindow().getGuiScaledWidth() / 2;

@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.List;
 import willow.train.hexie.custom.workbench.ModelWorkbenchEditorState;
 import willow.train.hexie.custom.workbench.ModelWorkbenchEditorState.OutlinerRow;
+import willow.train.hexie.custom.workbench.WorkbenchModels.AnchorOrientation;
 import willow.train.hexie.custom.workbench.WorkbenchModels.DoorMotionType;
 import willow.train.hexie.custom.workbench.WorkbenchModels.DoorPreset;
 import willow.train.hexie.custom.workbench.WorkbenchModels.LampMode;
@@ -17,7 +18,7 @@ final class WorkbenchSidebarLayout {
         EMPTY, HINGE_EDIT, COUPLER_EDIT, KEYFRAME_EDIT,
         LAYER, GLASS, LAMP, INTENSITY,
         ROLE, MOTION, OUTWARD, DIRECTION, HINGE, TIMELINE, KEYFRAMES, INTERMEDIATE,
-        COUPLER_TYPE, COUPLER_HANDLES, ANCHOR, OFFSET, ANCHOR_ORIENTATION
+        COUPLER_TYPE, COUPLER_HANDLES, ANCHOR, OFFSET, ANCHOR_PROPERTIES, ANCHOR_ORIENTATION
     }
 
     enum RowAction { SELECT, EXPAND, LOCK, VISIBILITY }
@@ -90,6 +91,8 @@ final class WorkbenchSidebarLayout {
     final int vectorWidth;
     final Node selected;
     final Node root;
+    final Node anchorRoot;
+    final AnchorOrientation orientation;
     final int keyframeIndex;
     final DoorPreset preset;
     final List<VectorField> fields = new ArrayList<>(4);
@@ -109,10 +112,18 @@ final class WorkbenchSidebarLayout {
                 : state.isEditingDoorHinge() ? state.selectedDoorHingeRootId()
                 : state.isEditingCouplerHandle() ? state.selectedCouplerHandleRootId() : state.selectedNodeId();
         root = state.findTopRoot(rootId);
+        anchorRoot = state.selectedAnchorRoot();
+        orientation = anchorRoot == null ? state.sourceOrientation() : anchorRoot.anchorTag().orientation();
         preset = root != null && root.nodeType() == NodeType.DOOR ? state.doorPreset(root.id()) : null;
 
         transform(state);
         if (root != null) rootControls();
+        row(Control.ANCHOR);
+        if (anchorRoot == null || anchorRoot.anchorTag().enabled()) {
+            if (anchorRoot != null) row(Control.OFFSET);
+            row(Control.ANCHOR_PROPERTIES);
+            row(Control.ANCHOR_ORIENTATION);
+        }
         outlinerHeader = nextY + 1;
         outlinerTop = outlinerHeader + 17;
 
@@ -176,13 +187,6 @@ final class WorkbenchSidebarLayout {
             row(Control.COUPLER_TYPE);
             row(Control.COUPLER_HANDLES);
         }
-        if (root.group()) {
-            row(Control.ANCHOR);
-            if (root.anchorTag().enabled()) {
-                row(Control.OFFSET);
-                row(Control.ANCHOR_ORIENTATION);
-            }
-        }
     }
 
     private void vector(String label, int field, float vx, float vy, float vz) {
@@ -206,16 +210,20 @@ final class WorkbenchSidebarLayout {
         return new Buttons(x + 29, Math.max(minWidth, w - 34) + 1, count);
     }
 
+    Buttons anchorButtons() {
+        return new Buttons(x + 5, w - 9, 3);
+    }
+
     Offset offset(int axis) {
-        int column = Math.max(42, (w - 14) / 3);
-        var anchor = root.anchorTag();
+        var buttons = anchorButtons();
+        var anchor = anchorRoot.anchorTag();
         int value = switch (axis) {
             case 0 -> anchor.offsetX();
             case 1 -> anchor.offsetY();
             case 2 -> anchor.offsetZ();
             default -> throw new IndexOutOfBoundsException(axis);
         };
-        return new Offset(x + 5 + axis * (column + 2), column - 2 * Offset.BUTTON_WIDTH,
+        return new Offset(buttons.x(axis), buttons.width(axis) - 2 * Offset.BUTTON_WIDTH,
                 ModelWorkbenchEditorState.FIELD_ANCHOR_X + axis, value);
     }
 

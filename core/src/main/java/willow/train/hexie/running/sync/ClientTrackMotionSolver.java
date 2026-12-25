@@ -23,6 +23,7 @@ import willow.train.hexie.running.sync.TrainMotionProtocol.BogeyMeta;
 import willow.train.hexie.running.sync.TrainMotionProtocol.CarriageMeta;
 import willow.train.hexie.running.sync.TrainMotionProtocol.FallbackBogeyPose;
 import willow.train.hexie.running.sync.TrainMotionProtocol.FallbackCarriagePose;
+import willow.train.hexie.running.sync.TrainMotionProtocol.PlateLink;
 import willow.train.hexie.running.sync.TrainMotionProtocol.RouteEdgeRef;
 import willow.train.hexie.running.sync.TrainMotionProtocol.TrainMetaMsg;
 import willow.train.hexie.running.sync.TrainMotionProtocol.TrainMotionBatchMsg;
@@ -81,6 +82,8 @@ public final class ClientTrackMotionSolver {
         boolean alignToLastPose;
         int missingRouteTicks;
         TrainMetaMsg solvedMeta;
+        TrainMetaMsg layoutMeta;
+        List<SolveStep> solveOrder;
         int waitingMetaTicks;
 
         void changeDimension(long metaRevision) {
@@ -335,6 +338,11 @@ public final class ClientTrackMotionSolver {
             m.alignToLastPose = true;
             return false;
         }
+        if (m.layoutMeta != meta) {
+            m.solveOrder = solveOrder(meta);
+            m.layoutMeta = meta;
+        }
+        if (m.solveOrder.size() != meta.carriages().size()) return false;
         TrackRoute route = ensureRoute(m, meta);
         if (route == null) {
             // Only an unchanged route can bridge a temporary subscription gap.
@@ -507,20 +515,69 @@ public final class ClientTrackMotionSolver {
         return v1;
     }
 
+    // The wire order stays fixed even when a supporting seat follows its plate in the consist.
+    private record SolveStep(CarriageMeta car, int offset) {}
+
+    private static List<SolveStep> solveOrder(TrainMetaMsg meta) {
+        int count = meta.carriages().size();
+        SolveStep[] steps = new SolveStep[count];
+        int offset = 0;
+        for (int i = 0; i < count; i++) {
+            CarriageMeta car = meta.carriages().get(i);
+            steps[i] = new SolveStep(car, offset);
+            offset += car.bogeys().size();
+        }
+        List<SolveStep> order = new ArrayList<>(count);
+        byte[] state = new byte[count];
+        for (int i = 0; i < count; i++) {
+            if (!appendSupports(i, steps, state, order)) return List.of();
+        }
+        return order;
+    }
+
+    private static boolean appendSupports(int index, SolveStep[] steps, byte[] state, List<SolveStep> order) {
+        if (state[index] == 2) return true;
+        if (state[index] == 1) return false; // Invalid cycle, keep the last complete pose.
+        state[index] = 1;
+        for (var link : steps[index].car().plateLinks()) {
+            if (!appendSupports(link.seatCarIndex(), steps, state, order)) return false;
+        }
+        state[index] = 2;
+        order.add(steps[index]);
+        return true;
+    }
+
+    private static PlateLink plateLink(CarriageMeta car, int mountIndex) {
+        for (int i = 0; i < car.plateLinks().size(); i++) {
+            PlateLink link = car.plateLinks().get(i);
+            if (link.mountIndex() == mountIndex) return link;
+        }
+        return null;
+    }
+
+    private static TrackGeometry.Sample seatSample(PlateLink link, TrainMetaMsg meta, Map<UUID, ClientCarriagePose> poses) {
+        CarriageMeta seat = meta.carriages().get(link.seatCarIndex());
+        BodyPose owner = poses.get(seat.carriageId()).bodyPose();
+        Vector pin = owner.transform(new Point3(link.seatX(), link.seatY(), link.seatZ()));
+        Vector forward = owner.rotate(new Point3(0, 0, seat.reversed() ? 1 : -1));
+        return new TrackGeometry.Sample(pin, forward, owner.rotate(new Point3(0, 1, 0)), 0);
+    }
+
     private static Map<UUID, ClientCarriagePose> solveOnTrackTrain(
             TrainMetaMsg meta, ActiveTrainMotion m, TrackRoute route, double currentSpeedMps) {
         Map<UUID, ClientCarriagePose> out = new LinkedHashMap<>(meta.carriages().size() * 2);
         double maxLen = route.length();
-        int flatOffsetIdx = 0;
-
-        for (CarriageMeta car : meta.carriages()) {
+        for (SolveStep step : m.solveOrder) {
+            CarriageMeta car = step.car();
             List<BogeyMeta> bogeys = car.bogeys();
             List<TrackGeometry.Sample> samples = new ArrayList<>(bogeys.size());
             Map<UUID, ClientCarriagePose.BogeySample> bogeyMap = new LinkedHashMap<>(Math.max(4, bogeys.size() * 2));
             double tanSign = car.reversed() ? -1.0 : 1.0;
 
-            for (BogeyMeta bm : bogeys) {
-                int idx = flatOffsetIdx++;
+            double firstDistance = 0;
+            for (int i = 0; i < bogeys.size(); i++) {
+                BogeyMeta bm = bogeys.get(i);
+                int idx = step.offset() + i;
                 double target = m.sample.bogeyOffsetsFromAnchorM().get(idx);
                 double previous = m.smoothedBogeyOffsetsM[idx];
                 double diff = target - previous;
@@ -528,7 +585,9 @@ public final class ClientTrackMotionSolver {
                         ? target : previous + BOGEY_OFFSET_SMOOTH_ALPHA * diff;
                 m.smoothedBogeyOffsetsM[idx] = offsetM;
                 double s = MathClamp.clamp(m.localAnchorRouteDistM + offsetM, 0.0, maxLen);
-                TrackGeometry.Sample sample = route.sample(s);
+                if (i == 0) firstDistance = s;
+                PlateLink link = plateLink(car, i);
+                TrackGeometry.Sample sample = link == null ? route.sample(s) : seatSample(link, meta, out);
                 samples.add(sample);
 
                 Point3 pos = new Point3(sample.position().x(), sample.position().y(), sample.position().z());
@@ -543,7 +602,7 @@ public final class ClientTrackMotionSolver {
                         bm.bogeyId(), bm.modelId(), pos, tan, up, wheelRpm, bm.reversed(), bodyMount, s));
             }
 
-            BodyPose bodyPose = solveBodyPose(car, samples);
+            BodyPose bodyPose = solveBodyPose(car, samples, route, firstDistance);
             out.put(car.carriageId(), new ClientCarriagePose(
                     meta.trainId(), car.carriageId(), bodyPose, bogeyMap, currentSpeedMps, m.sample.derailStatus()));
         }
@@ -555,14 +614,24 @@ public final class ClientTrackMotionSolver {
      * {@code TrainSimulationWorld.resolveEffectiveBodyPose} for both forward and 180-degree
      * reversed carriages, including superelevation/cant normals.
      */
-    private static BodyPose solveBodyPose(CarriageMeta car, List<TrackGeometry.Sample> samples) {
+    private static BodyPose solveBodyPose(CarriageMeta car, List<TrackGeometry.Sample> samples,
+                                          TrackRoute route, double firstDistance) {
         List<BogeyMeta> bogeys = car.bogeys();
         if (bogeys.isEmpty() || samples.isEmpty()) {
             return new BodyPose(new Vector(0.0, 0.0, 0.0), 0.0, 0.0, 0.0);
         }
         if (bogeys.size() == 1) {
-            return singleBogeyBodyPose(bogeys.get(0), samples.get(0), car.reversed());
+            var mount = bogeys.get(0);
+            var sample = samples.get(0);
+            Vector pivot = car.plateLinks().isEmpty() ? resolveTrackPivot(mount, sample, car.reversed()) : sample.position();
+            if (Math.abs(car.seatSpan()) > VehicleConstraintSolver.POSITION_TOLERANCE) {
+                Vector heading = VehicleConstraintSolver.seatTangent(route, car.seatSpan(),
+                        runtimeTrackPivot(mount, car.reversed()), firstDistance, pivot, sample.tangent());
+                sample = new TrackGeometry.Sample(sample.position(), heading, sample.normal(), 0);
+            }
+            return singleBogeyBodyPose(mount, sample, car.reversed(), pivot);
         }
+        if (!car.plateLinks().isEmpty()) return attachedBodyPose(car, samples);
 
         // Canonical rear bogey has maximum mountZ (minimum offset = -mountZ); front has minimum mountZ.
         int rearIdx = 0;
@@ -576,7 +645,8 @@ public final class ClientTrackMotionSolver {
             }
         }
         if (rearIdx == frontIdx) {
-            return singleBogeyBodyPose(bogeys.get(0), samples.get(0), car.reversed());
+            return singleBogeyBodyPose(bogeys.get(0), samples.get(0), car.reversed(),
+                    resolveTrackPivot(bogeys.get(0), samples.get(0), car.reversed()));
         }
 
         BogeyMeta rear = bogeys.get(rearIdx);
@@ -595,27 +665,10 @@ public final class ClientTrackMotionSolver {
                 pFront.z() - pRear.z());
         Vector worldChord = pivotFront.subtract(pivotRear);
         if (length(localChord) < 1e-9 || length(worldChord) < 1e-9) {
-            return singleBogeyBodyPose(rear, sRear, car.reversed());
+            return singleBogeyBodyPose(rear, sRear, car.reversed(), pivotRear);
         }
 
-        Vector localForward = localChord.normalized();
-        Vector localUp = perpendicular(new Vector(0.0, 1.0, 0.0), localForward);
-        Vector localRight = cross(localForward, localUp);
-
-        Vector forward = worldChord.normalized();
-        Vector avgNormal = add(sRear.normal(), sFront.normal());
-        Vector up = perpendicular(avgNormal, forward);
-        Vector right = cross(forward, up);
-
-        Vector y = add(add(right.scale(localRight.y()), up.scale(localUp.y())), forward.scale(localForward.y()));
-        Vector z = add(add(right.scale(localRight.z()), up.scale(localUp.z())), forward.scale(localForward.z()));
-        Vector x = add(add(right.scale(localRight.x()), up.scale(localUp.x())), forward.scale(localForward.x()));
-
-        BodyPose rotation = new BodyPose(
-                new Vector(0.0, 0.0, 0.0),
-                Math.atan2(z.x(), z.z()),
-                Math.asin(MathClamp.clamp(-z.y(), -1.0, 1.0)),
-                Math.atan2(x.y(), y.y()));
+        BodyPose rotation = chordRotation(localChord, worldChord, add(sRear.normal(), sFront.normal()));
         Vector midAttachment = add(pivotRear, pivotFront).scale(0.5);
         Point3 midBodyPoint = new Point3(
                 (pRear.x() + pFront.x()) * 0.5,
@@ -626,9 +679,53 @@ public final class ClientTrackMotionSolver {
                 rotation.yaw(), rotation.pitch(), rotation.roll());
     }
 
-    private static BodyPose singleBogeyBodyPose(BogeyMeta bm, TrackGeometry.Sample sample, boolean carReversed) {
+    private static BodyPose attachedBodyPose(CarriageMeta car, List<TrackGeometry.Sample> samples) {
+        int first = car.plateLinks().get(0).mountIndex();
+        BogeyMeta plate = car.bogeys().get(first);
+        var seat = samples.get(first);
+        int other;
+        Vector target;
+        if (car.plateLinks().size() == 2) {
+            other = car.plateLinks().get(1).mountIndex();
+            target = samples.get(other).position();
+        } else {
+            // Match the server's farthest independent support.
+            other = first == 0 ? 1 : 0;
+            for (int i = 0; i < car.bogeys().size(); i++) {
+                if (Math.abs(car.bogeys().get(i).mountZ() - plate.mountZ())
+                        > Math.abs(car.bogeys().get(other).mountZ() - plate.mountZ())) other = i;
+            }
+            target = resolveTrackPivot(car.bogeys().get(other), samples.get(other), car.reversed());
+        }
+        BogeyMeta end = car.bogeys().get(other);
+        Vector local = new Vector(end.mountX() - plate.mountX(), end.mountY() - plate.mountY(), end.mountZ() - plate.mountZ());
+        Vector chord = target.subtract(seat.position());
+        if (length(local) < 1e-9 || length(chord) < 1e-9) {
+            return singleBogeyBodyPose(plate, seat, car.reversed(), seat.position());
+        }
+        BodyPose rotation = chordRotation(local, chord, add(seat.normal(), samples.get(other).normal()));
+        Point3 mount = new Point3(plate.mountX(), plate.mountY(), plate.mountZ());
+        return new BodyPose(seat.position().subtract(rotation.rotate(mount)),
+                rotation.yaw(), rotation.pitch(), rotation.roll());
+    }
+
+    private static BodyPose chordRotation(Vector localChord, Vector worldChord, Vector avgNormal) {
+        Vector localForward = localChord.normalized();
+        Vector localUp = perpendicular(new Vector(0.0, 1.0, 0.0), localForward);
+        Vector localRight = cross(localForward, localUp);
+        Vector forward = worldChord.normalized();
+        Vector up = perpendicular(avgNormal, forward);
+        Vector right = cross(forward, up);
+        Vector y = add(add(right.scale(localRight.y()), up.scale(localUp.y())), forward.scale(localForward.y()));
+        Vector z = add(add(right.scale(localRight.z()), up.scale(localUp.z())), forward.scale(localForward.z()));
+        Vector x = add(add(right.scale(localRight.x()), up.scale(localUp.x())), forward.scale(localForward.x()));
+        return new BodyPose(new Vector(0.0, 0.0, 0.0), Math.atan2(z.x(), z.z()),
+                Math.asin(MathClamp.clamp(-z.y(), -1.0, 1.0)), Math.atan2(x.y(), y.y()));
+    }
+
+    private static BodyPose singleBogeyBodyPose(BogeyMeta bm, TrackGeometry.Sample sample, boolean carReversed,
+                                                Vector pivot) {
         BodyPose trackFrame = VehicleConstraintSolver.trackFrame(sample);
-        Vector pivot = resolveTrackPivot(bm, sample, carReversed);
         BodyPose frame = carReversed
                 ? new BodyPose(trackFrame.position(), trackFrame.yaw() + Math.PI, -trackFrame.pitch(), -trackFrame.roll())
                 : trackFrame;
@@ -642,11 +739,13 @@ public final class ClientTrackMotionSolver {
      * matching {@code RigidCarriageSolver.rail} and {@code TrainSimulationWorld.reversedForRuntime}.
      */
     private static Vector resolveTrackPivot(BogeyMeta bm, TrackGeometry.Sample sample, boolean carReversed) {
-        BodyPose trackFrame = VehicleConstraintSolver.trackFrame(sample);
-        Point3 pivot = carReversed
+        return VehicleConstraintSolver.trackFrame(sample).transform(runtimeTrackPivot(bm, carReversed));
+    }
+
+    private static Point3 runtimeTrackPivot(BogeyMeta bm, boolean carReversed) {
+        return carReversed
                 ? new Point3(-bm.trackPivotX(), bm.trackPivotY(), -bm.trackPivotZ())
                 : new Point3(bm.trackPivotX(), bm.trackPivotY(), bm.trackPivotZ());
-        return trackFrame.transform(pivot);
     }
 
     private static Map<UUID, ClientCarriagePose> reconstructFallbackPoses(TrainMetaMsg meta, ActiveTrainMotion m) {
@@ -710,9 +809,10 @@ public final class ClientTrackMotionSolver {
         int index = 0;
         for (var car : meta.carriages()) {
             var previous = m.lastSolvedPoses.get(car.carriageId());
-            for (var bogey : car.bogeys()) {
+            for (int i = 0; i < car.bogeys().size(); i++) {
                 double offset = m.sample.bogeyOffsetsFromAnchorM().get(index++);
-                if (previous == null) continue;
+                if (previous == null || plateLink(car, i) != null) continue;
+                var bogey = car.bogeys().get(i);
                 var sample = previous.bogeys().get(bogey.bogeyId());
                 if (sample == null) continue;
                 double anchor = m.localAnchorRouteDistM;

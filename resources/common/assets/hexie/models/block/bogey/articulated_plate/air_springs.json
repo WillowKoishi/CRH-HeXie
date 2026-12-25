@@ -1,0 +1,18 @@
+{
+  "parent": "minecraft:block/block",
+  "loader": "neoforge:composite",
+  "ambientocclusion": false,
+  "textures": {
+    "particle": "hexie:block/bogey/crh1a_trailer/frame"
+  },
+  "children": {
+    "left": {
+      "parent": "hexie:block/bogey/crh1a_trailer/air_spring_left",
+      "transform": { "translation": [0.5, 0.21875, 0.5] }
+    },
+    "right": {
+      "parent": "hexie:block/bogey/crh1a_trailer/air_spring_right",
+      "transform": { "translation": [0.5, 0.21875, 0.5] }
+    }
+  }
+}

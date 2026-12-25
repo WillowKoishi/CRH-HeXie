@@ -51,6 +51,7 @@ import willow.train.hexie.running.dynamics.TractionPowerSources;
 import willow.train.hexie.running.dynamics.TrainCollisionHull;
 import willow.train.hexie.running.feedback.ConsistMotionStep;
 import willow.train.hexie.running.feedback.TrainMotionFeedbackSink;
+import willow.train.hexie.running.kinematics.VehicleConstraintSolver;
 import willow.train.hexie.running.kinematics.VehicleConstraintSolver.BodyPose;
 import willow.train.hexie.running.kinematics.VehicleConstraintSolver.BogeyPosition;
 import willow.train.hexie.running.kinematics.VehicleConstraintSolver.EndpointPose;
@@ -90,6 +91,7 @@ public final class TrainSimulationWorld {
         private List<UUID> lastOrderedCarriages = List.of();
         private List<Boolean> lastReversed = List.of();
         private Map<UUID, CarriageDefinition> lastMetaDefinitions = Map.of();
+        private List<CouplingConnection> lastMetaConnections = List.of();
         private long metaRevision = 1L;
         private int routeRevision = 1;
         private double lastSpeedMps;
@@ -213,11 +215,13 @@ public final class TrainSimulationWorld {
             lastOrderedCarriages = List.copyOf(topology.orderedCarriages());
             lastReversed = List.copyOf(topology.reversed());
             lastMetaDefinitions = topology.definitions();
+            lastMetaConnections = topology.connections();
         }
 
         void syncMetaSnapshot(ConsistTopology topology) {
             boolean changed = !lastOrderedCarriages.equals(topology.orderedCarriages())
                     || !lastReversed.equals(topology.reversed())
+                    || !lastMetaConnections.equals(topology.connections())
                     || !lastMetaDefinitions.equals(topology.definitions());
             rememberTopology(topology);
             if (changed) {
@@ -772,6 +776,7 @@ public final class TrainSimulationWorld {
             throw ex;
         }
         st.lastMetaDefinitions = updatedTopo.definitions();
+        st.lastMetaConnections = updatedTopo.connections();
         st.metaRevision++;
         syncCarriageSpacesAndFrames(updatedTopo, st);
         return true;
@@ -2508,6 +2513,7 @@ public final class TrainSimulationWorld {
         ConsistState state = runtimes.get(trainId);
         if (topo == null || state == null) return Optional.empty();
         List<TrainMotionProtocol.CarriageMeta> carMetas = new ArrayList<>(topo.orderedCarriages().size());
+        var plateLinks = plateLinks(topo);
         TrainPoses poses = posesFor(topo, state);
         for (int i = 0; i < topo.carriageCount(); i++) {
             UUID cid = topo.orderedCarriages().get(i);
@@ -2531,10 +2537,41 @@ public final class TrainSimulationWorld {
                         (float) trackPivot.y(),
                         (float) trackPivot.z()));
             }
-            carMetas.add(new TrainMotionProtocol.CarriageMeta(cid, carReversed, floorOffsetM, bogeyMetas));
+            float seatSpan = (float) VehicleConstraintSolver.freeSeatSpan(def);
+            if (carReversed && seatSpan != 0) seatSpan = -seatSpan;
+            carMetas.add(new TrainMotionProtocol.CarriageMeta(cid, carReversed, floorOffsetM, bogeyMetas,
+                    seatSpan, plateLinks.getOrDefault(i, List.of())));
         }
         return Optional.of(new TrainMotionProtocol.TrainMetaMsg(
                 trainId, state.metaRevision, state.dimensionId, carMetas));
+    }
+
+    /** Body-local coordinates stay canonical. Preserve the solver's connection order for two-plate cars. */
+    private static Map<Integer, List<TrainMotionProtocol.PlateLink>> plateLinks(ConsistTopology topo) {
+        if (topo.connections().isEmpty()) return Map.of();
+        record End(int index, CarriageDefinition car, CouplingEndpoint hook) {}
+        var ends = new HashMap<UUID, End>();
+        for (int i = 0; i < topo.carriageCount(); i++) {
+            var car = topo.definition(topo.orderedCarriages().get(i));
+            for (var hook : car.couplings()) {
+                if (!hook.kind().isRigid()) ends.put(hook.id(), new End(i, car, hook));
+            }
+        }
+        if (ends.isEmpty()) return Map.of();
+        var links = new HashMap<Integer, List<TrainMotionProtocol.PlateLink>>();
+        for (var connection : topo.connections()) {
+            End a = ends.get(connection.first()), b = ends.get(connection.second());
+            if (a == null || b == null) continue;
+            End plate = CouplingRules.isPlate(a.hook()) ? a : b;
+            End seat = plate == a ? b : a;
+            var mount = plate.car().plateMount(plate.hook());
+            if (mount == null) throw new IllegalStateException("Missing articulation plate mount");
+            Point3 pin = seat.hook().localPivot();
+            links.computeIfAbsent(plate.index(), ignored -> new ArrayList<>()).add(
+                    new TrainMotionProtocol.PlateLink(plate.car().bogeys().indexOf(mount), seat.index(),
+                            (float) pin.x(), (float) pin.y(), (float) pin.z()));
+        }
+        return links;
     }
 
     /**
@@ -2682,12 +2719,7 @@ public final class TrainSimulationWorld {
         var status = motionStatus(topo, state);
         boolean onTrack = anchor != null;
         var sol = state.currentPlacement;
-        // Scalar rail samples cannot reconstruct an attached plate, or the chord used
-        // to guide a loose seat on a single-support car before coupling.
-        boolean articulated = (sol != null && sol.bogeyPositions().values().stream().anyMatch(BogeyPosition::seatDriven))
-                || topo.definitions().values().stream().anyMatch(car -> car.bogeys().size() == 1
-                        && car.couplings().stream().anyMatch(CouplingRules::isSeat));
-        List<TrainMotionProtocol.FallbackCarriagePose> poses = includeFallbackPoses || articulated
+        List<TrainMotionProtocol.FallbackCarriagePose> poses = includeFallbackPoses
                 ? posesFor(topo, state).fallback() : List.of();
         return new TrainMotionProtocol.TrainMotionEntry(topo.trainId(), status.metaRevision(), status.derailStatus(),
                 onTrack, status.stopped(), status.speedMps(), status.accelMps2(),

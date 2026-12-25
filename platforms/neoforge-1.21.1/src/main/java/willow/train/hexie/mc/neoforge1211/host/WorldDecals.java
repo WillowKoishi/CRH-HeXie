@@ -39,6 +39,7 @@ final class WorldDecals {
     private static final String SOURCE = "world_decal:";
     private long nextGroupId = 0x48584400_00000001L;
     private final PaintModelCache paintModels;
+    private final WorldImageBatches images = new WorldImageBatches();
     private final Map<Long, Projection> projections = new HashMap<>();
     private final Map<Long, Set<Projection>> sampling = new HashMap<>();
     private final Set<Projection> dirty = new LinkedHashSet<>();
@@ -46,6 +47,10 @@ final class WorldDecals {
 
     WorldDecals(PaintModelCache paintModels) {
         this.paintModels = paintModels;
+    }
+
+    void movingBlockChanged(BlockPos pos) {
+        images.loaded(chunkKey(pos));
     }
 
     void blockChanged(BlockPos pos) {
@@ -58,12 +63,14 @@ final class WorldDecals {
     }
 
     void chunkLoaded(long key) {
+        images.loaded(key);
         Projection local = projections.get(key);
         if (local != null) dirty.add(local);
         markNeighbors(key);
     }
 
     void chunkUnloaded(long key, long tick) {
+        images.unloaded(key, tick);
         Projection local = projections.get(key);
         if (local != null) local.detach(tick);
         markNeighbors(key);
@@ -75,6 +82,7 @@ final class WorldDecals {
     }
 
     void clear(long tick, boolean emitEmpty) {
+        images.clear(tick, emitEmpty);
         if (emitEmpty) projections.values().forEach(p -> p.hide(tick));
         projections.clear();
         sampling.clear();
@@ -85,6 +93,7 @@ final class WorldDecals {
     void tick(ClientLevel level, HexieV3NeoForgeRenderConsumer renderer, long tick, AssetChanges changes) {
         if (renderer == null) return;
         List<StickerEntry> entries = StickerClientController.allDecals();
+        images.tick(level, tick, entries, changes);
         if (entries != snapshot) reconcile(entries, tick);
         if (changes != null) {
             for (Projection p : projections.values()) {
@@ -104,6 +113,7 @@ final class WorldDecals {
         snapshot = entries;
         Map<Long, List<StickerEntry>> next = new LinkedHashMap<>();
         for (StickerEntry entry : entries) {
+            if (entry.fragment() != null) continue;
             Cell pos = entry.anchorCell();
             long key = ChunkPos.asLong(pos.x() >> 4, pos.z() >> 4);
             next.computeIfAbsent(key, ignored -> new ArrayList<>()).add(entry);
@@ -228,13 +238,6 @@ final class WorldDecals {
             }
             return images;
         }
-    }
-
-    List<ModelPartRef> previewHosts(ClientLevel level, HexieV3NeoForgeRenderConsumer renderer,
-                                    StickerEntry entry, RenderSubmission.Builder builder) {
-        if (renderer == null) return List.of();
-        return buildHosts(level, renderer, collectDecalSampleBlocks(level, List.of(entry)), entry.anchorCell(),
-                hash -> CustomClientAssetCache.paintTexture(hash) != null, builder);
     }
 
     private List<ModelPartRef> buildHosts(ClientLevel level, HexieV3NeoForgeRenderConsumer renderer,

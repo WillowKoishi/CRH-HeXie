@@ -482,26 +482,24 @@ public final class ModelWorkbenchGizmoEngine {
             // Whole-block anchor wireframe cube
             out.add(GizmoPrimitive.wireframeBox(new Vec(x0, y0, z0), new Vec(x1, y1, z1),
                     COLOR_ANCHOR_TAG_WIRE, 2.0f, true));
-            // Highlight TOP or BOTTOM half slab indicator inside the anchor block
-            if (tag.topHalf()) {
-                out.add(GizmoPrimitive.filledBox(new Vec(x0 + 0.02, y0 + 0.85, z0 + 0.02),
-                        new Vec(x1 - 0.02, y1 - 0.01, z1 - 0.02), COLOR_ANCHOR_TAG_FACE, true));
-            } else {
-                out.add(GizmoPrimitive.filledBox(new Vec(x0 + 0.02, y0 + 0.01, z0 + 0.02),
-                        new Vec(x1 - 0.02, y0 + 0.15, z1 - 0.02), COLOR_ANCHOR_TAG_FACE, true));
+            var orientation = tag.orientation();
+            double cx = x0 + 0.5, cy = y0 + 0.5, cz = z0 + 0.5;
+            if (orientation.halfEnabled()) {
+                cy = y0 + (orientation.topHalf() ? 0.92 : 0.08);
+                out.add(GizmoPrimitive.filledBox(new Vec(x0 + 0.02, cy - 0.07, z0 + 0.02),
+                        new Vec(x1 - 0.02, cy + 0.07, z1 - 0.02), COLOR_ANCHOR_TAG_FACE, true));
             }
-            // Facing arrow pointing in tag.facing() (NORTH=-Z, EAST=+X, SOUTH=+Z, WEST=-X)
-            double cx = x0 + 0.5;
-            double cy = tag.topHalf() ? (y0 + 0.92) : (y0 + 0.08);
-            double cz = z0 + 0.5;
-            double fx = 0.0, fz = 0.0;
-            switch (tag.facing()) {
-                case EAST -> fx = 1.0;
-                case SOUTH -> fz = 1.0;
-                case WEST -> fx = -1.0;
-                default -> fz = -1.0; // NORTH
-            }
+            double fx = orientation.facing().dx(), fz = orientation.facing().dz();
             double rx = -fz, rz = fx;
+            if (orientation.mirrorEnabled()) {
+                // Left/right is measured from the viewer looking towards the front of the block.
+                double side = orientation.rightSide() ? -0.43 : 0.43;
+                double sx = cx + side * rx, sz = cz + side * rz;
+                double dx = Math.abs(fx) * 0.40 + 0.04, dz = Math.abs(fz) * 0.40 + 0.04;
+                out.add(GizmoPrimitive.filledBox(new Vec(sx - dx, y0 + 0.04, sz - dz),
+                        new Vec(sx + dx, y1 - 0.04, sz + dz), COLOR_ANCHOR_TAG_FACE, true));
+            }
+            if (!orientation.facingEnabled()) continue;
             Vec tip = new Vec(cx + fx * 0.45, cy, cz + fz * 0.45);
             Vec base = new Vec(cx - fx * 0.20, cy, cz - fz * 0.20);
             Vec wingL = new Vec(cx + fx * 0.22 + rx * 0.18, cy, cz + fz * 0.22 + rz * 0.18);

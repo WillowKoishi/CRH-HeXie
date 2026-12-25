@@ -1,12 +1,10 @@
 package willow.train.hexie.mc.neoforge1211.builder;
 
 import java.util.Set;
-import net.minecraft.core.Direction;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.Tag;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
-import net.minecraft.world.level.block.state.properties.Half;
 import willow.train.hexie.mc.neoforge1211.base.ItemData;
 import willow.train.hexie.mc.neoforge1211.custom.FreePaintNbtCodec;
 import willow.train.hexie.mc.neoforge1211.custom.FreePaintOmniBlockItem;
@@ -71,12 +69,8 @@ enum BlueprintPick {
         }
         CompoundTag data = received.getCompound(key);
         return switch (this) {
-            case WORKBENCH -> {
-                Direction dir = Direction.byName(data.getString(ModelWorkbenchItem.SRC_FACING_KEY));
-                Direction facing = dir != null && dir.getAxis().isHorizontal() ? dir : Direction.NORTH;
-                Half half = data.getBoolean(ModelWorkbenchItem.SRC_HALF_KEY) ? Half.TOP : Half.BOTTOM;
-                yield ModelWorkbenchItem.withConfig(item, WorkbenchNbtCodec.readScene(data), facing, half);
-            }
+            case WORKBENCH -> ModelWorkbenchItem.withConfig(item, WorkbenchNbtCodec.readScene(data),
+                    ModelWorkbenchItem.readSourceOrientation(data));
             case PANEL -> FreePaintPanelBlockItem.withConfig(item, FreePaintNbtCodec.readPanel(data));
             case ROOF -> FreePaintRoofBlockItem.withConfig(item, FreePaintNbtCodec.readRoof(data));
             case OMNI -> FreePaintOmniBlockItem.withConfig(item, FreePaintNbtCodec.readOmni(data));

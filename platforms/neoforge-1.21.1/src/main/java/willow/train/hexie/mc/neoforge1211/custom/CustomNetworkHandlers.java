@@ -78,6 +78,8 @@ import willow.train.hexie.custom.protocol.CustomBinaryCodec.CarriageCellHeader;
 import willow.train.hexie.custom.protocol.CustomBinaryCodec.CarriageStickerHeader;
 import willow.train.hexie.custom.protocol.CustomBinaryCodec.StickerHeader;
 import willow.train.hexie.custom.protocol.CustomNetOps;
+import willow.train.hexie.custom.protocol.DecalPlacement;
+import willow.train.hexie.mc.neoforge1211.signage.PanelAttachmentRemoval;
 import willow.train.hexie.custom.protocol.CustomNetOps.AssetChunkDownloadMsg;
 import willow.train.hexie.custom.protocol.CustomNetOps.AssetChunkUploadMsg;
 import willow.train.hexie.custom.protocol.CustomNetOps.AssetRequestMsg;
@@ -322,6 +324,7 @@ public final class CustomNetworkHandlers {
 
     public static void clearClientDownloadStaging(Object connection) {
         ImageTransfers.closeClient(connection);
+        AttachmentSnapshots.reset();
     }
 
     public static void afterAssetUploads(Runnable action) {
@@ -365,6 +368,14 @@ public final class CustomNetworkHandlers {
 
         // Group 2: FreeSticker world & image sync
         registerAfterUploads(CustomNetOps.STICKER_UPSERT_C2S, CustomNetworkHandlers::handleStickerUpsert);
+        registerC2S(CustomNetOps.DECAL_PROJECTION_C2S, CustomNetworkHandlers::handleProjection);
+        registerAfterUploads(CustomNetOps.DECAL_ERASE_C2S, (player, bytes) -> {
+            if (bytes.length != 16 || !canBuild(player)) return;
+            if (!PanelAttachmentRemoval.isWhiteBrush(player.getMainHandItem())
+                    && !PanelAttachmentRemoval.isWhiteBrush(player.getOffhandItem())) return;
+            var id = java.nio.ByteBuffer.wrap(bytes);
+            DecalStore.erase(player.serverLevel(), new UUID(id.getLong(), id.getLong()));
+        });
         registerAfterUploads(CustomNetOps.STICKER_REMOVE_C2S, CustomNetworkHandlers::handleStickerRemove);
         registerC2S(CustomNetOps.STICKER_IMAGE_UP_C2S, CustomNetworkHandlers::handleStickerImageUpload);
         registerC2S(CustomNetOps.STICKER_IMAGE_REQ_C2S, CustomNetworkHandlers::handleStickerImageRequest);
@@ -397,7 +408,7 @@ public final class CustomNetworkHandlers {
         registerS2C(CustomNetOps.PAINT_MANIFEST_DELTA_S2C, CustomNetworkHandlers::handlePaintDeltaClient);
         registerS2C(CustomNetOps.PAINT_BATCH_DATA_S2C, CustomNetworkHandlers::handlePaintBatchDataClient);
         registerS2C(CustomNetOps.PAINT_MISSING_S2C, CustomNetworkHandlers::handlePaintMissingClient);
-        registerS2C(CustomNetOps.STICKER_CHUNK_SYNC_S2C, CustomNetworkHandlers::handleStickerChunkSyncClient);
+        AttachmentSnapshots.listen(CustomNetOps.STICKER_CHUNK_SYNC_S2C, CustomNetworkHandlers::handleStickerChunkSyncClient);
         registerS2C(CustomNetOps.STICKER_IMAGE_SYNC_S2C, CustomNetworkHandlers::handleStickerImageSyncClient);
         registerS2C(CustomNetOps.STICKER_IMAGE_MISSING_S2C, CustomNetworkHandlers::handleStickerImageMissingClient);
         registerS2C(CustomNetOps.ASSET_CHUNK_DN_S2C, CustomNetworkHandlers::handleAssetChunkDownloadClient);
@@ -560,8 +571,11 @@ public final class CustomNetworkHandlers {
 
     public static boolean sendWorkbenchApply(BlockPos pos, SceneConfig cfg) {
         if (pos == null) return false;
-        return sendAfterUploads(CustomNetOps.WORKBENCH_APPLY_C2S, CustomBinaryCodec.encodeWorkbenchApply(
-                new WorkbenchApplyMsg(NeoForgeLevelBlockSpace.toCell(pos), cfg)));
+        return sendWorkbenchApply(new WorkbenchApplyMsg(NeoForgeLevelBlockSpace.toCell(pos), cfg));
+    }
+
+    public static boolean sendWorkbenchApply(WorkbenchApplyMsg msg) {
+        return sendAfterUploads(CustomNetOps.WORKBENCH_APPLY_C2S, CustomBinaryCodec.encodeWorkbenchApply(msg));
     }
 
     public static void requestPaintManifest() {
@@ -691,7 +705,7 @@ public final class CustomNetworkHandlers {
     public static void sendStickerChunkSync(ServerPlayer player, String dimensionId, ChunkPos cpos,
                                             long revision, List<StickerEntry> entries) {
         if (player == null || cpos == null) return;
-        HexieCore.network().sendToPlayer(player.getUUID(), CustomNetOps.STICKER_CHUNK_SYNC_S2C,
+        AttachmentSnapshots.send(player.getUUID(), CustomNetOps.STICKER_CHUNK_SYNC_S2C,
                 stickerChunkPayload(dimensionId, cpos, revision, entries));
     }
 
@@ -1101,6 +1115,42 @@ public final class CustomNetworkHandlers {
         paintStored(hash, player.getUUID());
     }
 
+    public static boolean sendProjection(DecalPlacement placement) {
+        return ImageTransfers.projection(DecalPlacement.CODEC.encode(placement));
+    }
+
+    public static boolean eraseProjection(UUID id) {
+        return sendAfterUploads(CustomNetOps.DECAL_ERASE_C2S, java.nio.ByteBuffer.allocate(16)
+                .putLong(id.getMostSignificantBits()).putLong(id.getLeastSignificantBits()).array());
+    }
+
+    private static void handleProjection(ServerPlayer player, byte[] payload) {
+        // Confirmation captures the tool and all bindings on the client. Delivery can span many ticks.
+        if (!canBuild(player) || payload.length > ImageTransfers.FRAME_BYTES) return;
+        var part = decodeSafe(player, "DECAL_PROJECTION_C2S", payload, CustomBinaryCodec::decodeAssetChunkDownload);
+        if (part == null) return;
+        var session = ImageTransfers.server(player);
+        UUID id = player.getUUID();
+        var level = player.serverLevel();
+        session.accept(session.incoming.submit(null, payload.length, () -> {
+            var result = session.edits.acceptChunk(id, part.hash(), part.chunkIndex(), part.totalChunks(),
+                    part.data(), System.currentTimeMillis());
+            if (!result.accepted()) return Stream.of(Frame.action(session::reject));
+            if (!result.completed()) return Stream.empty();
+            var placement = DecalPlacement.CODEC.decode(result.assembled());
+            return Stream.of(Frame.action(() -> {
+                if (player.serverLevel() != level || player.isRemoved()) return;
+                String hash = placement.image().imageHash();
+                if (!StickerServerStore.hasImage(hash)) {
+                    requestStickerImageRecovery(level, hash, null);
+                    player.displayClientMessage(Component.translatable(MSG_MISSING_IMAGE), true);
+                } else if (!DecalStore.place(level, placement)) {
+                    session.reject();
+                }
+            }));
+        }, session::reject));
+    }
+
     private static void handleStickerUpsert(ServerPlayer player, byte[] payload) {
         if (!canBuild(player)) return;
         StickerHeader hdr = peekSafe(player, "STICKER_UPSERT_C2S", payload, CustomBinaryCodec::peekStickerHeader);
@@ -1247,7 +1297,7 @@ public final class CustomNetworkHandlers {
                 player, "WORKBENCH_APPLY_C2S", payload, CustomBinaryCodec::decodeWorkbenchApply);
         if (msg == null) return;
 
-        WorkbenchSplit.apply(level, be, msg.config(), target ->
+        WorkbenchSplit.apply(level, be, msg.config(), msg.sourceOrientation(), target ->
                 canEditCell(player, NeoForgeLevelBlockSpace.toCell(target), CustomNetOps.REACH_WORKBENCH_APPLY_SQ));
     }
 
@@ -1263,10 +1313,9 @@ public final class CustomNetworkHandlers {
         String normHash = normalizeHash(msg.hash());
         boolean stickerRecoveryUpload = msg.kind() == AssetKind.STICKER_PNG
                 && normHash != null && STICKER_RECOVERY.isExpected(dim, normHash);
-        if (!stickerRecoveryUpload) {
-            if (!canBuild(player)) return;
-            if (msg.kind() == AssetKind.STICKER_PNG && !isHoldingStickerMode(player, StickerMode.DECAL)) return;
-        }
+        // Sticker images share the deferred transfer queue with a confirmed projection. A hotbar
+        // change between PNG chunks must not discard the rest of the image.
+        if (!stickerRecoveryUpload && !canBuild(player)) return;
 
         if (msg.kind() == AssetKind.STICKER_PNG || msg.kind() == AssetKind.WORKBENCH_PNG
                 || msg.kind() == AssetKind.WORKBENCH_MESH) {
@@ -1448,7 +1497,7 @@ public final class CustomNetworkHandlers {
         // Replace any existing sticker on the same (anchorCell, facing) and release its owner-keyed lease
         for (AttachmentData att : new ArrayList<>(space.attachmentsAt(entry.anchorCell()))) {
             Optional<StickerAttachmentPayload> existing = att.payloadAs(StickerAttachmentPayload.class);
-            if (existing.isPresent() && existing.get().faceDir() == entry.facing()) {
+            if (existing.isPresent() && existing.get().fragment() == null && existing.get().faceDir() == entry.facing()) {
                 space.removeAttachment(att.attachmentId());
                 FreePaintServerStore.releaseCarriageSticker(msg.carriageId(), att.attachmentId());
             }
@@ -1482,7 +1531,7 @@ public final class CustomNetworkHandlers {
         boolean removedAny = false;
         for (AttachmentData att : new ArrayList<>(space.allAttachments())) {
             StickerAttachmentPayload sticker = att.payloadAs(StickerAttachmentPayload.class).orElse(null);
-            if (sticker != null && sticker.faceDir() == msg.facing()
+            if (sticker != null && sticker.fragment() == null && sticker.faceDir() == msg.facing()
                     && (msg.localCell().equals(sticker.anchorCell())
                     || sticker.footprint().contains(msg.localCell()))) {
                 space.removeAttachment(att.attachmentId());

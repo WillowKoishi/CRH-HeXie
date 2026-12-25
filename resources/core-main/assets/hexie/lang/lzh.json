@@ -147,6 +147,8 @@
   "gui.hexie.sticker.image_too_large": "圖片壓縮後仍超過 768KB 上限",
   "gui.hexie.sticker.read_failed": "讀取失敗：%s",
   "gui.hexie.sticker.select_image_first": "請先對空氣右鍵選擇本地圖片",
+  "gui.hexie.sticker.no_opaque_surface": "投影範圍內沒有可貼圖的不透明表面",
+  "gui.hexie.sticker.projection_too_complex": "投影過於複雜，請縮小圖片後重試",
   "gui.hexie.render.page_title": "和諧渲染器",
   "gui.hexie.render.preset": "畫質預設",
   "gui.hexie.render.preset.off": "閉（本初）",

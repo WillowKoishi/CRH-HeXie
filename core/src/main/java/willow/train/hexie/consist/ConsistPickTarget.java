@@ -8,11 +8,13 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.Predicate;
+import willow.train.hexie.base.collision.AabbCollisionSolver;
 import willow.train.hexie.base.picking.CarriagePickVolume;
 import willow.train.hexie.base.picking.PickSubPart;
 import willow.train.hexie.base.picking.PickableTarget;
 import willow.train.hexie.base.picking.SurfaceRay;
 import willow.train.hexie.base.space.BlockStateData;
+import willow.train.hexie.base.space.payload.BogeyAttachmentPayload;
 import willow.train.hexie.base.space.payload.CouplerCellData;
 import willow.train.hexie.base.spatial.BoxRay;
 import willow.train.hexie.base.spatial.BoxRay.BoxHit;
@@ -28,6 +30,7 @@ import willow.train.hexie.consist.model.CarriageDefinition;
 import willow.train.hexie.consist.sync.CarriageBlockSpace;
 import willow.train.hexie.running.bogey.BogeySupportResolver;
 import willow.train.hexie.running.bogey.BogeyTuning;
+import willow.train.hexie.running.bogey.BuiltinBogeyModel;
 
 /**
  * Z0 {@link PickableTarget} ({@link Category#CARRIAGE_BODY}) raycasting live carriages managed by
@@ -304,14 +307,21 @@ public final class ConsistPickTarget implements PickableTarget {
         for (var volume : volumes) {
             if (volume == null) continue;
             Cell cell = volume.ownerCell();
-            if (cells != null && couplerMesh(cells.get(cell)) != null) {
+            var state = cells == null ? null : cells.get(cell);
+            if (couplerMesh(state) != null) {
                 if (couplers == null) couplers = new LinkedHashSet<>();
                 couplers.add(cell);
                 continue;
             }
             if (!volume.occludesBehind() && solid.found()) continue;
             var pick = volume.occludesBehind() ? solid : passThrough;
-            var hit = ray.intersect(volume.localBox(), pick.limit());
+            var box = volume.localBox();
+            if (couplerPoses != null && state != null && state.blockId().isHexie()
+                    && "articulated_seat".equals(state.blockId().path())) {
+                var pose = couplerPoses.resolve(cell, state);
+                if (pose != null) box = AabbCollisionSolver.translate(box, 0, -pose.floorOffset(), 0);
+            }
+            var hit = ray.intersect(box, pick.limit());
             if (hit != null) pick.add(hit.t(), cell, hit.face(), volume.subPart(), null);
         }
         if (couplers != null) {
@@ -459,20 +469,31 @@ public final class ConsistPickTarget implements PickableTarget {
         double limit = cell == null ? reach : cell.t;
         int mount = -1;
         BoxHit best = null;
+        boolean hasBolsters = false;
         for (int i = 0; i < bogeys.size(); i++) {
             var bogey = bogeys.get(i);
-            AABB bounds;
-            if (bogey.geometry().hasWheels()) {
-                bounds = bogeyBounds(bogey);
-            } else {
-                var center = def.baseBogeys().get(i).mount().bodyPoint();
-                bounds = CarriagePickVolumes.plateBounds(center.x(), center.y() - .5, center.z());
+            if (!bogey.geometry().hasWheels()) {
+                hasBolsters = true;
+                continue;
             }
-            var hit = ray.intersect(bounds, limit);
+            var hit = ray.intersect(bogeyBounds(bogey), limit);
             if (hit == null || (hit.t() == limit && (cell != null || best != null))) continue;
             mount = i;
             best = hit;
             limit = hit.t();
+        }
+        if (hasBolsters) {
+            for (var attachment : space.allAttachments()) {
+                if (!(attachment.payload() instanceof BogeyAttachmentPayload plate)
+                        || !BuiltinBogeyModel.isArticulatedPlate(plate.bogey().bogeyTypeId())) continue;
+                for (var part : CarriagePickVolumes.articulatedPlate(plate.anchorCell(), plate)) {
+                    var hit = ray.intersect(part.localBox(), limit);
+                    if (hit == null || (hit.t() == limit && (cell != null || best != null))) continue;
+                    cell = new CellHit(hit.t(), part.ownerCell(), hit.face(), null);
+                    best = null;
+                    limit = hit.t();
+                }
+            }
         }
         if (best == null) return cell;
         for (var support : BogeySupportResolver.enumerateSupports(space)) {

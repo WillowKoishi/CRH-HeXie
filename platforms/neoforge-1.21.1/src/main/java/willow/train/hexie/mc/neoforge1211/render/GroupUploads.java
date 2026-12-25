@@ -38,6 +38,9 @@ import willow.train.hexie.render.RenderPose;
 
 /** Render-thread ownership of uploaded groups, their optional cut shells and shared model references. */
 final class GroupUploads {
+    static long cutId(long body) {
+        return body ^ 0x517CC1B727220A95L;
+    }
     private static final int MAX_DEFORMED_MODELS = 256;
     private static final ModelRef EMPTY_MODEL = new ModelRef("", "", Pose.IDENTITY);
     private static final Cell ORIGIN = new Cell(0, 0, 0);
@@ -321,7 +324,7 @@ final class GroupUploads {
             var cut = group.cut;
             if (cut != null && active.get(cut.id) == cut && cut.host == mesh && cut.key.equals(key)
                     && group.openings.equals(openings)) return;
-            long child = id ^ 0x517CC1B727220A95L;
+            long child = cutId(id);
             long next = revision.getAsLong();
             var target = List.of(new ModelRef(key, "solid", Pose.IDENTITY));
             var host = new SurfaceHostId.Carriage(carriageId.apply(id), ORIGIN);

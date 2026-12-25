@@ -169,14 +169,8 @@ public final class WorldVisualEmitter {
     /** Bake one preview layer, with block meshes already drawn and no live world animation state. */
     public static List<ModelPartRef> previewModelParts(Map<Cell, BlockStateData> cells, long gameTick) {
         if (cells.isEmpty()) return List.of();
-        // ROOT keeps the native coupler bases and end walls. A fresh emitter samples door targets
-        // directly and skips upper door halves, without ticking or submitting anything to the world.
-        var context = new CarriageEmitContext(STATIC_ID, STATIC_ID, ROOT, RenderPose.IDENTITY, Vec.ZERO,
-                cells, List.of(), 0.0, null, Map.of(), ignored -> Map.of(), gameTick, 1f, null,
-                PartTriangleSource.EMPTY, HandleLookup.NEUTRAL, AssetAvailability.EMPTY,
-                MountedDisplayLayoutLookup.EMPTY, ignored -> Optional.empty());
         var builder = RenderSubmission.builder("carriage_preview", gameTick, 1f);
-        new CarriageDynamicVisualEmitter().emitCarriageDynamics(context, builder);
+        samplePreview(cells, gameTick, builder);
         List<ModelPartRef> parts = new ArrayList<>();
         for (var group : builder.build().groups()) {
             // The group already includes the cell position. Legacy upper leaves add their own offset.
@@ -186,6 +180,28 @@ public final class WorldVisualEmitter {
             }
         }
         return parts;
+    }
+
+    /** Use the same neutral preview pose for an image and its host in the consist editor. */
+    public static DecalBatch.Frames previewFrames(Map<Cell, BlockStateData> cells, long gameTick) {
+        var emitter = samplePreview(cells, gameTick, RenderSubmission.builder("carriage_preview", gameTick, 1f));
+        return (cell, sink) -> {
+            var state = cells.get(cell);
+            if (state != null) emitter.visitMovingParts(STATIC_ID, cell, state, true, sink);
+        };
+    }
+
+    private static CarriageDynamicVisualEmitter samplePreview(Map<Cell, BlockStateData> cells, long gameTick,
+                                                              RenderSubmission.Builder builder) {
+        // ROOT keeps the native coupler bases and end walls. A fresh emitter samples door targets
+        // directly and skips upper door halves, without ticking or submitting anything to the world.
+        var context = new CarriageEmitContext(STATIC_ID, STATIC_ID, ROOT, RenderPose.IDENTITY, Vec.ZERO,
+                cells, List.of(), 0.0, null, Map.of(), ignored -> Map.of(), gameTick, 1f, null,
+                PartTriangleSource.EMPTY, HandleLookup.NEUTRAL, AssetAvailability.EMPTY,
+                MountedDisplayLayoutLookup.EMPTY, ignored -> Optional.empty());
+        var emitter = new CarriageDynamicVisualEmitter();
+        emitter.emitCarriageDynamics(context, builder);
+        return emitter;
     }
 
     private static boolean isFreePaintBlock(BlockStateData state) {
@@ -300,6 +316,7 @@ public final class WorldVisualEmitter {
 
         var freePaintAttachments = new ArrayList<CarriageAttachmentsMsg.AttachmentEntry>();
         for (StickerEntry sticker : stickers) {
+            if (sticker.fragment() != null) continue;
             boolean hitsFreePaint = false;
             for (Cell cell : sticker.footprint()) {
                 if (isFreePaintBlock(still.get(cell))) {
@@ -407,6 +424,7 @@ public final class WorldVisualEmitter {
         if (chunkStickers != null && !chunkStickers.isEmpty() && !still.isEmpty()) {
             var list = new ArrayList<CarriageAttachmentsMsg.AttachmentEntry>(chunkStickers.size());
             for (StickerEntry sticker : chunkStickers) {
+                if (sticker.fragment() != null) continue;
                 boolean hitsFreePaint = false;
                 for (Cell cell : sticker.footprint()) {
                     if (isFreePaintBlock(still.get(cell))) {
@@ -518,7 +536,7 @@ public final class WorldVisualEmitter {
 
         BlockStateData synthetic = BogeySupportResolver.effectiveAttachedBogeyState(data, xAxis, null);
         String baseGeom = CarriageRenderEmitter.blockStateGeometryId(synthetic);
-        RenderPose bolsterPose = CarriageDynamicVisualEmitter.buildBolsterLocalPose(placement, xAxis);
+        RenderPose bolsterPose = CarriageDynamicVisualEmitter.buildBolsterLocalPose(placement, xAxis, bogeyId);
         long bolsterGid = ActionGroupId.forMovingPart(STATIC_ID, "attbolster:" + c);
         out.addGroup(new ActionGroupFrame(bolsterGid, ROOT, ActionGroupFrame.GroupKind.STATIC_WORLD,
                 Integer.toUnsignedLong(bp.hashCode() * 31 + 7),
@@ -545,6 +563,25 @@ public final class WorldVisualEmitter {
     public float ss7dKnuckleProgress(Cell cell, boolean open, float partial) {
         Animated a = active.get(cell);
         return a == null ? (open ? 1f : 0f) : a.emitter.ss7dKnuckleProgress(a.id, cell, open, partial);
+    }
+
+    public ActionGroupFrame stationaryFrame(long chunk, Cell cell, String path) {
+        var emitter = chunkStationaryEmitters.get(chunk);
+        return emitter == null ? null : emitter.stationaryFrame(STATIC_ID, cell, path);
+    }
+
+    public void visitMovingParts(Cell cell, CarriageDynamicVisualEmitter.PartVisitor sink) {
+        Animated a = active.get(cell);
+        if (a == null || !visibleActive.contains(cell)) return;
+        var state = a.cells.get(cell);
+        if (state == null) return;
+        if (fence(state.blockId().path())) {
+            Face facing = BlockStateData.parseHorizontalFace(state.propertyOrDefault("facing", "north"));
+            sink.visit("fence", 0, ElectricFenceDoorEmitter.buildFrame(ActionGroupId.forMovingPart(a.id, "fence"),
+                    cell, facing, "right".equals(state.propertyOrDefault("hinge", "left")), a.previousOffset, a.offset));
+        } else {
+            a.emitter.visitMovingParts(a.id, cell, state, true, sink);
+        }
     }
 
     public MovingPartRay.Hit pickDoor(Cell cell, SurfaceRay worldRay, double reach, float partial) {

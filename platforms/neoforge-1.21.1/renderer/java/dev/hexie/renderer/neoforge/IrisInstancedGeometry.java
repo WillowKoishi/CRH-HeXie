@@ -14,6 +14,7 @@ import dev.hexie.renderer.ShaderBinaryCache;
 import dev.hexie.renderer.Vec;
 import dev.hexie.renderer.Triangle;
 import dev.hexie.renderer.iris.IrisInstancedPatcher;
+import dev.hexie.renderer.iris.IrisInstancing;
 import dev.hexie.renderer.iris.mixin.IrisLayerAccess;
 import dev.hexie.renderer.mc.ClientRenderState;
 import dev.hexie.renderer.mc.RendererBackend;
@@ -1088,7 +1089,6 @@ final class IrisInstancedGeometry {
     private static boolean[] activeMirroredScratch = new boolean[8];
     private static long lastVolUpdateFrame = Long.MIN_VALUE;
     private static int cachedVolTexId;
-    private static int cachedVolUnit = -1;
     private static final float[] PART_ROT = new float[9];
 
     private IrisInstancedGeometry() {}
@@ -1098,6 +1098,7 @@ final class IrisInstancedGeometry {
      * {@link ShaderBinaryCache} without allocating any VAO, SSBO, or GPU mesh arena.
      */
     static void prewarm() {
+        if (IrisInstancing.lightUnit() < 0) return;
         ShaderBinaryCache.prewarmCompute(PLAIN_CULL.name, PLAIN_CULL.source);
         ShaderBinaryCache.prewarmCompute(STYLED_CULL.name, STYLED_CULL.source);
     }
@@ -1507,11 +1508,6 @@ final class IrisInstancedGeometry {
             ClientRenderState.timings.volumeNs += System.nanoTime() - vStart;
         }
 
-        if (volume != null && cachedVolUnit < 0) {
-            int maxUnits = glGetInteger(GL_MAX_TEXTURE_IMAGE_UNITS);
-            cachedVolUnit = Math.max(8, Math.min(31, maxUnits - 1));
-        }
-
         if (entityLight && world != null) {
             if (world.effects().constantAmbientLight()) Lighting.setupNetherLevel();
             else Lighting.setupLevel();
@@ -1523,7 +1519,8 @@ final class IrisInstancedGeometry {
                         Matrix4f modelView, Matrix4f projection, WorldLightVolume volume,
                         Map<Long, StandardGeometry.GroupBucketCache> groupBuckets, float[] frustumPlanes,
                         boolean hasFrustum, Set<Long> outDeformedFallback) {
-        if (!GL.getCapabilities().OpenGL43) return false;
+        int lightUnit = IrisInstancing.lightUnit();
+        if (lightUnit < 0) return false;
         if (groupBuckets.isEmpty()) return true;
         if (engine().ownership().hasExternalAssignments()) return false;
         if (!PLAIN_CULL.ensure()) return false;
@@ -1542,7 +1539,7 @@ final class IrisInstancedGeometry {
         var work = new IrisPass(scene, eye, hasFrustum ? frustumPlanes : null, cache, shadow, pass, outDeformedFallback);
         try {
             work.prepare(cache, frame);
-            if (work.activeCount > 0 && !work.drawLayers(modelView, projection, volume)) return false;
+            if (work.activeCount > 0 && !work.drawLayers(modelView, projection, volume, lightUnit)) return false;
             int submitted = pass == Pass.SHADOW_TRANSLUCENT
                     ? cache.shadowGlassSubmissions(scene, outDeformedFallback)
                     : cache.submissions(scene, work.opaque, outDeformedFallback);
@@ -1773,10 +1770,10 @@ final class IrisInstancedGeometry {
         private ShaderInstance prepared;
         private int boundStyleBuffer;
 
-        boolean drawLayers(Matrix4f modelView, Matrix4f projection, WorldLightVolume volume) {
+        boolean drawLayers(Matrix4f modelView, Matrix4f projection, WorldLightVolume volume, int lightUnit) {
             Matrix4f activeProjection = projection != null ? projection : RenderSystem.getProjectionMatrix();
             var grid = volume != null && cachedVolTexId != 0 ? volume.grid() : null;
-            try (var bindings = new DrawBindings(grid != null, hasStyles)) {
+            try (var bindings = new DrawBindings(grid != null, hasStyles, lightUnit)) {
                 for (int start = 0; start < activeCount;) {
                     RenderType raw = activeBucketsScratch[start].type;
                     RenderType layer = PanelGlassRenderType.forPass(raw, shadow);
@@ -1859,7 +1856,6 @@ final class IrisInstancedGeometry {
             }
             if (locs.locTint >= 0) glUniform4f(locs.locTint, 1f, 1f, 1f, 1f);
             if (locs.locLightVol >= 0 && grid != null) {
-                glUniform1i(locs.locLightVol, cachedVolUnit);
                 if (locs.locVolOrigin >= 0) {
                     glUniform3f(locs.locVolOrigin, (float) (grid.x() - eye.x()),
                             (float) (grid.y() - eye.y()), (float) (grid.z() - eye.z()));
@@ -1912,11 +1908,13 @@ final class IrisInstancedGeometry {
     /** Keep the light volume and style binding local to the instanced draws. */
     private static final class DrawBindings implements AutoCloseable {
         private static final int STYLE = IrisInstancedPatcher.STYLE_SSBO_BINDING;
+        private final int lightUnit;
         private final boolean light, styles;
         private final int activeTexture, previousTexture, previousSampler, previousStyle;
         private final long start, size;
 
-        DrawBindings(boolean light, boolean styles) {
+        DrawBindings(boolean light, boolean styles, int lightUnit) {
+            this.lightUnit = lightUnit;
             this.light = light;
             this.styles = styles;
             previousStyle = styles ? glGetIntegeri(GL_SHADER_STORAGE_BUFFER_BINDING, STYLE) : 0;
@@ -1924,11 +1922,11 @@ final class IrisInstancedGeometry {
             size = styles ? glGetInteger64i(GL_SHADER_STORAGE_BUFFER_SIZE, STYLE) : 0;
             activeTexture = GlStateManager._getActiveTexture();
             if (light) {
-                glActiveTexture(GL_TEXTURE0 + cachedVolUnit);
+                glActiveTexture(GL_TEXTURE0 + lightUnit);
                 previousTexture = glGetInteger(GL_TEXTURE_BINDING_3D);
                 previousSampler = glGetInteger(GL_SAMPLER_BINDING);
                 glBindTexture(GL_TEXTURE_3D, cachedVolTexId);
-                glBindSampler(cachedVolUnit, 0);
+                glBindSampler(lightUnit, 0);
                 glActiveTexture(activeTexture);
             } else {
                 previousTexture = previousSampler = 0;
@@ -1945,9 +1943,9 @@ final class IrisInstancedGeometry {
                 }
             }
             if (light) {
-                glActiveTexture(GL_TEXTURE0 + cachedVolUnit);
+                glActiveTexture(GL_TEXTURE0 + lightUnit);
                 glBindTexture(GL_TEXTURE_3D, previousTexture);
-                glBindSampler(cachedVolUnit, previousSampler);
+                glBindSampler(lightUnit, previousSampler);
                 glActiveTexture(activeTexture);
             }
         }

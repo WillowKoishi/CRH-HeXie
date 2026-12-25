@@ -1586,6 +1586,7 @@ public final class ITrains3DStageState {
         List<StickerShape> stickers = new ArrayList<>(currentScene.stickers().size());
         for (StageSticker st : currentScene.stickers()) {
             StickerEntry entry = st.entry();
+            if (entry.fragment() != null) continue;
             Face facing = entry.facing();
             Vec localNormal = StickerPlaneMath.outward(facing);
             Vec normal = toCenteredDir(localNormal);
@@ -1712,10 +1713,10 @@ public final class ITrains3DStageState {
         Map<UUID, Double> stickerSurfOut = new HashMap<>(scene.stickers().size() * 2);
         for (StageSticker st : scene.stickers()) {
             StickerEntry e = st.entry();
-            boolean sShell = inferStickerShell(e, cellsByPos);
+            boolean sShell = e.fragment() != null && e.fragment().onCarriageBody() || inferStickerShell(e, cellsByPos);
             if (sShell) hasShell = true;
             stickerShell.put(e.id(), sShell);
-            stickerSurfOut.put(e.id(), computeStickerSurfaceOutward(e, cellsByPos));
+            if (e.fragment() == null) stickerSurfOut.put(e.id(), computeStickerSurfaceOutward(e, cellsByPos));
         }
 
         return new SceneMetrics(bounds.spanX(), bounds.spanY(), bounds.spanZ(),

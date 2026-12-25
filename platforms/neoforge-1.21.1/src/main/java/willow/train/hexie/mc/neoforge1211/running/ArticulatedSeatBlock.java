@@ -25,7 +25,7 @@ import willow.train.hexie.base.spatial.model.Face;
 import willow.train.hexie.mc.neoforge1211.base.HexieWrenchable;
 import willow.train.hexie.mc.neoforge1211.carbody.DirectionalShape;
 
-/** Lower articulation bearing. The rear flange mounts against the carriage with the contact face on top. */
+/** Floor-like bearing with its upper face at the articulation pin. */
 public final class ArticulatedSeatBlock extends HorizontalDirectionalBlock implements HexieWrenchable {
     private static final MapCodec<ArticulatedSeatBlock> CODEC = simpleCodec(ArticulatedSeatBlock::new);
     private static final DirectionalShape SHAPE = new DirectionalShape(northShape());

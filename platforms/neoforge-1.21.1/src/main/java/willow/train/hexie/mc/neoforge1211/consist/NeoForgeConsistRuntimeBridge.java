@@ -1,5 +1,7 @@
 package willow.train.hexie.mc.neoforge1211.consist;
 
+import willow.train.hexie.mc.neoforge1211.custom.AttachmentSnapshots;
+import willow.train.hexie.mc.neoforge1211.custom.FreePaintServerStore;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
@@ -131,7 +133,7 @@ public final class NeoForgeConsistRuntimeBridge {
             peer.client.receive(req).ifPresent(body -> {
                 ctx.reply(ConsistSyncProtocol.BODY, ConsistSyncProtocol.BODY_CODEC.encode(body));
                 sim.consists().blockSpace(body.carriageId()).ifPresent(space ->
-                        ctx.reply(CarriageInteractionProtocol.ATTACHMENTS_S2C,
+                        AttachmentSnapshots.send(player.getUUID(), CarriageInteractionProtocol.ATTACHMENTS_S2C,
                                 CarriageInteractionProtocol.ATTACHMENTS_CODEC.encode(encodeAttachments(space))));
             });
         });
@@ -155,7 +157,7 @@ public final class NeoForgeConsistRuntimeBridge {
                 if (ack.tracking()) {
                     sim.consists().blockSpace(ack.carriageId()).ifPresent(space -> {
                         if (!space.allAttachments().isEmpty()) {
-                            ctx.reply(CarriageInteractionProtocol.ATTACHMENTS_S2C,
+                            AttachmentSnapshots.send(player.getUUID(), CarriageInteractionProtocol.ATTACHMENTS_S2C,
                                     CarriageInteractionProtocol.ATTACHMENTS_CODEC.encode(encodeAttachments(space)));
                         }
                     });
@@ -295,7 +297,7 @@ public final class NeoForgeConsistRuntimeBridge {
             if (interest.tracking()) {
                 sim.consists().blockSpace(carriageId).ifPresent(space -> {
                     if (!space.allAttachments().isEmpty()) {
-                        HexieCore.network().sendToPlayer(player.getUUID(), CarriageInteractionProtocol.ATTACHMENTS_S2C,
+                        AttachmentSnapshots.send(player.getUUID(), CarriageInteractionProtocol.ATTACHMENTS_S2C,
                                 CarriageInteractionProtocol.ATTACHMENTS_CODEC.encode(encodeAttachments(space)));
                     }
                 });
@@ -362,6 +364,15 @@ public final class NeoForgeConsistRuntimeBridge {
             }
         }
         broadcastCarriageCellPatch(space.spaceId(), baseRevision, space.revision(), changes);
+        releaseDetachedDecals(space);
+    }
+
+    private static void releaseDetachedDecals(CarriageBlockSpace space) {
+        var removed = space.drainDetachedDecals();
+        if (removed.isEmpty()) return;
+        for (UUID id : removed) FreePaintServerStore.releaseCarriageSticker(space.spaceId(), id);
+        broadcastCarriageAttachments(space);
+        NeoForgeHexieServerState.markSavedDirty();
     }
 
     /** Broadcasts updated carriage attachments (e.g., window cutouts &amp; sticker decals) to tracking clients only. */
@@ -374,7 +385,7 @@ public final class NeoForgeConsistRuntimeBridge {
             if (encoded == null) {
                 encoded = CarriageInteractionProtocol.ATTACHMENTS_CODEC.encode(encodeAttachments(space));
             }
-            HexieCore.network().sendToPlayer(entry.getKey(), CarriageInteractionProtocol.ATTACHMENTS_S2C, encoded);
+            AttachmentSnapshots.send(entry.getKey(), CarriageInteractionProtocol.ATTACHMENTS_S2C, encoded);
         }
     }
 
@@ -437,7 +448,10 @@ public final class NeoForgeConsistRuntimeBridge {
                 mgr.blockSpace(cid).ifPresent(space -> {
                     if (!space.hasPendingCellChanges()) return;
                     if (hasPlayers) broadcastSpaceCellPatch(space, space.pendingCellBaseRevision());
-                    else space.drainPendingCellChanges();
+                    else {
+                        space.drainPendingCellChanges();
+                        releaseDetachedDecals(space);
+                    }
                 });
             }
         }

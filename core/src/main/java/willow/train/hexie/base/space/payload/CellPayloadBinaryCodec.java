@@ -220,7 +220,8 @@ public final class CellPayloadBinaryCodec {
         Objects.requireNonNull(payload, "payload");
         out.writeByte(payload.typeTag());
         if (payload instanceof StickerAttachmentPayload s) {
-            writeStickerAttachment(out, s);
+            if (s.fragment() != null) writeFragment(out, s);
+            else writeStickerAttachment(out, s);
         } else if (payload instanceof SignageAttachmentPayload sg) {
             writeSignageAttachment(out, sg);
         } else if (payload instanceof OpaqueAttachmentPayload op) {
@@ -238,6 +239,7 @@ public final class CellPayloadBinaryCodec {
         try {
             return switch (tag) {
                 case AttachmentPayload.TAG_STICKER -> readStickerAttachment(in);
+                case AttachmentPayload.TAG_DECAL_FRAGMENT -> readFragment(in);
                 case AttachmentPayload.TAG_SIGNAGE -> readSignageAttachment(in);
                 case AttachmentPayload.TAG_OPAQUE -> readOpaqueAttachment(in);
                 case AttachmentPayload.TAG_BOGEY -> readBogeyAttachment(in);
@@ -1201,8 +1203,46 @@ public final class CellPayloadBinaryCodec {
 
     /** Read a tagged network sticker. Reject other attachment types before decoding any fields. */
     public static StickerAttachmentPayload readExpectedSticker(DataInput in) throws IOException {
-        expectTag(in, AttachmentPayload.TAG_STICKER, "StickerAttachmentPayload");
-        return readStickerAttachment(in);
+        return switch (in.readUnsignedByte()) {
+            case AttachmentPayload.TAG_DECAL_FRAGMENT -> readFragment(in);
+            case AttachmentPayload.TAG_STICKER -> readStickerAttachment(in);
+            default -> throw new IOException("Expected sticker payload");
+        };
+    }
+
+    // A distinct tag keeps existing window/legacy image records byte-for-byte compatible.
+    private static void writeFragment(DataOutput out, StickerAttachmentPayload s) throws IOException {
+        out.writeLong(s.id().getMostSignificantBits());
+        out.writeLong(s.id().getLeastSignificantBits());
+        out.writeByte(s.faceDir().ordinal());
+        out.writeInt(s.anchorCell().x());
+        out.writeInt(s.anchorCell().y());
+        out.writeInt(s.anchorCell().z());
+        out.writeLong(s.revision());
+        out.write(java.util.HexFormat.of().parseHex(s.decal().imageHash()));
+        out.writeFloat(s.decal().width());
+        out.writeFloat(s.decal().height());
+        out.writeFloat(s.decal().rotationDegrees());
+        var f = s.fragment();
+        out.writeLong(f.placementId().getMostSignificantBits());
+        out.writeLong(f.placementId().getLeastSignificantBits());
+        writeUtf(out, f.partKey(), 1024);
+        f.mesh().write(out);
+    }
+
+    private static StickerAttachmentPayload readFragment(DataInput in) throws IOException {
+        UUID id = new UUID(in.readLong(), in.readLong());
+        Face facing = readEnumUnchecked(in, Face.class, "Face");
+        Cell anchor = new Cell(in.readInt(), in.readInt(), in.readInt());
+        long revision = in.readLong();
+        byte[] hash = new byte[32];
+        in.readFully(hash);
+        var decal = new DecalParams(java.util.HexFormat.of().formatHex(hash),
+                in.readFloat(), in.readFloat(), in.readFloat(), 0, 0);
+        var patch = new DecalFragment(new UUID(in.readLong(), in.readLong()), readUtf(in, 1024),
+                DecalFragment.Mesh.read(in));
+        return new StickerAttachmentPayload(id, StickerAttachmentPayload.Kind.DECAL, facing, anchor,
+                WindowParams.DEFAULT, decal, revision, patch);
     }
 
     private static StickerAttachmentPayload readStickerAttachment(DataInput in) throws IOException {

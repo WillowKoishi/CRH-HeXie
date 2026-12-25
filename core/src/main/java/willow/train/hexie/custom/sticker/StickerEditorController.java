@@ -585,9 +585,12 @@ public final class StickerEditorController {
                     COLOR_HUD_BG,
                     COLOR_HUD_PRECISION_TEXT);
         }
-        StickerEntry preview = activePreviewOrEditing(heldMode, hitCell, hitFace, hitLocation, ctrlDown, false);
-        if (preview != null && !state.isFreeCamActive() && preview.mode() == StickerMode.DECAL) {
-            DecalParams d = preview.decal();
+        return heldMode == StickerMode.DECAL && hitCell != null && hitFace != null ? imageHudInfo() : null;
+    }
+
+    public HudOverlayInfo imageHudInfo() {
+        DecalParams d = state.localDecalParams();
+        if (d != null && !state.isFreeCamActive()) {
             return new HudOverlayInfo(
                     KEY_DECAL_HUD,
                     List.of(

@@ -348,9 +348,15 @@ public final class CarriageCollisionVolume {
     /** Five-point feet floor probe against arbitrary-shape, arbitrary-angle {@link ConvexShape}s. */
     public boolean hasFloor(Vec feetWorld, double entityWidth, SupportFrame frame, QueryScratch scratch) {
         if (localEnvelope == null) return false;
+        return hasLocalFloor(frame.local(feetWorld), entityWidth, frame, scratch);
+    }
+
+    /** Width zero probes the exact anchor, used to resolve competing world and carriage floors. */
+    public boolean hasLocalFloor(Vec localFeet, double entityWidth, SupportFrame frame, QueryScratch scratch) {
+        if (localEnvelope == null) return false;
         double radius = PlayerCarrySolver.floorProbeRadius(entityWidth);
-        Vec localFeet = frame.local(feetWorld);
-        for (int i = 0; i < PlayerCarrySolver.FLOOR_PROBE_COUNT; i++) {
+        int count = radius == 0 ? 1 : PlayerCarrySolver.FLOOR_PROBE_COUNT;
+        for (int i = 0; i < count; i++) {
             AABB ray = PlayerCarrySolver.floorProbe(localFeet, radius, i);
             List<ConvexShape> hits = queryShapes(ray, scratch);
             for (int j = 0; j < hits.size(); j++) {

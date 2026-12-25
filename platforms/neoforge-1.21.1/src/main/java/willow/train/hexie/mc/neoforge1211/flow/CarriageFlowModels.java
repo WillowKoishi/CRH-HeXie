@@ -131,7 +131,11 @@ final class CarriageFlowModels {
             var offset = BogeyRenderEmitter.computeTopPlacement(bd, bp.xAxis(), false).bolsterOffset();
             pose.pushPose();
             pose.translate(offset.x(), offset.y(), offset.z());
-            draw(ModelResourceLocation.standalone(ResourceLocation.parse(BogeyRenderEmitter.ARTICULATED_PLATE_TOP)),
+            if (bp.xAxis()) {
+                pose.translate(0, 0, 1);
+                pose.mulPose(Axis.YP.rotationDegrees(90));
+            }
+            draw(ModelResourceLocation.standalone(ResourceLocation.parse(BogeyRenderEmitter.bolsterGeometry(bogeyId, null))),
                     state, pose, buffers);
             pose.popPose();
             return;

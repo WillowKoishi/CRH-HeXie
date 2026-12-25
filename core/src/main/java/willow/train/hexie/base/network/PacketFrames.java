@@ -17,6 +17,19 @@ public final class PacketFrames {
 
     private PacketFrames() {}
 
+    /** Split an already encoded snapshot, leaving room for the platform's envelope. */
+    public static List<byte[]> split(byte[] snapshot) {
+        int stride = NetworkChannel.MAX_PAYLOAD_BYTES - 1024;
+        var parts = new ArrayList<byte[]>();
+        for (int start = 0; start < snapshot.length; start += stride) {
+            int length = Math.min(stride, snapshot.length - start);
+            var frame = ByteBuffer.allocate(HEADER + length);
+            frame.putInt(start + length == snapshot.length ? ~parts.size() : parts.size());
+            parts.add(frame.put(snapshot, start, length).array());
+        }
+        return parts;
+    }
+
     @FunctionalInterface
     public interface Encoder {
         void write(DataOutputStream out) throws IOException;

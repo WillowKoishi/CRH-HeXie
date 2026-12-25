@@ -159,7 +159,11 @@ final class VertexShaderSource {
                 version = 150;
             }
             if (version < 330) extension(out, "GL_ARB_explicit_attrib_location");
-            if (version < 420) extension(out, "GL_ARB_shading_language_420pack");
+            if (version < 420) {
+                extension(out, "GL_ARB_shading_language_420pack");
+                // The SSBO extension alone does not expose the readonly qualifier on AMD.
+                extension(out, "GL_ARB_shader_image_load_store");
+            }
             if (version < 430) extension(out, "GL_ARB_shader_storage_buffer_object");
         }
         out.append(source, from, end).append('\n').append(header);

@@ -42,8 +42,8 @@ public final class NeoForgeNetworkChannel implements NetworkChannel {
     private final NetworkRegistry registry = new NetworkRegistry();
 
     public void onRegisterPayloads(RegisterPayloadHandlersEvent event) {
-        // Fragmented regions and verified upload receipts require matching peers.
-        PayloadRegistrar registrar = event.registrar(HexieCore.PROTOCOL_VERSION + ".2");
+        // Projected sticker attachments and split snapshots require matching peers.
+        PayloadRegistrar registrar = event.registrar(HexieCore.PROTOCOL_VERSION + ".3");
         registrar.playBidirectional(RawEnvelope.TYPE, RawEnvelope.STREAM_CODEC, this::handleEnvelope);
     }
 

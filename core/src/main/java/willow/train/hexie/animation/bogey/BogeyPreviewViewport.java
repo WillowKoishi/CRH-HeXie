@@ -176,9 +176,9 @@ public final class BogeyPreviewViewport {
 
         double camDist, lookY;
         if (plate) {
-            // Start below the host so the mating face remains visible on a solid floor block.
-            camDist = 2.8;
-            lookY = floorBlockY + 0.2;
+            boolean springs = BogeyRenderEmitter.ARTICULATED_AIR_SPRINGS.equals(bolster);
+            camDist = springs ? 4.3 : 2.8;
+            lookY = floorBlockY + (springs ? 9.5 : 10.0) / 16.0;
             pitchDeg = Math.max(-85, pitchDeg - 45);
         } else {
             String norm = BogeyRenderEmitter.normalizeKey(bogey.id().toString());
@@ -197,7 +197,7 @@ public final class BogeyPreviewViewport {
                 yawDeg,
                 pitchDeg,
                 38.0,
-                new Vec(0.0, lookY, 0.0),
+                new Vec(0.0, lookY, plate ? offset : 0.0),
                 Viewport3DRequest.LightingPreset.STUDIO,
                 groups,
                 List.of(),

@@ -197,7 +197,19 @@ public record BlockStateData(
         if (properties.isEmpty()) return properties;
         Map<String, String> result = properties;
         String facing = properties.get("facing");
-        if (facing != null) result = update(result, "facing", rotateCardinal(facing, turns));
+        if (facing != null) {
+            String rotated = rotateCardinal(facing, turns);
+            result = update(result, "facing", rotated);
+            // This window's blockstate uses the opposite half for its mirrored model on
+            // south/west. Preserve the authored model (including its cutout UVs) on assembly.
+            if (blockId.isHexie() && "original_color_window_25z_small2".equals(blockId.path())
+                    && reversedWindowHalf(facing) != reversedWindowHalf(rotated)) {
+                String half = properties.get("half");
+                if ("bottom".equals(half) || "top".equals(half)) {
+                    result = update(result, "half", "bottom".equals(half) ? "top" : "bottom");
+                }
+            }
+        }
         String hinge = properties.get("hinge");
         if (hinge != null) result = update(result, "hinge", rotateCardinal(hinge, turns));
         String orientation = properties.get("orientation");
@@ -229,6 +241,10 @@ public record BlockStateData(
         if (result == properties) result = new LinkedHashMap<>(properties);
         result.put(key, value);
         return result;
+    }
+
+    private static boolean reversedWindowHalf(String facing) {
+        return "south".equals(facing) || "west".equals(facing);
     }
 
     private static String rotateAxis(String value, int turns) {

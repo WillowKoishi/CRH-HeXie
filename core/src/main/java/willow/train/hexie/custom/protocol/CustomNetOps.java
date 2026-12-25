@@ -23,6 +23,7 @@ import willow.train.hexie.custom.paint.FreePaintConfigs.PaintConfig;
 import willow.train.hexie.custom.paint.FreePaintConfigs.PanelConfig;
 import willow.train.hexie.custom.paint.FreePaintConfigs.RoofConfig;
 import willow.train.hexie.custom.sticker.StickerData.StickerEntry;
+import willow.train.hexie.custom.workbench.WorkbenchModels.AnchorOrientation;
 import willow.train.hexie.custom.workbench.WorkbenchModels.SceneConfig;
 
 /**
@@ -61,7 +62,7 @@ public final class CustomNetOps {
     public static final byte OP_PAINT_MANIFEST_REQUEST  = 0x0F;
     public static final byte OP_PAINT_EDIT_CHUNK        = 0x10;
 
-    // Group 2: FreeSticker world & image sync (8 ops)
+    // Group 2: FreeSticker world & image sync (10 ops)
     public static final byte OP_STICKER_UPSERT          = 0x11;
     public static final byte OP_STICKER_REMOVE          = 0x12;
     public static final byte OP_STICKER_CHUNK_SYNC      = 0x13;
@@ -70,6 +71,8 @@ public final class CustomNetOps {
     public static final byte OP_STICKER_IMAGE_SYNC      = 0x16;
     public static final byte OP_STICKER_IMAGE_MISSING   = 0x17;
     public static final byte OP_STICKER_IMAGE_RESTORE   = 0x18;
+    public static final byte OP_DECAL_PROJECTION        = 0x19;
+    public static final byte OP_DECAL_ERASE             = 0x1A;
 
     // Group 3: FreePlace (2 ops)
     public static final byte OP_FREE_PLACE_PLACE        = 0x21;
@@ -126,6 +129,8 @@ public final class CustomNetOps {
     public static final PacketId PAINT_EDIT_CHUNK_C2S          = PacketId.hexie("custom/paint_edit_chunk");
 
     public static final PacketId STICKER_UPSERT_C2S             = PacketId.hexie("custom/sticker_upsert");
+    public static final PacketId DECAL_PROJECTION_C2S           = PacketId.hexie("custom/decal_projection");
+    public static final PacketId DECAL_ERASE_C2S                = PacketId.hexie("custom/decal_erase");
     public static final PacketId STICKER_REMOVE_C2S             = PacketId.hexie("custom/sticker_remove");
     public static final PacketId STICKER_CHUNK_SYNC_S2C         = PacketId.hexie("custom/sticker_chunk_sync");
     public static final PacketId STICKER_IMAGE_UP_C2S           = PacketId.hexie("custom/sticker_image_up");
@@ -179,8 +184,8 @@ public final class CustomNetOps {
     public static final int MAX_STICKER_WIRE_BYTES = 2 * 1024 * 1024;
     /** Exact FreeSticker max source dimension ({@code StickerToolState.MAX_DIMENSION = 1024}). */
     public static final int MAX_STICKER_DIMENSION = 1024;
-    /** Exact FreeSticker chunk sync entry cap ({@code StickerChunkSyncPacket} = 4096). */
-    public static final int MAX_STICKERS_PER_CHUNK = 4_096;
+    /** The chunk snapshot includes each individual owner of a projected image. */
+    public static final int MAX_STICKERS_PER_CHUNK = 65_536;
 
     /** Exact ModelWorkbench chunk slice size ({@code ModelWorkbenchAssetChunkC2SPacket.CHUNK_SIZE = 64 KiB}). */
     public static final int MAX_CHUNK_BYTES = 64 * 1024;
@@ -324,6 +329,10 @@ public final class CustomNetOps {
 
         registerSpec(byOp, byId, OP_STICKER_UPSERT, "OP_STICKER_UPSERT",
                 STICKER_UPSERT_C2S, PacketDirection.C2S, true, REACH_STICKER_EDIT_SQ);
+        registerSpec(byOp, byId, OP_DECAL_PROJECTION, "OP_DECAL_PROJECTION",
+                DECAL_PROJECTION_C2S, PacketDirection.C2S, true, Double.POSITIVE_INFINITY);
+        registerSpec(byOp, byId, OP_DECAL_ERASE, "OP_DECAL_ERASE",
+                DECAL_ERASE_C2S, PacketDirection.C2S, true, Double.POSITIVE_INFINITY);
         registerSpec(byOp, byId, OP_STICKER_REMOVE, "OP_STICKER_REMOVE",
                 STICKER_REMOVE_C2S, PacketDirection.C2S, true, REACH_STICKER_EDIT_SQ);
         registerSpec(byOp, byId, OP_STICKER_CHUNK_SYNC, "OP_STICKER_CHUNK_SYNC",
@@ -831,8 +840,12 @@ public final class CustomNetOps {
         }
     }
 
-    /** {@link #OP_WORKBENCH_APPLY} (C2S): apply edited {@link SceneConfig} to a world ModelWorkbench block. */
-    public record WorkbenchApplyMsg(Cell pos, SceneConfig config) {
+    /** A null source orientation leaves the existing block's placement reference untouched. */
+    public record WorkbenchApplyMsg(Cell pos, SceneConfig config, AnchorOrientation sourceOrientation) {
+        public WorkbenchApplyMsg(Cell pos, SceneConfig config) {
+            this(pos, config, null);
+        }
+
         public WorkbenchApplyMsg {
             Objects.requireNonNull(pos, "pos");
             config = config != null ? config : SceneConfig.EMPTY;

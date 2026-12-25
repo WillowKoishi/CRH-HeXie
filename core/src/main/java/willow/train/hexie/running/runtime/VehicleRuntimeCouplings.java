@@ -210,7 +210,7 @@ final class VehicleRuntimeCouplings {
             }
             if (!pose.brokenConnections().isEmpty()) break;
         }
-        throw new IllegalArgumentException("铰接盘无法对准铰接座正上方，请检查安装高度和位置");
+        throw new IllegalArgumentException("请将铰接盘与铰接座同高安装并对准中心");
     }
 
     void validateApproachParticipants(UUID first, UUID second) {

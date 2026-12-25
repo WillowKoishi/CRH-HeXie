@@ -51,6 +51,7 @@ public final class BogeyRenderEmitter {
     public static final String SKTB200_FRAME = "hexie:block/bogey/sktb200/frame";
     public static final String SKTB200_WHEEL = "hexie:block/bogey/sktb200/wheel";
     public static final String ARTICULATED_PLATE_TOP = "hexie:block/bogey/articulated_plate/top";
+    public static final String ARTICULATED_AIR_SPRINGS = "hexie:block/bogey/articulated_plate/air_springs";
     public static final String BOLSTER_SUFFIX = "#bogey_bolster";
 
     public static final String CRH1A_MOTOR_FRAME = "hexie:block/bogey/crh1a_motor/frame";
@@ -89,6 +90,7 @@ public final class BogeyRenderEmitter {
         all.add(SKTB200_FRAME);
         all.add(SKTB200_WHEEL);
         all.add(ARTICULATED_PLATE_TOP);
+        all.add(ARTICULATED_AIR_SPRINGS);
         all.add(CRH1A_MOTOR_FRAME);
         all.add(CRH1A_MOTOR_WHEEL);
         all.add(CRH1A_TRAILER_FRAME);
@@ -182,9 +184,8 @@ public final class BogeyRenderEmitter {
         int safeLongitudinal = BogeyTuning.validLongitudinal(longitudinalTicks) ? longitudinalTicks : 0;
         Point3 disp = BogeyTuning.longitudinalDisplacement(xAxis, safeLongitudinal);
         double heightOffset = BogeyTuning.heightOffset(safeHeight);
-        // Floor stays fixed at the host block cell (0,0,0) in BOTH building and running views;
-        // the bogey and bolster beneath it shift vertically by -heightOffset to match the set floor height.
-        // The wheel-less plate mates at the underside of the host floor, independent of suspension height.
+        // Both articulation bolsters are attached to the floor. Only the mechanical pin
+        // compensates for changes in floor height, like the other couplers.
         double by = isArticulatedPlate(bogeyIdOrPath) ? 0.0 : restY - heightOffset;
         Vec floorOff = new Vec(0.0, 0.0, 0.0);
         return new BogeyTopPlacement(separateFloor, separateFloor && !headMounted,
@@ -194,12 +195,14 @@ public final class BogeyRenderEmitter {
     private BogeyRenderEmitter() {}
 
     public static boolean isArticulatedPlate(String bogeyIdOrPath) {
-        return BuiltinBogeyModel.byId(bogeyIdOrPath) == BuiltinBogeyModel.ARTICULATED_PLATE;
+        return BuiltinBogeyModel.isArticulatedPlate(bogeyIdOrPath);
     }
 
-    /** The plate is a floor attachment with a directly baked model and no blockstate. */
+    /** An articulation has only its selected bolster, with no separate bogey or plate mesh. */
     public static String bolsterGeometry(String bogeyIdOrPath, String blockStateKey) {
-        if (isArticulatedPlate(bogeyIdOrPath)) return ARTICULATED_PLATE_TOP;
+        var model = BuiltinBogeyModel.byId(bogeyIdOrPath);
+        if (model == BuiltinBogeyModel.ARTICULATED_PLATE) return ARTICULATED_PLATE_TOP;
+        if (model == BuiltinBogeyModel.ARTICULATED_PLATE_AIR_SPRINGS) return ARTICULATED_AIR_SPRINGS;
         return blockStateKey == null || blockStateKey.isBlank() ? null : blockStateKey + BOLSTER_SUFFIX;
     }
 

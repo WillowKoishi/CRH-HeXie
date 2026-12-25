@@ -92,6 +92,15 @@ public record AttachmentData(UUID attachmentId, BlockId kind, AttachmentPayload 
         return nextPayload.equals(payload) ? this : new AttachmentData(attachmentId, kind, nextPayload);
     }
 
+    /** A copy gets fresh attachment ids and a single fresh id per original multi-owner decal. */
+    public AttachmentData copy(java.util.Map<UUID, UUID> placements) {
+        AttachmentData result = withId(UUID.randomUUID());
+        if (result.payload instanceof StickerAttachmentPayload sticker && sticker.fragment() != null) {
+            return result.withPayload(sticker.copyPlacement(placements));
+        }
+        return result;
+    }
+
     /** Rotates this attachment CW in 90-degree increments in place. */
     public AttachmentData rotateCW(int steps) {
         int s = CellPayload.normalizeQuarterTurns(steps);

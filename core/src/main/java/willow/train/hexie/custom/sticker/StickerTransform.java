@@ -438,6 +438,11 @@ public final class StickerTransform {
                                                               Cell targetAnchor, long nextRevision) {
         Face oldFacing = e.facing();
         Face newFacing = transformFace(oldFacing, rot, mirror);
+        if (e.fragment() != null) {
+            return new StickerEntry(e.id(), targetAnchor, newFacing, StickerMode.DECAL, e.window(), e.decal(),
+                    nextRevision, e.fragment().transform(rot.quarterTurns(),
+                            mirror == MirrorAxis.FRONT_BACK, mirror == MirrorAxis.LEFT_RIGHT));
+        }
 
         Vec oldU = StickerPlaneMath.axisU(oldFacing);
         Vec oldV = StickerPlaneMath.axisV(oldFacing);

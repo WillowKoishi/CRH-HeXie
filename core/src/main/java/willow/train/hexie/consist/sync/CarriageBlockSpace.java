@@ -47,6 +47,7 @@ public final class CarriageBlockSpace implements BlockSpace, VehicleSyncTypes.Ca
     private final Map<UUID, Cell> attachmentCells = new HashMap<>();
     private final Map<Cell, List<UUID>> attachmentsByCell = new LinkedHashMap<>();
     private final Map<Cell, Optional<BlockStateData>> pendingChanges = new LinkedHashMap<>();
+    private final Set<UUID> detachedDecals = new LinkedHashSet<>();
     private long revision;
     private long pendingBaseRevision;
     private int bulkEditDepth;
@@ -294,6 +295,7 @@ public final class CarriageBlockSpace implements BlockSpace, VehicleSyncTypes.Ca
             detachFromCellIndex(existingCell, id);
         }
         attachmentsById.put(id, attachment);
+        detachedDecals.remove(id);
         attachmentCells.put(id, cell);
         attachmentsByCell.computeIfAbsent(cell, k -> new ArrayList<>()).add(id);
         markMutated();
@@ -349,6 +351,14 @@ public final class CarriageBlockSpace implements BlockSpace, VehicleSyncTypes.Ca
         return result.isEmpty() ? List.of() : List.copyOf(result);
     }
 
+    /** A remove followed by a move of the same attachment in one edit keeps its image lease. */
+    public List<UUID> drainDetachedDecals() {
+        if (detachedDecals.isEmpty()) return List.of();
+        var ids = List.copyOf(detachedDecals);
+        detachedDecals.clear();
+        return ids;
+    }
+
     private boolean applySetBlock(Cell cell, BlockStateData state) {
         Objects.requireNonNull(cell, "cell");
         Objects.requireNonNull(state, "state");
@@ -358,6 +368,18 @@ public final class CarriageBlockSpace implements BlockSpace, VehicleSyncTypes.Ca
             return false;
         }
         if (pendingChanges.isEmpty()) pendingBaseRevision = revision;
+        if (!previous.isAir() && !previous.id().equals(normalized.id()) && attachmentsByCell.containsKey(cell)) {
+            for (var att : attachmentsAt(cell)) {
+                if (att.payload() instanceof StickerAttachmentPayload sticker && sticker.fragment() != null
+                        && !sticker.fragment().onCarriageBody()) {
+                    UUID id = att.attachmentId();
+                    detachedDecals.add(id);
+                    attachmentsById.remove(id);
+                    attachmentCells.remove(id);
+                    detachFromCellIndex(cell, id);
+                }
+            }
+        }
         // Bulk edits defer revision changes, but a pick during the edit must see the new footprint.
         if (previous.isAir() != normalized.isAir()) cellBounds = null;
         if (normalized.isAir()) {

@@ -18,6 +18,7 @@ import willow.train.hexie.base.space.BlockSpace;
 import willow.train.hexie.base.space.BlockSpaceOps;
 import willow.train.hexie.base.space.BlockStateData;
 import willow.train.hexie.base.space.payload.CellPayload;
+import willow.train.hexie.base.space.payload.StickerAttachmentPayload;
 import willow.train.hexie.base.spatial.model.AABB;
 import willow.train.hexie.base.spatial.model.Cell;
 import willow.train.hexie.base.spatial.model.Face;
@@ -458,6 +459,21 @@ public interface ArchiveParticipant {
         }
     }
 
+    /** Shared by all cars expanded together. Duplicate copies of the same source carriage
+     * have repeated attachment ids, so each occurrence gets its own set of image ids. */
+    final class AttachmentCopies {
+        private final Map<UUID, Integer> occurrences = new LinkedHashMap<>();
+        private final List<Map<UUID, UUID>> placements = new ArrayList<>();
+
+        public AttachmentData copy(AttachmentData source) {
+            if (!(source.payload() instanceof StickerAttachmentPayload sticker)
+                    || sticker.fragment() == null) return source.withId(UUID.randomUUID());
+            int copy = occurrences.merge(source.attachmentId(), 1, Integer::sum) - 1;
+            if (copy == placements.size()) placements.add(new LinkedHashMap<>());
+            return source.copy(placements.get(copy));
+        }
+    }
+
     /**
      * Immutable input to {@link #expand(ExpandContext, SectionData)} describing the destination
      * {@link BlockSpace}, target {@code origin}, clockwise orientation ({@code cwSteps} from canonical
@@ -468,13 +484,20 @@ public interface ArchiveParticipant {
             Cell origin,
             int cwSteps,
             BlockSpace.WriteMode writeMode,
-            boolean mintNewAttachmentIds
+            boolean mintNewAttachmentIds,
+            AttachmentCopies copies
     ) {
         public ExpandContext {
             Objects.requireNonNull(targetSpace, "targetSpace");
             Objects.requireNonNull(origin, "origin");
             cwSteps = normalizeCwSteps(cwSteps);
             Objects.requireNonNull(writeMode, "writeMode");
+            Objects.requireNonNull(copies, "copies");
+        }
+
+        public ExpandContext(BlockSpace targetSpace, Cell origin, int cwSteps,
+                             BlockSpace.WriteMode writeMode, boolean mintNewAttachmentIds) {
+            this(targetSpace, origin, cwSteps, writeMode, mintNewAttachmentIds, new AttachmentCopies());
         }
 
         public ExpandContext(BlockSpace targetSpace, Cell origin, Face targetFacing) {
@@ -496,7 +519,11 @@ public interface ArchiveParticipant {
 
         /** Convenience factory for expanding into a freshly created canonical-North {@code CarriageBlockSpace}. */
         public static ExpandContext ofCanonical(BlockSpace targetSpace) {
-            return new ExpandContext(targetSpace, new Cell(0, 0, 0), 0, BlockSpace.WriteMode.NORMAL, true);
+            return ofCanonical(targetSpace, new AttachmentCopies());
+        }
+
+        public static ExpandContext ofCanonical(BlockSpace targetSpace, AttachmentCopies copies) {
+            return new ExpandContext(targetSpace, new Cell(0, 0, 0), 0, BlockSpace.WriteMode.NORMAL, true, copies);
         }
 
         /** Horizontal facing of the target frame relative to canonical {@link Face#NORTH}. */
@@ -522,7 +549,7 @@ public interface ArchiveParticipant {
             Objects.requireNonNull(canonicalAttachment, "canonicalAttachment");
             Objects.requireNonNull(targetCell, "targetCell");
             AttachmentData rotated = canonicalAttachment.rotateCW(cwSteps, targetCell);
-            return mintNewAttachmentIds ? rotated.withId(UUID.randomUUID()) : rotated;
+            return mintNewAttachmentIds ? copies.copy(rotated) : rotated;
         }
 
         /** Rotates a sub-block point about {@code (0.5, y, 0.5)} from canonical {@link Face#NORTH} into target orientation. */

@@ -229,7 +229,7 @@ public final class CarriageDefinition {
         return cachedEffectiveBogeys;
     }
 
-    /** Ordinary couplers retain their rail height. Articulated faces follow the floor. */
+    /** All couplers retain their height above the rail when the floor moves. */
     public List<CouplingEndpoint> effectiveCouplings() {
         return cachedEffectiveCouplings;
     }
@@ -252,15 +252,14 @@ public final class CarriageDefinition {
         return null;
     }
 
-    /** Match in unshifted body coordinates, including longitudinal tuning and carriage reversal. */
+    /** Match the effective pin to its mount in the same floor-relative frame. */
     public BogeyDefinition plateMount(CouplingEndpoint endpoint) {
         if (!CouplingRules.isPlate(endpoint)) return null;
         Point3 center = endpoint.localPivot().minus(ArticulatedCouplers.PLATE.complete());
-        for (int i = 0; i < baseBogeys.size(); i++) {
-            var mount = baseBogeys.get(i);
-            if (BuiltinBogeyModel.byId(mount.modelId()) == BuiltinBogeyModel.ARTICULATED_PLATE
+        for (var mount : cachedEffectiveBogeys) {
+            if (BuiltinBogeyModel.isArticulatedPlate(mount.modelId())
                     && mount.mount().bodyPoint().minus(center).lengthSquared() < 1e-12) {
-                return cachedEffectiveBogeys.get(i);
+                return mount;
             }
         }
         return null;
@@ -349,7 +348,7 @@ public final class CarriageDefinition {
                 new BogeyMount(nextPoint, mount.trackPivot(), mount.type(), mount.lateralLimit()),
                 prev.reversed()));
         List<CouplingEndpoint> endpoints = baseCouplings;
-        if (BuiltinBogeyModel.byId(prev.modelId()) == BuiltinBogeyModel.ARTICULATED_PLATE) {
+        if (BuiltinBogeyModel.isArticulatedPlate(prev.modelId())) {
             Point3 pin = mount.bodyPoint().plus(ArticulatedCouplers.PLATE.complete());
             endpoints = baseCouplings.stream().map(ep -> {
                 if (!CouplingRules.isPlate(ep) || ep.localPivot().minus(pin).lengthSquared() > 1e-12) return ep;
@@ -433,7 +432,6 @@ public final class CarriageDefinition {
     }
 
     private static CouplingEndpoint shiftCoupling(CouplingEndpoint e, Point3 shift) {
-        if (CouplingRules.isSeat(e) || CouplingRules.isPlate(e)) return e;
         return new CouplingEndpoint(
                 e.id(),
                 e.blockCenter(),

@@ -19,6 +19,8 @@ import willow.train.hexie.base.math.Mat4;
 import willow.train.hexie.base.spatial.model.Cell;
 import willow.train.hexie.base.spatial.model.Face;
 import willow.train.hexie.base.spatial.model.Vec;
+import willow.train.hexie.custom.workbench.WorkbenchModels.AnchorOrientation;
+import willow.train.hexie.custom.workbench.WorkbenchModels.AnchorProperty;
 import willow.train.hexie.custom.workbench.WorkbenchModels.CollisionBox;
 import willow.train.hexie.custom.workbench.WorkbenchModels.CouplerSpec;
 import willow.train.hexie.custom.workbench.WorkbenchModels.DoorDirection;
@@ -312,6 +314,8 @@ public final class ModelWorkbenchEditorState {
     private final LongSupplier nanoClock;
 
     private final SceneConfig initialDraft;
+    private final AnchorOrientation initialOrientation;
+    private AnchorOrientation sourceOrientation;
     private SceneConfig draft;
     private long draftRevision = 1L;
     private WorkbenchTree.Index nodeIndex;
@@ -387,7 +391,8 @@ public final class ModelWorkbenchEditorState {
     private String renamingOwnerRootId = null;
     private String renameText = "";
     private long lastClickMs = 0L;
-    private String lastClickedRowId = null;
+    private OutlinerRow lastClickedRow;
+    private int lastClickOutlinerTop;
 
     // Scroll & status toast
     private int outlinerScroll = 0;
@@ -429,13 +434,24 @@ public final class ModelWorkbenchEditorState {
     private long collapseVersion = 1L;
 
     public ModelWorkbenchEditorState(Cell anchorPos, SceneConfig initial) {
-        this(anchorPos, initial, System::currentTimeMillis, System::nanoTime);
+        this(anchorPos, initial, AnchorOrientation.DEFAULT);
+    }
+
+    public ModelWorkbenchEditorState(Cell anchorPos, SceneConfig initial, AnchorOrientation source) {
+        this(anchorPos, initial, source, System::currentTimeMillis, System::nanoTime);
     }
 
     public ModelWorkbenchEditorState(Cell anchorPos, SceneConfig initial, LongSupplier clockMs, LongSupplier nanoClock) {
+        this(anchorPos, initial, AnchorOrientation.DEFAULT, clockMs, nanoClock);
+    }
+
+    private ModelWorkbenchEditorState(Cell anchorPos, SceneConfig initial, AnchorOrientation source,
+                                      LongSupplier clockMs, LongSupplier nanoClock) {
         this.anchorPos = Objects.requireNonNull(anchorPos, "anchorPos");
         this.clockMs = Objects.requireNonNull(clockMs, "clockMs");
         this.nanoClock = Objects.requireNonNull(nanoClock, "nanoClock");
+        this.initialOrientation = Objects.requireNonNull(source, "source");
+        this.sourceOrientation = source;
         this.initialDraft = initial == null ? SceneConfig.EMPTY : initial;
         this.draft = this.initialDraft;
         this.lastFrameNanos = nanoClock.getAsLong();
@@ -452,8 +468,12 @@ public final class ModelWorkbenchEditorState {
 
     public Cell anchorPos() { return anchorPos; }
     public SceneConfig currentDraft() { return draft; }
+    public AnchorOrientation sourceOrientation() { return sourceOrientation; }
+    public AnchorOrientation sourceOrientationChange() {
+        return sourceOrientation.equals(initialOrientation) ? null : sourceOrientation;
+    }
     public long draftRevision() { return draftRevision; }
-    public boolean hasUnsavedChanges() { return !Objects.equals(draft, initialDraft); }
+    public boolean hasUnsavedChanges() { return sourceOrientationChange() != null || !Objects.equals(draft, initialDraft); }
     public boolean isCloseConfirmOpen() { return closeConfirmOpen; }
 
     public void openCloseConfirm() {
@@ -600,6 +620,17 @@ public final class ModelWorkbenchEditorState {
                 && !isEditingDoorHinge()
                 && !isEditingCouplerHandle()
                 && selectedNodeIds.contains(nodeId);
+    }
+
+    public boolean isOutlinerRowSelected(OutlinerRow row) {
+        if (row.isDoorHinge()) return row.ownerRootId().equals(selectedDoorHingeRootId());
+        if (row.isCouplerPivot()) return isEditingCouplerPivot()
+                && row.ownerRootId().equals(selectedCouplerHandleRootId());
+        if (row.isCouplerContact()) return isEditingCouplerContact()
+                && row.ownerRootId().equals(selectedCouplerHandleRootId());
+        if (row.isCollisionBox()) return row.id().equals(selectedCollisionBoxId)
+                && row.ownerRootId().equals(selectedCollisionOwnerRootId);
+        return isNodeSelected(row.id());
     }
 
     public int selectedNodeCount() {
@@ -1356,14 +1387,14 @@ public final class ModelWorkbenchEditorState {
         this.dragKind = DragKind.SIDEBAR_RESIZE;
     }
 
-    /** Pressing an already selected row can start a batch drag. Defer narrowing the selection until release. */
+    /** Keep the selection intact for a possible drag. A click removes the row on release. */
     public void pressOutlinerRow(OutlinerRow row, double mx, double my, boolean ctrl, boolean shift) {
         if (row == null || !Double.isFinite(mx) || !Double.isFinite(my)) return;
         if (ctrl || shift || row.isVirtualHandle()) {
             clickOutlinerRow(row, ctrl, shift);
             return;
         }
-        boolean defer = !row.isCollisionBox() && selectedNodeIds.size() > 1 && isNodeSelected(row.id());
+        boolean defer = isOutlinerRowSelected(row);
         if (!defer && clickOutlinerRow(row)) return;
         beginOutlinerDrag(row, mx, my);
         pendingRowClick = defer;
@@ -1483,7 +1514,7 @@ public final class ModelWorkbenchEditorState {
                 outlinerDragMouseY = my;
                 if (!outlinerDragActive && Math.hypot(mx - dragStartX, my - dragStartY) > OUTLINER_DRAG_THRESHOLD_PX) {
                     outlinerDragActive = true;
-                    lastClickedRowId = null;
+                    lastClickedRow = null;
                 }
                 if (outlinerDragActive) {
                     outlinerDropTarget = computeOutlinerDropTarget(mx, my);
@@ -2325,16 +2356,28 @@ public final class ModelWorkbenchEditorState {
         return box;
     }
 
+    /** The active selected group owns the split controls. Selecting only leaves or handles edits the block. */
+    public Node selectedAnchorRoot() {
+        if (!isNodeSelected(selectedNodeId)) return null;
+        Node group = null;
+        for (String id : selectedNodeIds) {
+            Node node = findNode(id);
+            if (node != null && node.group()) {
+                group = node;
+                if (id.equals(selectedNodeId)) break;
+            }
+        }
+        Node root = group == null ? null : findTopRoot(group.id());
+        return root != null && root.group() ? root : null;
+    }
+
     /** Toggles the root-group anchor block tag ("基准块标签") on a top-level group. */
     public void toggleRootAnchorTag(String rootId) {
         Node r = findTopRoot(rootId);
         if (r == null || !r.group()) return;
         pushUndoSnapshot(draft);
-        WorkbenchModels.AnchorTag cur = r.anchorTag();
-        WorkbenchModels.AnchorTag next = cur.enabled()
-                ? cur.withEnabled(false)
-                : new WorkbenchModels.AnchorTag(true, cur.offsetX(), cur.offsetY(), cur.offsetZ(), cur.facing(), cur.topHalf());
-        replaceNode(r.id(), r.withAnchorTag(next));
+        var cur = r.anchorTag();
+        replaceNode(r.id(), r.withAnchorTag(cur.withEnabled(!cur.enabled())));
     }
 
     public void setRootAnchorOffset(String rootId, int ox, int oy, int oz, boolean pushUndo) {
@@ -2353,19 +2396,24 @@ public final class ModelWorkbenchEditorState {
         setRootAnchorOffset(r.id(), cur.offsetX() + dx, cur.offsetY() + dy, cur.offsetZ() + dz, true);
     }
 
-    public void cycleRootAnchorFacing(String rootId) {
-        Node r = findTopRoot(rootId);
-        if (r == null || !r.group() || !r.anchorTag().enabled()) return;
-        pushUndoSnapshot(draft);
-        replaceNode(r.id(), r.withAnchorTag(r.anchorTag().nextFacing()));
+    public void toggleAnchorProperty(String rootId, AnchorProperty property) {
+        editOrientation(rootId, orientation -> orientation.toggle(property));
     }
 
-    public void toggleRootAnchorHalf(String rootId) {
-        Node r = findTopRoot(rootId);
-        if (r == null || !r.group() || !r.anchorTag().enabled()) return;
+    public void cycleAnchorProperty(String rootId, AnchorProperty property) {
+        editOrientation(rootId, orientation -> orientation.cycle(property));
+    }
+
+    /** A null root identifies the actual block, independent of any group scheduled for splitting. */
+    private void editOrientation(String rootId, UnaryOperator<AnchorOrientation> edit) {
+        Node root = rootId == null ? null : findTopRoot(rootId);
+        if (rootId != null && (root == null || !root.group() || !root.anchorTag().enabled())) return;
+        AnchorOrientation current = root == null ? sourceOrientation : root.anchorTag().orientation();
+        AnchorOrientation next = edit.apply(current);
+        if (next.equals(current)) return;
         pushUndoSnapshot(draft);
-        WorkbenchModels.AnchorTag cur = r.anchorTag();
-        replaceNode(r.id(), r.withAnchorTag(cur.withTopHalf(!cur.topHalf())));
+        if (root == null) sourceOrientation = next;
+        else replaceNode(root.id(), root.withAnchorTag(root.anchorTag().withOrientation(next)));
     }
 
     public DoorPreset doorPreset(String rootId) {
@@ -2657,12 +2705,26 @@ public final class ModelWorkbenchEditorState {
         }
     }
 
-    /**
-     * Handles clicking an outliner row with exact {@value #DOUBLE_CLICK_RENAME_MS} ms double-click inline rename
-     * detection matching {@code ModelWorkbenchScreen.java:1095-1114}.
-     *
-     * @return {@code true} if the click initiated inline renaming, {@code false} if it updated selection
-     */
+    /** Selection can move the whole list. Resolve a second press before hit-testing the new sidebar. */
+    public boolean tryOutlinerRenameAt(double mx, double my, boolean plainLeftClick) {
+        if (lastClickedRow == null) return false;
+        long now = clockMs.getAsLong();
+        if (!plainLeftClick || !withinRenameWindow(now)
+                || Math.hypot(mx - dragStartX, my - dragStartY) > OUTLINER_DRAG_THRESHOLD_PX) {
+            lastClickedRow = null;
+            return false;
+        }
+        return lastClickOutlinerTop != outlinerTopY
+                && outlinerRows().contains(lastClickedRow)
+                && clickOutlinerRow(lastClickedRow, now);
+    }
+
+    private boolean withinRenameWindow(long nowMs) {
+        long elapsed = nowMs - lastClickMs;
+        return elapsed >= 0 && elapsed < DOUBLE_CLICK_RENAME_MS;
+    }
+
+    /** @return true if this click initiated inline renaming. */
     public boolean clickOutlinerRow(OutlinerRow row) {
         return clickOutlinerRow(row, false, false, clockMs.getAsLong());
     }
@@ -2678,29 +2740,35 @@ public final class ModelWorkbenchEditorState {
 
     public boolean clickOutlinerRow(OutlinerRow row, boolean ctrlDown, boolean shiftDown, long nowMs) {
         if (row == null) return false;
-        String previous = lastClickedRowId;
-        lastClickedRowId = null;
-        if (row.isDoorHinge()) {
+        boolean plain = !ctrlDown && !shiftDown;
+        boolean rename = plain && row.equals(lastClickedRow) && withinRenameWindow(nowMs);
+        boolean deselect = plain && !rename && isOutlinerRowSelected(row);
+        lastClickedRow = null;
+        if (deselect && (row.isCollisionBox() || row.isVirtualHandle())) {
+            selectNode(null, false);
+        } else if (row.isDoorHinge()) {
             editDoorHinge(row.ownerRootId());
         } else if (row.isCouplerPivot()) {
             selectCouplerPivot(row.ownerRootId());
         } else if (row.isCouplerContact()) {
             selectCouplerContact(row.ownerRootId());
-        } else if (!row.isCollisionBox() && (ctrlDown || shiftDown)) {
+        } else if (!row.isCollisionBox() && (ctrlDown || shiftDown || deselect)) {
             clearHandleSelection();
             selectedKeyframeIndex = -1;
             if (shiftDown) selectOutlinerRangeTo(row.id(), ctrlDown);
             else toggleNodeInSelection(row.id());
         } else {
-            long elapsed = nowMs - lastClickMs;
-            if (row.id().equals(previous) && elapsed >= 0 && elapsed < DOUBLE_CLICK_RENAME_MS) {
+            if (row.isCollisionBox()) selectCollisionBox(row.ownerRootId(), row.id());
+            else selectNode(row.id(), row.isTopLevel());
+            if (rename) {
                 beginRename(row.id(), row.isCollisionBox(), row.ownerRootId(), row.label());
                 return true;
             }
-            if (row.isCollisionBox()) selectCollisionBox(row.ownerRootId(), row.id());
-            else selectNode(row.id(), row.isTopLevel());
+        }
+        if (plain && !row.isVirtualHandle()) {
             lastClickMs = nowMs;
-            lastClickedRowId = row.id();
+            lastClickedRow = row;
+            lastClickOutlinerTop = outlinerTopY;
         }
         return false;
     }
@@ -2900,7 +2968,8 @@ public final class ModelWorkbenchEditorState {
             return new WorkbenchField(n == null ? LampSpec.DEFAULT_INTENSITY : n.lampSpec().intensity(),
                     v -> setNodeLampIntensity(selectedNodeId, v, false));
         }
-        if (id == FIELD_DOOR_DURATION || id == FIELD_COUPLER_MAX_EXT || (id >= FIELD_ANCHOR_X && id <= FIELD_ANCHOR_Z)) {
+        if (id >= FIELD_ANCHOR_X && id <= FIELD_ANCHOR_Z) return rootField(id, selectedAnchorRoot());
+        if (id == FIELD_DOOR_DURATION || id == FIELD_COUPLER_MAX_EXT) {
             return rootField(id, findTopRoot(selectedCollisionBoxId != null ? selectedCollisionOwnerRootId : selectedNodeId));
         }
         if (selectedCollisionBoxId != null) return boxField(id, false);
@@ -2983,10 +3052,10 @@ public final class ModelWorkbenchEditorState {
 
     // A timing edit can move a key across its neighbours. Restore the cursor only while
     // the same door is being edited, so undo never reopens an unrelated selection.
-    private record HistoryStep(SceneConfig scene, String nodeId, int keyframe) {}
+    private record HistoryStep(SceneConfig scene, AnchorOrientation orientation, String nodeId, int keyframe) {}
 
     private HistoryStep checkpoint(SceneConfig scene) {
-        return new HistoryStep(scene, selectedNodeId, selectedKeyframeIndex);
+        return new HistoryStep(scene, sourceOrientation, selectedNodeId, selectedKeyframeIndex);
     }
 
     public void pushUndoSnapshot(SceneConfig snapshot) {
@@ -3015,6 +3084,7 @@ public final class ModelWorkbenchEditorState {
         cancelActiveField();
         destination.push(checkpoint(draft));
         HistoryStep step = source.pop();
+        sourceOrientation = step.orientation();
         setDraft(step.scene());
         pruneMissingSelections();
         if (selectedCollisionBoxId != null && findCollisionBox(selectedCollisionOwnerRootId, selectedCollisionBoxId) == null) {

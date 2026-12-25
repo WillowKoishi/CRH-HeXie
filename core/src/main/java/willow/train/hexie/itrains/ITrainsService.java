@@ -704,7 +704,8 @@ public final class ITrainsService {
         if (op instanceof ITrainsDragOp.MoveSticker moveSticker) {
             ITrainsDragOp.MoveSticker clamped = moveSticker.clamped();
             Optional<AttachmentData> attOpt = space.attachment(clamped.stickerId());
-            if (attOpt.isEmpty() || !(attOpt.get().payload() instanceof StickerAttachmentPayload existing)) {
+            if (attOpt.isEmpty() || !(attOpt.get().payload() instanceof StickerAttachmentPayload existing)
+                    || existing.fragment() != null) {
                 return ApplyResult.noTargets();
             }
             Cell anchor = resolveStickerAnchor(space, clamped.stickerId(), existing);
@@ -766,7 +767,7 @@ public final class ITrainsService {
                 if (snap == null) continue;
                 for (AttachmentData att : snap.attachments()) {
                     if (clamped.stickerId().equals(att.attachmentId())
-                            && att.payload() instanceof StickerAttachmentPayload existing) {
+                            && att.payload() instanceof StickerAttachmentPayload existing && existing.fragment() == null) {
                         StickerAttachmentPayload updated = updateStickerOffsets(
                                 existing, clamped.offsetU(), clamped.offsetV());
                         return Optional.of(TypedCellPatch.upsertSticker(snap.cell(), updated));
@@ -798,7 +799,8 @@ public final class ITrainsService {
     public static Optional<StickerData.StickerEntry> applyStickerDragEntry(
             ITrainsDragOp.MoveSticker op,
             StickerData.StickerEntry existing) {
-        if (op == null || !op.isValid() || existing == null || !existing.id().equals(op.stickerId())) {
+        if (op == null || !op.isValid() || existing == null || existing.fragment() != null
+                || !existing.id().equals(op.stickerId())) {
             return Optional.empty();
         }
         ITrainsDragOp.MoveSticker clamped = op.clamped();

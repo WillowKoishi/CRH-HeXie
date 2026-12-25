@@ -301,7 +301,7 @@ public final class VehicleConstraintSolver {
         return new BodyPose(sample.position(), yaw, pitch, roll);
     }
 
-    static double freeSeatSpan(CarriageDefinition car) {
+    public static double freeSeatSpan(CarriageDefinition car) {
         if (car.bogeys().size() != 1) return 0;
         for (CouplingEndpoint endpoint : car.couplings()) {
             if (CouplingRules.isSeat(endpoint)) return endpoint.routeOffset() - car.referenceBogey().offset();
@@ -316,12 +316,17 @@ public final class VehicleConstraintSolver {
      */
     static Vector seatTangent(TrackPath path, double span, BogeyDefinition bogey, double distance,
                               Vector pivot, Vector fallback) {
+        return seatTangent(path, span, bogey.mount().trackPivot(), distance, pivot, fallback);
+    }
+
+    public static Vector seatTangent(TrackPath path, double span, Point3 trackPivot, double distance,
+                                     Vector pivot, Vector fallback) {
         double cursor = distance + span;
         Vector direction = fallback;
         for (int i = 0; i < 4; i++) {
             cursor = MathClamp.clamp(cursor, path.minimumDistance(), path.maximumDistance());
             var sample = path.sample(cursor);
-            Vector chord = trackFrame(sample).transform(bogey.mount().trackPivot()).subtract(pivot);
+            Vector chord = trackFrame(sample).transform(trackPivot).subtract(pivot);
             double length = length(chord);
             if (length < POSITION_TOLERANCE) break;
             direction = chord.scale(Math.signum(span) / length);

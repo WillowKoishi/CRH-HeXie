@@ -59,11 +59,13 @@ import willow.train.hexie.animation.coupler.EndFaceDeformEmitter;
 import willow.train.hexie.base.space.BlockStateData;
 import willow.train.hexie.base.spatial.model.Cell;
 import willow.train.hexie.consist.sync.CarriageBody;
+import willow.train.hexie.custom.sticker.DecalProjection;
 import willow.train.hexie.mc.neoforge1211.running.BogeyTopModel;
 import willow.train.hexie.mc.neoforge1211.running.StandaloneBogeyBlock;
 import willow.train.hexie.render.OpeningCutoutSubmission;
 import willow.train.hexie.render.PartTriangleSource;
 import willow.train.hexie.render.ProceduralMeshSpec;
+import willow.train.hexie.render.RenderSubmission;
 import willow.train.hexie.traincontrol.cab.DrivingConsoleVisualEmitter;
 
 /**
@@ -149,7 +151,7 @@ public final class NeoForgeModelMeshCompiler implements PartTriangleSource {
     }
 
     private final Map<String, ExplicitMesh> explicitMeshes = new ConcurrentHashMap<>();
-    private final Set<String> pendingWorkbench = ConcurrentHashMap.newKeySet();
+    private final Set<String> retirementCandidates = ConcurrentHashMap.newKeySet();
     private static final String[] MODEL_LAYERS = {"", "|layer=cutout", "|layer=solid", "|layer=translucent"};
     private final Set<String> replacedParts = new HashSet<>();
     private final Map<String, CompiledMesh> resolvedModelCache = new ConcurrentHashMap<>();
@@ -174,6 +176,7 @@ public final class NeoForgeModelMeshCompiler implements PartTriangleSource {
     // Only plain, untinted models without culled faces are invariant under carriage placement.
     private final Set<BlockState> instancedStates = ConcurrentHashMap.newKeySet();
     private final Map<BlockState, CompiledMesh> blockStateMeshCache = new ConcurrentHashMap<>();
+    private final Map<BlockState, WindowModelParts.Pair> windowParts = new ConcurrentHashMap<>();
     private final Map<BlockState, int[]> blockStateTintIndicesCache = new ConcurrentHashMap<>();
     private final Map<BlockState, String> canonicalBlockStateKeyCache = new ConcurrentHashMap<>();
     /** Global geometry+UV+material content-hash deduplication across ALL blocks/states/models. */
@@ -260,8 +263,8 @@ public final class NeoForgeModelMeshCompiler implements PartTriangleSource {
             IndexedLodMesh.prewarmAsync(mesh);
         }
         if (id.startsWith("hexie:wb_") && id.contains("~pending")) {
-            if (mesh == null || mesh.isEmpty()) pendingWorkbench.remove(id);
-            else pendingWorkbench.add(id);
+            if (mesh == null || mesh.isEmpty()) retirementCandidates.remove(id);
+            else retirementCandidates.add(id);
         }
         // Initial registration needs no scene walk unless this name was previously resolved (even to EMPTY).
         boolean replaced = invalidateLayers(id, null) || old != null;
@@ -329,6 +332,7 @@ public final class NeoForgeModelMeshCompiler implements PartTriangleSource {
     public CompiledMesh registerProceduralMesh(ProceduralMeshSpec spec) {
         if (spec == null || spec.geometryId() == null || spec.geometryId().isBlank()) return CompiledMesh.EMPTY;
         String gid = spec.geometryId();
+        if (!retirementCandidates.isEmpty() && gid.startsWith("hexie:projected/")) retirementCandidates.remove(gid);
         boolean cacheable = canCacheIndexedGeometry(spec);
         long rev = spec.revision();
         ExplicitMesh entry = explicitMeshes.get(gid);
@@ -356,6 +360,7 @@ public final class NeoForgeModelMeshCompiler implements PartTriangleSource {
         panelModels = Map.of();
         instancedStates.clear();
         blockStateMeshCache.clear();
+        windowParts.clear();
         blockStateTintIndicesCache.clear();
         canonicalMeshByContent.clear();
         canonicalModelKeyByMesh.clear();
@@ -562,11 +567,21 @@ public final class NeoForgeModelMeshCompiler implements PartTriangleSource {
         activePanels.clear();
     }
 
+    /** Stable images never require a scene walk. Reordered IDs are unmarked when registered below. */
+    void trackRemovedProjections(RenderSubmission previous, RenderSubmission next) {
+        var before = previous.proceduralMeshes();
+        var after = next.proceduralMeshes();
+        for (int i = 0; i < before.size(); i++) {
+            var old = before.get(i);
+            if (i < after.size() && (old == after.get(i) || old.geometryId().equals(after.get(i).geometryId()))) continue;
+            if (old.geometryId().startsWith("hexie:projected/")) retirementCandidates.add(old.geometryId());
+        }
+    }
+
     /** Only legacy / preview producers can still submit partial scenes. Never evict a shared complete part. */
-    void retireUnusedWorkbench(Iterable<willow.train.hexie.render.RenderSubmission> sources,
-                                java.util.function.Consumer<String> unregister) {
-        if (pendingWorkbench.isEmpty()) return;
-        Set<String> unused = new HashSet<>(pendingWorkbench);
+    void retireUnusedMeshes(Iterable<RenderSubmission> sources, java.util.function.Consumer<String> unregister) {
+        if (retirementCandidates.isEmpty()) return;
+        Set<String> unused = new HashSet<>(retirementCandidates);
         for (var source : sources) {
             for (var group : source.groups()) {
                 for (var part : group.parts()) unused.remove(part.geometryId());
@@ -575,15 +590,17 @@ public final class NeoForgeModelMeshCompiler implements PartTriangleSource {
         }
         for (String id : unused) {
             ExplicitMesh entry = explicitMeshes.get(id);
-            if (entry != null && entry.session && explicitMeshes.remove(id, entry)) {
-                pendingWorkbench.remove(id);
+            if (entry == null) {
+                retirementCandidates.remove(id);
+            } else if (entry.session && explicitMeshes.remove(id, entry)) {
+                retirementCandidates.remove(id);
                 invalidateLayers(id, unregister);
             }
         }
     }
 
     public void clearSessionProceduralMeshes(java.util.function.Consumer<String> unregister) {
-        pendingWorkbench.clear();
+        retirementCandidates.clear();
         explicitMeshes.forEach((id, entry) -> {
             if (entry.session && explicitMeshes.remove(id, entry)) invalidateLayers(id, unregister);
         });
@@ -658,6 +675,13 @@ public final class NeoForgeModelMeshCompiler implements PartTriangleSource {
         h = mixFp(h, Double.doubleToLongBits(n.z()));
         h = mixFp(h, Double.doubleToLongBits(v.u()));
         return mixFp(h, Double.doubleToLongBits(v.v()));
+    }
+
+    public WindowModelParts windowParts(BlockState state) {
+        if (!WindowModelParts.supports(state)) return WindowModelParts.EMPTY;
+        var open = net.minecraft.world.level.block.state.properties.BlockStateProperties.OPEN;
+        var pair = windowParts.computeIfAbsent(state.setValue(open, false), WindowModelParts::pair);
+        return state.getValue(open) ? pair.open() : pair.closed();
     }
 
     /** Compiles (and caches) a specific {@link BlockState} into a {@link CompiledMesh} for Channel D previews. */
@@ -1032,9 +1056,9 @@ public final class NeoForgeModelMeshCompiler implements PartTriangleSource {
                     Direction dir = batch.side() == null ? quad.getDirection() : batch.side();
                     boolean overlay = quad.isTinted() && dir != null && (untintedFaces & (1 << dir.ordinal())) != 0;
                     faceId = BakedQuadCompiler.unpackQuad(quad,
-                            pos.getX() + (overlay ? dir.getStepX() * 5e-4 : 0),
-                            pos.getY() + (overlay ? dir.getStepY() * 5e-4 : 0),
-                            pos.getZ() + (overlay ? dir.getStepZ() * 5e-4 : 0),
+                            pos.getX() + (overlay ? dir.getStepX() * DecalProjection.TINT_LAYER_OFFSET : 0),
+                            pos.getY() + (overlay ? dir.getStepY() * DecalProjection.TINT_LAYER_OFFSET : 0),
+                            pos.getZ() + (overlay ? dir.getStepZ() * DecalProjection.TINT_LAYER_OFFSET : 0),
                             batch.material(), translucent, 0, false, color(quad), faceId, triangles, source);
                 }
             }

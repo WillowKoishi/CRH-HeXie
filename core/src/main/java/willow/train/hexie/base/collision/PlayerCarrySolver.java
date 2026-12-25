@@ -3,6 +3,7 @@ package willow.train.hexie.base.collision;
 import java.util.List;
 import java.util.Objects;
 import java.util.function.Function;
+import willow.train.hexie.base.math.Quat;
 import willow.train.hexie.base.spatial.model.AABB;
 import willow.train.hexie.base.spatial.model.Vec;
 
@@ -26,6 +27,46 @@ public final class PlayerCarrySolver {
     private PlayerCarrySolver() {}
 
     public record CarryStepResult(Vec newWorldPos, Vec newVelocity, boolean detachedByWorldHit) {}
+
+    @FunctionalInterface
+    public interface WorldSweep {
+        Vec clip(Vec startFeet, Vec displacement);
+    }
+
+    /**
+     * Follow the same local foot point throughout a turn. Translation is swept continuously,
+     * so speed alone never requires per-block steps. Subdivide only when replacing the arc by
+     * its chord could move the feet by more than 1/128 of a block. Always finish a clear path
+     * at the exact projected foot point, without integrating round-off into the anchor.
+     */
+    public static Vec sweepCarriedFeet(SupportFrame previous, SupportFrame next, Vec local,
+                                       Vec startFeet, WorldSweep world) {
+        Vec target = next.world(local);
+        double trace = previous.x().dot(next.x()) + previous.y().dot(next.y()) + previous.z().dot(next.z());
+        double bend = 1.0 - Math.sqrt(Math.max(0.0, (1.0 + trace) * 0.25));
+        final double tolerance = 1.0 / 128.0;
+        if (bend <= 0 || bend * bend * local.lengthSquared() <= tolerance * tolerance) {
+            return sweepSegment(world, startFeet, target);
+        }
+        int steps = Math.min(8, (int) Math.ceil(Math.sqrt(local.length() * bend / tolerance)));
+        Quat a = Quat.fromBasis(previous.x(), previous.y(), previous.z());
+        Quat b = Quat.fromBasis(next.x(), next.y(), next.z());
+        Vec translation = next.origin().subtract(previous.origin());
+        Vec feet = startFeet;
+        for (int i = 1; i < steps; i++) {
+            double t = (double) i / steps;
+            Vec point = previous.origin().add(translation.scale(t)).add(a.slerp(b, t).rotate(local));
+            feet = sweepSegment(world, feet, point);
+        }
+        return sweepSegment(world, feet, target);
+    }
+
+    private static Vec sweepSegment(WorldSweep world, Vec from, Vec target) {
+        Vec requested = target.subtract(from);
+        if (requested.lengthSquared() < WORLD_HIT_EPSILON_SQ) return target;
+        Vec allowed = world.clip(from, requested);
+        return allowed == requested || allowed.equals(requested) ? target : from.add(allowed);
+    }
 
     /**
      * Advance a carried player across one carriage frame step, sweeping against real world blocks so a fast

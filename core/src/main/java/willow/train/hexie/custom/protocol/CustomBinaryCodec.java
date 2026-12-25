@@ -87,6 +87,8 @@ import willow.train.hexie.custom.protocol.CustomNetOps.WorkbenchApplyMsg;
 import willow.train.hexie.custom.sticker.StickerData.StickerEntry;
 import willow.train.hexie.custom.sticker.StickerData.StickerMode;
 import willow.train.hexie.custom.workbench.WorkbenchModels;
+import willow.train.hexie.custom.workbench.WorkbenchModels.AnchorOrientation;
+import willow.train.hexie.custom.workbench.WorkbenchModels.AnchorTag;
 import willow.train.hexie.custom.workbench.WorkbenchModels.Node;
 import willow.train.hexie.custom.workbench.WorkbenchModels.SceneConfig;
 
@@ -1189,18 +1191,24 @@ public final class CustomBinaryCodec {
             writeCell(out, msg.pos());
             SceneConfig cfg = msg.config() != null ? msg.config() : SceneConfig.EMPTY;
             writeWorkbench(out, cfg);
-            // Per-root transient AnchorTag metadata (only sent on editor save -> server split).
+            // Keep the old save packet byte-for-byte when no extra placement settings are needed.
+            // A complemented count also distinguishes an extended packet with zero roots.
             List<Node> roots = cfg.roots();
-            out.writeInt(roots.size());
+            boolean extended = msg.sourceOrientation() != null || roots.stream()
+                    .anyMatch(r -> r.anchorTag().enabled() && r.anchorTag().orientation().flags() != 0);
+            out.writeInt(extended ? ~roots.size() : roots.size());
+            if (extended) {
+                out.writeBoolean(msg.sourceOrientation() != null);
+                if (msg.sourceOrientation() != null) writeOrientation(out, msg.sourceOrientation(), true);
+            }
             for (Node r : roots) {
-                WorkbenchModels.AnchorTag tag = r.anchorTag();
+                AnchorTag tag = r.anchorTag();
                 out.writeBoolean(tag.enabled());
                 if (tag.enabled()) {
                     out.writeInt(tag.offsetX());
                     out.writeInt(tag.offsetY());
                     out.writeInt(tag.offsetZ());
-                    out.writeByte(tag.facing().ordinal());
-                    out.writeBoolean(tag.topHalf());
+                    writeOrientation(out, tag.orientation(), extended);
                 }
             }
         });
@@ -1210,33 +1218,35 @@ public final class CustomBinaryCodec {
         return decodeWith(data, in -> {
             Cell pos = readCell(in);
             SceneConfig cfg = readWorkbench(in);
-            int tagCount = readCount(in, SceneConfig.MAX_ROOTS, "WorkbenchApply anchorTags");
-            if (tagCount > 0 && tagCount == cfg.roots().size()) {
-                List<Node> nextRoots = new ArrayList<>(tagCount);
-                Face[] faces = Face.values();
-                boolean anyTagged = false;
-                for (int i = 0; i < tagCount; i++) {
-                    boolean enabled = in.readBoolean();
-                    Node r = cfg.roots().get(i);
-                    if (enabled) {
-                        int ox = in.readInt();
-                        int oy = in.readInt();
-                        int oz = in.readInt();
-                        int fOrd = in.readUnsignedByte();
-                        Face facing = fOrd < faces.length ? faces[fOrd] : Face.NORTH;
-                        boolean topHalf = in.readBoolean();
-                        nextRoots.add(r.withAnchorTag(new WorkbenchModels.AnchorTag(true, ox, oy, oz, facing, topHalf)));
-                        anyTagged = true;
-                    } else {
-                        nextRoots.add(r);
-                    }
-                }
-                if (anyTagged) {
-                    cfg = new SceneConfig(nextRoots, cfg.version());
-                }
+            int count = in.readInt();
+            boolean extended = count < 0;
+            int tagCount = extended ? ~count : count;
+            if (tagCount != cfg.roots().size() && (extended || tagCount != 0)) {
+                throw new IllegalArgumentException("WorkbenchApply anchor count does not match roots");
             }
-            return new WorkbenchApplyMsg(pos, cfg);
+            AnchorOrientation source = extended && in.readBoolean() ? readOrientation(in, true) : null;
+            List<Node> tagged = null;
+            for (int i = 0; i < tagCount; i++) {
+                if (!in.readBoolean()) continue;
+                AnchorTag tag = new AnchorTag(true, in.readInt(), in.readInt(), in.readInt(), readOrientation(in, extended));
+                if (tagged == null) tagged = new ArrayList<>(cfg.roots());
+                tagged.set(i, tagged.get(i).withAnchorTag(tag));
+            }
+            return new WorkbenchApplyMsg(pos, tagged == null ? cfg : new SceneConfig(tagged, cfg.version()), source);
         });
+    }
+
+    private static void writeOrientation(DataOutput out, AnchorOrientation orientation, boolean extended) throws IOException {
+        out.writeByte(orientation.facing().ordinal());
+        out.writeBoolean(orientation.topHalf());
+        if (extended) out.writeByte(orientation.flags());
+    }
+
+    private static AnchorOrientation readOrientation(DataInput in, boolean extended) throws IOException {
+        int index = in.readUnsignedByte();
+        Face[] faces = Face.values();
+        Face facing = index < faces.length ? faces[index] : Face.NORTH;
+        return AnchorOrientation.fromFlags(facing, in.readBoolean(), extended ? in.readUnsignedByte() : 0);
     }
 
     public static byte[] encodeAssetChunkUpload(AssetChunkUploadMsg msg) {

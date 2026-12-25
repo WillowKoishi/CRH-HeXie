@@ -331,7 +331,7 @@ public final class CustomArchiveParticipant implements ArchiveParticipant {
                     AttachmentData targetAtt = transformCustomAttachment(
                             att, targetRot, StickerTransform.MirrorAxis.NONE, dst);
                     if (mintNewIds) {
-                        targetAtt = targetAtt.withId(UUID.randomUUID());
+                        targetAtt = context.copies().copy(targetAtt);
                     }
                     targetSpace.putAttachment(dst, targetAtt);
                 }

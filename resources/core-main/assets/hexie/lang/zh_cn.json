@@ -147,6 +147,8 @@
   "gui.hexie.sticker.image_too_large": "图片压缩后仍超过 768KB 上限",
   "gui.hexie.sticker.read_failed": "读取失败：%s",
   "gui.hexie.sticker.select_image_first": "请先对空气右键选择本地图片",
+  "gui.hexie.sticker.no_opaque_surface": "投影范围内没有可贴图的不透明表面",
+  "gui.hexie.sticker.projection_too_complex": "投影过于复杂，请缩小图片后重试",
   "gui.hexie.render.page_title": "和谐渲染器",
   "gui.hexie.render.preset": "画质预设",
   "gui.hexie.render.preset.off": "关闭 (原版)",

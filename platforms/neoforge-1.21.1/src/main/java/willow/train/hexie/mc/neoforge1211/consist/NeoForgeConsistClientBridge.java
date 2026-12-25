@@ -1,5 +1,6 @@
 package willow.train.hexie.mc.neoforge1211.consist;
 
+import willow.train.hexie.mc.neoforge1211.custom.AttachmentSnapshots;
 import static willow.train.hexie.custom.CustomArchiveParticipant.FREE_PAINT_OMNI_BLOCK_ID;
 import static willow.train.hexie.custom.CustomArchiveParticipant.FREE_PAINT_PANEL_BLOCK_ID;
 import static willow.train.hexie.custom.CustomArchiveParticipant.FREE_PAINT_ROOF_BLOCK_ID;
@@ -244,8 +245,8 @@ public final class NeoForgeConsistClientBridge {
         listen(ConsistSyncProtocol.INTEREST, ConsistSyncProtocol.INTEREST_CODEC, NeoForgeConsistClientBridge::onInterest);
         listen(ConsistSyncProtocol.BODY, ConsistSyncProtocol.BODY_CODEC, NeoForgeConsistClientBridge::onBody);
         listen(ConsistSyncProtocol.CELL_PATCH, ConsistSyncProtocol.CELL_PATCH_CODEC, NeoForgeConsistClientBridge::onPatch);
-        listen(CarriageInteractionProtocol.ATTACHMENTS_S2C, CarriageInteractionProtocol.ATTACHMENTS_CODEC,
-                NeoForgeConsistClientBridge::onAttachments);
+        AttachmentSnapshots.listen(CarriageInteractionProtocol.ATTACHMENTS_S2C,
+                bytes -> onAttachments(CarriageInteractionProtocol.ATTACHMENTS_CODEC.decode(bytes)));
 
         NeoForge.EVENT_BUS.addListener(NeoForgeConsistClientBridge::onClientTick);
         NeoForge.EVENT_BUS.addListener(net.neoforged.bus.api.EventPriority.HIGH, NeoForgeConsistClientBridge::onUseItemInput);
@@ -903,6 +904,24 @@ public final class NeoForgeConsistClientBridge {
             sendGetBody(new SyncMessage.GetBody(id, trackedSeq, BODY_CACHE.currentContentRevision(id)));
         } else {
             sendInterest(id, true);
+        }
+    }
+
+    public static List<Cell> animatedCells(UUID id) {
+        return pickScene.animatedCells(id);
+    }
+
+    public static double carriageRadius(UUID id) {
+        return pickScene.radius(id);
+    }
+
+    public static void visitMovingParts(UUID id, Cell cell, CarriageDynamicVisualEmitter.PartVisitor visitor) {
+        var body = BODY_CACHE.body(id).orElse(null);
+        if (body == null) return;
+        BlockStateData state = body.cells().get(cell);
+        if (state == null) return;
+        synchronized (ORCHESTRATOR_LOCK) {
+            if (orchestrator != null) orchestrator.visitMovingParts(id, cell, state, visitor);
         }
     }
 

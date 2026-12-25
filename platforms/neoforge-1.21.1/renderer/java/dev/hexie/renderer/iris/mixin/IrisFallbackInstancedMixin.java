@@ -1,6 +1,7 @@
 package dev.hexie.renderer.iris.mixin;
 
 import dev.hexie.renderer.iris.IrisInstancedPatcher;
+import dev.hexie.renderer.iris.IrisInstancing;
 import net.irisshaders.iris.pipeline.fallback.ShaderSynthesizer;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
@@ -18,7 +19,7 @@ abstract class IrisFallbackInstancedMixin {
     private static void hexie$injectFallbackInstancedMdi(CallbackInfoReturnable<String> cir) {
         String vsh = cir.getReturnValue();
         if (vsh == null || vsh.isEmpty()) return;
-        String patched = IrisInstancedPatcher.patchFallbackVertexShader(vsh);
+        String patched = IrisInstancedPatcher.patchFallbackVertexShader(vsh, IrisInstancing.lightUnit());
         if (patched != vsh) {
             cir.setReturnValue(patched);
         }

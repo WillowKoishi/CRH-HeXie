@@ -42,6 +42,7 @@ public final class StickerChunkIndex {
     private final Map<Long, Set<AnchorKey>> chunkIndex = new HashMap<>();
     private final Map<AnchorKey, Long> entryChunkKeys = new HashMap<>();
     private final Map<String, Integer> decalReferences = new HashMap<>();
+    private final Map<UUID, AnchorKey> fragments = new HashMap<>();
 
     // Entries and their parameters are immutable. Keep the same view until that mode changes.
     private List<StickerEntry> windows = List.of();
@@ -65,6 +66,8 @@ public final class StickerChunkIndex {
 
     public synchronized Optional<StickerEntry> findById(UUID id) {
         if (id == null) return Optional.empty();
+        AnchorKey fragment = fragments.get(id);
+        if (fragment != null) return Optional.ofNullable(entries.get(fragment));
         for (StickerEntry e : entries.values()) {
             if (id.equals(e.id())) return Optional.of(e);
         }
@@ -103,6 +106,21 @@ public final class StickerChunkIndex {
     private void invalidateView(StickerEntry entry) {
         if (entry.mode() == StickerMode.WINDOW) windows = null;
         if (entry.mode() == StickerMode.DECAL && entry.decal().hasImage()) decals = null;
+    }
+
+    /** Query host chunks, including roots of multi-cell models that extend past the ray. */
+    public synchronized List<StickerEntry> fragmentsInChunks(int minX, int minZ, int maxX, int maxZ) {
+        if (fragments.isEmpty()) return List.of();
+        var result = new ArrayList<StickerEntry>();
+        for (int x = minX; x <= maxX; x++) for (int z = minZ; z <= maxZ; z++) {
+            var keys = chunkIndex.get(packChunk(x, z));
+            if (keys == null) continue;
+            for (var key : keys) {
+                var e = entries.get(key);
+                if (e != null && e.fragment() != null) result.add(e);
+            }
+        }
+        return result;
     }
 
     /** Returns all entries stored in chunk {@code (chunkX, chunkZ)} (both WINDOW and DECAL). */
@@ -189,7 +207,7 @@ public final class StickerChunkIndex {
         for (AnchorKey key : keys) {
             if (facing != null && key.facing() != facing) continue;
             StickerEntry e = entries.get(key);
-            if (e != null && (filterMode == null || e.mode() == filterMode)) {
+            if (e != null && e.fragment() == null && (filterMode == null || e.mode() == filterMode)) {
                 return Optional.of(e);
             }
         }
@@ -272,6 +290,12 @@ public final class StickerChunkIndex {
     /** Removes the first sticker matching {@code id}, returning it if present. */
     public synchronized Optional<StickerEntry> removeById(UUID id) {
         if (id == null) return Optional.empty();
+        AnchorKey fragment = fragments.get(id);
+        if (fragment != null) {
+            StickerEntry removed = entries.remove(fragment);
+            unindexReverseAndChunk(removed);
+            return Optional.of(removed);
+        }
         for (Iterator<Map.Entry<AnchorKey, StickerEntry>> it = entries.entrySet().iterator(); it.hasNext(); ) {
             Map.Entry<AnchorKey, StickerEntry> pair = it.next();
             if (id.equals(pair.getValue().id())) {
@@ -301,7 +325,8 @@ public final class StickerChunkIndex {
         Set<AnchorKey> keys = reverseIndex.get(pos);
         if (keys != null && !keys.isEmpty()) {
             for (AnchorKey key : List.copyOf(keys)) {
-                if (facing == null || key.facing() == facing) {
+                // The brush picks frozen triangles by ray and removes their shared placement separately.
+                if (key.fragmentId() == null && (facing == null || key.facing() == facing)) {
                     StickerEntry e = entries.remove(key);
                     if (e != null) {
                         unindexReverseAndChunk(e);
@@ -362,6 +387,7 @@ public final class StickerChunkIndex {
     public synchronized List<StickerEntry> clear() {
         List<StickerEntry> previous = entries.isEmpty() ? List.of() : List.copyOf(entries.values());
         entries.clear();
+        fragments.clear();
         reverseIndex.clear();
         chunkIndex.clear();
         entryChunkKeys.clear();
@@ -377,6 +403,10 @@ public final class StickerChunkIndex {
 
     public synchronized int size() {
         return entries.size();
+    }
+
+    public synchronized boolean hasFragments() {
+        return !fragments.isEmpty();
     }
 
     public synchronized int chunkCount() {
@@ -432,8 +462,9 @@ public final class StickerChunkIndex {
             decalReferences.merge(entry.decal().imageHash().toLowerCase(Locale.ROOT), 1, Integer::sum);
         }
         AnchorKey key = entry.anchorKey();
+        if (entry.fragment() != null) fragments.put(entry.id(), key);
         reverseIndex.computeIfAbsent(entry.anchorCell(), c -> new LinkedHashSet<>()).add(key);
-        for (Cell affected : entry.footprint()) {
+        if (entry.fragment() == null) for (Cell affected : entry.footprint()) {
             reverseIndex.computeIfAbsent(affected, c -> new LinkedHashSet<>()).add(key);
         }
         chunkIndex.computeIfAbsent(ck, k -> new LinkedHashSet<>()).add(key);
@@ -460,8 +491,9 @@ public final class StickerChunkIndex {
                     (hash, count) -> count == 1 ? null : count - 1);
         }
         AnchorKey key = entry.anchorKey();
+        if (entry.fragment() != null) fragments.remove(entry.id(), key);
         removeReverse(entry.anchorCell(), key);
-        for (Cell affected : entry.footprint()) {
+        if (entry.fragment() == null) for (Cell affected : entry.footprint()) {
             removeReverse(affected, key);
         }
     }

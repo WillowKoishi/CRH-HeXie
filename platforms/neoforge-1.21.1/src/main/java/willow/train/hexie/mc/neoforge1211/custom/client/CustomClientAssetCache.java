@@ -18,6 +18,8 @@ import willow.train.hexie.HexieCore;
 import willow.train.hexie.animation.emitter.CarriageDynamicVisualEmitter.AssetAvailability;
 import willow.train.hexie.base.asset.AssetHash;
 import willow.train.hexie.base.asset.AssetKind;
+import willow.train.hexie.base.space.BlockStateData;
+import willow.train.hexie.base.spatial.model.Cell;
 import willow.train.hexie.custom.CustomSceneEmitter;
 import willow.train.hexie.custom.asset.CustomClientAssetManager;
 import willow.train.hexie.custom.paint.FreePaintConfigs.OmniConfig;
@@ -35,7 +37,9 @@ import willow.train.hexie.mc.neoforge1211.custom.FreePaintOmniBlockItem;
 import willow.train.hexie.mc.neoforge1211.custom.FreePaintPanelBlockItem;
 import willow.train.hexie.mc.neoforge1211.custom.FreePaintRoofBlockItem;
 import willow.train.hexie.mc.neoforge1211.custom.NeoForgeCustomRegistries;
+import willow.train.hexie.mc.neoforge1211.render.WindowModelParts;
 import willow.train.hexie.render.DynamicTextureSpec;
+import willow.train.hexie.render.RenderPose;
 
 /**
  * Thin NeoForge 1.21.1 client shell over pure {@code :core} {@link CustomClientAssetManager} and
@@ -563,6 +567,10 @@ public final class CustomClientAssetCache {
                 if (train && AssetHash.isValidHex(hash)) return true;
                 return textureSpec(CustomSceneEmitter.workbenchSmoothTextureId(hash, false), hash) != null
                         && textureSpec(CustomSceneEmitter.workbenchSmoothTextureId(hash, true), hash) != null;
+            }
+
+            @Override public RenderPose windowPose(Cell cell, BlockStateData state, String key) {
+                return WindowModelParts.pose(cell, state, key);
             }
 
             @Override public boolean hasDecalTexture(String hash) {

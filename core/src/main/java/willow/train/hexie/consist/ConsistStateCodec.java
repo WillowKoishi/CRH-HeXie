@@ -366,8 +366,7 @@ public final class ConsistStateCodec {
             writeFiniteDouble(out, b.offset(), "bogey.offset");
             writeFiniteDouble(out, b.geometry().wheelRadius(), "bogey.wheelRadius");
             List<Double> axles = b.geometry().axlePositions();
-            if (axles.size() > MAX_AXLES_PER_BOGEY || (axles.isEmpty()
-                    && BuiltinBogeyModel.byId(b.modelId()) != BuiltinBogeyModel.ARTICULATED_PLATE)) {
+            if (axles.size() > MAX_AXLES_PER_BOGEY || (axles.isEmpty() && !BuiltinBogeyModel.isArticulatedPlate(b.modelId()))) {
                 throw new IOException("Bogey axle count out of bounds: " + axles.size());
             }
             out.writeInt(axles.size());
@@ -429,7 +428,7 @@ public final class ConsistStateCodec {
             UUID bid = readUuid(in);
             String modelId = readNonBlankString(in, MAX_ID_BYTES, "bogey.modelId");
             double offset = readFiniteDouble(in, "bogey.offset");
-            boolean plate = BuiltinBogeyModel.byId(modelId) == BuiltinBogeyModel.ARTICULATED_PLATE;
+            boolean plate = BuiltinBogeyModel.isArticulatedPlate(modelId);
             double wheelRad = plate ? readFiniteDouble(in, "bogey.wheelRadius") : readPositiveFiniteDouble(in, "bogey.wheelRadius");
             int axleCount = readBoundedCount(in, plate ? 0 : 1, MAX_AXLES_PER_BOGEY, MIN_AXLE_BYTES, "axleCount");
             List<Double> axles = new ArrayList<>(Math.min(axleCount, 16));

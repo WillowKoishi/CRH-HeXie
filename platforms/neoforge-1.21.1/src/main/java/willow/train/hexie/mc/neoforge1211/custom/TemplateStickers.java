@@ -149,10 +149,13 @@ public final class TemplateStickers {
                 }
             }
         }
+        var copies = new java.util.HashMap<UUID, UUID>();
         for (StickerEntry e : transformForPlacement(localEntries, offset, settings)) {
             // Fresh UUID per placement so pasting the same template twice never collides on assembly or lease keys.
             StickerEntry placed = new StickerEntry(
-                    UUID.randomUUID(), e.anchorCell(), e.facing(), e.mode(), e.window(), e.decal(), 1L);
+                    UUID.randomUUID(), e.anchorCell(), e.facing(), e.mode(), e.window(), e.decal(), 1L,
+                    e.fragment() == null ? null : e.fragment().copy(copies.computeIfAbsent(
+                            e.fragment().placementId(), ignored -> UUID.randomUUID())));
             StickerServerStore.upsert(serverLevel, placed);
         }
     }

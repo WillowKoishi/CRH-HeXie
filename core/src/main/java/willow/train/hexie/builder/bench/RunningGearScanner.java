@@ -92,7 +92,7 @@ public final class RunningGearScanner {
             if (attached != null) {
                 BogeyAttachmentPayload local = attached.rotateCW(attachmentRotation, cell);
                 addBogey(cell, local.bogey(), local.xAxis(), null, null);
-                if (BuiltinBogeyModel.byId(local.bogey().bogeyTypeId()) == BuiltinBogeyModel.ARTICULATED_PLATE) {
+                if (BuiltinBogeyModel.isArticulatedPlate(local.bogey().bogeyTypeId())) {
                     addArticulation(cell, ArticulatedCouplers.PLATE,
                             BogeyTuning.longitudinalDisplacement(local.xAxis(), local.bogey().longitudinal()));
                 }

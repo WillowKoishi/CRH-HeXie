@@ -29,7 +29,8 @@ enum MeshCacheCodec {
     private static final int MAX_MATERIALS = 4096;
     private static final int MAX_STRING_BYTES = 1024;
     private static final int MAX_SEAMS = 2_000_000;
-    private static final int TRI_BYTES = 3 * Integer.BYTES + 1 + 3 * 8 * Float.BYTES;
+    private static final int VERTEX_BYTES = 8 * Float.BYTES;
+    private static final int TRI_BYTES = 3 * Integer.BYTES + 1 + 3 * VERTEX_BYTES;
     private static final int CELL_BYTES = 3 * Integer.BYTES;
     private static final int TRANSLUCENT = 1, HAS_CELL = 2;
 
@@ -152,6 +153,8 @@ enum MeshCacheCodec {
 
         var tris = new ArrayList<Tri>(count);
         Cell lastCell = null;
+        Tri previous = null;
+        int previousStart = 0;
         for (int i = 0; i < count; i++) {
             int faceId = buf.getInt(), material = buf.getInt(), argb = buf.getInt();
             if (material < 0 || material >= strings.length) return null;
@@ -165,10 +168,19 @@ enum MeshCacheCodec {
                 }
                 cell = lastCell;
             }
-            Vertex a = readVertex(buf, pool), b = readVertex(buf, pool), c = readVertex(buf, pool);
+            // Optional cells can consume bytes beyond the minimum size checked above.
+            if (buf.remaining() < 3 * VERTEX_BYTES) return null;
+            int start = buf.position();
+            Vertex a = readVertex(buf, pool, previous, previousStart);
+            Vertex b = readVertex(buf, pool, previous, previousStart);
+            Vertex c = readVertex(buf, pool, previous, previousStart);
             if (a == null || b == null || c == null) return null;
             var t = new Tri(faceId, a, b, c, strings[material], argb, (bits & TRANSLUCENT) != 0, cell);
             tris.add(pool == null ? t : pool.share(t));
+            if (pool == null) {
+                previous = t;
+                previousStart = start;
+            }
         }
         if (seamCount == 0) return CompiledMesh.ofCanonical(tris);
         var seams = new HashSet<Integer>();
@@ -179,7 +191,24 @@ enum MeshCacheCodec {
         return CompiledMesh.ofCanonical(tris, null, seams);
     }
 
-    private static Vertex readVertex(ByteBuffer buf, VertexPool pool) {
+    // Compare all eight floats in pairs, preserving signed zero and exact UV and normal bits.
+    private static boolean sameVertex(ByteBuffer buf, int a, int b) {
+        return buf.getLong(a) == buf.getLong(b) && buf.getLong(a + 8) == buf.getLong(b + 8)
+                && buf.getLong(a + 16) == buf.getLong(b + 16) && buf.getLong(a + 24) == buf.getLong(b + 24);
+    }
+
+    private static Vertex readVertex(ByteBuffer buf, VertexPool pool, Tri previous, int previousStart) {
+        // Adjacent triangles commonly share two corners. Only unpooled reads use this shortcut.
+        if (previous != null) {
+            int at = buf.position();
+            Vertex shared = sameVertex(buf, at, previousStart) ? previous.a()
+                    : sameVertex(buf, at, previousStart + VERTEX_BYTES) ? previous.b()
+                    : sameVertex(buf, at, previousStart + 2 * VERTEX_BYTES) ? previous.c() : null;
+            if (shared != null) {
+                buf.position(at + VERTEX_BYTES);
+                return shared;
+            }
+        }
         float px = buf.getFloat(), py = buf.getFloat(), pz = buf.getFloat();
         float nx = buf.getFloat(), ny = buf.getFloat(), nz = buf.getFloat();
         float u = buf.getFloat(), v = buf.getFloat();

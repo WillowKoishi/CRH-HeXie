@@ -32,6 +32,12 @@ import willow.train.hexie.running.bogey.BuiltinBogeyModel;
 public final class TrainMotionProtocol {
     public static final int FORMAT_V1 = 1;
     public static final int FORMAT_V2 = 2;
+    public static final int FORMAT_V3 = 3;
+
+    // V3 reuses the carriage reversal byte. Only articulated entries have a suffix.
+    private static final int META_REVERSED = 1;
+    private static final int META_ARTICULATED = 2;
+    private static final int MAX_PLATE_LINKS = 2;
 
     public static final int MAX_TRAINS_PER_BATCH = 4_096;
     public static final int MAX_CARRIAGES_PER_TRAIN = 256;
@@ -53,7 +59,7 @@ public final class TrainMotionProtocol {
 
     private static boolean validWheelRadius(String modelId, float radius) {
         return Float.isFinite(radius) && (radius > 0
-                || (radius == 0 && BuiltinBogeyModel.byId(modelId) == BuiltinBogeyModel.ARTICULATED_PLATE));
+                || (radius == 0 && BuiltinBogeyModel.isArticulatedPlate(modelId)));
     }
 
     /**
@@ -102,18 +108,57 @@ public final class TrainMotionProtocol {
         }
     }
 
-    /** Static per-carriage metadata sent only on train join/topology/floor-height change. */
+    /** A plate mount on this carriage and its driving seat in the other carriage's local frame. */
+    public record PlateLink(int mountIndex, int seatCarIndex, float seatX, float seatY, float seatZ) {
+        public PlateLink {
+            if (mountIndex < 0 || mountIndex >= MAX_BOGEYS_PER_CARRIAGE
+                    || seatCarIndex < 0 || seatCarIndex >= MAX_CARRIAGES_PER_TRAIN) {
+                throw new IllegalArgumentException("Plate link index out of bounds");
+            }
+            if (!Float.isFinite(seatX) || !Float.isFinite(seatY) || !Float.isFinite(seatZ)) {
+                throw new IllegalArgumentException("Seat coordinates must be finite");
+            }
+        }
+    }
+
+    /**
+     * Static per-carriage metadata sent only on train join/topology/floor-height change.
+     * seatSpan is the signed distance along the route from a single support to a free seat.
+     */
     public record CarriageMeta(
             UUID carriageId,
             boolean reversed,
             float floorOffsetM,
-            List<BogeyMeta> bogeys) {
+            List<BogeyMeta> bogeys,
+            float seatSpan,
+            List<PlateLink> plateLinks) {
+        public CarriageMeta(UUID carriageId, boolean reversed, float floorOffsetM, List<BogeyMeta> bogeys) {
+            this(carriageId, reversed, floorOffsetM, bogeys, 0.0f, List.of());
+        }
+
         public CarriageMeta {
             Objects.requireNonNull(carriageId, "carriageId");
             if (!Float.isFinite(floorOffsetM)) {
                 throw new IllegalArgumentException("CarriageMeta floorOffsetM must be finite: " + floorOffsetM);
             }
             bogeys = List.copyOf(bogeys);
+            if (!Float.isFinite(seatSpan)) throw new IllegalArgumentException("Seat span must be finite");
+            plateLinks = List.copyOf(plateLinks);
+            if (plateLinks.size() > MAX_PLATE_LINKS) throw new IllegalArgumentException("Too many plate links");
+            long linked = 0;
+            for (PlateLink link : plateLinks) {
+                int index = link.mountIndex();
+                if (index >= bogeys.size() || !BuiltinBogeyModel.isArticulatedPlate(bogeys.get(index).modelId())) {
+                    throw new IllegalArgumentException("Missing plate at mount " + index);
+                }
+                long bit = 1L << index;
+                if ((linked & bit) != 0) throw new IllegalArgumentException("Duplicate plate mount " + index);
+                linked |= bit;
+            }
+        }
+
+        private boolean articulated() {
+            return seatSpan != 0 || !plateLinks.isEmpty();
         }
     }
 
@@ -132,6 +177,13 @@ public final class TrainMotionProtocol {
                 throw new IllegalArgumentException("TrainMetaMsg dimensionId must be non-blank");
             }
             carriages = List.copyOf(carriages);
+            for (int i = 0; i < carriages.size(); i++) {
+                for (PlateLink link : carriages.get(i).plateLinks()) {
+                    if (link.seatCarIndex() == i || link.seatCarIndex() >= carriages.size()) {
+                        throw new IllegalArgumentException("Invalid seat carriage " + link.seatCarIndex());
+                    }
+                }
+            }
         }
     }
 
@@ -237,7 +289,7 @@ public final class TrainMotionProtocol {
         @Override
         protected void write(DataOutputStream out, TrainMetaMsg msg) throws IOException {
             requireEncodeCount(msg.carriages().size(), MAX_CARRIAGES_PER_TRAIN, "carriageCount");
-            out.writeByte(FORMAT_V2);
+            out.writeByte(msg.carriages().stream().anyMatch(CarriageMeta::articulated) ? FORMAT_V3 : FORMAT_V2);
             writeUuid(out, msg.trainId());
             out.writeLong(msg.metaRevision());
             writeString(out, msg.dimensionId(), MAX_ID_BYTES);
@@ -245,7 +297,7 @@ public final class TrainMotionProtocol {
             for (CarriageMeta cm : msg.carriages()) {
                 requireEncodeCount(cm.bogeys().size(), MAX_BOGEYS_PER_CARRIAGE, "bogeyCount");
                 writeUuid(out, cm.carriageId());
-                out.writeBoolean(cm.reversed());
+                out.writeByte((cm.reversed() ? META_REVERSED : 0) | (cm.articulated() ? META_ARTICULATED : 0));
                 out.writeFloat(cm.floorOffsetM());
                 out.writeShort(cm.bogeys().size());
                 for (BogeyMeta bm : cm.bogeys()) {
@@ -260,13 +312,24 @@ public final class TrainMotionProtocol {
                     out.writeFloat(bm.trackPivotY());
                     out.writeFloat(bm.trackPivotZ());
                 }
+                if (cm.articulated()) {
+                    out.writeFloat(cm.seatSpan());
+                    out.writeByte(cm.plateLinks().size());
+                    for (PlateLink link : cm.plateLinks()) {
+                        out.writeByte(link.mountIndex());
+                        out.writeByte(link.seatCarIndex());
+                        out.writeFloat(link.seatX());
+                        out.writeFloat(link.seatY());
+                        out.writeFloat(link.seatZ());
+                    }
+                }
             }
         }
 
         @Override
         protected TrainMetaMsg read(DataInputStream in) throws IOException {
             int version = in.readUnsignedByte();
-            if (version != FORMAT_V1 && version != FORMAT_V2) {
+            if (version != FORMAT_V1 && version != FORMAT_V2 && version != FORMAT_V3) {
                 throw new IOException("Unsupported TrainMetaMsg format version: " + version);
             }
             UUID trainId = readUuid(in);
@@ -279,7 +342,11 @@ public final class TrainMotionProtocol {
             List<CarriageMeta> carriages = new ArrayList<>(Math.min(carCount, 32));
             for (int i = 0; i < carCount; i++) {
                 UUID carId = readUuid(in);
-                boolean carRev = in.readBoolean();
+                int flags = in.readUnsignedByte();
+                if (version >= FORMAT_V3 && (flags & ~(META_REVERSED | META_ARTICULATED)) != 0) {
+                    throw new IOException("Invalid carriage metadata flags: " + flags);
+                }
+                boolean carRev = version < FORMAT_V3 ? flags != 0 : (flags & META_REVERSED) != 0;
                 float floorOffset = readFiniteFloat(in, "floorOffsetM");
                 int bogeyCount = requireBounded(in.readUnsignedShort(), MAX_BOGEYS_PER_CARRIAGE, "bogeyCount");
                 List<BogeyMeta> bogeys = new ArrayList<>(Math.min(bogeyCount, 8));
@@ -299,7 +366,18 @@ public final class TrainMotionProtocol {
                     float pz = version >= FORMAT_V2 ? readFiniteFloat(in, "trackPivotZ") : 0.0f;
                     bogeys.add(new BogeyMeta(bogeyId, modelId, wheelRadius, bogeyRev, mx, my, mz, px, py, pz));
                 }
-                carriages.add(new CarriageMeta(carId, carRev, floorOffset, bogeys));
+                if (version >= FORMAT_V3 && (flags & META_ARTICULATED) != 0) {
+                    float span = readFiniteFloat(in, "seatSpan");
+                    int count = requireBounded(in.readUnsignedByte(), MAX_PLATE_LINKS, "plateLinkCount");
+                    List<PlateLink> links = new ArrayList<>(count);
+                    for (int j = 0; j < count; j++) {
+                        links.add(new PlateLink(in.readUnsignedByte(), in.readUnsignedByte(),
+                                readFiniteFloat(in, "seatX"), readFiniteFloat(in, "seatY"), readFiniteFloat(in, "seatZ")));
+                    }
+                    carriages.add(new CarriageMeta(carId, carRev, floorOffset, bogeys, span, links));
+                } else {
+                    carriages.add(new CarriageMeta(carId, carRev, floorOffset, bogeys));
+                }
             }
             return new TrainMetaMsg(trainId, metaRev, dimId, carriages);
         }

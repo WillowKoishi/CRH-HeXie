@@ -265,7 +265,7 @@ public final class StickerToolState {
     }
 
     /** Preview only needs the immutable geometry and hash, even for a large PNG. */
-    synchronized DecalParams localDecalParams() {
+    public synchronized DecalParams localDecalParams() {
         if (!hasLocalImage()) return null;
         if (localImageHash.equals(decalParams.imageHash())) return decalParams;
         return new DecalParams(localImageHash, decalParams.width(), decalParams.height(),

@@ -48,7 +48,7 @@ public record RegionRotation(Cell source, Cell target, int turns) {
     public Map<Cell, List<AttachmentData>> attachments(Map<Cell, List<AttachmentData>> attachments,
                                                         boolean mintNewIds) {
         if (attachments.isEmpty()) return Map.of();
-        var result = moveAttachments(attachments, mintNewIds);
+        var result = moveAttachments(attachments, mintNewIds ? new LinkedHashMap<>() : null);
         result.replaceAll((cell, items) -> List.copyOf(items));
         return Collections.unmodifiableMap(result);
     }
@@ -56,32 +56,33 @@ public record RegionRotation(Cell source, Cell target, int turns) {
     public RegionSnapshot apply(RegionSnapshot region, StateRotation rotation, boolean mintNewIds) {
         if (region.isEmpty()) return RegionSnapshot.EMPTY;
         var blocks = blocks(region.blocks(), rotation);
-        var attachments = moveAttachments(region.attachments(), mintNewIds);
+        Map<UUID, UUID> copies = mintNewIds ? new LinkedHashMap<>() : null;
+        var attachments = moveAttachments(region.attachments(), copies);
         // Outside stickers have already been re-anchored during capture. Their old anchors are
         // only used for rollback. Append to the new host without replacing its own attachments.
         for (var outside : region.outsideAttachments()) {
             Cell host = map(outside.hostCell());
             attachments.computeIfAbsent(host, k -> new ArrayList<>())
-                    .add(move(outside.attachment(), host, mintNewIds));
+                    .add(move(outside.attachment(), host, copies));
         }
         return new RegionSnapshot(blocks, attachments);
     }
 
     private Map<Cell, List<AttachmentData>> moveAttachments(
-            Map<Cell, List<AttachmentData>> attachments, boolean mintNewIds) {
+            Map<Cell, List<AttachmentData>> attachments, Map<UUID, UUID> copies) {
         Map<Cell, List<AttachmentData>> result = new LinkedHashMap<>(attachments.size());
         attachments.forEach((cell, list) -> {
             if (list == null || list.isEmpty()) return;
             Cell host = map(cell);
             List<AttachmentData> moved = new ArrayList<>(list.size());
-            for (var attachment : list) moved.add(move(attachment, host, mintNewIds));
+            for (var attachment : list) moved.add(move(attachment, host, copies));
             result.put(host, moved);
         });
         return result;
     }
 
-    private AttachmentData move(AttachmentData attachment, Cell host, boolean mintNewIds) {
+    private AttachmentData move(AttachmentData attachment, Cell host, Map<UUID, UUID> copies) {
         var moved = attachment.rotateCW(turns, host);
-        return mintNewIds ? moved.withId(UUID.randomUUID()) : moved;
+        return copies == null ? moved : moved.copy(copies);
     }
 }

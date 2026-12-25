@@ -12,6 +12,7 @@ import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.Tag;
 import net.minecraft.network.FriendlyByteBuf;
 import willow.train.hexie.base.space.payload.StickerAttachmentPayload;
+import willow.train.hexie.custom.protocol.CustomBinaryCodec;
 import willow.train.hexie.custom.sticker.StickerData.DecalParams;
 import willow.train.hexie.custom.sticker.StickerData.StickerEntry;
 import willow.train.hexie.custom.sticker.StickerData.StickerMode;
@@ -83,6 +84,10 @@ public final class StickerNbtCodec {
     public static CompoundTag saveEntry(StickerEntry e) {
         Objects.requireNonNull(e, "entry");
         CompoundTag tag = new CompoundTag();
+        if (e.fragment() != null) {
+            tag.putByteArray("DecalFragment", CustomBinaryCodec.encodeSticker(e));
+            return tag;
+        }
         tag.putUUID("Id", e.id());
         tag.putLong("Pos", NeoForgeLevelBlockSpace.toBlockPos(e.anchorCell()).asLong());
         tag.putString("Facing", NeoForgeLevelBlockSpace.toDirection(e.facing()).getName());
@@ -95,6 +100,9 @@ public final class StickerNbtCodec {
 
     public static StickerEntry loadEntry(CompoundTag tag) {
         CompoundTag src = tag != null ? tag : new CompoundTag();
+        if (src.contains("DecalFragment", Tag.TAG_BYTE_ARRAY)) {
+            return CustomBinaryCodec.decodeSticker(src.getByteArray("DecalFragment"));
+        }
         UUID id = src.hasUUID("Id") ? src.getUUID("Id") : UUID.randomUUID();
         BlockPos pos = BlockPos.of(src.getLong("Pos"));
         Direction dir = Direction.byName(src.getString("Facing"));

@@ -615,7 +615,7 @@ public final class ITrainsOverview3DStageAdapter implements AutoCloseable {
             Set<UUID> seen = new LinkedHashSet<>();
             for (CarriageAttachmentsMsg.AttachmentEntry ae : attOpt.get().attachments()) {
                 if (ae.data().payload() instanceof StickerAttachmentPayload sp) {
-                    StickerEntry entry = StickerEntry.fromAttachmentPayload(sp);
+                    StickerEntry entry = StickerEntry.fromAttachmentPayload(sp).withAnchorCell(ae.anchorCell());
                     if (seen.add(entry.id())) {
                         stickers.add(new StageSticker(entry, true));
                     }

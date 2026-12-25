@@ -7,6 +7,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import willow.train.hexie.base.asset.AssetHash;
+import willow.train.hexie.base.space.payload.DecalFragment;
 import willow.train.hexie.base.space.payload.StickerAttachmentPayload;
 import willow.train.hexie.base.spatial.StickerFootprint;
 import willow.train.hexie.base.spatial.model.Cell;
@@ -74,7 +75,11 @@ public final class StickerData {
     }
 
     /** Primary spatial key identifying a sticker slot on a specific block cell and face. */
-    public record AnchorKey(Cell anchorCell, Face facing) {
+    public record AnchorKey(Cell anchorCell, Face facing, UUID fragmentId) {
+        public AnchorKey(Cell anchorCell, Face facing) {
+            this(anchorCell, facing, null);
+        }
+
         public AnchorKey {
             Objects.requireNonNull(anchorCell, "anchorCell");
             Objects.requireNonNull(facing, "facing");
@@ -213,8 +218,14 @@ public final class StickerData {
             StickerMode mode,
             WindowParams window,
             DecalParams decal,
-            long revision
+            long revision,
+            DecalFragment fragment
     ) {
+        public StickerEntry(UUID id, Cell anchorCell, Face facing, StickerMode mode, WindowParams window,
+                            DecalParams decal, long revision) {
+            this(id, anchorCell, facing, mode, window, decal, revision, null);
+        }
+
         public StickerEntry {
             Objects.requireNonNull(id, "id");
             Objects.requireNonNull(anchorCell, "anchorCell");
@@ -222,10 +233,11 @@ public final class StickerData {
             Objects.requireNonNull(mode, "mode");
             window = window == null ? WindowParams.DEFAULT : window;
             decal = decal == null ? DecalParams.DEFAULT : decal;
+            if (fragment != null && mode != StickerMode.DECAL) throw new IllegalArgumentException("Fragment on window");
         }
 
         public AnchorKey anchorKey() {
-            return new AnchorKey(anchorCell, facing);
+            return new AnchorKey(anchorCell, facing, fragment == null ? null : id);
         }
 
         public StickerEntry withWindow(WindowParams next) {
@@ -233,19 +245,19 @@ public final class StickerData {
         }
 
         public StickerEntry withDecal(DecalParams next) {
-            return new StickerEntry(id, anchorCell, facing, StickerMode.DECAL, window, next, revision + 1L);
+            return new StickerEntry(id, anchorCell, facing, StickerMode.DECAL, window, next, revision + 1L, fragment);
         }
 
         public StickerEntry withAnchorCell(Cell nextAnchorCell) {
-            return new StickerEntry(id, nextAnchorCell, facing, mode, window, decal, revision);
+            return new StickerEntry(id, nextAnchorCell, facing, mode, window, decal, revision, fragment);
         }
 
         public StickerEntry withNewId(UUID nextId) {
-            return new StickerEntry(nextId, anchorCell, facing, mode, window, decal, revision);
+            return new StickerEntry(nextId, anchorCell, facing, mode, window, decal, revision, fragment);
         }
 
         public StickerEntry withRevision(long nextRevision) {
-            return new StickerEntry(id, anchorCell, facing, mode, window, decal, nextRevision);
+            return new StickerEntry(id, anchorCell, facing, mode, window, decal, nextRevision, fragment);
         }
 
         /** Returns the decal image hash referenced by this entry when in {@link StickerMode#DECAL} mode. */
@@ -279,6 +291,7 @@ public final class StickerData {
         }
 
         public StickerFootprint footprint() {
+            if (fragment != null) return new StickerFootprint(anchorCell, facing, 1, 1, 0, 0, 0);
             return mode == StickerMode.WINDOW
                     ? new StickerFootprint(anchorCell, facing, window.width(), window.height(),
                             window.offsetU(), window.offsetV(), 0)
@@ -299,7 +312,7 @@ public final class StickerData {
                     anchorCell,
                     window.toPayload(),
                     decal.toPayload(),
-                    revision);
+                    revision, fragment);
         }
 
         /** Lossless conversion from Z0 {@link StickerAttachmentPayload}. */
@@ -312,7 +325,7 @@ public final class StickerData {
                     StickerMode.fromPayloadKind(payload.kind()),
                     WindowParams.fromPayload(payload.window()),
                     DecalParams.fromPayload(payload.decal()),
-                    payload.revision());
+                    payload.revision(), payload.fragment());
         }
 
         /** Maps this sticker directly into API-6 Channel F ({@link OpeningCutoutSubmission}). */

@@ -192,7 +192,7 @@ final class HexiePostProcess {
         layout(location = 0) out vec4 fragColor; // rgb = linear cloud scatter, a = transmittance (1 = clear sky)
 
         // Hardware bilinear lookup with Hermite smoothstepped UV -> C1-smooth value noise (zero linear grid artifacts, ~6x faster than ALU hash21!)
-        float noise2(vec2 p) {
+        float hexieCloudNoise(vec2 p) {
             vec2 i = floor(p);
             vec2 f = fract(p);
             vec2 u = f * f * (3.0 - 2.0 * f);
@@ -205,7 +205,7 @@ final class HexiePostProcess {
             float v = 0.0;
             float a = 0.5;
             for (int i = 0; i < 4; i++) {
-                v += a * noise2(p);
+                v += a * hexieCloudNoise(p);
                 p = FBM_ROT * p * 2.04 + vec2(17.1, 31.7);
                 a *= 0.5;
             }
@@ -216,7 +216,7 @@ final class HexiePostProcess {
             float v = 0.0;
             float a = 0.5;
             for (int i = 0; i < 3; i++) {
-                v += a * noise2(p);
+                v += a * hexieCloudNoise(p);
                 p = FBM_ROT * p * 2.07 + vec2(9.3, 19.7);
                 a *= 0.5;
             }
@@ -224,9 +224,9 @@ final class HexiePostProcess {
         }
 
         float fbm2(vec2 p) {
-            float v = 0.5 * noise2(p);
+            float v = 0.5 * hexieCloudNoise(p);
             p = FBM_ROT * p * 2.07 + vec2(9.3, 19.7);
-            v += 0.25 * noise2(p);
+            v += 0.25 * hexieCloudNoise(p);
             return v * (1.0 / 0.75);
         }
 

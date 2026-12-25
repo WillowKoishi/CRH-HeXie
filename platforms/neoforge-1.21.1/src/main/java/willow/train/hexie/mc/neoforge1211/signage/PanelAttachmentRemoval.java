@@ -164,7 +164,7 @@ public final class PanelAttachmentRemoval {
         return new Edit(next, item, () -> {});
     }
 
-    private static boolean isWhiteBrush(ItemStack stack) {
+    public static boolean isWhiteBrush(ItemStack stack) {
         if (stack == null || stack.isEmpty()) return false;
         return stack.is(NeoForgeSignageRegistries.BRUSH.get())
                 || SignageTool.fromItemId(PanelConversion.itemId(stack)) == SignageTool.WHITE_BRUSH;

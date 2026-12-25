@@ -36,6 +36,7 @@
     "MixinShadowRailwaySavedData",
     "MixinShadowGlobalRailwayManager",
     "MixinCreateThreadedTrains",
+    "MixinLatticeContraptionLodServer",
     "MixinShadowTrainCommand",
     "MixinShadowStationGuard",
     "MixinShadowTrainRelocatorGuard",

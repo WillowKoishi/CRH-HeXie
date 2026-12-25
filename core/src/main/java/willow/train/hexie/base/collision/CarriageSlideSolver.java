@@ -16,7 +16,8 @@ final class CarriageSlideSolver {
     private static final int MAX_SLIDE_ITERS = 6;
     private static final int MAX_DEPEN_ITERS = 6;
 
-    record Slide(Vec displacement, Vec normal, boolean collided, boolean landed, boolean ceiling, boolean horizontalHit) {}
+    record Slide(Vec displacement, Vec normal, boolean collided, boolean landed, boolean ceiling,
+                 boolean horizontalHit, boolean pushed) {}
 
     private final List<ConvexShape> candidates;
     private final ConvexShape.SatScratch sat;
@@ -28,30 +29,34 @@ final class CarriageSlideSolver {
         this.sat = sat;
     }
 
-    Slide slide(OrientedBox body, Vec move, SupportFrame frame, boolean onGround) {
+    Slide slide(OrientedBox body, Vec move, SupportFrame frame, boolean onGround, Vec walk) {
         sat.start(body);
-        return slide(move, frame, onGround);
+        return slide(move, frame, onGround, walk);
     }
 
     /** Lift, move across, then settle. Rebase each leg on the displacement actually achieved. */
     Slide step(OrientedBox body, Vec lift, Vec horizontal, SupportFrame frame, Slide direct) {
-        Slide up = slide(body, lift, frame, false);
+        Slide up = slide(body, lift, frame, false, null);
         if (up.displacement.lengthSquared() <= 1.0e-8) return null;
         sat.start(body);
         sat.translate(up.displacement);
-        Slide across = slide(horizontal, frame, true);
+        Slide across = slide(horizontal, frame, true, null);
         sat.start(body);
         sat.translate(up.displacement);
         sat.translate(across.displacement);
-        Slide down = slide(up.displacement.scale(-1.0), frame, false);
+        Slide down = slide(up.displacement.scale(-1.0), frame, false, null);
         Vec stepped = up.displacement.add(across.displacement).add(down.displacement);
-        return new Slide(stepped, down.landed ? down.normal : direct.normal, true, direct.landed || down.landed,
-                direct.ceiling || up.ceiling, across.horizontalHit);
+        Vec normal = across.horizontalHit ? across.normal : down.landed ? down.normal : direct.normal;
+        return new Slide(stepped, normal, true, direct.landed || down.landed,
+                direct.ceiling || up.ceiling, across.horizontalHit, false);
     }
 
-    private Slide slide(Vec move, SupportFrame frame, boolean onGround) {
+    private Slide slide(Vec move, SupportFrame frame, boolean onGround, Vec walk) {
         double totalX = 0.0, totalY = 0.0, totalZ = 0.0;
+        double wallX = 0, wallY = 0, wallZ = 0;
         boolean collided = false, landed = false, ceiling = false, horizontal = false;
+        boolean pushed = false;
+        double seamBudget = CarriageEntityCollision.FLOOR_SEAM_MAX_LIP;
         nx = ny = nz = 0.0;
 
         // Push out of the deepest overlap before sweeping the requested displacement.
@@ -68,7 +73,13 @@ final class CarriageSlideSolver {
             double worldY = normalY(frame);
             if (worldY > PlayerCarrySolver.FLOOR_NORMAL_MIN_Y) landed = true;
             else if (worldY < -PlayerCarrySolver.FLOOR_NORMAL_MIN_Y) ceiling = true;
-            else horizontal = true;
+            else {
+                horizontal = true;
+                wallX = nx;
+                wallY = ny;
+                wallZ = nz;
+                pushed |= carriagePush(move, walk);
+            }
         }
 
         double pushY = totalY;
@@ -99,13 +110,25 @@ final class CarriageSlideSolver {
             remainingZ *= 1.0 - safeT;
 
             double worldY = normalY(frame);
+            boolean vehicleHit = Math.abs(worldY) <= PlayerCarrySolver.FLOOR_NORMAL_MIN_Y && carriagePush(move, walk);
+            if (vehicleHit) {
+                pushed = true;
+                double offset = clearExteriorLip(obstacle, seamBudget);
+                if (offset > 0) {
+                    totalX += nx * offset;
+                    totalY += ny * offset;
+                    seamBudget -= offset;
+                    worldY = normalY(frame);
+                }
+            }
             if (worldY > PlayerCarrySolver.FLOOR_NORMAL_MIN_Y) {
                 landed = sweepLanded = true;
             } else if (worldY < -PlayerCarrySolver.FLOOR_NORMAL_MIN_Y) {
                 ceiling = true;
             } else {
                 double lip = obstacle.localBounds().maxY() - sat.bottom();
-                if ((onGround || landed) && lip <= CarriageEntityCollision.FLOOR_SEAM_MAX_LIP && lip > -FLOOR_SEAM_MIN_DROP) {
+                if (!vehicleHit && (onGround || landed)
+                        && lip <= CarriageEntityCollision.FLOOR_SEAM_MAX_LIP && lip > -FLOOR_SEAM_MIN_DROP) {
                     double lift = Math.max(0.0, lip) + SKIN;
                     if (sat.liftIfClear(lift, candidates, CONTACT_EPS)) {
                         totalY += lift;
@@ -117,6 +140,9 @@ final class CarriageSlideSolver {
                     }
                 }
                 horizontal = true;
+                wallX = nx;
+                wallY = ny;
+                wallZ = nz;
             }
             slideAlongPlane(prevX, prevY, prevZ);
             prevX = nx;
@@ -125,7 +151,61 @@ final class CarriageSlideSolver {
         }
         // Contact during the initial push does not keep a jumping player grounded.
         if (!sweepLanded && totalY - pushY > 0.02) landed = false;
-        return new Slide(new Vec(totalX, totalY, totalZ), new Vec(nx, ny, nz), collided, landed, ceiling, horizontal);
+        // Velocity projection needs the last blocking wall even if a floor or ceiling was hit later.
+        Vec normal = horizontal ? new Vec(wallX, wallY, wallZ) : new Vec(nx, ny, nz);
+        return new Slide(new Vec(totalX, totalY, totalZ), normal, collided, landed, ceiling, horizontal, pushed);
+    }
+
+    /** The relative motion contains both the player's walk and the inverse carriage motion. */
+    private boolean carriagePush(Vec relative, Vec walk) {
+        if (walk == null) return false;
+        double walking = walk.x() * nx + walk.y() * ny + walk.z() * nz;
+        double carriage = relative.x() * nx + relative.y() * ny + relative.z() * nz - walking;
+        return carriage < -CONTACT_EPS && carriage < walking;
+    }
+
+    /**
+     * A passing seam on the side or underside can present a leading Z face. Slide along the
+     * adjacent X or lower Y face if a short, unobstructed correction clears it. A full-width
+     * front, a blocked escape or a deeper overlap keeps the swept contact. All seams crossed
+     * in this sweep share the same allowance.
+     */
+    private double clearExteriorLip(ConvexShape obstacle, double budget) {
+        // At oblique yaw SAT may select an axis of the player's box. Compare closing
+        // motion along the train with the other components on the actual contact normal.
+        double along = remainingZ * nz;
+        if (along >= -CONTACT_EPS || along >= remainingX * nx + remainingY * ny) return 0;
+        var box = obstacle.localBounds();
+        double left = sat.maxX() - box.minX();
+        double right = box.maxX() - sat.minX();
+        double below = sat.top() - box.minY();
+        double side = Math.min(left, right);
+        double depth = Math.min(side, below);
+        if (depth < 0 || depth > budget || depth + SKIN >= Math.abs(remainingZ)) return 0;
+
+        double sx = below < side ? 0 : (left < right ? -1 : 1);
+        double sy = below < side ? -1 : 0;
+        // Clear successive shallow ridges in one slide so a row of trim cannot consume
+        // all slide iterations. A deeper obstacle will still be hit on the next sweep.
+        double shift = depth + SKIN;
+        for (int i = 0; i < candidates.size(); i++) {
+            var candidate = candidates.get(i);
+            var b = candidate.localBounds();
+            double lip = sx < 0 ? sat.maxX() - b.minX() : sx > 0 ? b.maxX() - sat.minX() : sat.top() - b.minY();
+            if (lip > shift && lip <= budget && sat.sweep(remainingX, remainingY, remainingZ, candidate, CONTACT_EPS)
+                    && lip + SKIN < Math.abs(remainingZ) * (1 - sat.tFirst)) shift = lip + SKIN;
+        }
+        for (int i = 0; i < candidates.size(); i++) {
+            if (sat.sweep(sx * shift, sy * shift, 0, candidates.get(i), CONTACT_EPS)) {
+                if (shift * sat.tFirst <= depth + SKIN) return 0;
+                shift = depth + SKIN;
+            }
+        }
+        sat.translate(sx * shift, sy * shift, 0);
+        nx = sx;
+        ny = sy;
+        nz = 0;
+        return shift;
     }
 
     Slide snapToFloor(OrientedBox body, Slide chosen, SupportFrame frame) {
@@ -135,8 +215,9 @@ final class CarriageSlideSolver {
         if (firstHit(0.0, dy, 0.0) == null || normalY(frame) <= PlayerCarrySolver.FLOOR_NORMAL_MIN_Y) return chosen;
         double safeT = Math.max(0.0, hitTime - SKIN / FLOOR_SNAP_PROBE_DEPTH);
         Vec d = chosen.displacement;
-        return new Slide(new Vec(d.x(), d.y() + dy * safeT, d.z()), new Vec(nx, ny, nz),
-                true, true, chosen.ceiling, chosen.horizontalHit);
+        Vec normal = chosen.horizontalHit ? chosen.normal : new Vec(nx, ny, nz);
+        return new Slide(new Vec(d.x(), d.y() + dy * safeT, d.z()), normal,
+                true, true, chosen.ceiling, chosen.horizontalHit, chosen.pushed);
     }
 
     private double deepestOverlap() {
@@ -156,7 +237,7 @@ final class CarriageSlideSolver {
         hitTime = Double.POSITIVE_INFINITY;
         for (int i = 0; i < candidates.size(); i++) {
             ConvexShape candidate = candidates.get(i);
-            if (sat.sweep(dx, dy, dz, candidate) && sat.tFirst < hitTime) {
+            if (sat.sweep(dx, dy, dz, candidate, CONTACT_EPS) && sat.tFirst < hitTime) {
                 hitTime = sat.tFirst;
             } else if (sat.overlap(candidate) && sat.bestDepth > 0.0
                     && dx * sat.nx + dy * sat.ny + dz * sat.nz < -1.0e-12) {

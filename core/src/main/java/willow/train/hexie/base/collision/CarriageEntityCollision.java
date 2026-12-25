@@ -82,6 +82,24 @@ public final class CarriageEntityCollision {
             boolean onGround,
             double maxStepHeight,
             CarriageCollisionVolume.QueryScratch scratch) {
+        return resolveAgainstVolume(worldEntityBox, worldMovement, prevFrame, currFrame, carrierPrevFrame,
+                carrierCurrFrame, volume, carriedByThis, onGround, maxStepHeight, scratch, false);
+    }
+
+    /** For a player outside a moving carriage, distinguish the player's walk from a moving edge. */
+    public static Resolution resolveAgainstVolume(
+            AABB worldEntityBox,
+            Vec worldMovement,
+            SupportFrame prevFrame,
+            SupportFrame currFrame,
+            SupportFrame carrierPrevFrame,
+            SupportFrame carrierCurrFrame,
+            CarriageCollisionVolume volume,
+            boolean carriedByThis,
+            boolean onGround,
+            double maxStepHeight,
+            CarriageCollisionVolume.QueryScratch scratch,
+            boolean exteriorPlayer) {
         Objects.requireNonNull(worldEntityBox, "worldEntityBox");
         Objects.requireNonNull(worldMovement, "worldMovement");
         Objects.requireNonNull(currFrame, "currFrame");
@@ -92,7 +110,8 @@ public final class CarriageEntityCollision {
         Sweep sweep = carriedByThis
                 ? onBoard(worldEntityBox, worldMovement, currFrame)
                 : fromWorld(worldEntityBox, worldMovement, prevFrame, currFrame, carrierPrevFrame, carrierCurrFrame);
-        return sweep.resolve(worldMovement, volume, onGround, maxStepHeight, scratch);
+        return sweep.resolve(worldMovement, volume, onGround, maxStepHeight, scratch,
+                exteriorPlayer && sweep.localStart != null && carrierPrevFrame == null && carrierCurrFrame == null);
     }
 
     private static Sweep onBoard(AABB box, Vec movement, SupportFrame frame) {
@@ -141,14 +160,15 @@ public final class CarriageEntityCollision {
     /** Only a sweep between frames needs the two reference points to reconstruct a world displacement. */
     private record Sweep(OrientedBox body, Vec move, SupportFrame frame, boolean carried, Vec localStart, Vec worldCenter) {
         Resolution resolve(Vec requested, CarriageCollisionVolume volume, boolean onGround, double maxStepHeight,
-                           CarriageCollisionVolume.QueryScratch scratch) {
+                           CarriageCollisionVolume.QueryScratch scratch, boolean exteriorPlayer) {
             AABB path = AabbCollisionSolver.inflate(AabbCollisionSolver.expandTowards(body.localBounds(), move),
                     BROAD_PHASE_MARGIN + Math.max(0.0, maxStepHeight));
             if (volume.queryShapes(path, scratch).isEmpty()) return Resolution.none(requested);
 
             CarriageSlideSolver solver = scratch.slides;
-            Slide chosen = solver.slide(body, move, frame, onGround);
-            if (maxStepHeight > 0.0 && (onGround || chosen.landed()) && chosen.horizontalHit()) {
+            Vec walk = exteriorPlayer ? frame.rotateVectorToLocal(requested) : null;
+            Slide chosen = solver.slide(body, move, frame, onGround, walk);
+            if (maxStepHeight > 0.0 && (onGround || chosen.landed()) && chosen.horizontalHit() && !chosen.pushed()) {
                 chosen = trySteps(solver, chosen, requested, maxStepHeight);
             }
             // Snap only small downward gaps at crests. A jump must be free to leave the floor.

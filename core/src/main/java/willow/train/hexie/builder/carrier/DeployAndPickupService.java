@@ -473,6 +473,7 @@ public final class DeployAndPickupService {
         Map<UUID, CarriageDefinition> definitionsById = new LinkedHashMap<>(carEntries.size() * 2);
         Map<UUID, CarriageBlockSpace> spacesByCarriage = new LinkedHashMap<>(carEntries.size() * 2);
         List<List<CouplingEndpoint>> endpointsPerCarriage = new ArrayList<>(carEntries.size());
+        var copies = new ArchiveParticipant.AttachmentCopies();
 
         for (CrhArchive.CarriageEntry car : carEntries) {
             UUID freshCarriageId = UUID.randomUUID();
@@ -485,7 +486,7 @@ public final class DeployAndPickupService {
             Map<String, ArchiveParticipant.SectionData> sections = car.participantSections();
             if (!sections.isEmpty()) {
                 space.runBulkStructureEdit(() ->
-                        participants.expandAll(ArchiveParticipant.ExpandContext.ofCanonical(space), sections));
+                        participants.expandAll(ArchiveParticipant.ExpandContext.ofCanonical(space, copies), sections));
             }
             spacesByCarriage.put(freshCarriageId, space);
 

@@ -109,15 +109,17 @@ public final class ClientCarriagePhysicsController {
 
     private static final class Standing {
         final UUID carriageId;
+        ActiveCarriage support;
         SupportFrame frame;
         Vec local;
         Vec previousLocal;
         boolean placingFromLocal;
         int missingTicks;
 
-        Standing(UUID carriageId, SupportFrame frame, Vec local) {
-            this.carriageId = carriageId;
-            this.frame = frame;
+        Standing(ActiveCarriage car, Vec local) {
+            this.carriageId = car.carriageId;
+            this.support = car;
+            this.frame = car.currFrame;
             this.local = local;
             this.previousLocal = local;
         }
@@ -172,7 +174,10 @@ public final class ClientCarriagePhysicsController {
 
     private static final CarriageCollisionVolume.QueryScratch SCRATCH = new CarriageCollisionVolume.QueryScratch();
     private static final CarriageCollisionVolume.QueryScratch STATIC_SCRATCH = new CarriageCollisionVolume.QueryScratch();
+    private static final CarriageWorldCollision WORLD_COLLISION = new CarriageWorldCollision();
     private static final List<StaticShellProvider> STATIC_SHELL_PROVIDERS = new CopyOnWriteArrayList<>();
+    private static AABB shellQuery;
+    private static List<AABB> shellBoxes = List.of();
 
     private static final Map<UUID, ActiveCarriage> ACTIVE_CARRIAGES = new LinkedHashMap<>();
     private static final Map<Integer, Entity> PRE_ENTITIES = new HashMap<>(64);
@@ -242,6 +247,9 @@ public final class ClientCarriagePhysicsController {
     }
 
     public static void clear() {
+        shellQuery = null;
+        shellBoxes = List.of();
+        STATIC_SHELL_VOL_CACHE.clear();
         ACTIVE_CARRIAGES.clear();
         PRE_ENTITIES.clear();
         PRE_POS.clear();
@@ -422,7 +430,9 @@ public final class ClientCarriagePhysicsController {
             return worldAllowed;
         }
         boolean hasStatic = (entity instanceof Player) && !STATIC_SHELL_PROVIDERS.isEmpty() && !entity.isSpectator();
-        boolean hasActive = !ACTIVE_CARRIAGES.isEmpty()
+        boolean isLocal = entity instanceof LocalPlayer && entity == Minecraft.getInstance().player;
+        ActiveCarriage owned = isLocal ? attachedCarriage((LocalPlayer) entity) : null;
+        boolean hasActive = owned != null || !ACTIVE_CARRIAGES.isEmpty()
                 && isNearAnyActiveCarriage(entity.getX(), entity.getY(), entity.getZ(),
                         Math.max(entity.getBbWidth(), entity.getBbHeight()) + worldAllowed.length() + 4.0);
         if (!hasActive && !hasStatic) {
@@ -457,20 +467,21 @@ public final class ClientCarriagePhysicsController {
             }
         }
 
-        boolean isLocal = entity instanceof LocalPlayer && entity == Minecraft.getInstance().player;
+        // A second move in this tick (e.g. a piston) starts at the already advanced train pose.
+        boolean replay = isLocal && RESOLVED_IN_MOVE.contains(entity.getId());
         boolean preGround = PRE_GROUND.getOrDefault(entity.getId(), entity.onGround());
         List<ActiveCarriage> floorCandidates = null;
 
         if (hasActive) {
             double colW = entity instanceof Player ? effectivePlayerCarriageWidth(entity.getBbWidth()) : entity.getBbWidth();
             double colH = entity instanceof Player ? effectivePlayerCarriageHeight(entity.getBbHeight()) : entity.getBbHeight();
-            ActiveCarriage owned = isLocal ? attachedCarriage((LocalPlayer) entity) : null;
             UUID ownedId = owned != null ? owned.carriageId : null;
 
             // Resolve owned carriage first (zero relative motion), then any other overlapping carriages
             // using exact (carMotion - ownedMotion) relative sweep matching legacy HeXie MixinCarriagePlayerCollision.
             if (owned != null) {
-                var step = resolveAgainstSingleCarriage(owned, null, start, target, colW, colH, true, preGround, entity.maxUpStep());
+                var step = resolveAgainstSingleCarriage(owned, null, start, target, colW, colH, true, preGround,
+                        entity.maxUpStep(), false, false);
                 if (step.collided()) {
                     anyCollided = true;
                     target = start.add(step.resolvedWorldMovement());
@@ -481,14 +492,17 @@ public final class ClientCarriagePhysicsController {
                             step.horizontalCollision(), step.contactWorldNormal());
                 }
             }
+            AABB entitySweep = null;
             for (ActiveCarriage car : ACTIVE_CARRIAGES.values()) {
                 if (car.carriageId.equals(ownedId)) continue;
-                AABB entitySweep = entityQueryAabb(start, target, colW, colH, entity.maxUpStep());
+                if (entitySweep == null) entitySweep = entityQueryAabb(start, target, colW, colH, entity.maxUpStep());
                 if (!AabbCollisionSolver.intersects(entitySweep, car.queryWorldAabb)) continue;
-                var step = resolveAgainstSingleCarriage(car, owned, start, target, colW, colH, false, preGround || landed, entity.maxUpStep());
+                var step = resolveAgainstSingleCarriage(car, owned, start, target, colW, colH, false, preGround || landed,
+                        entity.maxUpStep(), isLocal && owned == null, replay);
                 if (step.collided()) {
                     anyCollided = true;
                     target = start.add(step.resolvedWorldMovement());
+                    entitySweep = null;
                     landed |= step.landedOnFloor();
                     ceiling |= step.hitCeiling();
                     hitWall |= step.horizontalCollision();
@@ -513,6 +527,12 @@ public final class ClientCarriagePhysicsController {
         if (!anyCollided) {
             ACTIVE_MOVE_CTX.remove(entity.getId());
             return worldAllowed;
+        }
+        if (isLocal) {
+            Vec clipped = clipExtraPush((LocalPlayer) entity, start, target, worldAllowed);
+            staticWorldBlockedX |= Math.abs(clipped.x() - target.x()) > AabbCollisionSolver.EPSILON;
+            staticWorldBlockedZ |= Math.abs(clipped.z() - target.z()) > AabbCollisionSolver.EPSILON;
+            target = clipped;
         }
         ACTIVE_MOVE_CTX.put(entity.getId(), new ActiveMoveContext(
                 staticFloor, landed, ceiling, staticWorldBlockedX, staticWorldBlockedZ,
@@ -554,7 +574,8 @@ public final class ClientCarriagePhysicsController {
             entity.setDeltaMovement(currVel.x, vy, currVel.z);
         }
         if (entity instanceof LocalPlayer local && local == Minecraft.getInstance().player) {
-            if (ctx.staticFloor() != null && ctx.staticFloor().supports(local)) {
+            if (ctx.staticFloor() != null && ctx.staticFloor().supports(local)
+                    && !supportedByCarriage(attachedCarriage(local))) {
                 localStanding = null;
             } else {
                 transferToFloor(local, ctx.floorCandidates());
@@ -660,6 +681,8 @@ public final class ClientCarriagePhysicsController {
     private static void onClientTickPre(ClientTickEvent.Pre event) {
         Minecraft mc = Minecraft.getInstance();
         if (mc.level == null || mc.player == null || mc.isPaused()) return;
+        shellQuery = null;
+        shellBoxes = List.of();
         deferredVanillaMovePacket = null;
         PRE_ENTITIES.clear();
         PRE_POS.clear();
@@ -682,12 +705,17 @@ public final class ClientCarriagePhysicsController {
         // Count missing support in simulation ticks, never in camera/render calls.
         if (localStanding != null) {
             Standing s = localStanding;
-            if (ACTIVE_CARRIAGES.containsKey(s.carriageId)) {
+            ActiveCarriage active = ACTIVE_CARRIAGES.get(s.carriageId);
+            if (active != null) {
+                s.support = active;
                 s.missingTicks = 0;
-            } else if (++s.missingTicks > SUPPORT_GRACE_TICKS ||
-                    (NeoForgeConsistClientBridge.latestCarriagePose(s.carriageId).isEmpty()
-                            && !NeoForgeConsistClientBridge.isActiveMotionCarriage(s.carriageId))) {
+            } else if (++s.missingTicks > SUPPORT_GRACE_TICKS || !knownCarriage(s.carriageId)) {
                 localStanding = null;
+            } else {
+                // During a brief pose/body handoff keep the last baked floor for this passenger
+                // only. Otherwise gravity during the gap becomes a permanent local offset.
+                SupportFrame next = NeoForgeConsistClientBridge.currentSupportFrame(s.carriageId).orElse(s.frame);
+                s.support = new ActiveCarriage(s.carriageId, s.frame, next, s.support.volume);
             }
             s.previousLocal = s.local;
         }
@@ -747,18 +775,26 @@ public final class ClientCarriagePhysicsController {
     // Standing and carry motion
     // =========================================================================
 
-    /** Verbatim {@code CarriagePlayerSupport.attachedCarriage}: ownership/eligibility lookup without terrain query. */
-    private static ActiveCarriage attachedCarriage(LocalPlayer player) {
-        if (localStanding == null || player == null) return null;
-        ActiveCarriage car = ACTIVE_CARRIAGES.get(localStanding.carriageId);
-        return car != null && eligible(player) ? car : null;
+    private static boolean knownCarriage(UUID id) {
+        return NeoForgeConsistClientBridge.latestCarriagePose(id).isPresent()
+                || NeoForgeConsistClientBridge.isActiveMotionCarriage(id)
+                || NeoForgeConsistClientBridge.compositionForCarriage(id).isPresent();
     }
 
-    /** A world floor takes priority when the player straddles a platform and a carriage. */
+    private static ActiveCarriage attachedCarriage(LocalPlayer player) {
+        return localStanding != null && eligible(player) ? localStanding.support : null;
+    }
+
+    /** A platform brushing a corner of the vanilla box must not unseat a supported foot point. */
+    private static boolean supportedByCarriage(ActiveCarriage car) {
+        return car != null && localStanding != null && car.carriageId.equals(localStanding.carriageId)
+                && car.volume.hasLocalFloor(localStanding.local, 0, localStanding.frame, SCRATCH);
+    }
+
     private static ActiveCarriage carriage(LocalPlayer player) {
         if (localStanding == null || player == null) return null;
-        ActiveCarriage car = ACTIVE_CARRIAGES.get(localStanding.carriageId);
-        if (!eligible(player) || hasWorldFloor(player)) {
+        ActiveCarriage car = localStanding.support;
+        if (!eligible(player) || (hasWorldFloor(player) && !supportedByCarriage(car))) {
             localStanding = null;
             return null;
         }
@@ -770,26 +806,30 @@ public final class ClientCarriagePhysicsController {
         ActiveCarriage car = carriage(player);
         Standing s = localStanding;
         if (s == null) return false;
-        SupportFrame next = car != null ? car.currFrame :
-                NeoForgeConsistClientBridge.currentSupportFrame(s.carriageId).orElse(s.frame);
+        SupportFrame next = car.currFrame;
         if (next.equals(s.frame)) return false;
         SupportFrame previous = s.frame;
         Vec carried = next.world(s.local);
         Vec current = toVec(player.position());
-        Vec displacement = carried.subtract(current);
         s.frame = next;
 
-        // Sweep against loaded real world blocks (vanilla player bounds) so a fast carriage never pushes through walls.
-        Vec allowed = collideWithLoadedWorld(player, displacement);
-        placeFromLocal(player, s, current.add(allowed));
-        boolean worldHit = allowed.subtract(displacement).lengthSquared() > PlayerCarrySolver.WORLD_HIT_EPSILON_SQ;
+        // Never feed the train's world travel back into the passenger's local movement.
+        Vec reached = PlayerCarrySolver.sweepCarriedFeet(previous, next, s.local, current,
+                (from, delta) -> WORLD_COLLISION.clip(player, from, delta));
+        placeFromLocal(player, s, reached);
+        boolean worldHit = reached.subtract(carried).lengthSquared() > PlayerCarrySolver.WORLD_HIT_EPSILON_SQ;
         if (worldHit) {
-            if (hasWorldFloor(player)) {
+            // Only a confirmed obstruction can rebase the anchor. Never publish an offset beyond
+            // the supporting floor as a new standing position on this carriage.
+            Vec clipped = next.local(reached);
+            if ((car.volume.hasLocalFloor(s.local, player.getBbWidth(), next, SCRATCH)
+                    && !car.volume.hasLocalFloor(clipped, player.getBbWidth(), next, SCRATCH))
+                    || (hasWorldFloor(player) && !car.volume.hasLocalFloor(clipped, 0, next, SCRATCH))) {
                 localStanding = null;
+                RESOLVED_IN_MOVE.add(player.getId());
                 return false;
             }
-            // A wall or ceiling clipped the carry. Keep the resolved feet as the new local anchor.
-            s.local = next.local(toVec(player.position()));
+            s.local = clipped;
         }
         Vec rotated = next.rotateHorizontalFrom(previous, toVec(player.getDeltaMovement()));
         player.setDeltaMovement(rotated.x(), rotated.y(), rotated.z());
@@ -799,17 +839,18 @@ public final class ClientCarriagePhysicsController {
     /** Check the final feet position after all collision responses, keeping the current floor at seams. */
     private static void transferToFloor(LocalPlayer player, List<ActiveCarriage> candidates) {
         if (candidates == null || !eligible(player)) return;
+        ActiveCarriage previous = attachedCarriage(player);
+        if (supportedByCarriage(previous)) return;
         if (hasWorldFloor(player)) {
             localStanding = null;
             return;
         }
         Vec feet = toVec(player.position());
         double width = player.getBbWidth();
-        ActiveCarriage previous = attachedCarriage(player);
         if (previous != null && previous.volume.hasFloor(feet, width, previous.currFrame, SCRATCH)) return;
         for (ActiveCarriage car : candidates) {
             if (!car.volume.hasFloor(feet, width, car.currFrame, SCRATCH)) continue;
-            Standing next = new Standing(car.carriageId, car.currFrame, car.currFrame.local(feet));
+            Standing next = new Standing(car, car.currFrame.local(feet));
             if (previous != null) {
                 next.previousLocal = car.prevFrame.local(previous.prevFrame.world(localStanding.previousLocal));
             }
@@ -820,7 +861,7 @@ public final class ClientCarriagePhysicsController {
 
     /** Verbatim {@code CarriageClientPlacement.startClientFollowing}. */
     private static void startClientFollowing(LocalPlayer player, ActiveCarriage car, Vec localFeet, long restoreToken) {
-        Standing s = new Standing(car.carriageId, car.currFrame, localFeet);
+        Standing s = new Standing(car, localFeet);
         localStanding = s;
         Vec world = car.currFrame.world(localFeet);
         placeFromLocal(player, s, world);
@@ -919,9 +960,9 @@ public final class ClientCarriagePhysicsController {
             return;
         }
         ActiveCarriage car = carriage(player);
+        // Never publish the fallback contact or send a spurious world-space exit.
+        if (localStanding != null && localStanding.missingTicks > 0) return;
         if (car == null) {
-            // Await a transient missing bake without sending a false dismount.
-            if (localStanding != null) return;
             if (sentCarriageId != null) {
                 HexieCore.network().sendToServer(
                         CarriagePlayerProtocol.PLAYER_RELATIVE_MOVE_C2S,
@@ -1056,8 +1097,7 @@ public final class ClientCarriagePhysicsController {
             }
             Optional<SupportFrame> frameOpt = NeoForgeConsistClientBridge.currentSupportFrame(rs.carriageId);
             if (frameOpt.isEmpty()) {
-                if (++rs.missingTicks > SUPPORT_GRACE_TICKS ||
-                        !NeoForgeConsistClientBridge.isActiveMotionCarriage(rs.carriageId)) it.remove();
+                if (++rs.missingTicks > SUPPORT_GRACE_TICKS || !knownCarriage(rs.carriageId)) it.remove();
                 continue;
             }
             rs.missingTicks = 0;
@@ -1097,14 +1137,17 @@ public final class ClientCarriagePhysicsController {
             UUID ownedId = owned != null ? owned.carriageId : null;
             List<ActiveCarriage> floorCandidates = null;
 
+            AABB query = null;
             for (ActiveCarriage car : ACTIVE_CARRIAGES.values()) {
-                AABB query = entityQueryAabb(start, target, colW, colH, e.maxUpStep());
+                if (query == null) query = entityQueryAabb(start, target, colW, colH, e.maxUpStep());
                 if (!AabbCollisionSolver.intersects(query, car.queryWorldAabb)) continue;
                 boolean carriedByThis = car.carriageId.equals(ownedId);
-                var step = resolveAgainstSingleCarriage(car, carriedByThis ? null : owned, start, target, colW, colH, carriedByThis, preGround || landed, e.maxUpStep());
+                var step = resolveAgainstSingleCarriage(car, carriedByThis ? null : owned, start, target, colW, colH,
+                        carriedByThis, preGround || landed, e.maxUpStep(), isLocal && owned == null, false);
                 if (step.collided()) {
                     anyCollided = true;
                     target = start.add(step.resolvedWorldMovement());
+                    query = null;
                     landed |= step.landedOnFloor();
                     hitWall |= step.horizontalCollision();
                     vel = projectVelocity(vel, step.landedOnFloor(), step.hitCeiling(),
@@ -1116,6 +1159,7 @@ public final class ClientCarriagePhysicsController {
                 }
             }
             if (anyCollided) {
+                if (isLocal) target = clipExtraPush(local, curr, target, Vec3.ZERO);
                 e.setPos(target.x(), target.y(), target.z());
                 e.setDeltaMovement(vel.x(), vel.y(), vel.z());
                 if (landed) {
@@ -1129,6 +1173,26 @@ public final class ClientCarriagePhysicsController {
         }
     }
 
+    /** Reuse the local player's swept search for the following walk and any contact correction. */
+    static List<AABB> staticShellBoxes(ClientLevel level, AABB query, double margin) {
+        if (STATIC_SHELL_PROVIDERS.isEmpty()) return List.of();
+        AABB prior = shellQuery;
+        if (prior != null && query.minX() >= prior.minX() && query.maxX() <= prior.maxX()
+                && query.minY() >= prior.minY() && query.maxY() <= prior.maxY()
+                && query.minZ() >= prior.minZ() && query.maxZ() <= prior.maxZ()) return shellBoxes;
+        AABB search = margin > 0 ? AabbCollisionSolver.inflate(query, margin) : query;
+        List<AABB> found = null;
+        for (StaticShellProvider provider : STATIC_SHELL_PROVIDERS) {
+            List<AABB> boxes = provider.collectWorldBoxes(level, search);
+            if (boxes == null || boxes.isEmpty()) continue;
+            if (found == null) found = new ArrayList<>(boxes.size());
+            for (AABB b : boxes) if (b != null) found.add(b);
+        }
+        shellQuery = search;
+        shellBoxes = found == null ? List.of() : found;
+        return shellBoxes;
+    }
+
     private static StaticShellStep resolveStaticHeadShellDelta(ClientLevel level, Entity e, Vec start, Vec target) {
         if (STATIC_SHELL_PROVIDERS.isEmpty() || e.isSpectator()) {
             return new StaticShellStep(target, false, null, false, false, Vec.ZERO);
@@ -1139,26 +1203,18 @@ public final class ClientCarriagePhysicsController {
         AABB query = new AABB(
                 Math.min(start.x(), target.x()) - hw - pad, Math.min(start.y(), target.y()) - pad, Math.min(start.z(), target.z()) - hw - pad,
                 Math.max(start.x(), target.x()) + hw + pad, Math.max(start.y(), target.y()) + h + pad, Math.max(start.z(), target.z()) + hw + pad);
-        List<AABB> collectedBoxes = null;
-        long sig = 17L;
-        for (StaticShellProvider provider : STATIC_SHELL_PROVIDERS) {
-            List<AABB> boxes = provider.collectWorldBoxes(level, query);
-            if (boxes != null && !boxes.isEmpty()) {
-                if (collectedBoxes == null) collectedBoxes = new ArrayList<>(boxes.size());
-                for (AABB b : boxes) {
-                    if (b == null) continue;
-                    collectedBoxes.add(b);
-                    sig = sig * 31L + Double.doubleToLongBits(b.min().x());
-                    sig = sig * 31L + Double.doubleToLongBits(b.min().y());
-                    sig = sig * 31L + Double.doubleToLongBits(b.min().z());
-                    sig = sig * 31L + Double.doubleToLongBits(b.max().x());
-                    sig = sig * 31L + Double.doubleToLongBits(b.max().y());
-                    sig = sig * 31L + Double.doubleToLongBits(b.max().z());
-                }
-            }
-        }
-        if (collectedBoxes == null || collectedBoxes.isEmpty()) {
+        List<AABB> collectedBoxes = staticShellBoxes(level, query, 0);
+        if (collectedBoxes.isEmpty()) {
             return new StaticShellStep(target, false, null, false, false, Vec.ZERO);
+        }
+        long sig = 17L;
+        for (AABB b : collectedBoxes) {
+            sig = sig * 31L + Double.doubleToLongBits(b.min().x());
+            sig = sig * 31L + Double.doubleToLongBits(b.min().y());
+            sig = sig * 31L + Double.doubleToLongBits(b.min().z());
+            sig = sig * 31L + Double.doubleToLongBits(b.max().x());
+            sig = sig * 31L + Double.doubleToLongBits(b.max().y());
+            sig = sig * 31L + Double.doubleToLongBits(b.max().z());
         }
         CarriageCollisionVolume vol = STATIC_SHELL_VOL_CACHE.get(sig);
         if (vol == null) {
@@ -1184,14 +1240,14 @@ public final class ClientCarriagePhysicsController {
         Vec curr = toVec(p.position()), start = PRE_POS.getOrDefault(p.getId(), curr);
         StaticShellStep res = resolveStaticHeadShellDelta(level, p, start, curr);
         if (!res.collided()) return;
-        Vec fin = res.targetPos();
+        Vec fin = clipExtraPush(p, curr, res.targetPos(), Vec3.ZERO);
         p.setPos(fin.x(), fin.y(), fin.z());
         Vec v = projectVelocity(toVec(p.getDeltaMovement()), res.landedOnFloor(), res.hitCeiling(),
                 res.horizontalCollision(), res.contactWorldNormal());
         p.setDeltaMovement(v.x(), v.y(), v.z());
         if (res.horizontalCollision()) p.horizontalCollision = true;
         if (res.landedOnFloor()) {
-            if (res.supports(p)) localStanding = null;
+            if (res.supports(p) && !supportedByCarriage(attachedCarriage(p))) localStanding = null;
             p.setOnGround(true);
             p.resetFallDistance();
             GROUNDED_ON_CARRIAGE.add(p.getId());
@@ -1204,11 +1260,12 @@ public final class ClientCarriagePhysicsController {
 
     private static CarriageEntityCollision.Resolution resolveAgainstSingleCarriage(
             ActiveCarriage car, ActiveCarriage carrierRef, Vec start, Vec target, double colW, double colH,
-            boolean carriedByThis, boolean onGround, double maxUpStep) {
+            boolean carriedByThis, boolean onGround, double maxUpStep, boolean exteriorPlayer, boolean replay) {
+        if (replay) carrierRef = null;
         return CarriageEntityCollision.resolveAgainstVolume(
                 boundsFromFeet(start, colW, colH),
                 target.subtract(start),
-                car.prevFrame,
+                replay ? car.currFrame : car.prevFrame,
                 car.currFrame,
                 carrierRef != null ? carrierRef.prevFrame : null,
                 carrierRef != null ? carrierRef.currFrame : null,
@@ -1216,7 +1273,32 @@ public final class ClientCarriagePhysicsController {
                 carriedByThis,
                 onGround,
                 maxUpStep,
-                SCRATCH);
+                SCRATCH,
+                exteriorPlayer);
+    }
+
+    /** A moving wall or ceiling can push beyond the motion already clipped by vanilla.
+     * Avoid a second world query for the normal case of just shortening gravity or walking. */
+    private static Vec clipExtraPush(LocalPlayer player, Vec start, Vec target, Vec3 allowed) {
+        double x = target.x() - start.x(), y = target.y() - start.y(), z = target.z() - start.z();
+        boolean sameX = Math.abs(x - allowed.x) <= AabbCollisionSolver.EPSILON;
+        boolean sameZ = Math.abs(z - allowed.z) <= AabbCollisionSolver.EPSILON;
+        if (sameX && sameZ && (Math.abs(y - allowed.y) <= AabbCollisionSolver.EPSILON
+                || (allowed.y < 0 && within(y, allowed.y)))) return target;
+        // Preserve a successful step over a static shell or a world block. A straight diagonal
+        // recheck would collide with the very riser that the step just cleared.
+        if (y > AabbCollisionSolver.EPSILON && (x != 0 || z != 0)) {
+            Vec lifted = start.add(WORLD_COLLISION.clip(player, start, new Vec(0, y, 0)));
+            return lifted.add(WORLD_COLLISION.clip(player, lifted, new Vec(x, 0, z)));
+        }
+        Vec motion = new Vec(x, y, z);
+        Vec clipped = WORLD_COLLISION.clip(player, start, motion);
+        return clipped == motion ? target : start.add(clipped);
+    }
+
+    private static boolean within(double value, double allowed) {
+        return value >= Math.min(0, allowed) - AabbCollisionSolver.EPSILON
+                && value <= Math.max(0, allowed) + AabbCollisionSolver.EPSILON;
     }
 
     private static boolean hasFloorAt(Vec feetWorld, double width) {
@@ -1251,13 +1333,6 @@ public final class ClientCarriagePhysicsController {
         var feet = new net.minecraft.world.phys.AABB(
                 box.minX, box.minY - WORLD_FLOOR_DEPTH, box.minZ, box.maxX, box.minY, box.maxZ);
         return player.level().findSupportingBlock(player, feet).isPresent();
-    }
-
-    /** Verbatim {@code CarriagePlayerSupport.collideWithLoadedWorld}: vanilla player bounds. */
-    private static Vec collideWithLoadedWorld(Player player, Vec displacement) {
-        if (displacement.lengthSquared() < PlayerCarrySolver.WORLD_HIT_EPSILON_SQ) return displacement;
-        return toVec(Entity.collideBoundingBox(player, toVec3(displacement), player.getBoundingBox(),
-                player.level(), List.of()));
     }
 
     private static boolean eligible(Player player) {

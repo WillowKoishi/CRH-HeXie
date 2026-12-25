@@ -105,6 +105,7 @@ import willow.train.hexie.mc.neoforge1211.render.ClientVisualQueries;
 import willow.train.hexie.mc.neoforge1211.render.HexieNeoForgeClientInit;
 import willow.train.hexie.mc.neoforge1211.render.HexieV3NeoForgeRenderConsumer;
 import willow.train.hexie.mc.neoforge1211.render.NeoForgeModelMeshCompiler;
+import willow.train.hexie.mc.neoforge1211.render.WindowModelParts;
 import willow.train.hexie.mc.neoforge1211.running.BogeyAttachmentStore;
 import willow.train.hexie.mc.neoforge1211.signage.PanelDisplayMount;
 import willow.train.hexie.mc.neoforge1211.signage.PassengerDisplayPanel;
@@ -269,6 +270,7 @@ public final class NeoForgeWorldRenderBridge {
     private boolean displayGlassDirty = false;
     private boolean initialSeedDone = false;
     private HexieV3NeoForgeRenderConsumer renderConsumer;
+    private DecalTool imageTool;
     private WorldVisualEmitter worldEmitter;
     private BlockPos activeWorkbenchDraftPos;
     private long lastDraftMeshRev = Long.MIN_VALUE;
@@ -282,6 +284,7 @@ public final class NeoForgeWorldRenderBridge {
 
     public void install(HexieV3NeoForgeRenderConsumer consumer) {
         this.renderConsumer = consumer;
+        this.imageTool = new DecalTool(consumer, GROUP_GHOST_PREVIEW, GIZMO_FREEPLACE_GRID);
         this.worldEmitter = new WorldVisualEmitter(
                 ClientVisualQueries::isRainingAt,
                 WORLD_HANDLE_LOOKUP,
@@ -296,6 +299,7 @@ public final class NeoForgeWorldRenderBridge {
         NeoForge.EVENT_BUS.addListener(this::onClientChunkUnload);
         NeoForge.EVENT_BUS.addListener(this::onClientLevelUnload);
         NeoForge.EVENT_BUS.addListener(this::onClientAttackInput);
+        NeoForge.EVENT_BUS.addListener(net.neoforged.bus.api.EventPriority.HIGHEST, imageTool::onUse);
         NeoForge.EVENT_BUS.addListener(DiscHandMotion::beforeFrame);
         NeoForge.EVENT_BUS.addListener((ClientPlayerNetworkEvent.LoggingOut ev) -> clearState());
     }
@@ -312,6 +316,12 @@ public final class NeoForgeWorldRenderBridge {
         if (inst == null || level == null || pos == null) return;
         Minecraft mc = Minecraft.getInstance();
         if (mc == null || mc.level != level) return;
+        inst.imageTool.invalidate(pos);
+        if (newState != null && (newState.is(net.minecraft.world.level.block.Blocks.MOVING_PISTON)
+                || WindowModelParts.supports(newState)
+                || newState.getBlock() instanceof net.minecraft.world.level.block.DoorBlock)) {
+            inst.decals.movingBlockChanged(pos);
+        }
         if (StaticWorldGeometricPickTarget.isGeometricPickCandidate(oldState)
                 || StaticWorldGeometricPickTarget.isGeometricPickCandidate(newState)) {
             ClientRayPicker.invalidate();
@@ -450,6 +460,7 @@ public final class NeoForgeWorldRenderBridge {
 
     private void onClientChunkLoad(ChunkEvent.Load event) {
         if (!(event.getLevel() instanceof ClientLevel level) || !(event.getChunk() instanceof LevelChunk chunk)) return;
+        imageTool.invalidate(null);
         var pos = chunk.getPos();
         long key = pos.toLong();
         if (renderConsumer != null) renderConsumer.onWorldChunkChangedForCutClusters(key);
@@ -469,8 +480,20 @@ public final class NeoForgeWorldRenderBridge {
      */
     private void onClientChunkUnload(ChunkEvent.Unload event) {
         if (event.getLevel() instanceof ClientLevel && event.getChunk() instanceof LevelChunk chunk) {
+            imageTool.invalidate(null);
             queueChunkUnload(chunk.getPos().toLong());
         }
+    }
+
+    /** On a long teleport ClientChunkCache.drop can be outside the new view and skip ChunkEvent.Unload. */
+    public static void onClientForgetChunk(ClientLevel level, ChunkPos pos) {
+        var bridge = activeInstance;
+        if (bridge == null || level == null || level != Minecraft.getInstance().level) return;
+        long key = pos.toLong();
+        if (bridge.pendingUnloadChunks.contains(key) && !bridge.pendingLoadChunks.contains(key)) return;
+        bridge.imageTool.invalidate(null);
+        bridge.queueChunkUnload(key);
+        StickerClientController.chunkUnloaded(level, pos);
     }
 
     /** ClientLevelPlot removes its chunks directly without firing NeoForge ChunkEvent.Unload. */
@@ -490,6 +513,7 @@ public final class NeoForgeWorldRenderBridge {
 
     private void onClientLevelUnload(LevelEvent.Unload event) {
         if (!(event.getLevel() instanceof ClientLevel)) return;
+        imageTool.clear();
         BogeyAttachmentStore.clearClientCache();
         clearChunkStateAndEmptySubmissions(true);
         initialSeedDone = false;
@@ -533,6 +557,7 @@ public final class NeoForgeWorldRenderBridge {
     }
 
     public void onResourceReload() {
+        if (imageTool != null) imageTool.clear();
         paintModels.clear();
         visualIndex.clear();
         captureQueue.clear();
@@ -602,6 +627,7 @@ public final class NeoForgeWorldRenderBridge {
     }
 
     public void clearState() {
+        if (imageTool != null) imageTool.clear();
         sablePlotBridge.clearState();
         if (worldEmitter != null) {
             worldEmitter.clear();
@@ -1468,6 +1494,34 @@ public final class NeoForgeWorldRenderBridge {
         return sablePlotBridge.emitter(ChunkPos.asLong(cell.x() >> 4, cell.z() >> 4), worldEmitter);
     }
 
+    static ActionGroupFrame stationaryFrame(Cell cell, String path) {
+        var bridge = activeInstance;
+        return bridge == null || bridge.worldEmitter == null ? null : bridge.emitterAt(cell)
+                .stationaryFrame(ChunkPos.asLong(cell.x() >> 4, cell.z() >> 4), cell, path);
+    }
+
+    static WorldCell visualCell(BlockPos pos) {
+        var bridge = activeInstance;
+        if (bridge == null) return null;
+        var bucket = bridge.chunkBuckets.get(ChunkPos.asLong(pos.getX() >> 4, pos.getZ() >> 4));
+        return bucket == null ? null : bucket.cells.get(pos);
+    }
+
+    static void collectOverhangingOwners(int x, int z, java.util.function.Consumer<BlockPos> sink) {
+        var bridge = activeInstance;
+        if (bridge == null) return;
+        var bucket = bridge.chunkBuckets.get(ChunkPos.asLong(x, z));
+        if (bucket == null) return;
+        bucket.pickTargets.forEach(sink);
+        bucket.workbenchPositions.forEach(sink);
+        bucket.cells.keySet().forEach(sink);
+    }
+
+    static void visitMovingParts(Cell cell, CarriageDynamicVisualEmitter.PartVisitor visitor) {
+        var bridge = activeInstance;
+        if (bridge != null && bridge.worldEmitter != null) bridge.emitterAt(cell).visitMovingParts(cell, visitor);
+    }
+
     public static float ss7dKnuckleProgress(Cell cell, boolean open, float partial) {
         var bridge = activeInstance;
         return bridge == null || bridge.worldEmitter == null ? (open ? 1f : 0f)
@@ -1509,7 +1563,7 @@ public final class NeoForgeWorldRenderBridge {
         } else if (mc.player != null && mc.player.mayBuild() && mc.screen == null
                 && StickerClientController.isHoldingCustomSticker(mc.player)) {
             stopMediaPreview();
-            emitStickerPlacementPreview(mc.level, false);
+            emitStickerPlacementPreview(mc.level);
         }
         sablePlotBridge.onRenderFrame(mc.level, frameId, pt);
     }
@@ -1637,6 +1691,7 @@ public final class NeoForgeWorldRenderBridge {
             return;
         }
         Player player = mc.player;
+        if (mc.screen != null || StickerClientController.heldMode(player) != StickerMode.DECAL) imageTool.dismiss();
         if (player == null || !player.mayBuild() || mc.screen != null) {
             clearPreviewIfNeeded();
             return;
@@ -1657,7 +1712,7 @@ public final class NeoForgeWorldRenderBridge {
         }
         stopMediaPreview();
         if (held.getItem() instanceof CustomStickerItem) {
-            emitStickerPlacementPreview(level, false);
+            emitStickerPlacementPreview(level);
             return;
         }
         if (FreePlaceClientController.isFreePlaceItem(held)) {
@@ -1750,15 +1805,6 @@ public final class NeoForgeWorldRenderBridge {
                 : new GizmoOverlaySubmission(GIZMO_FREEPLACE_GRID, ActionGroupFrame.ROOT_PARENT, RenderPose.IDENTITY, List.of()));
         HexieCore.renderer().submit(blockFrame(preview.placePos()).attach(pb.build()));
         previewActive = true;
-    }
-
-    private static List<ModelPartRef> tintModelParts(List<ModelPartRef> parts, InstanceParams tintParams) {
-        List<ModelPartRef> out = new ArrayList<>(parts.size());
-        for (int i = 0, n = parts.size(); i < n; i++) {
-            ModelPartRef p = parts.get(i);
-            out.add(new ModelPartRef(p.geometryId(), p.materialId(), p.localPose(), tintParams));
-        }
-        return out;
     }
 
     private void emitFreePaintPreview(ClientLevel level, Player player, ItemStack held, BlockHitResult hit) {
@@ -1868,9 +1914,27 @@ public final class NeoForgeWorldRenderBridge {
         previewActive = true;
     }
 
-    private void emitStickerPlacementPreview(ClientLevel level, boolean forceRescan) {
+    public static boolean confirmImageProjection() {
+        var bridge = activeInstance;
+        return bridge != null && bridge.imageTool.confirm(Minecraft.getInstance());
+    }
+
+    public static boolean hasImagePreview() {
+        var bridge = activeInstance;
+        return bridge != null && bridge.imageTool.visible();
+    }
+
+    private void emitStickerPlacementPreview(ClientLevel level) {
+        var mc = Minecraft.getInstance();
+        if (StickerClientController.heldMode(mc.player) == StickerMode.DECAL && !StickerClientController.isFreeCamActive()) {
+            lastStickerPreviewSig = Long.MIN_VALUE;
+            if (imageTool.preview(mc, tickCounter)) previewActive = true;
+            else clearPreviewIfNeeded();
+            return;
+        }
+        imageTool.dismiss();
         StickerEntry preview = StickerClientController.activePreviewOrEditing();
-        if (preview == null || StickerClientController.isFreeCamActive()) {
+        if (preview == null || preview.mode() != StickerMode.WINDOW || StickerClientController.isFreeCamActive()) {
             lastStickerPreviewSig = Long.MIN_VALUE;
             clearPreviewIfNeeded();
             return;
@@ -1878,9 +1942,9 @@ public final class NeoForgeWorldRenderBridge {
         boolean ctrlDown = Screen.hasControlDown();
         long quickSig = Objects.hash(
                 preview.anchorCell(), preview.facing(), preview.mode(),
-                preview.mode() == StickerMode.WINDOW ? preview.window() : preview.decal(),
+                preview.window(),
                 ctrlDown, CustomClientAssetCache.generation());
-        if (!forceRescan && previewActive && quickSig == lastStickerPreviewSig) {
+        if (previewActive && quickSig == lastStickerPreviewSig) {
             return;
         }
         lastStickerPreviewSig = quickSig;
@@ -1888,48 +1952,6 @@ public final class NeoForgeWorldRenderBridge {
         RenderSubmission.Builder pb = RenderSubmission.builder(RenderSubmission.SOURCE_PREVIEW, tickCounter, 0.0f);
         Cell anchor = preview.anchorCell();
         var frame = blockFrame(ChunkPos.asLong(anchor.x() >> 4, anchor.z() >> 4));
-        if (preview.mode() == StickerMode.DECAL) {
-            String hash = preview.decal().imageHash();
-            var image = CustomClientAssetCache.textureForHash("decal:" + hash, hash);
-            if (image == null) {
-                clearPreviewIfNeeded();
-                return;
-            }
-            pb.addDynamicTexture(image);
-            List<ModelPartRef> hostParts = decals.previewHosts(level, renderConsumer, preview, pb);
-            long rev = Math.max(1L, Objects.hash(preview.anchorCell(), preview.facing(), preview.decal(), hostParts, image.revision()));
-            if (hostParts.isEmpty()) {
-                clearPreviewIfNeeded();
-                return;
-            }
-            OpeningCutoutSubmission baseOp = WorldDecals.localOpening(
-                    preview.toChannelFSubmission(GROUP_GHOST_PREVIEW, 1L, true), anchor);
-            Map<String, Double> params = new LinkedHashMap<>(baseOp.parameters());
-            params.put("transient", 1.0);
-            pb.addOpening(new OpeningCutoutSubmission(
-                    GROUP_GHOST_PREVIEW, 1L, baseOp.kind(), baseOp.placement(), baseOp.inwardNormal(),
-                    baseOp.maskOrImageId(), params));
-            // Lift preview 0.003m outward (0.004m DecalProjector bias + 0.003m = 0.007m) to prevent Z-fighting with placed decals.
-            Vec outN = StickerPlaneMath.outward(preview.facing());
-            RenderPose previewPose = RenderPose.translated(anchor.x() + outN.x() * 0.003,
-                    anchor.y() + outN.y() * 0.003, anchor.z() + outN.z() * 0.003);
-            pb.addGroup(new ActionGroupFrame(GROUP_GHOST_PREVIEW, ActionGroupFrame.ROOT_PARENT,
-                    ActionGroupFrame.GroupKind.STATIC_WORLD, rev, previewPose, Optional.empty(),
-                    tintModelParts(hostParts, InstanceParams.DEFAULT.withTint(0xCCFFFFFF)),
-                    InstanceParams.DEFAULT));
-
-            List<GizmoOverlaySubmission.GizmoPrimitive> prims = new ArrayList<>(40);
-            if (ctrlDown) {
-                double surfOff = StickerClientController.sampleSurfaceOutwardOffset(level, preview);
-                double lineBias = surfOff + 0.009;
-                appendGrid16Lines(prims, preview.anchorCell(), preview.facing(), lineBias);
-            }
-            pb.addGizmoOverlay(new GizmoOverlaySubmission(GIZMO_FREEPLACE_GRID, ActionGroupFrame.ROOT_PARENT, RenderPose.IDENTITY, prims));
-            HexieCore.renderer().submit(frame.attach(pb.build()));
-            previewActive = true;
-            return;
-        }
-
         List<SurfaceQuad> surfaceQuads = StickerClientController.collectFrontmostOutwardQuads(level, preview);
         double surfOff = 0.0;
         long surfaceSig = 17L;

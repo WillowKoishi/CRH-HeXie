@@ -2,6 +2,9 @@ package willow.train.hexie.mc.neoforge1211.itrains.client;
 
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexConsumer;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.Optional;
 import java.util.Set;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.LightTexture;
@@ -12,10 +15,17 @@ import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.ResourceLocation;
 import net.neoforged.neoforge.client.model.data.ModelData;
 import org.joml.Quaternionf;
+import willow.train.hexie.animation.emitter.DecalBatch;
+import willow.train.hexie.animation.emitter.WorldVisualEmitter;
+import willow.train.hexie.base.math.Mat4;
+import willow.train.hexie.base.space.BlockStateData;
 import willow.train.hexie.base.space.payload.FreePlaceCellData;
 import willow.train.hexie.base.spatial.model.Cell;
 import willow.train.hexie.base.spatial.model.Vec;
 import willow.train.hexie.custom.freeplace.FreePlaceConfig;
+import willow.train.hexie.custom.sticker.DecalDoor;
+import willow.train.hexie.custom.sticker.DecalMeshes;
+import willow.train.hexie.custom.sticker.DecalWindows;
 import willow.train.hexie.custom.sticker.StickerData.DecalParams;
 import willow.train.hexie.custom.sticker.StickerData.StickerEntry;
 import willow.train.hexie.custom.sticker.StickerData.StickerMode;
@@ -24,6 +34,8 @@ import willow.train.hexie.custom.sticker.StickerPlaneMath;
 import willow.train.hexie.itrains.ITrains3DStageState;
 import willow.train.hexie.mc.neoforge1211.flow.CarriageFlowPreview;
 import willow.train.hexie.mc.neoforge1211.flow.CarriageFlowRenderLayer;
+import willow.train.hexie.mc.neoforge1211.render.WindowModelParts;
+import willow.train.hexie.render.ProceduralMeshSpec;
 
 /** Native preview geometry that changes while dragging stickers and FreePlace models. */
 final class ITrainsDynamicLayer {
@@ -58,9 +70,48 @@ final class ITrainsDynamicLayer {
                 pose.popPose();
             }
 
+            DecalBatch.Frames frames = null;
+            var cells = new HashMap<Cell, BlockStateData>();
+            DecalWindows windows = null;
             for (var sticker : scene.stickers()) {
                 StickerEntry entry = sticker.entry();
                 if (state.isStickerShell(entry.id()) != exterior) continue;
+                if (entry.fragment() != null) {
+                    if (windows == null) {
+                        var openings = new ArrayList<StickerEntry>();
+                        for (var item : scene.stickers()) {
+                            var w = item.entry();
+                            if (w.mode() != StickerMode.WINDOW) continue;
+                            var offset = state.effectiveStickerOffset(w);
+                            openings.add(w.withWindow(w.window().withOffset(offset[0], offset[1])));
+                        }
+                        windows = new DecalWindows(openings);
+                    }
+                    var c = entry.anchorCell();
+                    Mat4 poseInScene = Mat4.translation(c.x(), c.y(), c.z());
+                    if (entry.fragment().moving()) {
+                        if (cells.isEmpty()) {
+                            for (var host : scene.cells()) {
+                                cells.put(host.localCell(), new BlockStateData(host.blockId(), host.properties(),
+                                        Optional.ofNullable(host.payload())));
+                            }
+                        }
+                        String key = entry.fragment().partKey();
+                        if (DecalDoor.HINGE.equals(key) || key.startsWith(DecalBatch.WINDOW_PART)) {
+                            var leaf = DecalDoor.HINGE.equals(key) ? DecalDoor.pose(c, cells.get(c))
+                                    : WindowModelParts.pose(c, cells.get(c), key);
+                            if (leaf == null) continue;
+                            poseInScene = leaf.toMat4();
+                        } else {
+                            if (frames == null) frames = WorldVisualEmitter.previewFrames(cells, 0);
+                            var frame = DecalBatch.find(frames, c, entry.fragment().partKey());
+                            if (frame == null) continue;
+                            poseInScene = frame.currentPose().toMat4();
+                        }
+                    }
+                    drawFragment(buffers, entry, windows, poseInScene, origin, pendingDecals);
+                    continue;
+                }
                 float[] off = state.effectiveStickerOffset(entry);
                 Vec center = StickerPlaneMath.unproject(relativeTo(entry.anchorCell(), origin),
                         entry.facing(), off[0], off[1], state.stickerSurfaceOut(entry.id()));
@@ -78,6 +129,31 @@ final class ITrainsDynamicLayer {
 
     private static Cell relativeTo(Cell pos, Cell origin) {
         return new Cell(pos.x() - origin.x(), pos.y() - origin.y(), pos.z() - origin.z());
+    }
+
+    private static void drawFragment(MultiBufferSource buffers, StickerEntry entry, DecalWindows windows,
+                                     Mat4 pose, Cell origin, Set<String> pendingDecals) {
+        var meshes = windows.visible(entry.fragment().mesh(), pose);
+        if (meshes.isEmpty()) return;
+        String hash = entry.decal().imageHash();
+        var texture = CarriageFlowPreview.stickerTexture(hash);
+        if (texture == null) {
+            pendingDecals.add(hash);
+            return;
+        }
+        var buf = buffers.getBuffer(RenderType.entityTranslucent(texture));
+        var tris = new ArrayList<ProceduralMeshSpec.Tri>(meshes.get(0).indexCount() / 3);
+        Mat4 transform = Mat4.translation(-origin.x(), -origin.y(), -origin.z()).mul(pose);
+        for (var mesh : meshes) DecalMeshes.append(tris, mesh, transform, hash);
+        for (var t : tris) {
+            Vec n = new Vec(t.anx(), t.any(), t.anz());
+            vertex(buf, new Vec(t.ax(), t.ay(), t.az()), (float) t.au(), (float) t.av(), n, -1);
+            vertex(buf, new Vec(t.bx(), t.by(), t.bz()), (float) t.bu(), (float) t.bv(), n, -1);
+            // entityTranslucent uses quads. Repeat the last vertex to preserve the exact triangle.
+            Vec c = new Vec(t.cx(), t.cy(), t.cz());
+            vertex(buf, c, (float) t.cu(), (float) t.cv(), n, -1);
+            vertex(buf, c, (float) t.cu(), (float) t.cv(), n, -1);
+        }
     }
 
     private static void drawDecal(MultiBufferSource buffers, DecalParams decal, Vec center, Vec u, Vec v,

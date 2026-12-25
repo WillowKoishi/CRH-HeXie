@@ -444,6 +444,7 @@ public sealed interface ConvexShape permits ConvexShape.OrientedBox, ConvexShape
         private double cx, cy, cz;
         private double minX, minY, minZ, maxX, maxY, maxZ;
         private double dx, dy, dz;
+        private double parallelTolerance;
         private boolean sweeping;
 
         void start(OrientedBox box) {
@@ -476,9 +477,10 @@ public sealed interface ConvexShape permits ConvexShape.OrientedBox, ConvexShape
             maxZ += z;
         }
 
-        double bottom() {
-            return minY;
-        }
+        double minX() { return minX; }
+        double maxX() { return maxX; }
+        double bottom() { return minY; }
+        double top() { return maxY; }
 
         boolean liftIfClear(double lift, List<ConvexShape> candidates, double tolerance) {
             double oldCenter = cy, oldMin = minY, oldMax = maxY;
@@ -508,6 +510,10 @@ public sealed interface ConvexShape permits ConvexShape.OrientedBox, ConvexShape
         }
 
         boolean sweep(double dx, double dy, double dz, ConvexShape obstacle) {
+            return sweep(dx, dy, dz, obstacle, 0.0);
+        }
+
+        boolean sweep(double dx, double dy, double dz, ConvexShape obstacle, double parallelTolerance) {
             hasHit = false;
             AABB bounds = obstacle.localBounds();
             if (maxX + Math.max(0, dx) <= bounds.minX() || minX + Math.min(0, dx) >= bounds.maxX()
@@ -517,6 +523,7 @@ public sealed interface ConvexShape permits ConvexShape.OrientedBox, ConvexShape
             this.dx = dx;
             this.dy = dy;
             this.dz = dz;
+            this.parallelTolerance = parallelTolerance;
             tFirst = -1.0e-12;
             tLast = 1.0;
             if (!testAxes(obstacle) || !hasHit || tFirst < -1.0e-12 || tFirst > 1.0 || tFirst > tLast) return false;
@@ -596,7 +603,9 @@ public sealed interface ConvexShape permits ConvexShape.OrientedBox, ConvexShape
         private boolean sweepAxis(double ax, double ay, double az) {
             double minA = proj[0], maxA = proj[1], minB = proj[2], maxB = proj[3];
             double v = dx * ax + dy * ay + dz * az;
-            if (Math.abs(v) < 1.0e-12) return maxA > minB && maxB > minA;
+            // Along a stationary axis the penetration cannot grow. A sliding trace can
+            // tolerate the same rounding error as its initial overlap correction.
+            if (Math.abs(v) < 1.0e-12) return maxA - minB > parallelTolerance && maxB - minA > parallelTolerance;
             double enter, exit;
             if (v > 0.0) {
                 if (minA >= maxB) return false;

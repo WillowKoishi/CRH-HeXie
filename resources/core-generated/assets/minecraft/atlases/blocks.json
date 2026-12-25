@@ -7,6 +7,13 @@
     {
       "type": "hexie:carriage_icons",
       "directory": "carriage_ui/models"
+    },
+    {
+      "type": "minecraft:filter",
+      "pattern": {
+        "namespace": "^hexie$",
+        "path": "^block/electric_fence/electric_fence_door_texture$"
+      }
     }
   ]
 }

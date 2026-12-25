@@ -62,13 +62,17 @@ public final class MovingPartRay {
         if (top == null) return;
         var placement = BogeyRenderEmitter.computeTopPlacement(data, xAxis, true);
         var pose = RenderPose.translated(mount.x(), mount.y(), mount.z())
-                .compose(CarriageDynamicVisualEmitter.buildBolsterLocalPose(placement, xAxis));
+                .compose(CarriageDynamicVisualEmitter.buildBolsterLocalPose(placement, xAxis, data.bogeyTypeId()));
         String geometry = BogeyRenderEmitter.bolsterGeometry(data.bogeyTypeId(),
                 CarriageRenderEmitter.blockStateGeometryId(top));
         test(mount, "bogey", pose, meshes.surface(geometry, "cutout"), PickSubPart.DEFAULT);
     }
 
     void test(Cell owner, String path, ActionGroupFrame frame) {
+        test(owner, path, interpolated(frame, partial), frame.parts(), frame.kind() == ActionGroupFrame.GroupKind.COUPLER);
+    }
+
+    public static RenderPose interpolated(ActionGroupFrame frame, float partial) {
         RenderPose pose = frame.currentPose();
         if (frame.previousMotionPose().isPresent()) {
             var prev = frame.previousMotionPose().get();
@@ -76,7 +80,7 @@ public final class MovingPartRay {
             pose = new RenderPose(translation, prev.rotation().slerp(pose.rotation(), partial),
                     pose.scale(), pose.mirrorX(), pose.mirrorY(), pose.mirrorZ());
         }
-        test(owner, path, pose, frame.parts(), frame.kind() == ActionGroupFrame.GroupKind.COUPLER);
+        return pose;
     }
 
     public void testWorldEndFace(Cell owner, String path, Face facing, CouplerCellData.AdapterRecord adapter,

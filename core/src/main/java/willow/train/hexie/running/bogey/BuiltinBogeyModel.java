@@ -25,7 +25,9 @@ public enum BuiltinBogeyModel {
     SKTB200("sktb200", "crhbogey", "hexie:sktb200", BuiltinBogeyProfile.SKTB200),
     CRH1A_MOTOR("crh1a_motor", "crhbogey", "hexie:crh1a_motor", BuiltinBogeyProfile.CRH1A_MOTOR),
     CRH1A_TRAILER("crh1a_trailer", "crhbogey", "hexie:crh1a_trailer", BuiltinBogeyProfile.CRH1A_TRAILER),
-    ARTICULATED_PLATE("articulated_plate", "articulated", "hexie:articulated_plate", BuiltinBogeyProfile.ARTICULATED_PLATE, null);
+    ARTICULATED_PLATE("articulated_plate", "articulated", "hexie:articulated_plate", BuiltinBogeyProfile.ARTICULATED_PLATE, null),
+    ARTICULATED_PLATE_AIR_SPRINGS("articulated_plate_air_springs", "articulated", "hexie:articulated_plate_air_springs",
+            BuiltinBogeyProfile.ARTICULATED_PLATE, null);
 
     private static final Map<BlockId, BuiltinBogeyModel> BY_BLOCK;
     private static final Map<String, BuiltinBogeyModel> BY_ID;
@@ -89,6 +91,11 @@ public enum BuiltinBogeyModel {
     /** Accepts a full model ID or the unqualified names found in older archives. */
     public static BuiltinBogeyModel byId(String id) {
         return id == null ? null : BY_ID.get(id);
+    }
+
+    public static boolean isArticulatedPlate(String id) {
+        BuiltinBogeyModel model = byId(id);
+        return model != null && model.profile == BuiltinBogeyProfile.ARTICULATED_PLATE;
     }
 
     /** Older saves sometimes hold a style family in the model slot. Keep explicit add-on IDs intact. */

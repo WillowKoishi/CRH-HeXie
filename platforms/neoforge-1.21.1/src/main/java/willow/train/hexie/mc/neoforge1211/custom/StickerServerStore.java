@@ -40,6 +40,7 @@ public final class StickerServerStore {
         if (eventsRegistered) return;
         eventsRegistered = true;
         NeoForge.EVENT_BUS.addListener(StickerServerStore::onChunkSent);
+        DecalStore.register();
         PanelAttachmentRemoval.setStickerRemoveHook(StickerServerStore::tryRemoveAt);
     }
 
@@ -118,7 +119,8 @@ public final class StickerServerStore {
         if (prevOpt.isPresent() && !prevOpt.get().id().equals(entry.id())) {
             FreePaintServerStore.releaseWorldSticker(level, prevOpt.get().id());
         }
-        syncChunkToAll(level, chunk.getPos(), data.revision(), data.allEntries());
+        if (entry.fragment() != null) DecalStore.changed(chunk);
+        else syncChunkToAll(level, chunk.getPos(), data.revision(), data.allEntries());
     }
 
     public static void moveAnchor(LevelChunk source, LevelChunk target, BlockPos from, Cell to,
@@ -126,7 +128,7 @@ public final class StickerServerStore {
         var oldData = source.getData(StickerAttachments.CHUNK_STICKERS.get());
         var newData = target.getData(StickerAttachments.CHUNK_STICKERS.get());
         for (StickerEntry entry : entries) {
-            oldData.removeExact(from, NeoForgeLevelBlockSpace.toDirection(entry.facing()));
+            oldData.removeById(entry.id());
             StickerEntry moved = StickerTransform.rotateCW(entry, turns, to);
             var replaced = newData.put(moved);
             // A sticker lease is keyed by dimension and UUID, independent of position.
@@ -142,6 +144,7 @@ public final class StickerServerStore {
 
     public static void syncChangedChunk(LevelChunk chunk) {
         var data = chunk.getData(StickerAttachments.CHUNK_STICKERS.get());
+        DecalStore.track(chunk, data);
         chunk.setUnsaved(true);
         syncChunkToAll((ServerLevel) chunk.getLevel(), chunk.getPos(), data.revision(), data.allEntries());
     }
@@ -170,7 +173,8 @@ public final class StickerServerStore {
         if (removedOpt.isEmpty()) return false;
         chunk.setUnsaved(true);
         FreePaintServerStore.releaseWorldSticker(level, removedOpt.get().id());
-        syncChunkToAll(level, chunk.getPos(), data.revision(), data.allEntries());
+        if (removedOpt.get().fragment() != null) DecalStore.changed(chunk);
+        else syncChunkToAll(level, chunk.getPos(), data.revision(), data.allEntries());
         return true;
     }
 
@@ -210,7 +214,7 @@ public final class StickerServerStore {
     private static void onChunkSent(ChunkWatchEvent.Sent event) {
         byte[] payload = initialChunkPayload(event.getChunk());
         if (payload != null) {
-            HexieCore.network().sendToPlayer(event.getPlayer().getUUID(), CustomNetOps.STICKER_CHUNK_SYNC_S2C, payload);
+            AttachmentSnapshots.send(event.getPlayer().getUUID(), CustomNetOps.STICKER_CHUNK_SYNC_S2C, payload);
         }
     }
 
@@ -223,9 +227,12 @@ public final class StickerServerStore {
     }
 
     private static void syncChunkToAll(ServerLevel level, ChunkPos cpos, long revision, List<StickerEntry> entries) {
-        String dim = FreePaintServerStore.dimensionId(level);
-        for (ServerPlayer player : level.getChunkSource().chunkMap.getPlayers(cpos, false)) {
-            CustomNetworkHandlers.sendStickerChunkSync(player, dim, cpos, revision, entries);
+        var players = level.getChunkSource().chunkMap.getPlayers(cpos, false);
+        if (players.isEmpty()) return;
+        byte[] snapshot = CustomNetworkHandlers.stickerChunkPayload(
+                FreePaintServerStore.dimensionId(level), cpos, revision, entries);
+        for (ServerPlayer player : players) {
+            AttachmentSnapshots.send(player.getUUID(), CustomNetOps.STICKER_CHUNK_SYNC_S2C, snapshot);
         }
     }
 }

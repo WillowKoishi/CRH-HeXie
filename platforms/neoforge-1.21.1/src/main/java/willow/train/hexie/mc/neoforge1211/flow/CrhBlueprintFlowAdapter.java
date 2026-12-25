@@ -31,7 +31,6 @@ import java.util.stream.Stream;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.core.BlockPos;
-import net.minecraft.core.Direction;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.chat.Component;
@@ -43,7 +42,6 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
-import net.minecraft.world.level.block.state.properties.Half;
 import org.jetbrains.annotations.Nullable;
 import willow.train.hexie.HexieCore;
 import willow.train.hexie.base.asset.AssetHash;
@@ -555,13 +553,7 @@ public final class CrhBlueprintFlowAdapter {
         if (block instanceof ModelWorkbenchBlock) {
             SceneConfig cfg = cellData != null ? WorkbenchNbtCodec.readScene(cellData) : SceneConfig.EMPTY;
             if (!cfg.isEmpty()) {
-                Direction facing = state.hasProperty(ModelWorkbenchBlock.FACING)
-                        ? state.getValue(ModelWorkbenchBlock.FACING)
-                        : Direction.NORTH;
-                Half half = state.hasProperty(ModelWorkbenchBlock.HALF)
-                        ? state.getValue(ModelWorkbenchBlock.HALF)
-                        : Half.BOTTOM;
-                return ModelWorkbenchItem.withConfig(block.asItem(), cfg, facing, half);
+                return ModelWorkbenchItem.withConfig(block.asItem(), cfg, ModelWorkbenchBlock.orientation(state));
             }
             return new ItemStack(block.asItem());
         }

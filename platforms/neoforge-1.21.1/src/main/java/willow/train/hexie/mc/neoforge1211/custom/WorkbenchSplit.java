@@ -8,12 +8,11 @@ import java.util.Map;
 import java.util.Set;
 import java.util.function.Predicate;
 import net.minecraft.core.BlockPos;
-import net.minecraft.core.Direction;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.state.BlockState;
-import net.minecraft.world.level.block.state.properties.Half;
 import willow.train.hexie.base.spatial.model.Cell;
+import willow.train.hexie.custom.workbench.WorkbenchModels.AnchorOrientation;
 import willow.train.hexie.custom.workbench.WorkbenchModels.AnchorTag;
 import willow.train.hexie.custom.workbench.WorkbenchModels.CollisionBox;
 import willow.train.hexie.custom.workbench.WorkbenchModels.CouplerSpec;
@@ -36,21 +35,23 @@ final class WorkbenchSplit {
     private WorkbenchSplit() {}
 
     static void apply(ServerLevel level, ModelWorkbenchBlockEntity source, SceneConfig incoming,
-                      Predicate<BlockPos> canEdit) {
+                      AnchorOrientation sourceOrientation, Predicate<BlockPos> canEdit) {
+        BlockPos origin = source.getBlockPos();
         if (!incoming.hasAnchorTaggedRoots()) {
+            if (sourceOrientation != null) orient(level, origin, source.getBlockState(), sourceOrientation);
             new Target(source, incoming).save(level);
             return;
         }
 
         Map<Cell, List<Node>> groups = new LinkedHashMap<>();
-        AnchorTag homeTag = AnchorTag.NONE;
+        AnchorOrientation home = sourceOrientation;
         for (Node root : incoming.roots()) {
             Cell offset = offset(root);
             groups.computeIfAbsent(offset, k -> new ArrayList<>()).add(root);
-            if (offset.equals(HOME) && tagged(root)) homeTag = root.anchorTag();
+            // An explicit edit of the actual block takes precedence over zero-offset split targets.
+            if (sourceOrientation == null && offset.equals(HOME) && tagged(root)) home = root.anchorTag().orientation();
         }
 
-        BlockPos origin = source.getBlockPos();
         Set<Cell> reserved = sharedColliders(groups);
         Map<Cell, Target> moved = new LinkedHashMap<>();
         for (var entry : groups.entrySet()) {
@@ -69,7 +70,7 @@ final class WorkbenchSplit {
                 remaining.add(tagged(root) ? root.withAnchorTag(AnchorTag.NONE) : root);
             }
         }
-        if (homeTag.enabled()) orient(level, origin, source.getBlockState(), homeTag);
+        if (home != null) orient(level, origin, source.getBlockState(), home);
         // Release stale source colliders before new owners attempt to claim those cells.
         new Target(source, new SceneConfig(remaining, incoming.version())).save(level);
         for (Target target : moved.values()) target.save(level);
@@ -115,25 +116,18 @@ final class WorkbenchSplit {
         SceneConfig merged = merge(existing, roots, offset);
         if (merged == null) return null;
         BlockState base = state.is(block) ? state : block.defaultBlockState();
-        AnchorTag tag = roots.get(0).anchorTag();
+        AnchorOrientation orientation = roots.get(0).anchorTag().orientation();
         // Replacing a proxy through normal removal would also destroy the workbench that owns it.
         if (proxy) {
-            ModelWorkbenchBlockEntity.runInternalColliderMutation(() -> orient(level, pos, base, tag));
+            ModelWorkbenchBlockEntity.runInternalColliderMutation(() -> orient(level, pos, base, orientation));
         } else {
-            orient(level, pos, base, tag);
+            orient(level, pos, base, orientation);
         }
         return level.getBlockEntity(pos) instanceof ModelWorkbenchBlockEntity bench ? new Target(bench, merged) : null;
     }
 
-    private static void orient(ServerLevel level, BlockPos pos, BlockState base, AnchorTag tag) {
-        Direction facing = switch (tag.facing()) {
-            case EAST -> Direction.EAST;
-            case SOUTH -> Direction.SOUTH;
-            case WEST -> Direction.WEST;
-            default -> Direction.NORTH;
-        };
-        BlockState next = base.setValue(ModelWorkbenchBlock.FACING, facing)
-                .setValue(ModelWorkbenchBlock.HALF, tag.topHalf() ? Half.TOP : Half.BOTTOM);
+    private static void orient(ServerLevel level, BlockPos pos, BlockState base, AnchorOrientation orientation) {
+        BlockState next = ModelWorkbenchBlock.withOrientation(base, orientation);
         if (!next.equals(level.getBlockState(pos))) level.setBlock(pos, next, Block.UPDATE_ALL);
     }
 

@@ -840,63 +840,111 @@ public final class WorkbenchModels {
         private static float clampAng(float v) { return Float.isFinite(v) ? Math.max(-720f, Math.min(720f, v)) : 0f; }
     }
 
-    /**
-     * Root-group anchor block tag ("基准块标签"): specifies an integer world-block offset,
-     * horizontal facing (NORTH/EAST/SOUTH/WEST), and vertical half (BOTTOM/TOP).
-     * On save, any root group with {@code enabled == true} spawns a new {@code model_workbench}
-     * ("忘了") block at {@code originPos + (offsetX, offsetY, offsetZ)} with that facing &amp; half.
-     */
-    public record AnchorTag(
-            boolean enabled,
-            int offsetX,
-            int offsetY,
-            int offsetZ,
-            Face facing,
-            boolean topHalf
-    ) {
+    public enum AnchorProperty { FACING, HALF, MIRROR }
+
+    /** Placement reference for the existing block or a split group. The scene is already in world axes. */
+    public record AnchorOrientation(Face facing, boolean topHalf, boolean rightSide,
+                                    boolean facingEnabled, boolean halfEnabled, boolean mirrorEnabled) {
+        public static final AnchorOrientation DEFAULT = fromFlags(Face.NORTH, false, 0);
+
+        public AnchorOrientation {
+            if (facing == null || facing.dy() != 0) facing = Face.NORTH;
+        }
+
+        // Zero is the original item and packet format: rotate and flip vertically, never mirror.
+        private static final int FIXED_FACING = 1, FIXED_HALF = 2, ENABLE_MIRROR = 4, RIGHT = 8;
+
+        public int flags() {
+            return (facingEnabled ? 0 : FIXED_FACING) | (halfEnabled ? 0 : FIXED_HALF)
+                    | (mirrorEnabled ? ENABLE_MIRROR : 0) | (rightSide ? RIGHT : 0);
+        }
+
+        public static AnchorOrientation fromFlags(Face facing, boolean topHalf, int flags) {
+            return new AnchorOrientation(facing, topHalf, (flags & RIGHT) != 0,
+                    (flags & FIXED_FACING) == 0, (flags & FIXED_HALF) == 0, (flags & ENABLE_MIRROR) != 0);
+        }
+
+        public boolean enabled(AnchorProperty property) {
+            return switch (property) {
+                case FACING -> facingEnabled;
+                case HALF -> halfEnabled;
+                case MIRROR -> mirrorEnabled;
+            };
+        }
+
+        public AnchorOrientation toggle(AnchorProperty property) {
+            int bit = switch (property) {
+                case FACING -> FIXED_FACING;
+                case HALF -> FIXED_HALF;
+                case MIRROR -> ENABLE_MIRROR;
+            };
+            return fromFlags(facing, topHalf, flags() ^ bit);
+        }
+
+        public AnchorOrientation cycle(AnchorProperty property) {
+            if (!enabled(property)) return this;
+            return switch (property) {
+                case FACING -> fromFlags(switch (facing) {
+                    case NORTH -> Face.EAST;
+                    case EAST -> Face.SOUTH;
+                    case SOUTH -> Face.WEST;
+                    default -> Face.NORTH;
+                }, topHalf, flags());
+                case HALF -> fromFlags(facing, !topHalf, flags());
+                case MIRROR -> fromFlags(facing, topHalf, flags() ^ RIGHT);
+            };
+        }
+    }
+
+    /** A transient split target for a root group, relative to the edited block. */
+    public record AnchorTag(boolean enabled, int offsetX, int offsetY, int offsetZ, AnchorOrientation orientation) {
         public static final int MAX_OFFSET = 16;
-        public static final AnchorTag NONE = new AnchorTag(false, 0, 0, 0, Face.NORTH, false);
+        public static final AnchorTag NONE = new AnchorTag(false, 0, 0, 0, AnchorOrientation.DEFAULT);
+
+        public AnchorTag(boolean enabled, int offsetX, int offsetY, int offsetZ, Face facing, boolean topHalf) {
+            this(enabled, offsetX, offsetY, offsetZ, AnchorOrientation.fromFlags(facing, topHalf, 0));
+        }
 
         public AnchorTag {
             offsetX = Math.max(-MAX_OFFSET, Math.min(MAX_OFFSET, offsetX));
             offsetY = Math.max(-MAX_OFFSET, Math.min(MAX_OFFSET, offsetY));
             offsetZ = Math.max(-MAX_OFFSET, Math.min(MAX_OFFSET, offsetZ));
-            facing = normalizeHorizontal(facing);
+            orientation = Objects.requireNonNullElse(orientation, AnchorOrientation.DEFAULT);
         }
 
         public static Face normalizeHorizontal(Face f) {
-            if (f == Face.EAST || f == Face.SOUTH || f == Face.WEST) return f;
-            return Face.NORTH;
+            return f == null || f.dy() != 0 ? Face.NORTH : f;
         }
 
         public static AnchorTag enabledDefault() {
-            return new AnchorTag(true, 0, 0, 0, Face.NORTH, false);
+            return NONE.withEnabled(true);
         }
 
+        public Face facing() { return orientation.facing(); }
+        public boolean topHalf() { return orientation.topHalf(); }
+
         public AnchorTag withEnabled(boolean next) {
-            return new AnchorTag(next, offsetX, offsetY, offsetZ, facing, topHalf);
+            return new AnchorTag(next, offsetX, offsetY, offsetZ, orientation);
         }
 
         public AnchorTag withOffset(int x, int y, int z) {
-            return new AnchorTag(enabled, x, y, z, facing, topHalf);
+            return new AnchorTag(enabled, x, y, z, orientation);
+        }
+
+        public AnchorTag withOrientation(AnchorOrientation next) {
+            return new AnchorTag(enabled, offsetX, offsetY, offsetZ, next);
         }
 
         public AnchorTag withFacing(Face next) {
-            return new AnchorTag(enabled, offsetX, offsetY, offsetZ, next, topHalf);
+            return withOrientation(AnchorOrientation.fromFlags(next, topHalf(), orientation.flags()));
         }
 
         public AnchorTag nextFacing() {
-            Face next = switch (facing) {
-                case NORTH -> Face.EAST;
-                case EAST -> Face.SOUTH;
-                case SOUTH -> Face.WEST;
-                default -> Face.NORTH;
-            };
-            return withFacing(next);
+            return withOrientation(orientation.cycle(AnchorProperty.FACING));
         }
 
         public AnchorTag withTopHalf(boolean next) {
-            return new AnchorTag(enabled, offsetX, offsetY, offsetZ, facing, next);
+            return withOrientation(AnchorOrientation.fromFlags(facing(), next, orientation.flags()));
         }
     }
 

@@ -9,6 +9,7 @@ import willow.train.hexie.animation.coupler.EndFaceDeformEmitter;
 import willow.train.hexie.animation.emitter.CarriageDynamicVisualEmitter;
 import willow.train.hexie.animation.emitter.ConsistVisualOrchestrator;
 import willow.train.hexie.animation.emitter.MovingPartRay;
+import willow.train.hexie.animation.emitter.WorldVisualEmitter;
 import willow.train.hexie.base.picking.PickSubPart;
 import willow.train.hexie.base.picking.SurfaceRay;
 import willow.train.hexie.base.space.BlockStateData;
@@ -52,6 +53,7 @@ public final class CarriageRayScene {
     static final class Owners {
         final double radius;
         private RayIndex<Cell> tree;
+        private List<Cell> animated;
         private CarriageAttachmentsMsg attachmentSnapshot;
         private List<CarriageAttachmentsMsg.AttachmentEntry> bogeys = List.of();
 
@@ -145,6 +147,28 @@ public final class CarriageRayScene {
         return !state.blockId().isHexie() && !CouplerCatalog.instance().definitionsForBlock(state.blockId()).isEmpty();
     }
 
+    /** Only independently posed parts need a cell lookup. The rigid shell comes from the renderer. */
+    List<Cell> animatedCells(UUID id) {
+        var parts = owners.get(id);
+        if (parts != null && parts.animated != null) return parts.animated;
+        var body = NeoForgeConsistClientBridge.clientBody(id).orElse(null);
+        if (body == null) return List.of();
+        var result = new java.util.ArrayList<Cell>();
+        body.layout().cells().forEach((cell, state) -> {
+            String path = state.blockId().path();
+            if (state.blockId().isHexie() ? WorldVisualEmitter.hasAnimatedModelParts(path)
+                    || EndFaceDeformEmitter.isSupportedEndFace(path) || "model_workbench".equals(path)
+                    || CarriageDynamicVisualEmitter.isBlockStateDoor(path) : externalCoupler(state)) result.add(cell);
+        });
+        if (parts != null) parts.animated = List.copyOf(result);
+        return result;
+    }
+
+    double radius(UUID id) {
+        var parts = owners.get(id);
+        return parts == null ? Double.POSITIVE_INFINITY : parts.radius;
+    }
+
     public record Console(ClientCarriagePose pose, Cell cell, BlockStateData state) {}
 
     public java.util.List<Console> consoles(SurfaceRay ray, double reach, float partial) {
@@ -194,7 +218,7 @@ public final class CarriageRayScene {
             for (var entry : owners.bogeys(car.carriageId())) {
                 var bp = (BogeyAttachmentPayload) entry.data().payload();
                 // Plates can be selected by hand. Other bogeys still require a wrench.
-                boolean plate = BuiltinBogeyModel.byId(bp.bogey().bogeyTypeId()) == BuiltinBogeyModel.ARTICULATED_PLATE;
+                boolean plate = BuiltinBogeyModel.isArticulatedPlate(bp.bogey().bogeyTypeId());
                 if (!wrench && !plate) continue;
                 var top = BogeySupportResolver.effectiveAttachedBogeyState(bp.bogey(), bp.xAxis(), null);
                 double max = best == null ? limit : best.distance();
@@ -294,7 +318,7 @@ public final class CarriageRayScene {
             // A bogey attachment has no block cell of its own. Keep the cap selectable even
             // while the mesh or its first interpolated support pose is still loading.
             var cap = ConsistPickTarget.raycastVolumes(car.trainId(), car.carriageId(), SpatialPicker.IDENTITY,
-                    List.of(CarriagePickVolumes.articulatedPlate(at, bp)),
+                    CarriagePickVolumes.articulatedPlate(at, bp),
                     ray.origin(), ray.direction(), max).orElse(null);
             return cap == null ? null : new Hit(cap, cap.localPoint().subtract(ray.origin()).length());
         }

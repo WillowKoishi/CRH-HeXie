@@ -320,6 +320,20 @@ public final class HexieV3NeoForgeRenderConsumer implements RenderConsumer, Part
         return out;
     }
 
+    /** Read only the submitted hull and its cut shell. No reverse lookup of merged block ownership. */
+    public void visitCarriageHull(UUID id, java.util.function.Consumer<dev.hexie.renderer.mc.RendererBackend.Section> sink) {
+        if (ClientRenderState.demo == null) return;
+        var snapshot = ClientRenderState.engine().snapshot();
+        if (snapshot == null) return;
+        long body = willow.train.hexie.animation.graph.ActionGroupId.forMovingPart(id, "body");
+        var hull = snapshot.sections().get(body);
+        if (hull != null) sink.accept(hull);
+        var cut = snapshot.sections().get(GroupUploads.cutId(body));
+        if (cut != null) sink.accept(cut);
+        var panels = snapshot.sections().get(willow.train.hexie.animation.graph.ActionGroupId.forMovingPart(id, "stickered_paint"));
+        if (panels != null) sink.accept(panels);
+    }
+
     public NeoForgeModelMeshCompiler compiler() {
         return compiler;
     }
@@ -592,13 +606,15 @@ public final class HexieV3NeoForgeRenderConsumer implements RenderConsumer, Part
                 && submission.gizmoOverlays().isEmpty()
                 && submission.openings().isEmpty()
                 && submission.deformedMeshes().isEmpty();
+        RenderSubmission previous;
         if (isEmptyDynamic) {
-            submissionsBySource.remove(srcId);
+            previous = submissionsBySource.remove(srcId);
             pendingRemoveCachedSources.add(srcId);
         } else {
             pendingRemoveCachedSources.remove(srcId);
-            submissionsBySource.put(srcId, submission);
+            previous = submissionsBySource.put(srcId, submission);
         }
+        if (previous != null) compiler.trackRemovedProjections(previous, submission);
     }
 
     private void acceptTexture(DynamicTextureSpec texture) {
@@ -794,7 +810,7 @@ public final class HexieV3NeoForgeRenderConsumer implements RenderConsumer, Part
         new SourceFrame(engine, version, partialTick, outPoses, outDeforms, outLights).collect();
 
         // All source replacements and removals have been applied, including shared train parts.
-        if ((frameId & 15L) == 0L) compiler.retireUnusedWorkbench(submissionsBySource.values(), engine::unregisterModel);
+        if ((frameId & 15L) == 0L) compiler.retireUnusedMeshes(submissionsBySource.values(), engine::unregisterModel);
         syncWorldCutClusters(engine, outPoses, frameLiveGroups, clearGen);
         var parts = externalCarriageParts;
         if (parts != null) parts.collect(engine, partialTick, frameLiveGroups::contains, outPoses);

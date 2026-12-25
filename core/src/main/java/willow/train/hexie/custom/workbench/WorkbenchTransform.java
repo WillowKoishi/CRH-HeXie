@@ -15,6 +15,7 @@ import willow.train.hexie.base.space.payload.WorkbenchPose.Placement;
 import willow.train.hexie.base.spatial.model.AABB;
 import willow.train.hexie.base.spatial.model.Cell;
 import willow.train.hexie.base.spatial.model.Face;
+import willow.train.hexie.custom.workbench.WorkbenchModels.AnchorOrientation;
 import willow.train.hexie.custom.workbench.WorkbenchModels.CollisionBox;
 import willow.train.hexie.custom.workbench.WorkbenchModels.Keyframe;
 import willow.train.hexie.custom.workbench.WorkbenchModels.Node;
@@ -92,6 +93,20 @@ public final class WorkbenchTransform {
     }
 
     // ==================== SceneConfig Transforms ====================
+
+    /** Apply only the differences between the copied block's reference and its new placement. */
+    public static SceneConfig forPlacement(SceneConfig scene, AnchorOrientation source, AnchorOrientation destination) {
+        // The lateral axis belongs to the source facing, before applying the turn.
+        MirrorAxis mirror = MirrorAxis.NONE;
+        if (source.mirrorEnabled() && source.rightSide() != destination.rightSide()) {
+            mirror = source.facing().dx() == 0 ? MirrorAxis.FRONT_BACK : MirrorAxis.LEFT_RIGHT;
+        }
+        int turns = source.facingEnabled()
+                ? Rotation90.fromFacing(destination.facing()).cwSteps() - Rotation90.fromFacing(source.facing()).cwSteps()
+                : 0;
+        SceneConfig placed = transform(scene, mirror, turns);
+        return source.halfEnabled() && source.topHalf() != destination.topHalf() ? flipVertical(placed) : placed;
+    }
 
     public static SceneConfig rotate(SceneConfig scene, Rotation90 rot) {
         return rotate(scene, rot == null ? 0 : rot.cwSteps());

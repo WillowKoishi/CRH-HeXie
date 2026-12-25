@@ -1,6 +1,8 @@
 package dev.hexie.renderer.iris.mixin;
 
 import dev.hexie.renderer.iris.IrisInstancedPatcher;
+import dev.hexie.renderer.iris.IrisInstancing;
+import java.util.EnumMap;
 import java.util.Map;
 import net.irisshaders.iris.pipeline.transform.PatchShaderType;
 import net.irisshaders.iris.pipeline.transform.TransformPatcher;
@@ -16,15 +18,18 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
  */
 @Mixin(value = TransformPatcher.class, remap = false)
 abstract class IrisInstancedMixin {
-    @Inject(method = "patchVanilla", at = @At("RETURN"))
+    @Inject(method = "patchVanilla", at = @At("RETURN"), cancellable = true)
     private static void hexie$injectInstancedMdi(CallbackInfoReturnable<Map<PatchShaderType, String>> cir) {
         Map<PatchShaderType, String> map = cir.getReturnValue();
         if (map == null) return;
         String vsh = map.get(PatchShaderType.VERTEX);
         if (vsh == null || vsh.isEmpty()) return;
-        String patched = IrisInstancedPatcher.patchVertexShader(vsh);
+        String patched = IrisInstancedPatcher.patchVertexShader(vsh, IrisInstancing.lightUnit());
         if (patched != vsh) {
-            map.put(PatchShaderType.VERTEX, patched);
+            // TransformPatcher caches the original map. Keep it independent of this GL context.
+            var copy = new EnumMap<>(map);
+            copy.put(PatchShaderType.VERTEX, patched);
+            cir.setReturnValue(copy);
         }
     }
 }

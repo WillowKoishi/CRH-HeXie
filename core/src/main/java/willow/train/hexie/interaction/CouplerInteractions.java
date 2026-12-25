@@ -351,7 +351,7 @@ final class CouplerInteractions {
                 return action(Kind.COUPLED, live && !consists.isEndpointConnected(firstTrain, firstEndpoint)
                         ? "开始挂接" : "已挂接");
             } catch (VehicleConstraintSolver.ConstraintFailure ex) {
-                return reject(ep.kind().isRigid() ? "车钩无法对齐" : "铰接盘无法对准铰接座正上方，请检查安装高度和位置");
+                return reject(ep.kind().isRigid() ? "车钩无法对齐" : "请将铰接盘与铰接座同高安装并对准中心");
             } catch (IllegalArgumentException | IllegalStateException ex) {
                 return reject(ex.getMessage() != null ? ex.getMessage() : "挂接失败");
             }
