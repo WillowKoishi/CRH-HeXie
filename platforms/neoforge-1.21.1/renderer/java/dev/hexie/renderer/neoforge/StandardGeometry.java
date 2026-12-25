@@ -19,6 +19,7 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.IdentityHashMap;
@@ -291,6 +292,9 @@ final class StandardGeometry {
         final long group;
         final RendererBackend.Section section;
         final RendererBackend.Submesh mesh;
+        final boolean sticker;
+        final long stickerLayer;
+        final String textureMaterial;
         final CompiledMesh sharedCompiled;
         final Pose localPose;
         // Mesh ranges use model-local indices. Deformations and ownership span the entire section.
@@ -301,10 +305,31 @@ final class StandardGeometry {
                   CompiledMesh sharedCompiled, Pose localPose, int triangleBase) {
             this.group = group;
             this.section = section;
+            String material = mesh.material();
+            // The placement ghost is in front of the images it will cut. Keep its
+            // tint and geometry, but draw it in the reserved preview layer.
+            boolean windowPreview = mesh.translucent() && "solid".equals(material) && isWindowPreview(section);
+            if (windowPreview && engine().route().tier() == RenderSettings.Tier.IRIS) {
+                // Some shader packs discard low vertex alpha on entity draws. Reuse
+                // the window atlas ramp to pass the original opacity as texture alpha.
+                material = "hexie:window_glass";
+                mesh = new RendererBackend.Submesh(material, mesh.start(), mesh.end(), mesh.argb(), true, mesh.style());
+            }
             this.mesh = mesh;
+            this.stickerLayer = windowPreview ? Long.MAX_VALUE : DecalDepthBias.layer(material);
+            this.sticker = stickerLayer != Long.MIN_VALUE;
+            this.textureMaterial = sticker && !windowPreview ? material.substring(0, 70) : material;
             this.sharedCompiled = sharedCompiled;
             this.localPose = localPose;
             this.triangleBase = triangleBase;
+        }
+
+        private static boolean isWindowPreview(RendererBackend.Section section) {
+            var models = section.revision().models();
+            if (models.size() != 1) return false;
+            String id = models.getFirst().geometryId();
+            return RendererBackend.WINDOW_PREVIEW.equals(id)
+                    || (RendererBackend.WINDOW_PREVIEW + "|layer=solid").equals(id);
         }
 
         int firstTriangle() {
@@ -376,7 +401,7 @@ final class StandardGeometry {
             this.first = first;
             group = first.group;
             section = first.section;
-            material = first.mesh.material();
+            material = first.textureMaterial;
             this.mergedSlices = mergedSlices;
             firstCutout = first.mesh.style().cutoutAlphaThreshold();
             laterCutout = firstCutout < 0 && mergedSlices != null ? nextCutout(mergedSlices) : -1;
@@ -687,11 +712,14 @@ final class StandardGeometry {
             return lastDraw;
         }
 
-        VanillaTypeArenaKey typeKey(Pass pass, ResourceLocation texture, String material, float cutout) {
+        VanillaTypeArenaKey typeKey(Pass pass, ResourceLocation texture, VanillaPassEntry part, float cutout) {
             if (typeKey == null || typeKey.arena != arena || drawPass != pass || drawTexture != texture
                     || drawCutout != cutout || !vanillaFormat) {
-                RenderType type = renderTypeFor(pass, texture, blockFormat, material, cutout);
-                typeKey = new VanillaTypeArenaKey(type, arena);
+                RenderType type = pass == Pass.TRANSLUCENT && !blockFormat && part.first.sticker
+                        ? DecalDepthBias.imageType(texture)
+                        : renderTypeFor(pass, texture, blockFormat, part.material, cutout);
+                typeKey = new VanillaTypeArenaKey(type, arena, pass == Pass.TRANSLUCENT
+                        ? part.first.stickerLayer : Long.MIN_VALUE);
                 drawPass = pass;
                 drawTexture = texture;
                 drawCutout = cutout;
@@ -701,20 +729,22 @@ final class StandardGeometry {
     }
 
     private record PreparedVanillaDraw(VanillaBatch batch, Pose pose) {}
-    private record VanillaTypeArenaKey(RenderType type, VanillaArena arena) {}
+    private record VanillaTypeArenaKey(RenderType type, VanillaArena arena, long stickerLayer) {}
 
     private static final class VanillaRenderGroup {
         final RenderType type;
         final VanillaArena arena;
+        final long stickerLayer;
         final boolean noCull;
         Map<Long, List<VanillaBatch>> staticByRegion;
         int staticDrawCount;
         List<PreparedVanillaDraw> dynamicDraws;
         List<PreparedVanillaDraw> mirroredDynamicDraws;
 
-        VanillaRenderGroup(RenderType type, VanillaArena arena, boolean noCull) {
-            this.type = type;
-            this.arena = arena;
+        VanillaRenderGroup(VanillaTypeArenaKey key, boolean noCull) {
+            this.type = key.type;
+            this.arena = key.arena;
+            this.stickerLayer = key.stickerLayer;
             this.noCull = noCull;
         }
 
@@ -1355,6 +1385,24 @@ final class StandardGeometry {
             for (int i = 0; i < gc.cutout.length; i++) CUTOUT_ENTRIES.add(gc.cutout[i]);
             for (int i = 0; i < gc.translucent.length; i++) TRANSLUCENT_ENTRIES.add(gc.translucent[i]);
         }
+        sortStickers(TRANSLUCENT_ENTRIES);
+    }
+
+    static void sortStickers(List<PassEntry> entries) {
+        // The list belongs to the section cache. Preserve non-image order and skip already sorted lists.
+        sortLayers(entries, e -> e.stickerLayer);
+    }
+
+    private static <T> void sortLayers(List<T> entries, java.util.function.ToLongFunction<T> layer) {
+        long previous = Long.MIN_VALUE;
+        for (int i = 0; i < entries.size(); i++) {
+            long next = layer.applyAsLong(entries.get(i));
+            if (next < previous) {
+                entries.sort(Comparator.comparingLong(layer));
+                return;
+            }
+            previous = next;
+        }
     }
 
     // The general pass has already resolved each range, layer, style and local transform.
@@ -1388,6 +1436,7 @@ final class StandardGeometry {
             Collections.addAll(VANILLA_CUTOUT_ENTRIES, vc.cutout);
             Collections.addAll(VANILLA_TRANSLUCENT_ENTRIES, vc.translucent);
         }
+        sortLayers(VANILLA_TRANSLUCENT_ENTRIES, e -> e.first.stickerLayer);
     }
 
     private static boolean hasAnyTranslucentGroupTint(RendererBackend.Snapshot scene) {
@@ -1437,6 +1486,7 @@ final class StandardGeometry {
                 Collections.addAll(out, vc.cutout);
             }
         }
+        if (pass == Pass.TRANSLUCENT) sortLayers(out, e -> e.first.stickerLayer);
         return out;
     }
 
@@ -2044,9 +2094,9 @@ final class StandardGeometry {
             FullDrawCommands.Draw draw = part.sharedCompiled != null && deformed == null
                     ? shared(part, pose, style) : dynamic(part, pose, style, deformed);
             if (draw == null) return;
-            int texture = textures.getTexture(resolveTexture(part.mesh.material(), pass)).getId();
+            int texture = textures.getTexture(resolveTexture(part.textureMaterial, pass)).getId();
             if (commands == null) commands = new FullDrawCommands();
-            commands.add(texture, draw);
+            commands.add(texture, part.sticker, draw);
         }
 
         private FullDrawCommands.Draw shared(PassEntry part, Pose pose, InstanceStyle style) {
@@ -2176,6 +2226,7 @@ final class StandardGeometry {
                     styled ? styledBase : plainBase, INSTANCE_BYTES);
             if (styled) bindStyleBuffer(fullStyleRing.currentBuffer(), styleOffset);
             boolean mirrored = false;
+            boolean biased = false;
             int texture = -1;
             try {
                 for (int i = first; i < limit; i++) {
@@ -2189,10 +2240,12 @@ final class StandardGeometry {
                         program.selectTexture(translucent, texture == atlas);
                         RenderSystem.bindTexture(texture);
                     }
+                    biased = DecalDepthBias.select(biased, translucent && range.sticker());
                     glMultiDrawElementsIndirect(GL_TRIANGLES, GL_UNSIGNED_INT,
                             cmdOffset + (long) range.first() * CMD_BYTES, range.count(), CMD_BYTES);
                 }
             } finally {
+                if (biased) DecalDepthBias.disable();
                 if (mirrored) glFrontFace(GL_CCW);
                 disableStyleBinding();
             }
@@ -3497,6 +3550,9 @@ final class StandardGeometry {
 
     static RenderType renderTypeFor(Pass layer, ResourceLocation texLoc, boolean useBlockFormat,
                                     String material, float cutoutAlphaThreshold) {
+        if (layer == Pass.TRANSLUCENT && !useBlockFormat && DecalDepthBias.isSticker(material)) {
+            return DecalDepthBias.imageType(texLoc);
+        }
         if (cutoutAlphaThreshold < 0.0f || layer == Pass.TRANSLUCENT || layer == Pass.SHADOW_TRANSLUCENT) {
             return renderTypeFor(layer, texLoc, useBlockFormat, material);
         }
@@ -3708,16 +3764,17 @@ final class StandardGeometry {
             float effectiveCutout = vpe.cutout(groupStyle);
             boolean flipsWinding = pose != Pose.IDENTITY && pose.flipsWinding();
             if (!batch.blockFormat && !shadow && pass != Pass.TRANSLUCENT) needEntityLight = true;
-            var groupKey = batch.typeKey(pass, texLoc, vpe.material, effectiveCutout);
+            var groupKey = batch.typeKey(pass, texLoc, vpe, effectiveCutout);
             RenderType type = groupKey.type;
             boolean groupNoCull = pass == Pass.CUTOUT || pass == Pass.SHADOW_CUTOUT
                     || (effectiveCutout > 0.0f && pass != Pass.TRANSLUCENT && pass != Pass.SHADOW_TRANSLUCENT);
             VanillaRenderGroup grp = lastGroup;
-            if (grp == null || grp.type != type || grp.arena != batch.arena) {
+            if (grp == null || grp.type != type || grp.arena != batch.arena
+                    || grp.stickerLayer != groupKey.stickerLayer) {
                 if (byType == null) byType = new LinkedHashMap<>();
                 grp = byType.get(groupKey);
                 if (grp == null) {
-                    grp = new VanillaRenderGroup(type, batch.arena, groupNoCull);
+                    grp = new VanillaRenderGroup(groupKey, groupNoCull);
                     byType.put(groupKey, grp);
                 }
                 lastGroup = grp;

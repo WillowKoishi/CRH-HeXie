@@ -62,8 +62,7 @@ final class VehicleRuntimeConsistOps {
             }
         }
         added.installConnections(links);
-        UUID anchor = definitions.get(0).referenceBogey().id();
-        Solution solved = added.solver.solve(definitions, links, proposed, Map.of(anchor, proposed.get(anchor)), null);
+        Solution solved = added.solver.solve(definitions, links, proposed, added.pins(proposed), null);
         if (!solved.brokenConnections().isEmpty()) throw new IllegalStateException("COUPLER_OVERREACH");
         added.commit(solved);
         return added;

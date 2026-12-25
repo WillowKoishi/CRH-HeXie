@@ -57,7 +57,7 @@ public final class Crh1aPack implements RollingStockPack {
 
     /** {@code crh1a_endface}: {@code allowsAdapters=true, requiresReadyState=false, hasStateDrivenRelease=false, directOnly=false}. */
     public static final CouplerPolicy ENDFACE_COUPLER_POLICY = new CouplerPolicy(
-            ENDFACE_ID, CouplerAdapterRules.CRH1A_SEMIPERMANENT_MODEL, true, false, false, false, 0.125);
+            ENDFACE_ID, CouplerAdapterRules.CRH1A_SEMIPERMANENT_MODEL, true, false, false, false, 0.5);
 
     /** {@code scharfenberg_coupler}: {@code allowsAdapters=false, requiresReadyState=false, hasStateDrivenRelease=false, directOnly=true}. */
     public static final CouplerPolicy SCHARFENBERG_COUPLER_POLICY = new CouplerPolicy(

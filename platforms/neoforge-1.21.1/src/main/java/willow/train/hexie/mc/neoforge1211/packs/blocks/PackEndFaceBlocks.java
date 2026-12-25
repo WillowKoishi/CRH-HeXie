@@ -260,7 +260,7 @@ public final class PackEndFaceBlocks {
         }
 
         public double maxExtension() {
-            return 2.0 * (MAX_BELLOWS_THICKNESS - (BELLOWS_BASE_Z - BELLOWS_FRONT_Z));
+            return Crh1aPack.ENDFACE_COUPLER_POLICY.maxExtension();
         }
 
         @Override
@@ -405,7 +405,7 @@ public final class PackEndFaceBlocks {
         }
 
         public double maxExtension() {
-            return 2.0 * (MAX_BELLOWS_THICKNESS - (BELLOWS_BASE_Z - BELLOWS_FRONT_Z));
+            return Crh2aPack.ENDFACE_COUPLER_POLICY.maxExtension();
         }
 
         @Override
@@ -507,7 +507,7 @@ public final class PackEndFaceBlocks {
         }
 
         public double maxExtension() {
-            return 2.0 * (BELLOWS_FRONT_Z - BELLOWS_MAX_REACH_Z);
+            return Carriage25Pack.ENDFACE_MAX_EXTENSION;
         }
 
         @Override

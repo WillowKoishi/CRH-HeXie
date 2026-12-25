@@ -33,6 +33,7 @@
     "MixinDrivingConsoleLook",
     "MixinCarriageEntityMove",
     "MixinCarriageLivingWalkState",
+    "MixinCarriagePlayerPose",
     "MixinCarriagePlayerRenderer",
     "MixinCarriagePlayerTerrain",
     "MixinCarriageWorldTeleport",

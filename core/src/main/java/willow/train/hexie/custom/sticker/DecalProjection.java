@@ -19,7 +19,8 @@ public final class DecalProjection {
     private static final double EPS = 1e-9;
     /** Distance in blocks on each side of the hit plane, independent of image rotation and zoom. */
     public static final double MAX_DEPTH = 4.0;
-    private static final double BIAS = 0.003;
+    /** Lift along the projector axis, also used to compare brush hits on a shared surface. */
+    public static final double BIAS = 0.003;
     /** The block compiler lifts tinted overlays to avoid z fighting. This is not physical depth. */
     public static final double TINT_LAYER_OFFSET = 0.0005;
     private static final double PLANE_EPS = 1e-7;

@@ -1965,7 +1965,7 @@ public final class NeoForgeWorldRenderBridge {
                 surfOff = best;
             }
         }
-        String geomId = "hexie:ghost_sticker_window";
+        String geomId = dev.hexie.renderer.mc.RendererBackend.WINDOW_PREVIEW;
         long rev = Math.max(1L, Objects.hash(
                 preview.anchorCell(), preview.facing(), preview.window(),
                 surfaceQuads.size(), surfaceSig, Math.round(surfOff * 1000.0)));

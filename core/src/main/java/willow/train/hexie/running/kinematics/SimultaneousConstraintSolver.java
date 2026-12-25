@@ -442,7 +442,8 @@ final class SimultaneousConstraintSolver {
                 endpoints.put(second, b);
             }
             if (VehicleConstraintSolver.length(a.complete().subtract(b.complete()))
-                    > link.first().maxExtension() + link.second().maxExtension() + VehicleConstraintSolver.POSITION_TOLERANCE) {
+                    > VehicleConstraintSolver.allowedCouplerGap(link.first(), link.second())
+                    + VehicleConstraintSolver.POSITION_TOLERANCE) {
                 throw new ConstraintFailure("Coupled heads exceed their extension after vertical-axis rotation");
             }
         }
@@ -586,7 +587,7 @@ final class SimultaneousConstraintSolver {
     record TrackReference(TrackGeometry.Sample sample, BodyPose frame) {}
 
     record Link(CouplingEndpoint first, CouplingEndpoint second, double length, int row) {
-        double maximumLength() { return length() + first.maxExtension() + second.maxExtension(); }
+        double maximumLength() { return length() + VehicleConstraintSolver.allowedCouplerGap(first, second); }
         int rowCount() { return maximumLength() < 1e-12 ? 3 : 1; }
     }
 

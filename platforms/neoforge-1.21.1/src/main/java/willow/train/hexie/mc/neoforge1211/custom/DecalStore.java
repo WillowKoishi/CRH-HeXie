@@ -69,24 +69,30 @@ public final class DecalStore {
                 trains.computeIfAbsent(space, key -> new ArrayList<>()).add(piece);
             }
         }
+        // The same click may cross chunks, moving parts, and imported vehicles.
+        long highest = 0;
         for (var e : counts.entrySet()) {
             var chunk = e.getKey();
-            if (chunk.hasData(StickerAttachments.CHUNK_STICKERS.get())
-                    && chunk.getData(StickerAttachments.CHUNK_STICKERS.get()).index().size() + e.getValue()
-                    > CustomNetOps.MAX_STICKERS_PER_CHUNK) return false;
+            if (!chunk.hasData(StickerAttachments.CHUNK_STICKERS.get())) continue;
+            var index = chunk.getData(StickerAttachments.CHUNK_STICKERS.get()).index();
+            if (index.size() + e.getValue() > CustomNetOps.MAX_STICKERS_PER_CHUNK) return false;
+            highest = Math.max(highest, index.highestDecalLayer());
         }
         for (var e : trains.entrySet()) {
             if (e.getKey().allAttachments().size() + e.getValue().size()
                     > CarriageInteractionProtocol.MAX_ATTACHMENTS) return false;
+            highest = Math.max(highest, e.getKey().highestDecalLayer());
         }
+        long layer = LayerSequence.next(level, highest);
+        if (layer == 0) return false;
         for (var piece : placement.pieces()) {
-            if (piece.carriage() == null) StickerServerStore.upsert(level, placement.entry(piece));
+            if (piece.carriage() == null) StickerServerStore.upsert(level, placement.entry(piece, layer));
         }
         Set<String> hash = Set.of(placement.image().imageHash());
         trains.forEach((space, pieces) -> {
             space.runBulkStructureEdit(() -> {
                 for (var piece : pieces) {
-                    var entry = placement.entry(piece);
+                    var entry = placement.entry(piece, layer);
                     space.putAttachment(piece.owner(), AttachmentData.sticker(entry.toAttachmentPayload()));
                     FreePaintServerStore.upsertCarriageStickerHashes(space.spaceId(), entry.id(), hash);
                 }
@@ -219,6 +225,34 @@ public final class DecalStore {
         if (found) {
             var erased = Erasures.get(level);
             if (erased.ids.add(id)) erased.setDirty();
+        }
+    }
+
+    /** One counter across dimensions and restarts. Keep it separate from the potentially large erasure list. */
+    private static final class LayerSequence extends SavedData {
+        private static final Factory<LayerSequence> FACTORY = new Factory<>(LayerSequence::new, LayerSequence::load);
+        private long last;
+
+        static long next(ServerLevel level, long highest) {
+            var data = level.getServer().overworld().getDataStorage().computeIfAbsent(FACTORY, "hexie_decal_layers");
+            long previous = Math.max(data.last, highest);
+            if (previous >= Long.MAX_VALUE - 1) return 0; // The preview owns the final layer.
+            // The time floor reduces collisions between templates imported from different worlds.
+            // The saved counter establishes ordering even within one millisecond or after clock changes.
+            data.last = Math.max(previous + 1, System.currentTimeMillis());
+            data.setDirty();
+            return data.last;
+        }
+
+        private static LayerSequence load(CompoundTag tag, HolderLookup.Provider registries) {
+            var data = new LayerSequence();
+            data.last = tag.getLong("Last");
+            return data;
+        }
+
+        @Override public CompoundTag save(CompoundTag tag, HolderLookup.Provider registries) {
+            tag.putLong("Last", last);
+            return tag;
         }
     }
 

@@ -239,7 +239,8 @@ public final class CellPayloadBinaryCodec {
         try {
             return switch (tag) {
                 case AttachmentPayload.TAG_STICKER -> readStickerAttachment(in);
-                case AttachmentPayload.TAG_DECAL_FRAGMENT -> readFragment(in);
+                case AttachmentPayload.TAG_DECAL_FRAGMENT -> readFragment(in, false);
+                case AttachmentPayload.TAG_LAYERED_DECAL_FRAGMENT -> readFragment(in, true);
                 case AttachmentPayload.TAG_SIGNAGE -> readSignageAttachment(in);
                 case AttachmentPayload.TAG_OPAQUE -> readOpaqueAttachment(in);
                 case AttachmentPayload.TAG_BOGEY -> readBogeyAttachment(in);
@@ -1204,7 +1205,8 @@ public final class CellPayloadBinaryCodec {
     /** Read a tagged network sticker. Reject other attachment types before decoding any fields. */
     public static StickerAttachmentPayload readExpectedSticker(DataInput in) throws IOException {
         return switch (in.readUnsignedByte()) {
-            case AttachmentPayload.TAG_DECAL_FRAGMENT -> readFragment(in);
+            case AttachmentPayload.TAG_DECAL_FRAGMENT -> readFragment(in, false);
+            case AttachmentPayload.TAG_LAYERED_DECAL_FRAGMENT -> readFragment(in, true);
             case AttachmentPayload.TAG_STICKER -> readStickerAttachment(in);
             default -> throw new IOException("Expected sticker payload");
         };
@@ -1226,11 +1228,12 @@ public final class CellPayloadBinaryCodec {
         var f = s.fragment();
         out.writeLong(f.placementId().getMostSignificantBits());
         out.writeLong(f.placementId().getLeastSignificantBits());
+        if (f.layer() != 0) out.writeLong(f.layer());
         writeUtf(out, f.partKey(), 1024);
         f.mesh().write(out);
     }
 
-    private static StickerAttachmentPayload readFragment(DataInput in) throws IOException {
+    private static StickerAttachmentPayload readFragment(DataInput in, boolean layered) throws IOException {
         UUID id = new UUID(in.readLong(), in.readLong());
         Face facing = readEnumUnchecked(in, Face.class, "Face");
         Cell anchor = new Cell(in.readInt(), in.readInt(), in.readInt());
@@ -1239,8 +1242,9 @@ public final class CellPayloadBinaryCodec {
         in.readFully(hash);
         var decal = new DecalParams(java.util.HexFormat.of().formatHex(hash),
                 in.readFloat(), in.readFloat(), in.readFloat(), 0, 0);
-        var patch = new DecalFragment(new UUID(in.readLong(), in.readLong()), readUtf(in, 1024),
-                DecalFragment.Mesh.read(in));
+        UUID placement = new UUID(in.readLong(), in.readLong());
+        long layer = layered ? in.readLong() : 0;
+        var patch = new DecalFragment(placement, readUtf(in, 1024), DecalFragment.Mesh.read(in), layer);
         return new StickerAttachmentPayload(id, StickerAttachmentPayload.Kind.DECAL, facing, anchor,
                 WindowParams.DEFAULT, decal, revision, patch);
     }

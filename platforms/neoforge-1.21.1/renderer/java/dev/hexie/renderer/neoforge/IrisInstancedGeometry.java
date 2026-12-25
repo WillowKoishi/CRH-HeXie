@@ -69,7 +69,8 @@ final class IrisInstancedGeometry {
 
     // The main translucent pass also draws tinted solid/cutout parts. Shadows already
     // drew those parts, so keep them separate from the group's actual glass.
-    private record BucketKey(RenderType type, boolean mirrored, boolean styled, boolean fixedBucket, boolean mainOnly) {}
+    private record BucketKey(RenderType type, boolean mirrored, boolean styled, boolean fixedBucket,
+                             boolean mainOnly, long stickerLayer) {}
 
     private static final class SharedSlot {
         IndexedLodMesh.UploadKey temporaryKey;
@@ -906,6 +907,7 @@ final class IrisInstancedGeometry {
         final boolean styled;
         final boolean fixedBucket;
         final boolean mainOnly;
+        final long stickerLayer;
         final ArrayList<CompiledGroup> groups = new ArrayList<>();
         final Map<IrisArena, ArenaUploadState> arenaStates = new IdentityHashMap<>(2);
         int liveGroupCount;
@@ -923,6 +925,7 @@ final class IrisInstancedGeometry {
             styled = key.styled();
             fixedBucket = key.fixedBucket();
             mainOnly = key.mainOnly();
+            stickerLayer = key.stickerLayer();
         }
 
         void addGroup(CompiledGroup cg) {
@@ -1032,6 +1035,7 @@ final class IrisInstancedGeometry {
         }
         final Map<BucketKey, RenderTypeBucket> bucketMap = new LinkedHashMap<>();
         RenderTypeBucket[] buckets = new RenderTypeBucket[0];
+        RenderTypeBucket[] mainBuckets = buckets;
         boolean bucketsArrayDirty;
 
         @Override
@@ -1045,7 +1049,7 @@ final class IrisInstancedGeometry {
             bucketMap.clear();
             resetLayer();
             streamCandidates.clear();
-            buckets = new RenderTypeBucket[0];
+            mainBuckets = buckets = new RenderTypeBucket[0];
             dynamicDecalMaterials = new String[0];
             entityLightGroupCount = 0;
             bucketsArrayDirty = false;
@@ -1329,7 +1333,7 @@ final class IrisInstancedGeometry {
                 CompiledMesh cm = resolveCompiled(pe);
                 if (cm == null || cm.isEmpty()) continue;
                 validEntries++;
-                String mat = pe.mesh.material();
+                String mat = pe.textureMaterial;
                 if (mat.startsWith("decal:")) {
                     hasDecal = true;
                 }
@@ -1344,7 +1348,8 @@ final class IrisInstancedGeometry {
                 boolean partStyled = groupHasStyle || !partStyle.isDefault();
                 boolean mainOnly = includeOpaque && l != 2;
                 if (mainOnly) mainOnlyEntries++;
-                BucketKey bk = new BucketKey(rt, localMirrored, partStyled, fixedWorld, mainOnly);
+                // Reusing the same image between other layers must not merge its draws.
+                BucketKey bk = new BucketKey(rt, localMirrored, partStyled, fixedWorld, mainOnly, pe.stickerLayer);
 
                 byBucket.computeIfAbsent(bk, k -> new ArrayList<>(4)).add(new ResolvedPart(pe, cm, partStyle));
             }
@@ -1406,8 +1411,24 @@ final class IrisInstancedGeometry {
                 });
             }
             cache.buckets = arr;
+            cache.mainBuckets = cache == LAYER_CACHES[2] ? orderStickers(arr) : arr;
             cache.bucketsArrayDirty = false;
         }
+    }
+
+    // Keep the shadow order and GPU resources shared. The main view only reorders
+    // the non-atlas prefix, leaving block glass and panel covers in their own passes.
+    private static RenderTypeBucket[] orderStickers(RenderTypeBucket[] buckets) {
+        int end = 0;
+        boolean ordered = true;
+        while (end < buckets.length && PanelGlassRenderType.translucentOrder(buckets[end].type) == 0) {
+            if (end > 0 && buckets[end].stickerLayer < buckets[end - 1].stickerLayer) ordered = false;
+            end++;
+        }
+        if (ordered) return buckets;
+        var main = buckets.clone();
+        Arrays.sort(main, 0, end, Comparator.comparingLong(b -> b.stickerLayer));
+        return main;
     }
 
     private static void collectDecals(StandardGeometry.GroupBucketCache gbc, int layerIdx,
@@ -1417,7 +1438,7 @@ final class IrisInstancedGeometry {
         for (int l = firstLayer; l <= lastLayer; l++) {
             var arr = gbc.entriesForLayer(l);
             for (int i = 0; i < arr.length; i++) {
-                String m = arr[i].mesh.material();
+                String m = arr[i].textureMaterial;
                 if (m.startsWith("decal:")) out.add(m);
             }
         }
@@ -1557,6 +1578,7 @@ final class IrisInstancedGeometry {
         private final float[] planes;
         private final boolean shadow, opaque, translucent, forceNoCull;
         private final Set<Long> fallback;
+        private boolean deferStickers;
         private final boolean dsa = GL.getCapabilities().OpenGL45;
         private final boolean current;
         private final long clearGen, poseVersion, viewRevision, passNumber;
@@ -1593,7 +1615,7 @@ final class IrisInstancedGeometry {
             }
             ensureActiveScratch(cache.buckets.length);
             try (var cull = new CullPass(eye, planes, shadow, dsa)) {
-                for (RenderTypeBucket bucket : cache.buckets) {
+                for (RenderTypeBucket bucket : shadow ? cache.buckets : cache.mainBuckets) {
                     if (bucket.livePartCount <= 0 || (shadow && bucket.mainOnly)) continue;
                     if (bucket.shouldCompact()) bucket.compact();
                     if (bucket.groups.isEmpty()) continue;
@@ -1704,6 +1726,7 @@ final class IrisInstancedGeometry {
                 group.streams.get(arena).update(group, scene.deformed().get(id), scene.deformedNormals().get(id));
             } else if (group.deformedInPass == passNumber) {
                 fallback.add(id);
+                if (!shadow && group.bucket.stickerLayer != Long.MIN_VALUE) deferStickers = true;
                 return false;
             }
             return true;
@@ -1777,13 +1800,17 @@ final class IrisInstancedGeometry {
                 for (int start = 0; start < activeCount;) {
                     RenderType raw = activeBucketsScratch[start].type;
                     RenderType layer = PanelGlassRenderType.forPass(raw, shadow);
+                    boolean sticker = !shadow && activeBucketsScratch[start].stickerLayer != Long.MIN_VALUE;
                     int end = start + 1;
-                    while (end < activeCount && activeBucketsScratch[end].type == raw) end++;
-                    // CPU text draws must precede their glass covers.
-                    if (layer == PanelGlassRenderType.COVER && !fallback.isEmpty()) {
+                    while (end < activeCount && activeBucketsScratch[end].type == raw
+                            && (shadow || (activeBucketsScratch[end].stickerLayer != Long.MIN_VALUE) == sticker)) end++;
+                    // Fallback draws run last. Never draw an upper sticker before a deferred lower one.
+                    // CPU text draws must also precede their glass covers.
+                    if ((sticker && deferStickers) || (layer == PanelGlassRenderType.COVER && !fallback.isEmpty())) {
                         defer(start, end);
                     } else if (!drawLayer(layer, start, end, modelView, activeProjection, grid)) {
                         if (start == 0) return false;
+                        if (sticker) deferStickers = true;
                         defer(start, end);
                     }
                     start = end;
@@ -1868,13 +1895,15 @@ final class IrisInstancedGeometry {
 
         private void drawBuckets(ProgLocs locs, int start, int end) {
             boolean mirrored = false;
+            boolean biased = false;
             int lastStyle = -1;
             try {
                 for (int i = start; i < end; i++) {
                     ArenaUploadState state = activeStatesScratch[i];
                     BucketGpuState gpu = state.gpu;
                     int ring = activeRingScratch[i];
-                    boolean styled = activeBucketsScratch[i].styled && locs.locStyled >= 0;
+                    RenderTypeBucket bucket = activeBucketsScratch[i];
+                    boolean styled = bucket.styled && locs.locStyled >= 0;
                     if (locs.locStyled >= 0) {
                         int style = styled ? 1 : 0;
                         if (lastStyle != style) {
@@ -1889,11 +1918,21 @@ final class IrisInstancedGeometry {
                     }
                     activeArenasScratch[i].bindVao(gpu.visibleInstVbo[ring], 0, styled, seqStyleIdxVbo, seqStyleIdxGen);
                     glBindBuffer(GL_DRAW_INDIRECT_BUFFER, gpu.activeCmdSsbo[ring]);
+                    boolean sticker = !shadow && bucket.stickerLayer != Long.MIN_VALUE;
+                    if (sticker != biased) {
+                        biased = DecalDepthBias.select(biased, sticker);
+                        // Test against the host, but never hide the next sticker layer.
+                        RenderSystem.depthMask(!sticker);
+                    }
                     glMultiDrawElementsIndirect(GL_TRIANGLES, GL_UNSIGNED_INT, 0L, state.modelCount, CMD_BYTES);
                     ClientRenderState.timings.mdiCommands += state.modelCount;
                     ClientRenderState.timings.mdiBuckets++;
                 }
             } finally {
+                if (biased) {
+                    RenderSystem.depthMask(true);
+                    DecalDepthBias.disable();
+                }
                 if (mirrored) glFrontFace(GL_CCW);
             }
         }

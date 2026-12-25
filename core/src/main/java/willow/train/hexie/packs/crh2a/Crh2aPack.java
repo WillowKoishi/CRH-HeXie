@@ -50,7 +50,7 @@ public final class Crh2aPack implements RollingStockPack {
 
     /** The end face inherits adapter support from {@code CouplerBlock}. */
     public static final CouplerPolicy ENDFACE_COUPLER_POLICY = new CouplerPolicy(
-            ENDFACE_ID, CouplerAdapterRules.CRH2_SEMIAUTO_MODEL, true, false, false, false, 0.125);
+            ENDFACE_ID, CouplerAdapterRules.CRH2_SEMIAUTO_MODEL, true, false, false, false, 0.5);
 
     public static Optional<CouplerPolicy> couplerPolicy(BlockId id) {
         if (AUTO_COUPLER_ID.equals(id)) return Optional.of(AUTO_COUPLER_POLICY);

@@ -10,15 +10,14 @@ import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 import willow.train.hexie.compat.create.shadow.HexieShadowTrain;
-import willow.train.hexie.compat.create.shadow.RailwaysCoupling;
 
+/** S&R may observe shadow trains. Its track couplers must leave both trains untouched. */
 @Pseudo
 @Mixin(targets = "com.railwayteam.railways.content.coupling.TrainUtils", remap = false)
 public abstract class MixinSnrCoupler {
     @Inject(method = "splitTrain", at = @At("HEAD"), cancellable = true, require = 0)
     private static void hexie$split(Train train, int count, CallbackInfoReturnable<Train> ci) {
-        if (train instanceof HexieShadowTrain shadow) {
-            RailwaysCoupling.split(shadow, count);
+        if (train instanceof HexieShadowTrain) {
             ci.setReturnValue(train);
         }
     }
@@ -27,7 +26,6 @@ public abstract class MixinSnrCoupler {
             at = @At("HEAD"), cancellable = true, require = 0)
     private static void hexie$combine(Train a, Train b, Vec3 pos, Level level, int spacing, CallbackInfoReturnable<Train> ci) {
         if (a instanceof HexieShadowTrain || b instanceof HexieShadowTrain) {
-            if (level != null && !level.isClientSide()) RailwaysCoupling.combine(a, b, level.getGameTime());
             ci.setReturnValue(a);
         }
     }

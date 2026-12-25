@@ -188,7 +188,8 @@ final class VehicleRuntimeCheckpoints {
                 throw new IllegalArgumentException("Connected checkpoint carriages have different velocities");
             }
             if (VehicleRuntime.endpointGap(runtime.placement, connection.first(), connection.second())
-                    > runtime.endpoint(connection.first()).maxExtension() + runtime.endpoint(connection.second()).maxExtension()
+                    > VehicleConstraintSolver.allowedCouplerGap(
+                            runtime.endpoint(connection.first()), runtime.endpoint(connection.second()))
                     + VehicleRuntime.PLACEMENT_TOLERANCE) {
                 throw new IllegalArgumentException("Checkpoint connected endpoints exceed their extension range");
             }

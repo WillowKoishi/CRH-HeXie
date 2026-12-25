@@ -48,13 +48,13 @@ public final class BlockMotionSweep {
             double first = 1.0;
             for (int i = 0; i < end; i += 6) {
                 enter = Double.NEGATIVE_INFINITY;
-                exit = hit < 0 ? 1.0 : Math.nextUp(first);
+                exit = 1.0;
                 axis = -1;
                 entryFaces = 0;
                 // At a tile seam prefer the flush face to the adjoining box's corner. Otherwise
                 // the order of voxel boxes can stop motion parallel to a continuous wall or floor.
                 if (slab(i + 2, y, dy, 1) && slab(i, x, dx, 0) && slab(i + 4, z, dz, 2)
-                        && enter >= 0.0 && (enter < first || entryFaces < bestFaces)) {
+                        && enter >= 0.0 && (enter < first || (enter == first && entryFaces < bestFaces))) {
                     first = enter;
                     hit = axis;
                     bestFaces = entryFaces;

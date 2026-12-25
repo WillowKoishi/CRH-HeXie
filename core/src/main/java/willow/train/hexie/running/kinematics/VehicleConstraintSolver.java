@@ -38,6 +38,16 @@ public final class VehicleConstraintSolver {
     private List<SolveStep> cachedTreeOrder;
     private boolean hasCachedTreeOrder;
     public static final double POSITION_TOLERANCE = 1e-5;
+    /** Minimum per-endpoint over-extension allowance for rigid couplers across all 3D directions. */
+    public static final double MIN_RIGID_MAX_EXTENSION = CouplingEndpoint.DEFAULT_MAX_EXTENSION;
+
+    public static double effectiveMaxExtension(CouplingEndpoint endpoint) {
+        return endpoint.effectiveMaxExtension();
+    }
+
+    public static double allowedCouplerGap(CouplingEndpoint first, CouplingEndpoint second) {
+        return CouplingEndpoint.allowedGap(first, second);
+    }
 
     final TrackPath path;
 
@@ -133,7 +143,16 @@ public final class VehicleConstraintSolver {
     }
 
     public static final class ConstraintFailure extends RuntimeException {
-        public ConstraintFailure(String message) { super(message); }
+        final boolean rigidLinkOverextension;
+
+        public ConstraintFailure(String message) {
+            this(message, false);
+        }
+
+        ConstraintFailure(String message, boolean rigidLinkOverextension) {
+            super(message);
+            this.rigidLinkOverextension = rigidLinkOverextension;
+        }
     }
 
     public Solution solve(List<CarriageDefinition> definitions, List<CouplingConnection> connections,
@@ -173,6 +192,7 @@ public final class VehicleConstraintSolver {
         var bogeys = new LinkedHashMap<UUID, BogeyPosition>();
         var endpoints = new LinkedHashMap<UUID, EndpointPose>();
         var broken = new ArrayList<CouplingConnection>();
+        Map<UUID, Double> workingProposed = previous == null ? new HashMap<>(proposedDistances) : proposedDistances;
         for (SolveStep step : ordered) {
             var localPins = new HashMap<UUID, Double>();
             CarriageDefinition first = step.carriages().get(0);
@@ -181,15 +201,99 @@ public final class VehicleConstraintSolver {
             }
             FixedEndpoint fixed = step.parent() == null ? null
                     : new FixedEndpoint(step.parentEndpoint(), bodies.get(step.parent().id()), step.parent());
-            Solution part = step.carriages().size() == 1
-                    ? solveCarriage(first, step.links(), proposedDistances, localPins, previous, fixed)
-                    : simultaneous.solve(step.carriages(), step.links(), proposedDistances, localPins, previous, fixed);
+            if (previous == null && step.parent() != null) {
+                double parentShift = parentSolvedShift(step.parent(), proposedDistances, bogeys);
+                if (Math.abs(parentShift) > POSITION_TOLERANCE) {
+                    for (CarriageDefinition car : step.carriages()) {
+                        for (BogeyDefinition bogey : car.bogeys()) {
+                            Double p = proposedDistances.get(bogey.id());
+                            if (p != null) {
+                                workingProposed.put(bogey.id(), MathClamp.clamp(p + parentShift,
+                                        path.minimumDistance(), path.maximumDistance()));
+                            }
+                        }
+                    }
+                }
+            }
+            Solution part = solveStep(step, workingProposed, localPins, previous, fixed);
             bodies.putAll(part.bodyPoses());
             bogeys.putAll(part.bogeyPositions());
             endpoints.putAll(part.endpointPoses());
             broken.addAll(part.brokenConnections());
+            if (previous == null) {
+                part.bogeyPositions().forEach((id, pos) -> {
+                    if (!pos.seatDriven()) workingProposed.put(id, pos.distance());
+                });
+            }
         }
         return new Solution(bodies, bogeys, endpoints, broken);
+    }
+
+    private Solution solveStep(SolveStep step, Map<UUID, Double> proposed, Map<UUID, Double> localPins,
+                               Solution previous, FixedEndpoint fixed) {
+        CarriageDefinition first = step.carriages().get(0);
+        if (step.carriages().size() == 1) {
+            return solveCarriage(first, step.links(), proposed, localPins, previous, fixed);
+        }
+        if (fixed != null && fixed.definition().kind().isRigid()) {
+            try {
+                return simultaneous.solve(step.carriages(), step.links(), proposed, localPins, previous, fixed);
+            } catch (ConstraintFailure failure) {
+                if (!failure.rigidLinkOverextension) throw failure;
+                return solveDetachedArticulated(step, proposed, previous, fixed);
+            }
+        }
+        return simultaneous.solve(step.carriages(), step.links(), proposed, localPins, previous, fixed);
+    }
+
+    private Solution solveDetachedArticulated(SolveStep step, Map<UUID, Double> proposed,
+                                              Solution previous, FixedEndpoint fixed) {
+        UUID parentEpId = fixed.definition().id();
+        CouplingConnection parentLink = null;
+        var internalLinks = new ArrayList<CouplingConnection>(step.links().size());
+        for (CouplingConnection link : step.links()) {
+            if (parentLink == null && (link.first().equals(parentEpId) || link.second().equals(parentEpId))) {
+                parentLink = link;
+            } else {
+                internalLinks.add(link);
+            }
+        }
+        if (parentLink == null) {
+            throw new ConstraintFailure("Coupled heads exceed their extension after vertical-axis rotation");
+        }
+        var driven = CarriageDefinition.linkedPlateIds(step.carriages(), internalLinks);
+        BogeyDefinition anchor = null;
+        for (CarriageDefinition car : step.carriages()) {
+            for (BogeyDefinition bogey : car.bogeys()) {
+                if (!driven.contains(bogey.id())) {
+                    anchor = bogey;
+                    break;
+                }
+            }
+            if (anchor != null) break;
+        }
+        if (anchor == null) {
+            throw new ConstraintFailure("Coupled heads exceed their extension after vertical-axis rotation");
+        }
+        Double anchorDist = proposed.get(anchor.id());
+        if (anchorDist == null || !Double.isFinite(anchorDist)) {
+            throw new ConstraintFailure("Missing rail anchor for detached articulated consist");
+        }
+        Solution free = simultaneous.solve(step.carriages(), internalLinks, proposed,
+                Map.of(anchor.id(), anchorDist), previous, null);
+        return new Solution(free.bodyPoses(), free.bogeyPositions(), free.endpointPoses(), List.of(parentLink));
+    }
+
+    private static double parentSolvedShift(CarriageDefinition parent, Map<UUID, Double> originalProposed,
+                                            Map<UUID, BogeyPosition> solvedBogeys) {
+        for (BogeyDefinition bogey : parent.bogeys()) {
+            BogeyPosition solved = solvedBogeys.get(bogey.id());
+            Double orig = originalProposed.get(bogey.id());
+            if (solved != null && !solved.seatDriven() && orig != null && Double.isFinite(orig)) {
+                return solved.distance() - orig;
+            }
+        }
+        return 0.0;
     }
 
     private List<SolveStep> cachedTreeOrder(List<CarriageDefinition> definitions,

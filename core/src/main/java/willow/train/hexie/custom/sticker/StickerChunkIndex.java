@@ -43,6 +43,7 @@ public final class StickerChunkIndex {
     private final Map<AnchorKey, Long> entryChunkKeys = new HashMap<>();
     private final Map<String, Integer> decalReferences = new HashMap<>();
     private final Map<UUID, AnchorKey> fragments = new HashMap<>();
+    private long highestDecalLayer;
 
     // Entries and their parameters are immutable. Keep the same view until that mode changes.
     private List<StickerEntry> windows = List.of();
@@ -388,6 +389,7 @@ public final class StickerChunkIndex {
         List<StickerEntry> previous = entries.isEmpty() ? List.of() : List.copyOf(entries.values());
         entries.clear();
         fragments.clear();
+        highestDecalLayer = 0;
         reverseIndex.clear();
         chunkIndex.clear();
         entryChunkKeys.clear();
@@ -407,6 +409,11 @@ public final class StickerChunkIndex {
 
     public synchronized boolean hasFragments() {
         return !fragments.isEmpty();
+    }
+
+    /** Includes imported layers. Removal need not lower the next placement's starting point. */
+    public synchronized long highestDecalLayer() {
+        return highestDecalLayer;
     }
 
     public synchronized int chunkCount() {
@@ -462,7 +469,10 @@ public final class StickerChunkIndex {
             decalReferences.merge(entry.decal().imageHash().toLowerCase(Locale.ROOT), 1, Integer::sum);
         }
         AnchorKey key = entry.anchorKey();
-        if (entry.fragment() != null) fragments.put(entry.id(), key);
+        if (entry.fragment() != null) {
+            fragments.put(entry.id(), key);
+            highestDecalLayer = Math.max(highestDecalLayer, entry.fragment().layer());
+        }
         reverseIndex.computeIfAbsent(entry.anchorCell(), c -> new LinkedHashSet<>()).add(key);
         if (entry.fragment() == null) for (Cell affected : entry.footprint()) {
             reverseIndex.computeIfAbsent(affected, c -> new LinkedHashSet<>()).add(key);

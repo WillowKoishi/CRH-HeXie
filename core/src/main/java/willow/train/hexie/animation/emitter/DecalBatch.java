@@ -1,6 +1,7 @@
 package willow.train.hexie.animation.emitter;
 
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -27,6 +28,11 @@ import willow.train.hexie.render.RenderPose;
  * The renderer evaluates the existing parents. Even an interpolated door needs no new vertices. */
 public final class DecalBatch {
     public static final String WINDOW_PART = "@window/";
+
+    /** Keep placement order on the mesh material only. Texture uploads remain keyed by hash. */
+    public static String layeredMaterial(String texture, long layer) {
+        return texture + "@" + layer;
+    }
 
     @FunctionalInterface
     public interface WindowPose {
@@ -186,13 +192,23 @@ public final class DecalBatch {
                                                 Mat4 partToSpace, Map<String, String> materials, DecalWindows windows) {
         var triangles = new ArrayList<ProceduralMeshSpec.Tri>();
         long revision = 1;
+        entries.sort(Comparator.comparingLong(e -> e.fragment().drawLayer()));
+        long lastLayer = Long.MIN_VALUE;
+        String lastTexture = null, material = null;
         for (var entry : entries) {
+            long layer = entry.fragment().drawLayer();
+            String texture = materials.get(entry.decal().imageHash());
+            if (layer != lastLayer || texture != lastTexture) {
+                material = layeredMaterial(texture, layer);
+                lastLayer = layer;
+                lastTexture = texture;
+            }
             var c = entry.anchorCell();
             Mat4 transform = bodyOrigin == null ? Mat4.IDENTITY
                     : Mat4.translation(c.x() - bodyOrigin.x(), c.y() - bodyOrigin.y(), c.z() - bodyOrigin.z());
             var placement = partToSpace != null ? partToSpace : Mat4.translation(c.x(), c.y(), c.z());
             for (var visible : windows.visible(entry.fragment().mesh(), placement)) {
-                DecalMeshes.append(triangles, visible, transform, materials.get(entry.decal().imageHash()));
+                DecalMeshes.append(triangles, visible, transform, material);
                 revision = revision * 0x9E3779B97F4A7C15L + entry.hashCode() * 31L + visible.hashCode();
             }
         }

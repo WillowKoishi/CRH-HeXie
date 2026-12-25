@@ -39,7 +39,7 @@ public final class Ss7dPack implements RollingStockPack {
     public static final boolean HEAD_REQUIRES_READY_STATE = false;
     public static final boolean HEAD_HAS_STATE_DRIVEN_RELEASE = false;
     public static final boolean HEAD_DIRECT_ONLY = false;
-    public static final double HEAD_MAX_EXTENSION = 0.0;
+    public static final double HEAD_MAX_EXTENSION = 0.5;
 
     public static boolean allowsAdapters(BlockId id) {
         return false;

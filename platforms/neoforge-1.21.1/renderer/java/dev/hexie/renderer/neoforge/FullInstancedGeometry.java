@@ -603,8 +603,8 @@ final class FullInstancedGeometry {
         final StandardGeometry.PassEntry[] nonSharedEntries;
 
         GroupContrib(RendererBackend.Section section, CompiledGroup[] groups, StandardGeometry.PassEntry[] entries,
-                     StandardGeometry.PassEntry[] nonSharedEntries, int totalEntries) {
-            super(section, totalEntries, false);
+                     StandardGeometry.PassEntry[] nonSharedEntries, int totalEntries, boolean hasSticker) {
+            super(section, totalEntries, hasSticker);
             this.groups = groups;
             this.entries = entries;
             this.nonSharedEntries = nonSharedEntries;
@@ -614,15 +614,27 @@ final class FullInstancedGeometry {
     private static final class LayerCache extends InstanceLayer<GroupContrib> {
         final Map<BucketKey, TexBucket> bucketMap = new LinkedHashMap<>();
         final Map<Long, StandardGeometry.PassEntry[]> nonSharedMap = new LinkedHashMap<>();
+        // Moving the placement preview must not scan the entire scene to rebuild image order.
+        final Map<Long, StandardGeometry.PassEntry[]> stickerGroups = new LinkedHashMap<>();
+        final List<StandardGeometry.PassEntry> stickers = new ArrayList<>();
         TexBucket[] buckets = new TexBucket[0];
         boolean bucketsDirty;
         TexBucket[] packed;
         Long[] paintGroups;
 
         void attach(Long boxedGid, GroupContrib contrib) {
+            if (contrib.hasDecal) stickerGroups.put(boxedGid, contrib.entries);
             if (contrib.nonSharedEntries != null) {
                 nonSharedMap.put(boxedGid, contrib.nonSharedEntries);
             }
+        }
+
+        void rebuildStickers() {
+            stickers.clear();
+            for (var entries : stickerGroups.values()) {
+                for (var entry : entries) if (entry.sticker) stickers.add(entry);
+            }
+            StandardGeometry.sortStickers(stickers);
         }
 
         TexBucket bucket(BucketKey key) {
@@ -637,6 +649,7 @@ final class FullInstancedGeometry {
 
         @Override
         void detach(Long boxedGid, GroupContrib contrib) {
+            if (contrib.hasDecal) stickerGroups.remove(boxedGid);
             nonSharedMap.remove(boxedGid);
             for (var group : contrib.groups) group.bucket.removeGroup(group);
         }
@@ -701,6 +714,8 @@ final class FullInstancedGeometry {
             bucketMap.clear();
             resetLayer();
             nonSharedMap.clear();
+            stickerGroups.clear();
+            stickers.clear();
             buckets = new TexBucket[0];
             bucketsDirty = false;
         }
@@ -823,7 +838,7 @@ final class FullInstancedGeometry {
         // A consist can contain many identical layouts. Limit reuse to this synchronization,
         // so removed meshes, new textures and user edits cannot keep stale arena offsets.
         var layouts = new Int2ObjectOpenHashMap<GroupContrib>();
-        cache.sync(eng, groupMap, false, group -> {
+        boolean stickersChanged = cache.sync(eng, groupMap, false, group -> {
             var entries = group.entriesForLayer(layerIdx);
             if (entries.length == 0) return null;
             var style = groupStyles.get(group.boxedGroupId);
@@ -832,6 +847,7 @@ final class FullInstancedGeometry {
             cache.attach(group.boxedGroupId, contribution);
             return contribution;
         });
+        if (stickersChanged) cache.rebuildStickers();
         compactAndRefreshBuckets(cache);
     }
 
@@ -885,6 +901,7 @@ final class FullInstancedGeometry {
         Map<BucketKey, ArrayList<CompiledPart>> byBucket = null;
         ArrayList<StandardGeometry.PassEntry> nonShared = null;
         int sharedCount = 0;
+        boolean hasSticker = false;
         BucketKey lastKey = null;
         ArrayList<CompiledPart> current = null;
         boolean isStaticWorld = section.revision().host() instanceof dev.hexie.renderer.StructureRevision.SurfaceHostId.World;
@@ -904,11 +921,17 @@ final class FullInstancedGeometry {
                     copies[i] = new CompiledGroup(group.transform(), source);
                     source.bucket.addGroup(copies[i]);
                 }
-                return new GroupContrib(section, copies, entries, null, match.entryCount);
+                return new GroupContrib(section, copies, entries, null, match.entryCount, false);
             }
         }
         for (int i = 0; i < entries.length; i++) {
             StandardGeometry.PassEntry pe = entries[i];
+            // Submit shared and dynamic stickers together in layer order. PixelDraws
+            // still reuses shared GPU meshes when no vertex deformation is active.
+            if (pe.sticker) {
+                hasSticker = true;
+                continue;
+            }
             if (pe.sharedCompiled == null) {
                 if (nonShared == null) nonShared = new ArrayList<>(4);
                 nonShared.add(pe);
@@ -946,8 +969,8 @@ final class FullInstancedGeometry {
             }
         }
         StandardGeometry.PassEntry[] nsArr = nonShared == null ? null : nonShared.toArray(StandardGeometry.PassEntry[]::new);
-        var result = new GroupContrib(section, groups, entries, nsArr, sharedCount);
-        if (reusable && nsArr == null) layouts.put(key, result);
+        var result = new GroupContrib(section, groups, entries, nsArr, sharedCount, hasSticker);
+        if (reusable && nsArr == null && !hasSticker) layouts.put(key, result);
         return result;
     }
 
@@ -1043,19 +1066,26 @@ final class FullInstancedGeometry {
                 for (var group : contribution.groups) group.markDeformed(passNumber);
                 if (included(id, opaque)) {
                     state.totalSharedEntries -= contribution.entryCount;
-                    Collections.addAll(entries, contribution.entries);
+                    if (contribution.hasDecal) {
+                        for (var entry : contribution.entries) if (!entry.sticker) entries.add(entry);
+                    } else {
+                        Collections.addAll(entries, contribution.entries);
+                    }
                 }
             }
             // Translucent tints move solid and cutout geometry into the translucent pass.
-            if (opaque || cache.materials.translucent.isEmpty()) return;
-            var groups = StandardGeometry.groupBucketsView(scene);
-            for (Long id : cache.materials.translucent) {
-                if (!poses.containsKey(id)) continue;
-                var group = groups.get(id);
-                if (group == null) continue;
-                Collections.addAll(entries, group.entriesForLayer(0));
-                Collections.addAll(entries, group.entriesForLayer(1));
+            if (!opaque && !cache.materials.translucent.isEmpty()) {
+                var groups = StandardGeometry.groupBucketsView(scene);
+                for (Long id : cache.materials.translucent) {
+                    if (!poses.containsKey(id)) continue;
+                    var group = groups.get(id);
+                    if (group == null) continue;
+                    Collections.addAll(entries, group.entriesForLayer(0));
+                    Collections.addAll(entries, group.entriesForLayer(1));
+                }
             }
+            // PixelDraws resolves current poses and deformations for these entries.
+            for (int i = 0; i < cache.stickers.size(); i++) entries.add(cache.stickers.get(i));
         }
 
         private void prepareBucket(PreparedLayerState state, int index, CullProgram program, boolean opaque) {

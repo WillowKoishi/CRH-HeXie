@@ -11,6 +11,7 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.world.InteractionHand;
 import net.neoforged.neoforge.client.event.InputEvent;
 import willow.train.hexie.HexieCore;
+import willow.train.hexie.animation.emitter.DecalBatch;
 import willow.train.hexie.base.asset.AssetKind;
 import willow.train.hexie.base.math.Mat4;
 import willow.train.hexie.base.picking.SurfaceRay;
@@ -199,8 +200,9 @@ final class DecalTool {
         var center = plane.center();
         Mat4 relative = Mat4.translation(-center.x(), -center.y(), -center.z());
         var triangles = new ArrayList<ProceduralMeshSpec.Tri>();
+        String previewMaterial = DecalBatch.layeredMaterial(texture, Long.MAX_VALUE);
         for (var piece : exposure.pieces()) {
-            DecalMeshes.append(triangles, piece.data().mesh(), relative.mul(piece.toWorld()), texture);
+            DecalMeshes.append(triangles, piece.data().mesh(), relative.mul(piece.toWorld()), previewMaterial);
         }
         if (triangles.isEmpty()) return false;
         var pb = RenderSubmission.builder(RenderSubmission.SOURCE_PREVIEW, tick, 0f);

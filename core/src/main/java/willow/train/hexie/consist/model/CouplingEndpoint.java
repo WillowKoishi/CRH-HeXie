@@ -97,6 +97,16 @@ public record CouplingEndpoint(UUID id, Point3 blockCenter, CouplingFacing facin
 
     public String effectiveModel() { return adapter == null ? model : adapter.otherModel(model); }
 
+    /** Effective per-endpoint over-extension allowance in all 3D directions (at least 0.5 for rigid couplers). */
+    public double effectiveMaxExtension() {
+        return kind == CouplingKind.RIGID ? Math.max(DEFAULT_MAX_EXTENSION, maxExtension) : maxExtension;
+    }
+
+    /** Combined over-extension gap allowance across all 3D directions for two coupled endpoints. */
+    public static double allowedGap(CouplingEndpoint first, CouplingEndpoint second) {
+        return first.effectiveMaxExtension() + second.effectiveMaxExtension();
+    }
+
     public boolean matches(CouplingEndpoint other) {
         return other != null && kind == other.kind && CouplingRules.compatible(this, other);
     }

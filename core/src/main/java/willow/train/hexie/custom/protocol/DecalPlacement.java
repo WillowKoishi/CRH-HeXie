@@ -22,8 +22,13 @@ public record DecalPlacement(UUID id, DecalParams image, List<Piece> pieces) {
     }
 
     public StickerEntry entry(Piece p) {
+        return entry(p, 0);
+    }
+
+    /** The server supplies one layer for the complete placement, independent of packet order. */
+    public StickerEntry entry(Piece p, long layer) {
         return new StickerEntry(UUID.randomUUID(), p.owner, p.face, StickerMode.DECAL, WindowParams.DEFAULT,
-                image, 1, new DecalFragment(id, p.part, p.mesh));
+                image, 1, new DecalFragment(id, p.part, p.mesh, layer));
     }
 
     public static final StreamPacketCodec<DecalPlacement> CODEC = new StreamPacketCodec<>("projected image") {

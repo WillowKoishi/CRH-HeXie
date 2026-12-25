@@ -49,6 +49,7 @@ public final class CarriageBlockSpace implements BlockSpace, VehicleSyncTypes.Ca
     private final Map<Cell, Optional<BlockStateData>> pendingChanges = new LinkedHashMap<>();
     private final Set<UUID> detachedDecals = new LinkedHashSet<>();
     private long revision;
+    private long highestDecalLayer;
     private long pendingBaseRevision;
     private int bulkEditDepth;
     private boolean bulkChanged;
@@ -247,6 +248,11 @@ public final class CarriageBlockSpace implements BlockSpace, VehicleSyncTypes.Ca
         return Collections.unmodifiableCollection(attachmentsById.values());
     }
 
+    /** Imported vehicle images may be newer than this world's placement sequence. */
+    public long highestDecalLayer() {
+        return highestDecalLayer;
+    }
+
     public Map<UUID, Cell> attachmentCells() {
         return Collections.unmodifiableMap(attachmentCells);
     }
@@ -295,6 +301,9 @@ public final class CarriageBlockSpace implements BlockSpace, VehicleSyncTypes.Ca
             detachFromCellIndex(existingCell, id);
         }
         attachmentsById.put(id, attachment);
+        if (attachment.payload() instanceof StickerAttachmentPayload sticker && sticker.fragment() != null) {
+            highestDecalLayer = Math.max(highestDecalLayer, sticker.fragment().layer());
+        }
         detachedDecals.remove(id);
         attachmentCells.put(id, cell);
         attachmentsByCell.computeIfAbsent(cell, k -> new ArrayList<>()).add(id);
@@ -359,6 +368,11 @@ public final class CarriageBlockSpace implements BlockSpace, VehicleSyncTypes.Ca
         return ids;
     }
 
+    private static boolean vacantForDecals(BlockStateData state) {
+        var id = state.id();
+        return id.isAir() || id.isWater() || ("minecraft".equals(id.namespace()) && "lava".equals(id.path()));
+    }
+
     private boolean applySetBlock(Cell cell, BlockStateData state) {
         Objects.requireNonNull(cell, "cell");
         Objects.requireNonNull(state, "state");
@@ -368,7 +382,10 @@ public final class CarriageBlockSpace implements BlockSpace, VehicleSyncTypes.Ca
             return false;
         }
         if (pendingChanges.isEmpty()) pendingBaseRevision = revision;
-        if (!previous.isAir() && !previous.id().equals(normalized.id()) && attachmentsByCell.containsKey(cell)) {
+        // State variants can have different block IDs. Keep the confirmed binding until
+        // the host leaves this cell, just as in the unassembled world.
+        if (!previous.isAir() && !attachmentsByCell.isEmpty() && vacantForDecals(normalized)
+                && attachmentsByCell.containsKey(cell)) {
             for (var att : attachmentsAt(cell)) {
                 if (att.payload() instanceof StickerAttachmentPayload sticker && sticker.fragment() != null
                         && !sticker.fragment().onCarriageBody()) {

@@ -135,9 +135,12 @@ final class DecalScene {
         return new Exposure(plane, List.copyOf(pieces));
     }
 
+    private record BrushHit(UUID placement, long layer, double distance) {}
+
     UUID brush() {
-        UUID result = null;
+        var hits = new ArrayList<BrushHit>();
         double limit = REACH;
+        double layerRange = 0;
         for (var space : spaces) {
             var base = space.inverse == Mat4.IDENTITY ? ray : new SurfaceRay(
                     space.inverse.transformPosition(ray.origin()), space.inverse.transformDirection(ray.direction()));
@@ -172,14 +175,31 @@ final class DecalScene {
                 for (var visible : space.windows().visible(mesh, transform)) {
                     if (visible != mesh) distance = DecalMeshes.hit(localRay, visible, limit, pixel);
                     if (!Double.isFinite(distance)) continue;
-                    limit = distance;
-                    result = entry.fragment().placementId();
+                    if (hits.isEmpty()) {
+                        // Only scan the real scene once a visible PNG pixel survives window clipping.
+                        scanRay();
+                        double incidence = normal == null ? 1 : Math.max(1e-6, Math.abs(normal.dot(ray.direction())));
+                        // Different projector directions lift the same surface by up to BIAS
+                        // along its normal. Allow for the tinted block overlay and fixed-point rounding.
+                        double tolerance = DecalProjection.TINT_LAYER_OFFSET + .0001;
+                        layerRange = (DecalProjection.BIAS + tolerance) / incidence;
+                        limit = Math.min(limit, closest + .006);
+                    }
+                    hits.add(new BrushHit(entry.fragment().placementId(), entry.fragment().drawLayer(), distance));
+                    limit = Math.min(limit, distance + layerRange);
                 }
             }
         }
-        if (result == null) return null;
-        scanRay();
-        return limit <= closest + .006 ? result : null;
+        // Anchor the band to the nearest hit, never to a running layer winner. Otherwise a chain
+        // of almost coplanar surfaces could select a hidden picture depending on iteration order.
+        BrushHit top = null;
+        for (var hit : hits) {
+            if (hit.distance > limit) continue;
+            if (top == null || hit.layer > top.layer || hit.layer == top.layer && hit.distance < top.distance) {
+                top = hit;
+            }
+        }
+        return top == null ? null : top.placement;
     }
 
     private final class Space {

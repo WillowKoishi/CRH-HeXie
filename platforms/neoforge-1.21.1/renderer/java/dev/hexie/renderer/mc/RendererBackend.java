@@ -5,6 +5,8 @@ import dev.hexie.renderer.parse.CompiledMesh;
 import java.util.*;
 
 public interface RendererBackend {
+    String WINDOW_PREVIEW = "hexie:ghost_sticker_window";
+
     static String bakedPaintPath(String id) {
         for (int i = 0; i < id.length(); i++) {
             char c = id.charAt(i);

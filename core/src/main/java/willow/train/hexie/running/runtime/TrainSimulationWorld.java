@@ -958,6 +958,38 @@ public final class TrainSimulationWorld {
 
         // A nearby rail (even an old anchor) is not a request to rerail a saved wreck.
         if (!topology.derailState().isDerailed() && network != null) {
+            if (savedAnchor != null && !savedAnchor.occupiedEdges().isEmpty()) {
+                List<ConsistStateCodec.OccupiedEdge> savedOccupied = savedAnchor.occupiedEdges();
+                List<DirectedEdge> explicitEdges = new ArrayList<>(savedOccupied.size());
+                boolean allConnected = true;
+                double anchorRouteDistanceM = 0.0;
+                int anchorIdx = savedAnchor.anchorEdgeIndex();
+                for (int i = 0; i < savedOccupied.size(); i++) {
+                    ConsistStateCodec.OccupiedEdge oe = savedOccupied.get(i);
+                    DirectedEdge de = new DirectedEdge(oe.edgeId(), oe.backward() ? Direction.BACKWARD : Direction.FORWARD);
+                    if (!network.hasEdge(de.edgeId())
+                            || (!explicitEdges.isEmpty() && !network.isConnected(explicitEdges.get(explicitEdges.size() - 1), de))) {
+                        allConnected = false;
+                        break;
+                    }
+                    double len = network.arcLength(de.edgeId()).length();
+                    if (i < anchorIdx) {
+                        anchorRouteDistanceM += len;
+                    } else if (i == anchorIdx) {
+                        anchorRouteDistanceM += MathClamp.clamp(savedAnchor.arcOffsetMeters(), 0.0, len);
+                    }
+                    explicitEdges.add(de);
+                }
+                if (allConnected && !explicitEdges.isEmpty()) {
+                    try {
+                        return attachConsistToExplicitRoute(
+                                topology, effectiveDim, network, explicitEdges, anchorRouteDistanceM, false);
+                    } catch (RuntimeException ex) {
+                        LOG.log(Level.WARNING, "Saved occupied route invalid for consist " + topology.trainId()
+                                + " (" + ex.getMessage() + "); falling back to lead track anchor.");
+                    }
+                }
+            }
             if (savedAnchor != null && network.hasEdge(savedAnchor.edgeId())) {
                 DirectedEdge edge = new DirectedEdge(savedAnchor.edgeId(),
                         savedAnchor.backward() ? Direction.BACKWARD : Direction.FORWARD);
@@ -1800,8 +1832,25 @@ public final class TrainSimulationWorld {
         double segLen = route.segmentLength(segIdx);
         double segStart = route.segmentStart(segIdx);
         double traversalOffset = Math.max(0.0, Math.min(segLen, centerDist - segStart));
+        RouteWindow occupied = RouteWindow.occupied(state.routeBinding, state.currentPlacement);
+        int minIdx = occupied != null ? Math.min(occupied.first(), segIdx) : segIdx;
+        int maxIdx = occupied != null ? Math.max(occupied.end(), segIdx + 1) : segIdx + 1;
+        List<ConsistStateCodec.OccupiedEdge> occupiedEdges = List.of();
+        int anchorEdgeIndex = -1;
+        int spanCount = maxIdx - minIdx;
+        if (spanCount > 0 && spanCount <= ConsistStateCodec.MAX_OCCUPIED_EDGES) {
+            List<DirectedEdge> bindingEdges = state.routeBinding.edges();
+            List<ConsistStateCodec.OccupiedEdge> saved = new ArrayList<>(spanCount);
+            for (int i = minIdx; i < maxIdx; i++) {
+                DirectedEdge de = bindingEdges.get(i);
+                saved.add(new ConsistStateCodec.OccupiedEdge(de.edgeId(), de.direction() == Direction.BACKWARD));
+            }
+            occupiedEdges = saved;
+            anchorEdgeIndex = segIdx - minIdx;
+        }
         return Optional.of(new ConsistStateCodec.TrackAnchor(
-                state.dimensionId, directed.edgeId(), directed.direction() == Direction.BACKWARD, traversalOffset));
+                state.dimensionId, directed.edgeId(), directed.direction() == Direction.BACKWARD,
+                traversalOffset, occupiedEdges, anchorEdgeIndex));
     }
 
     /** Ensures any consist has a live runtime attached (preserving saved world position if unanchored). */
@@ -1882,41 +1931,66 @@ public final class TrainSimulationWorld {
                 minRelBogey = Math.min(minRelBogey, relCenter + off);
             }
         }
-        double leadFrontMargin = Math.max(0.0, maxRelBogey) + 0.1;
-        double totalTrailSpan = Math.max(0.0, -minRelBogey) + 0.1;
+        double leadFrontMargin = Math.max(0.0, maxRelBogey) + 1e-3;
+        double totalTrailSpan = Math.max(0.0, -minRelBogey) + 1e-3;
+        boolean finiteTrack = Double.isFinite(minD) && Double.isFinite(maxD);
+        boolean fitsInSpan = !finiteTrack || span >= leadFrontMargin + totalTrailSpan;
         double cursor = anchorDist;
-        if (Double.isFinite(minD) && Double.isFinite(maxD) && span >= leadFrontMargin + totalTrailSpan) {
+        if (finiteTrack && fitsInSpan) {
             cursor = Math.max(minD + totalTrailSpan, Math.min(maxD - leadFrontMargin, anchorDist));
-        } else if (Double.isFinite(minD) && Double.isFinite(maxD)) {
+        } else if (finiteTrack) {
             cursor = Math.max(minD + 0.05, Math.min(maxD - 0.05, anchorDist));
         }
 
-        double[] carDists = new double[carCount];
-        for (int i = 0; i < carCount; i++) {
-            double carDist = cursor;
-            if (i > 0) {
-                carDist = cursor - spacings[i];
-                cursor = carDist;
+        if (carCount > 1 && !topology.connections().isEmpty()) {
+            double[] carDists = buildCarDistances(carCount, spacings, cursor, minD, maxD, finiteTrack && !fitsInSpan);
+            try {
+                runtime.installConsistOrThrow(orientedDefs, carDists, topology.speedMps(), topology.connections());
+                return runtime;
+            } catch (RuntimeException firstFailure) {
+                // On a curved track near a finite route end, chord shortening can shift trailing bogeys
+                // slightly past the boundary. Retry with inward-nudged anchors before rejecting the path.
+                if (finiteTrack && fitsInSpan) {
+                    double lo = minD + totalTrailSpan;
+                    double hi = maxD - leadFrontMargin;
+                    double mid = (lo + hi) * 0.5;
+                    double[] retries = {
+                            MathClamp.clamp(cursor + 0.5, lo, hi),
+                            MathClamp.clamp(cursor - 0.5, lo, hi),
+                            mid
+                    };
+                    for (double altCursor : retries) {
+                        if (Math.abs(altCursor - cursor) <= 1e-4) continue;
+                        VehicleRuntime retryRuntime = new VehicleRuntime(path);
+                        double[] altDists = buildCarDistances(carCount, spacings, altCursor, minD, maxD, false);
+                        if (retryRuntime.installConsistAtomic(
+                                orientedDefs, altDists, topology.speedMps(), topology.connections())) {
+                            return retryRuntime;
+                        }
+                    }
+                }
+                throw new IllegalStateException(
+                        "Failed to install coupled consist " + topology.trainId() + " on track path: "
+                                + firstFailure.getMessage(),
+                        firstFailure);
             }
-            carDists[i] = (Double.isFinite(minD) && Double.isFinite(maxD))
-                    ? Math.max(minD, Math.min(maxD, carDist))
-                    : carDist;
         }
-        if (carCount > 1 && !topology.connections().isEmpty()
-                && runtime.installConsistAtomic(orientedDefs, carDists, topology.speedMps(), topology.connections())) {
-            return runtime;
-        }
+        double[] carDists = buildCarDistances(carCount, spacings, cursor, minD, maxD, finiteTrack && !fitsInSpan);
         for (int i = 0; i < carCount; i++) {
             runtime.addCarriage(orientedDefs.get(i), carDists[i], topology.speedMps());
         }
-        for (CouplingConnection conn : topology.connections()) {
-            try {
-                runtime.couple(conn.first(), conn.second());
-            } catch (RuntimeException ex) {
-                LOG.log(Level.WARNING, "Failed to couple consist endpoints " + conn.first() + " <-> " + conn.second(), ex);
-            }
-        }
         return runtime;
+    }
+
+    private static double[] buildCarDistances(int carCount, double[] spacings, double cursor,
+                                              double minD, double maxD, boolean clampEach) {
+        double[] carDists = new double[carCount];
+        double cur = cursor;
+        for (int i = 0; i < carCount; i++) {
+            if (i > 0) cur -= spacings[i];
+            carDists[i] = clampEach ? MathClamp.clamp(cur, minD, maxD) : cur;
+        }
+        return carDists;
     }
 
     public static CarriageDefinition runtimeDefinition(ConsistTopology topology, int index) {
@@ -2218,6 +2292,13 @@ public final class TrainSimulationWorld {
             boolean throttle = appendCommands(commands, train, false);
             DynamicsOutput out = solve(solver, state, commands, train.derailState(), hulls, disconnected);
             state.currentPlacement = out.placement();
+            List<BrokenLink> broken = drainBrokenLinks(state.runtime);
+            if (!broken.isEmpty()) {
+                Map<UUID, SupportFrame> preTickFrames = capturePreTickFrames(train.orderedCarriages());
+                List<UUID> parts = splitBrokenConsists(train.trainId(), broken);
+                applyAndPublishSplit(parts, out, false, preTickFrames);
+                return;
+            }
             ConsistTopology updated = applyMotion(state, out, out.consistSpeedMps(), state.runtime.brakingMultiplier());
             state.recordRest(updated, solver, settings, throttle);
             publish(train.trainId(), out);
@@ -2253,10 +2334,18 @@ public final class TrainSimulationWorld {
             DerailState initial = pair.a.derailState().isAtTrackEnd() ? pair.a.derailState()
                     : pair.b.derailState().isAtTrackEnd() ? pair.b.derailState() : DerailState.ON_TRACK;
             DynamicsOutput out = solve(resolveSolver(first), first, commands, initial, outsidePair(approach), disconnected);
+            List<BrokenLink> broken = drainBrokenLinks(combined);
             ActiveApproach completed = resolveConnectedApproach(combined, approach, pair.a, pair.b);
             if (completed != null) {
+                Map<UUID, SupportFrame> preTickFrames = broken.isEmpty() ? Map.of()
+                        : capturePreTickFrames(pair.a.orderedCarriages(), pair.b.orderedCarriages());
                 ConsistTopology merged = commitApproachCompletion(completed, combined, first.routeBinding);
                 first.currentPlacement = out.placement();
+                if (!broken.isEmpty()) {
+                    List<UUID> parts = splitBrokenConsists(merged.trainId(), broken);
+                    applyAndPublishSplit(parts, out, false, preTickFrames);
+                    return;
+                }
                 double speed = out.derailState().isDerailed()
                         ? out.carriageSpeeds().getOrDefault(merged.frontCarriageId(), out.consistSpeedMps())
                         : combined.speed(merged.frontCarriageId());
@@ -2266,6 +2355,24 @@ public final class TrainSimulationWorld {
             }
 
             first.currentPlacement = second.currentPlacement = out.placement();
+            if (!broken.isEmpty()) {
+                Map<UUID, SupportFrame> preTickFrames = capturePreTickFrames(
+                        pair.a.orderedCarriages(), pair.b.orderedCarriages());
+                separateApproachRuntimes(approach);
+                List<BrokenLink> brokenA = new ArrayList<>();
+                List<BrokenLink> brokenB = new ArrayList<>();
+                for (BrokenLink link : broken) {
+                    if (pair.a.containsCarriage(link.carriageId())) brokenA.add(link);
+                    else if (pair.b.containsCarriage(link.carriageId())) brokenB.add(link);
+                }
+                List<UUID> partsA = brokenA.isEmpty()
+                        ? List.of(approach.trainA) : splitBrokenConsists(approach.trainA, brokenA);
+                List<UUID> partsB = brokenB.isEmpty()
+                        ? List.of(approach.trainB) : splitBrokenConsists(approach.trainB, brokenB);
+                applyAndPublishSplit(partsA, out, false, preTickFrames);
+                applyAndPublishSplit(partsB, out, approach.reverseSecond, preTickFrames);
+                return;
+            }
             if (out.derailState().isDerailed() || !isApproachStillActive(combined, approach, dt)) {
                 separateApproachRuntimes(approach);
             }
@@ -2276,6 +2383,70 @@ public final class TrainSimulationWorld {
             applyMotion(second, b, b.consistSpeedMps(), combined.brakingMultiplier());
             publish(approach.trainA, a);
             publish(approach.trainB, b);
+        }
+
+        private record BrokenLink(UUID carriageId, CouplingConnection connection) {}
+
+        private List<BrokenLink> drainBrokenLinks(VehicleRuntime runtime) {
+            List<CouplingConnection> broken = runtime.drainBrokenCouplings();
+            if (broken.isEmpty()) return List.of();
+            List<BrokenLink> out = new ArrayList<>(broken.size());
+            for (CouplingConnection conn : broken) {
+                out.add(new BrokenLink(runtime.owner(conn.first()), conn));
+            }
+            return out;
+        }
+
+        private Map<UUID, SupportFrame> capturePreTickFrames(Collection<UUID> firstCars) {
+            return capturePreTickFrames(firstCars, List.of());
+        }
+
+        private Map<UUID, SupportFrame> capturePreTickFrames(Collection<UUID> firstCars, Collection<UUID> secondCars) {
+            Map<UUID, SupportFrame> saved = new HashMap<>((firstCars.size() + secondCars.size()) * 2);
+            for (UUID cid : firstCars) {
+                SupportFrame frame = currSupportFrames.get(cid);
+                if (frame != null) saved.put(cid, frame);
+            }
+            for (UUID cid : secondCars) {
+                SupportFrame frame = currSupportFrames.get(cid);
+                if (frame != null) saved.put(cid, frame);
+            }
+            return saved;
+        }
+
+        private List<UUID> splitBrokenConsists(UUID initialTrainId, List<BrokenLink> broken) {
+            LinkedHashSet<UUID> parts = new LinkedHashSet<>();
+            parts.add(initialTrainId);
+            for (BrokenLink link : broken) {
+                ConsistTopology owner = consists.consistOfCarriage(link.carriageId()).orElse(null);
+                if (owner == null) continue;
+                Optional<ConsistTopology> tail = consists.splitConsistAtEndpoint(
+                        owner.trainId(), link.connection().first());
+                if (tail.isPresent()) {
+                    parts.add(owner.trainId());
+                    parts.add(tail.get().trainId());
+                }
+            }
+            return List.copyOf(parts);
+        }
+
+        private void applyAndPublishSplit(List<UUID> partIds, DynamicsOutput out, boolean reverseSign,
+                                          Map<UUID, SupportFrame> preTickFrames) {
+            for (UUID partId : partIds) {
+                ConsistTopology partTopo = consists.consist(partId).orElse(null);
+                ConsistState partState = runtimes.get(partId);
+                if (partTopo == null || partState == null) continue;
+                DynamicsOutput partOut = sliceOutputForConsist(
+                        out, partTopo, reverseSign, partState.currentPlacement, true);
+                ConsistTopology updated = applyMotion(partState, partOut, partOut.consistSpeedMps(),
+                        partState.runtime.brakingMultiplier());
+                for (UUID cid : partTopo.orderedCarriages()) {
+                    SupportFrame prevFrame = preTickFrames.get(cid);
+                    if (prevFrame != null) prevSupportFrames.put(cid, prevFrame);
+                }
+                partState.recordRest(updated, resolveSolver(partState), settings, false);
+                publish(partId, partOut);
+            }
         }
 
         private List<TrainCollisionHull> outsidePair(ActiveApproach approach) {
@@ -2337,8 +2508,18 @@ public final class TrainSimulationWorld {
 
     private static DynamicsOutput sliceOutputForConsist(
             DynamicsOutput out, ConsistTopology topo, boolean reverseSign) {
+        return sliceOutputForConsist(out, topo, reverseSign, out.placement(), false);
+    }
+
+    private static DynamicsOutput sliceOutputForConsist(
+            DynamicsOutput out, ConsistTopology topo, boolean reverseSign,
+            Solution placement, boolean clearAtTrackEnd) {
         DerailState derailState = out.derailState();
-        if (derailState.isDerailed()) {
+        boolean hitTrackEnd = out.hitTrackEnd();
+        if (clearAtTrackEnd && derailState.isAtTrackEnd()) {
+            derailState = DerailState.ON_TRACK;
+            hitTrackEnd = false;
+        } else if (derailState.isDerailed()) {
             derailState = reverseSign ? unreverseDerailState(derailState, topo.orderedCarriages())
                     : derailState.subsetForCarriages(topo.orderedCarriages());
         }
@@ -2408,14 +2589,14 @@ public final class TrainSimulationWorld {
                     samples));
         }
         return new DynamicsOutput(
-                out.placement(),
+                placement,
                 derailState,
                 carSpeeds,
                 bogeySpeeds,
                 carDeltaS,
                 consistDelta,
                 consistSpeed,
-                out.hitTrackEnd(),
+                hitTrackEnd,
                 out.collided(),
                 out.collidedWithTrainId(),
                 out.collisionPoint(),

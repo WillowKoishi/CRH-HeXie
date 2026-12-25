@@ -294,8 +294,8 @@ final class ArticulatedCarriageSolver extends SimultaneousConstraintSolver.Const
             orient(link.a, axis.normalized(), endpoints);
             orient(link.b, axis.normalized().scale(-1), endpoints);
             double gap = length(endpoints.get(link.a.hook.id()).complete().subtract(endpoints.get(link.b.hook.id()).complete()));
-            if (gap > link.a.hook.maxExtension() + link.b.hook.maxExtension() + POSITION_TOLERANCE) {
-                throw new ConstraintFailure("Coupled heads exceed their extension after vertical-axis rotation");
+            if (gap > allowedCouplerGap(link.a.hook, link.b.hook) + POSITION_TOLERANCE) {
+                throw new ConstraintFailure("Coupled heads exceed their extension after vertical-axis rotation", true);
             }
         }
         return new Solution(poses, positions, endpoints);

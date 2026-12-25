@@ -44,7 +44,7 @@ import willow.train.hexie.consist.sync.CarriageBlockSpace;
 import willow.train.hexie.running.bogey.BuiltinBogeyModel;
 
 /**
- * Pure-Java binary persistence codec ({@code HXCS} v5, reads v4) for Z2 {@link ConsistManager} world SavedData.
+ * Pure-Java binary persistence codec ({@code HXCS} v6, reads v4/v5) for Z2 {@link ConsistManager} world SavedData.
  *
  * <p>Persists authoritative consist topology ({@link ConsistTopology#dimensionId()}, canonical
  * un-flipped {@link CarriageDefinition}s with unshifted {@link CarriageDefinition#baseBogeys()},
@@ -60,8 +60,8 @@ import willow.train.hexie.running.bogey.BuiltinBogeyModel;
 public final class ConsistStateCodec {
     /** Binary envelope magic ({@code "HXCS"}). */
     public static final int MAGIC = 0x48584353;
-    /** Binary format version 4 (dimension-aware, canonical SSOT definitions, typed binary payloads). */
-    public static final int FORMAT_VERSION = 5;
+    /** Binary format version 6 (v5 + occupied directed track edges in TrackAnchor for exact turnout restoration). */
+    public static final int FORMAT_VERSION = 6;
 
     public static final int MAX_CONSISTS = 4_096;
     public static final int MAX_CARRIAGES_PER_CONSIST = 256;
@@ -72,6 +72,7 @@ public final class ConsistStateCodec {
     public static final int MAX_ADAPTER_LAYERS = 32;
     public static final int MAX_RENDER_STATE_PROPS = 256;
     public static final int MAX_CONNECTIONS_PER_CONSIST = 1_024;
+    public static final int MAX_OCCUPIED_EDGES = 1_024;
     public static final int MAX_ID_BYTES = 512;
     public static final int MAX_PROP_STRING_BYTES = 1_024;
     public static final int MAX_DETAIL_BYTES = 4_096;
@@ -87,9 +88,19 @@ public final class ConsistStateCodec {
     private static final int MIN_PROP_ENTRY_BYTES = Integer.BYTES * 2;
     private static final int MIN_DERAILED_POSE_BYTES = 72;
     private static final int MIN_CONNECTION_BYTES = Long.BYTES * 4;
+    private static final int MIN_OCCUPIED_EDGE_BYTES = Long.BYTES + 1;
+
+    /** Directed edge entry persisted inside {@link TrackAnchor} to preserve exact turnout branches across reload. */
+    public record OccupiedEdge(long edgeId, boolean backward) {}
 
     /** Saved track anchor enabling exact on-track restoration across world save/reload without teleporting. */
-    public record TrackAnchor(String dimensionId, long edgeId, boolean backward, double arcOffsetMeters) {
+    public record TrackAnchor(
+            String dimensionId,
+            long edgeId,
+            boolean backward,
+            double arcOffsetMeters,
+            List<OccupiedEdge> occupiedEdges,
+            int anchorEdgeIndex) {
         public TrackAnchor {
             dimensionId = (dimensionId == null || dimensionId.isBlank())
                     ? ConsistTopology.DEFAULT_DIMENSION_ID
@@ -97,6 +108,17 @@ public final class ConsistStateCodec {
             if (!Double.isFinite(arcOffsetMeters)) {
                 throw new IllegalArgumentException("Non-finite track anchor arcOffsetMeters: " + arcOffsetMeters);
             }
+            occupiedEdges = occupiedEdges == null ? List.of() : List.copyOf(occupiedEdges);
+            if (occupiedEdges.isEmpty()) {
+                anchorEdgeIndex = -1;
+            } else if (anchorEdgeIndex < 0 || anchorEdgeIndex >= occupiedEdges.size()) {
+                throw new IllegalArgumentException("Invalid anchorEdgeIndex " + anchorEdgeIndex
+                        + " for occupiedEdges size " + occupiedEdges.size());
+            }
+        }
+
+        public TrackAnchor(String dimensionId, long edgeId, boolean backward, double arcOffsetMeters) {
+            this(dimensionId, edgeId, backward, arcOffsetMeters, List.of(), -1);
         }
     }
 
@@ -186,9 +208,9 @@ public final class ConsistStateCodec {
                 throw new IOException("Invalid ConsistStateCodec magic: 0x" + Integer.toHexString(magic));
             }
             int version = in.readInt();
-            if (version != 4 && version != FORMAT_VERSION) {
+            if (version != 4 && version != 5 && version != FORMAT_VERSION) {
                 throw new IOException("Unsupported ConsistStateCodec version: " + version
-                        + " (expected 4 or " + FORMAT_VERSION + ")");
+                        + " (expected 4, 5, or " + FORMAT_VERSION + ")");
             }
             int count = readBoundedCount(in, 0, MAX_CONSISTS, MIN_CONSIST_BYTES, "consistCount");
             DecodeBudget budget = new DecodeBudget();
@@ -263,6 +285,19 @@ public final class ConsistStateCodec {
             out.writeLong(anchor.edgeId());
             out.writeBoolean(anchor.backward());
             writeFiniteDouble(out, anchor.arcOffsetMeters(), "anchor.arcOffsetMeters");
+            List<OccupiedEdge> occupied = anchor.occupiedEdges();
+            if (occupied.size() > MAX_OCCUPIED_EDGES) {
+                throw new IOException("TrackAnchor occupied edge count exceeds limit "
+                        + MAX_OCCUPIED_EDGES + ": " + occupied.size());
+            }
+            out.writeInt(occupied.size());
+            if (!occupied.isEmpty()) {
+                out.writeInt(anchor.anchorEdgeIndex());
+                for (OccupiedEdge oe : occupied) {
+                    out.writeLong(oe.edgeId());
+                    out.writeBoolean(oe.backward());
+                }
+            }
         }
     }
 
@@ -308,9 +343,32 @@ public final class ConsistStateCodec {
             connections.add(new CouplingConnection(readUuid(in), readUuid(in)));
         }
 
-        TrackAnchor anchor = in.readBoolean() ? new TrackAnchor(
-                readNonBlankString(in, MAX_ID_BYTES, "anchor.dimensionId"), in.readLong(), in.readBoolean(),
-                readFiniteDouble(in, "anchor.arcOffsetMeters")) : null;
+        TrackAnchor anchor = null;
+        if (in.readBoolean()) {
+            String anchorDim = readNonBlankString(in, MAX_ID_BYTES, "anchor.dimensionId");
+            long anchorEdgeId = in.readLong();
+            boolean anchorBackward = in.readBoolean();
+            double anchorArcOffset = readFiniteDouble(in, "anchor.arcOffsetMeters");
+            List<OccupiedEdge> occupied = List.of();
+            int anchorEdgeIndex = -1;
+            if (version >= 6) {
+                int occupiedCount = readBoundedCount(in, 0, MAX_OCCUPIED_EDGES, MIN_OCCUPIED_EDGE_BYTES,
+                        "anchor.occupiedEdges");
+                if (occupiedCount > 0) {
+                    anchorEdgeIndex = in.readInt();
+                    if (anchorEdgeIndex < 0 || anchorEdgeIndex >= occupiedCount) {
+                        throw new IOException("Invalid anchor.anchorEdgeIndex " + anchorEdgeIndex
+                                + " for occupiedEdges count " + occupiedCount);
+                    }
+                    List<OccupiedEdge> edges = new ArrayList<>(Math.min(occupiedCount, 64));
+                    for (int i = 0; i < occupiedCount; i++) {
+                        edges.add(new OccupiedEdge(in.readLong(), in.readBoolean()));
+                    }
+                    occupied = edges;
+                }
+            }
+            anchor = new TrackAnchor(anchorDim, anchorEdgeId, anchorBackward, anchorArcOffset, occupied, anchorEdgeIndex);
+        }
 
         // Aggregate capabilities are independent of speed. The multiplier and speed were checked above.
         var registration = ConsistManager.prepareConsist(trainId, dimensionId, orderedCarriages, reversed,

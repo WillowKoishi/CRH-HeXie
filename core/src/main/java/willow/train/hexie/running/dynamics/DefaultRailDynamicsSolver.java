@@ -342,25 +342,31 @@ public final class DefaultRailDynamicsSolver implements DynamicsSolver {
                                                Solution previous) {
         var runtime = input.runtime();
         var placement = runtime.placement();
-        UUID car = null, wheel = null;
-        double from = 0, to = 0;
-        for (var def : defs) {
-            for (var bogey : def.bogeys()) {
-                var pos = placement.bogeyPositions().get(bogey.id());
-                var prior = previous.bogeyPositions().get(bogey.id());
-                if (pos == null || prior == null || pos.seatDriven() || prior.seatDriven()) continue;
-                double before = prior.distance();
-                double delta = pos.distance() - before;
-                if (Math.abs(delta) < 1e-10 || (wheel != null && (delta > 0 ? before <= from : before >= from))) continue;
-                car = def.id();
-                wheel = bogey.id();
-                from = before;
-                to = pos.distance();
+        for (List<UUID> groupIds : runtime.consistGroups()) {
+            UUID car = null, wheel = null;
+            double from = 0, to = 0;
+            for (UUID carId : groupIds) {
+                var def = runtime.definition(carId);
+                for (var bogey : def.bogeys()) {
+                    var pos = placement.bogeyPositions().get(bogey.id());
+                    var prior = previous.bogeyPositions().get(bogey.id());
+                    if (pos == null || prior == null || pos.seatDriven() || prior.seatDriven()) continue;
+                    double before = prior.distance();
+                    double delta = pos.distance() - before;
+                    if (Math.abs(delta) < 1e-10 || (wheel != null && (delta > 0 ? before <= from : before >= from))) continue;
+                    car = def.id();
+                    wheel = bogey.id();
+                    from = before;
+                    to = pos.distance();
+                }
+            }
+            if (wheel == null) continue;
+            double target = input.routeBinding().firstStop(input.trainId(), from, to);
+            if (Double.isFinite(target)) {
+                runtime.stopAtBoundary(car, wheel, target, previous);
+                placement = runtime.placement();
             }
         }
-        if (wheel == null) return;
-        double target = input.routeBinding().firstStop(input.trainId(), from, to);
-        if (Double.isFinite(target)) runtime.stopAtBoundary(car, wheel, target, previous);
     }
 
     private void clampAtTrackEnd(VehicleRuntime runtime, List<CarriageDefinition> defs) {

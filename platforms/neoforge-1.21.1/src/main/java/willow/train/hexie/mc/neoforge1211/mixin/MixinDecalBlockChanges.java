@@ -3,6 +3,7 @@ package willow.train.hexie.mc.neoforge1211.mixin;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.LiquidBlock;
 import net.minecraft.world.level.block.piston.PistonBaseBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.LevelChunk;
@@ -19,10 +20,13 @@ abstract class MixinDecalBlockChanges {
                                         CallbackInfoReturnable<BlockState> result) {
         BlockState old = result.getReturnValue();
         if (old == null || old.isAir() || old.is(state.getBlock())) return;
-        // The extended base itself becomes a moving piston while its head retracts.
-        if (state.is(Blocks.MOVING_PISTON) && old.getBlock() instanceof PistonBaseBlock
-                && old.getValue(PistonBaseBlock.EXTENDED)) return;
-        if (old.is(Blocks.MOVING_PISTON) && !state.isAir()) return;
+        // In-place changes (waxing, oxidation, stripping, etc.) can replace the registered
+        // block without vacating its cell. Only a break, or a piston displacing it, detaches it.
+        if (state.is(Blocks.MOVING_PISTON)) {
+            if (old.getBlock() instanceof PistonBaseBlock && old.getValue(PistonBaseBlock.EXTENDED)) return;
+        } else if (!state.isAir() && !(state.getBlock() instanceof LiquidBlock)) {
+            return;
+        }
         LevelChunk chunk = (LevelChunk) (Object) this;
         if (chunk.getLevel() instanceof ServerLevel) DecalStore.blockRemoved(chunk, pos);
     }

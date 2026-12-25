@@ -8,6 +8,7 @@ import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.player.*;
 import net.minecraft.util.Mth;
 import net.minecraft.world.entity.*;
+import net.minecraft.world.entity.Pose;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.phys.Vec3;
 import net.neoforged.bus.api.EventPriority;
@@ -178,6 +179,7 @@ public final class ClientCarriagePhysicsController {
     private static final List<StaticShellProvider> STATIC_SHELL_PROVIDERS = new CopyOnWriteArrayList<>();
     private static AABB shellQuery;
     private static List<AABB> shellBoxes = List.of();
+    private static boolean checkCurrentPose;
 
     private static final Map<UUID, ActiveCarriage> ACTIVE_CARRIAGES = new LinkedHashMap<>();
     private static final Map<Integer, Entity> PRE_ENTITIES = new HashMap<>(64);
@@ -226,6 +228,32 @@ public final class ClientCarriagePhysicsController {
         return Math.min(safe, Math.max(PLAYER_CARRIAGE_MIN_HEIGHT, safe * PLAYER_CARRIAGE_HEIGHT_SCALE));
     }
 
+    /** Only veto taller poses under an actual overhead face. Vanilla still selects the pose. */
+    public static boolean hasPoseHeadroom(LocalPlayer player, Pose pose) {
+        if (player != Minecraft.getInstance().player || !(player.level() instanceof ClientLevel level)
+                || localStanding != null || player.noPhysics || player.isPassenger() || player.isSpectator()
+                || player.isFallFlying() || player.isSleeping()) return true;
+        var dimensions = player.getDimensions(pose);
+        // Normally only check growth. After an exterior hit, recheck an already oversized
+        // pose as well (e.g. a standing pose received from the server while under the train).
+        if (!checkCurrentPose && dimensions.height() <= player.getBbHeight()) return true;
+        double inset = PlayerCarrySolver.WORLD_TOUCH_INFLATE;
+        double low = effectivePlayerCarriageHeight(player.getDimensions(Pose.SWIMMING).height()) - inset;
+        double h = effectivePlayerCarriageHeight(dimensions.height());
+        if (h - inset <= low) return true;
+        double w = effectivePlayerCarriageWidth(dimensions.width());
+        AABB box = boundsFromFeet(toVec(player.position()), w - 2 * inset, h - inset);
+        for (ActiveCarriage car : ACTIVE_CARRIAGES.values()) {
+            if (box.intersects(car.queryWorldAabb)
+                    && car.volume.blocksHeadroom(box, low, car.currFrame, SCRATCH)) return false;
+        }
+        for (AABB shell : staticShellBoxes(level, box,
+                CarriageEntityCollision.BROAD_PHASE_MARGIN + player.maxUpStep() + 0.4)) {
+            if (shell.minY() >= box.minY() + low && box.intersects(shell)) return false;
+        }
+        return true;
+    }
+
     public static synchronized void install() {
         if (installed) return;
         installed = true;
@@ -247,6 +275,7 @@ public final class ClientCarriagePhysicsController {
     }
 
     public static void clear() {
+        checkCurrentPose = false;
         shellQuery = null;
         shellBoxes = List.of();
         STATIC_SHELL_VOL_CACHE.clear();
@@ -360,6 +389,9 @@ public final class ClientCarriagePhysicsController {
         if (entity == null) return false;
         if (GROUNDED_ON_CARRIAGE.contains(entity.getId())) return true;
         if (RESOLVED_IN_MOVE.contains(entity.getId())) return false;
+        if (entity instanceof LocalPlayer && localStanding != null && localStanding.missingTicks > 0) {
+            return hasFloorAt(toVec(entity.position()), entity.getBbWidth());
+        }
         if (ACTIVE_CARRIAGES.isEmpty()) return false;
         return hasFloorAt(toVec(entity.position()), entity.getBbWidth());
     }
@@ -529,6 +561,7 @@ public final class ClientCarriagePhysicsController {
             return worldAllowed;
         }
         if (isLocal) {
+            checkCurrentPose |= owned == null && (ceiling || hitWall);
             Vec clipped = clipExtraPush((LocalPlayer) entity, start, target, worldAllowed);
             staticWorldBlockedX |= Math.abs(clipped.x() - target.x()) > AabbCollisionSolver.EPSILON;
             staticWorldBlockedZ |= Math.abs(clipped.z() - target.z()) > AabbCollisionSolver.EPSILON;
@@ -657,9 +690,7 @@ public final class ClientCarriagePhysicsController {
             car.carriageId().ifPresent(cid -> {
                 // Only clear client carry/restore/remote state when the carriage itself is genuinely gone
                 // from the motion/composition stream (never on transient vanilla entity tracker hiccups).
-                if (NeoForgeConsistClientBridge.latestCarriagePose(cid).isPresent()
-                        || NeoForgeConsistClientBridge.isActiveMotionCarriage(cid)
-                        || NeoForgeConsistClientBridge.compositionForCarriage(cid).isPresent()) {
+                if (knownCarriage(cid)) {
                     return;
                 }
                 if (localStanding != null && localStanding.carriageId.equals(cid)) {
@@ -681,6 +712,7 @@ public final class ClientCarriagePhysicsController {
     private static void onClientTickPre(ClientTickEvent.Pre event) {
         Minecraft mc = Minecraft.getInstance();
         if (mc.level == null || mc.player == null || mc.isPaused()) return;
+        checkCurrentPose = false;
         shellQuery = null;
         shellBoxes = List.of();
         deferredVanillaMovePacket = null;
@@ -794,7 +826,7 @@ public final class ClientCarriagePhysicsController {
     private static ActiveCarriage carriage(LocalPlayer player) {
         if (localStanding == null || player == null) return null;
         ActiveCarriage car = localStanding.support;
-        if (!eligible(player) || (hasWorldFloor(player) && !supportedByCarriage(car))) {
+        if (!eligible(player) || (!supportedByCarriage(car) && hasWorldFloor(player))) {
             localStanding = null;
             return null;
         }
@@ -1302,6 +1334,8 @@ public final class ClientCarriagePhysicsController {
     }
 
     private static boolean hasFloorAt(Vec feetWorld, double width) {
+        if (localStanding != null && localStanding.missingTicks > 0
+                && localStanding.support.volume.hasFloor(feetWorld, width, localStanding.frame, SCRATCH)) return true;
         for (ActiveCarriage car : ACTIVE_CARRIAGES.values()) {
             AABB q = car.queryWorldAabb;
             if (feetWorld.x() < q.minX() || feetWorld.x() > q.maxX()

@@ -274,6 +274,7 @@ public record StickerAttachmentPayload(
 
     @Override
     public int typeTag() {
-        return fragment == null ? TAG_STICKER : TAG_DECAL_FRAGMENT;
+        if (fragment == null) return TAG_STICKER;
+        return fragment.layer() == 0 ? TAG_DECAL_FRAGMENT : TAG_LAYERED_DECAL_FRAGMENT;
     }
 }

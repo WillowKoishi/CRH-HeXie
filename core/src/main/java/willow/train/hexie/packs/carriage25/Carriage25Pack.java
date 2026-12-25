@@ -24,7 +24,7 @@ public final class Carriage25Pack implements RollingStockPack {
     public static final boolean ENDFACE_REQUIRES_READY_STATE = false;
     public static final boolean ENDFACE_HAS_STATE_DRIVEN_RELEASE = false;
     public static final boolean ENDFACE_DIRECT_ONLY = false;
-    public static final double ENDFACE_MAX_EXTENSION = 0.25;
+    public static final double ENDFACE_MAX_EXTENSION = 0.5;
 
     /** Returns whether the given carriage25 coupler block accepts reversible coupler adapters. */
     public static boolean allowsAdapters(BlockId id) {

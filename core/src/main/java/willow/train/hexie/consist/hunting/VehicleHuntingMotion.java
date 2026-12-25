@@ -767,7 +767,8 @@ public final class VehicleHuntingMotion {
             BodyPose pb = presented(basePoseB, pose(cb, scale));
             List<EndpointPose> pair = presentationCouplers(a, pa, b, pb);
             double gap = distance(pair.get(0).complete(), pair.get(1).complete());
-            double allowance = Math.max(a.maxExtension() + b.maxExtension(), distance(oldA.complete(), oldB.complete()));
+            double allowance = Math.max(CouplingEndpoint.allowedGap(a, b),
+                    distance(oldA.complete(), oldB.complete()));
             if (gap > allowance + 1e-5) return false;
 
             Vector baseA = basePoseA.transform(a.localPivot());

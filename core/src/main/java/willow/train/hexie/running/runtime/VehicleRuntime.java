@@ -56,6 +56,7 @@ public final class VehicleRuntime {
     final Map<UUID, UUID> bogeyOwners = new HashMap<>();
     final Map<UUID, UUID> endpointOwners = new HashMap<>();
     final List<CouplingConnection> connections = new ArrayList<>();
+    final List<CouplingConnection> brokenCouplings = new ArrayList<>();
     final List<CouplingApproach> approaches = new ArrayList<>();
     final List<CouplingControlReset> couplingControlResets = new ArrayList<>();
     final Map<UUID, Double> bogeySpeeds = new LinkedHashMap<>();
@@ -196,6 +197,14 @@ public final class VehicleRuntime {
      * constraint solve anchored on carriage 0's reference bogey so coupled carriages are pulled into exact
      * 3D coupler closure along curves and slopes (matching {@link VehicleRuntimeConsistOps#rearrangeConsist}).
      */
+    /** Drains any coupling connections broken by over-extension during simulation ticks. */
+    public List<CouplingConnection> drainBrokenCouplings() {
+        if (brokenCouplings.isEmpty()) return List.of();
+        List<CouplingConnection> out = List.copyOf(brokenCouplings);
+        brokenCouplings.clear();
+        return out;
+    }
+
     public boolean installConsistAtomic(
             List<CarriageDefinition> defs,
             double[] carDistances,
@@ -203,11 +212,22 @@ public final class VehicleRuntime {
             List<CouplingConnection> conns) {
         if (defs == null || defs.isEmpty() || carDistances == null || carDistances.length != defs.size()) return false;
         try {
-            consistOps.install(defs, carDistances, speed, conns == null ? List.of() : conns);
+            installConsistOrThrow(defs, carDistances, speed, conns);
             return true;
         } catch (RuntimeException failure) {
             return false;
         }
+    }
+
+    void installConsistOrThrow(
+            List<CarriageDefinition> defs,
+            double[] carDistances,
+            double speed,
+            List<CouplingConnection> conns) {
+        if (defs == null || defs.isEmpty() || carDistances == null || carDistances.length != defs.size()) {
+            throw new IllegalArgumentException("Invalid consist installation arguments");
+        }
+        consistOps.install(defs, carDistances, speed, conns == null ? List.of() : conns);
     }
 
     void installCarriage(CarriageDefinition definition, double distance, double speed) {
@@ -497,7 +517,12 @@ public final class VehicleRuntime {
 
     void commit(Solution solved) {
         if (!solved.brokenConnections().isEmpty()) {
-            if (connections.removeAll(solved.brokenConnections())) consistRevision++;
+            for (CouplingConnection broken : solved.brokenConnections()) {
+                if (connections.remove(broken)) {
+                    brokenCouplings.add(broken);
+                    consistRevision++;
+                }
+            }
             placement = new Solution(solved.bodyPoses(), solved.bogeyPositions(), solved.endpointPoses());
         } else placement = solved;
         updateDistances(solved);

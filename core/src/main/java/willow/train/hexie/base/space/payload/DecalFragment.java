@@ -12,20 +12,36 @@ import willow.train.hexie.base.spatial.model.Vec;
 /**
  * Immutable indexed triangles of one physical owner. Positions are relative to the block origin
  * for static skins, or in authored model space for a moving part. UVs always reference the same
- * uncut PNG. The placement id is shared across cells and spaces, the attachment id is unique.
+ * uncut PNG. Placement id and layer are shared across cells and spaces, the attachment id is unique.
  */
-public record DecalFragment(UUID placementId, String partKey, Mesh mesh) {
+public record DecalFragment(UUID placementId, String partKey, Mesh mesh, long layer) {
     /** A projection made directly onto an already assembled, rigid hull has no block owner. */
     public static final String CARRIAGE_BODY = "@body";
+
+    /** Legacy fragments have no recorded placement order. */
+    public DecalFragment(UUID placementId, String partKey, Mesh mesh) {
+        this(placementId, partKey, mesh, 0);
+    }
 
     public DecalFragment {
         Objects.requireNonNull(placementId);
         Objects.requireNonNull(partKey);
         Objects.requireNonNull(mesh);
+        if (layer == Long.MIN_VALUE || layer == Long.MAX_VALUE) {
+            throw new IllegalArgumentException("Reserved decal layer");
+        }
+    }
+
+    /** Legacy images sort below all new images, independently of chunk arrival or texture batching. */
+    public long drawLayer() {
+        if (layer != 0) return layer;
+        long key = placementId.getMostSignificantBits() ^ Long.rotateLeft(placementId.getLeastSignificantBits(), 31);
+        return -Math.max(1L, key & Long.MAX_VALUE);
     }
 
     public DecalFragment copy(UUID group) {
-        return new DecalFragment(group, partKey, mesh);
+        // Remapping the placement id for a copy must not reshuffle legacy images.
+        return new DecalFragment(group, partKey, mesh, drawLayer());
     }
 
     public boolean moving() {
@@ -61,7 +77,7 @@ public record DecalFragment(UUID placementId, String partKey, Mesh mesh) {
                 indices[i + 2] = second;
             }
         }
-        return new DecalFragment(placementId, partKey, new Mesh(vertices, indices));
+        return new DecalFragment(placementId, partKey, new Mesh(vertices, indices), layer);
     }
 
     /** Fixed point in block units makes seams exact even across cell boundaries and quarter turns. */

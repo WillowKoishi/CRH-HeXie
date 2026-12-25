@@ -345,6 +345,26 @@ public final class CarriageCollisionVolume {
         return false;
     }
 
+    /**
+     * Check the space a player needs to rise from the low pose, keeping the feet fixed.
+     * Sweeping the low box upward covers just the new space. Contacts already beside the
+     * player or under the feet must not force the player to crawl.
+     */
+    public boolean blocksHeadroom(AABB pose, double lowHeight, SupportFrame frame, QueryScratch scratch) {
+        double rise = pose.maxY() - pose.minY() - lowHeight;
+        if (rise <= 0 || localEnvelope == null) return false;
+        AABB low = new AABB(pose.minX(), pose.minY(), pose.minZ(),
+                pose.maxX(), pose.minY() + lowHeight, pose.maxZ());
+        ConvexShape.OrientedBox body = ConvexShape.OrientedBox.fromWorldAabbInFrame(low, frame);
+        Vec lift = new Vec(frame.x().y() * rise, frame.y().y() * rise, frame.z().y() * rise);
+        List<ConvexShape> hits = queryShapes(AabbCollisionSolver.expandTowards(body.localBounds(), lift), scratch);
+        scratch.sat.start(body);
+        for (int i = 0; i < hits.size(); i++) {
+            if (scratch.sat.sweep(lift.x(), lift.y(), lift.z(), hits.get(i))) return true;
+        }
+        return false;
+    }
+
     /** Five-point feet floor probe against arbitrary-shape, arbitrary-angle {@link ConvexShape}s. */
     public boolean hasFloor(Vec feetWorld, double entityWidth, SupportFrame frame, QueryScratch scratch) {
         if (localEnvelope == null) return false;

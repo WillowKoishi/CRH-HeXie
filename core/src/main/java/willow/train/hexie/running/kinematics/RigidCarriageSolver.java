@@ -70,7 +70,7 @@ final class RigidCarriageSolver {
             Point3 ownPivot = coupling.localPivot();
             int branch = resolveBranch(car, parent, coupling, previous, proposed);
             closure = new CouplerClosure(parentPivot, ownPivot, linkLength,
-                    coupling.maxExtension() + parent.definition().maxExtension(),
+                    allowedCouplerGap(parent.definition(), coupling),
                     Math.max(1, car.frontExtent() + car.rearExtent()), branch);
         }
 
@@ -87,7 +87,7 @@ final class RigidCarriageSolver {
                 b = orientedEndpoint(b, separation.scale(-1), shape.pose);
             }
             if (length(a.complete().subtract(b.complete()))
-                    > parent.definition().maxExtension() + coupling.maxExtension() + POSITION_TOLERANCE) {
+                    > allowedCouplerGap(parent.definition(), coupling) + POSITION_TOLERANCE) {
                 coupled = new CoupledShape(shape, true);
             }
         }

@@ -2,7 +2,9 @@ package willow.train.hexie.mc.neoforge1211.itrains.client;
 
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexConsumer;
+import dev.hexie.renderer.neoforge.DecalDepthBias;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.Optional;
 import java.util.Set;
@@ -73,7 +75,11 @@ final class ITrainsDynamicLayer {
             DecalBatch.Frames frames = null;
             var cells = new HashMap<Cell, BlockStateData>();
             DecalWindows windows = null;
-            for (var sticker : scene.stickers()) {
+            var stickers = new ArrayList<>(scene.stickers());
+            stickers.sort(Comparator.comparingLong(s -> s.entry().fragment() == null
+                    ? Long.MIN_VALUE : s.entry().fragment().drawLayer()));
+            var images = new ImageRuns();
+            for (var sticker : stickers) {
                 StickerEntry entry = sticker.entry();
                 if (state.isStickerShell(entry.id()) != exterior) continue;
                 if (entry.fragment() != null) {
@@ -109,7 +115,7 @@ final class ITrainsDynamicLayer {
                             poseInScene = frame.currentPose().toMat4();
                         }
                     }
-                    drawFragment(buffers, entry, windows, poseInScene, origin, pendingDecals);
+                    drawFragment(buffers, images, entry, windows, poseInScene, origin, pendingDecals);
                     continue;
                 }
                 float[] off = state.effectiveStickerOffset(entry);
@@ -131,7 +137,22 @@ final class ITrainsDynamicLayer {
         return new Cell(pos.x() - origin.x(), pos.y() - origin.y(), pos.z() - origin.z());
     }
 
-    private static void drawFragment(MultiBufferSource buffers, StickerEntry entry, DecalWindows windows,
+    // Capture merges equal RenderTypes across the whole preview. Share a type within a
+    // consecutive run only, so reusing the first image later preserves the intervening layers.
+    private static final class ImageRuns {
+        private ResourceLocation last;
+        private RenderType type;
+
+        RenderType type(ResourceLocation texture) {
+            if (!texture.equals(last)) {
+                last = texture;
+                type = DecalDepthBias.newImageType(texture);
+            }
+            return type;
+        }
+    }
+
+    private static void drawFragment(MultiBufferSource buffers, ImageRuns images, StickerEntry entry, DecalWindows windows,
                                      Mat4 pose, Cell origin, Set<String> pendingDecals) {
         var meshes = windows.visible(entry.fragment().mesh(), pose);
         if (meshes.isEmpty()) return;
@@ -141,7 +162,7 @@ final class ITrainsDynamicLayer {
             pendingDecals.add(hash);
             return;
         }
-        var buf = buffers.getBuffer(RenderType.entityTranslucent(texture));
+        var buf = buffers.getBuffer(images.type(texture));
         var tris = new ArrayList<ProceduralMeshSpec.Tri>(meshes.get(0).indexCount() / 3);
         Mat4 transform = Mat4.translation(-origin.x(), -origin.y(), -origin.z()).mul(pose);
         for (var mesh : meshes) DecalMeshes.append(tris, mesh, transform, hash);
@@ -161,8 +182,8 @@ final class ITrainsDynamicLayer {
         ResourceLocation tex = decal.hasImage() ? CarriageFlowPreview.stickerTexture(decal.imageHash()) : null;
         if (tex == null && decal.hasImage()) pendingDecals.add(decal.imageHash());
         int tint = tex != null ? 0xFFFFFFFF : 0xAA4FA9F5;
-        VertexConsumer buf = buffers.getBuffer(RenderType.entityTranslucent(
-                tex != null ? tex : CarriageFlowPreview.ensureWhiteTexture()));
+        VertexConsumer buf = buffers.getBuffer(tex != null ? DecalDepthBias.imageType(tex)
+                : RenderType.entityTranslucent(CarriageFlowPreview.ensureWhiteTexture()));
         double angle = Math.toRadians(decal.rotationDegrees());
         double cos = Math.cos(angle), sin = Math.sin(angle);
         Vec right = u.scale(cos).add(v.scale(sin)).scale(decal.width() * 0.5);
