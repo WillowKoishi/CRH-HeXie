@@ -48,6 +48,7 @@ CarriageFlow 隐藏槽与横幅空槽不绘制。快捷栏隐藏时背景一起�
 
 - `hexie:carriage25g_ac_kld29`：KLD29 空调随心贴
 - `hexie:carriage25g_ac_kld40`：KLD40 空调随心贴
+- `hexie:carriage25b_roof_vent_a`、`hexie:carriage25b_roof_vent_b`、`hexie:carriage25b_roof_vent_c`：随心放 · 车顶通风管 A、B、C 型
 
 蓝色背景通过 imagegen 根据用户的浅蓝色、冰蓝色几何切面参考生成，
 以最近邻采样整理为 16×160 序列图，10 帧、5 FPS、2 秒循环；显示范围与其他背景相同。

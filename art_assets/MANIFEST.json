@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
-  "generated_date": "2026-12-20",
+  "generated_date": "2026-12-26",
   "default_art_license": "GPL-3.0-only",
   "summary": {
-    "total_manifest_entries": 537,
+    "total_manifest_entries": 606,
     "timelapse_frame_count": 1265,
-    "claimed_runtime_exports": 1182,
+    "claimed_runtime_exports": 1200,
     "status_counts": {
-      "exported": 282,
-      "wip_unexported": 230,
+      "exported": 288,
+      "wip_unexported": 293,
       "reference": 15,
       "timelapse": 1,
       "export_script": 1,
@@ -3574,6 +3574,395 @@
       "notes": "Licensing or asset documentation."
     },
     {
+      "source": "art_assets/locos/6K/6k.bbmodel",
+      "license": "GPL-3.0-only",
+      "status": "wip_unexported",
+      "match_basis": "unmatched",
+      "export_method": "none",
+      "exports": [],
+      "notes": "6K locomotive working source."
+    },
+    {
+      "source": "art_assets/locos/6K/6K上车厢板.png",
+      "license": "GPL-3.0-only",
+      "status": "wip_unexported",
+      "match_basis": "unmatched",
+      "export_method": "none",
+      "exports": [],
+      "notes": "6K locomotive working source."
+    },
+    {
+      "source": "art_assets/locos/6K/6K上车厢板小窗.png",
+      "license": "GPL-3.0-only",
+      "status": "wip_unexported",
+      "match_basis": "unmatched",
+      "export_method": "none",
+      "exports": [],
+      "notes": "6K locomotive working source."
+    },
+    {
+      "source": "art_assets/locos/6K/6K下车厢板.png",
+      "license": "GPL-3.0-only",
+      "status": "wip_unexported",
+      "match_basis": "unmatched",
+      "export_method": "none",
+      "exports": [],
+      "notes": "6K locomotive working source."
+    },
+    {
+      "source": "art_assets/locos/6K/6K中通气管.png",
+      "license": "GPL-3.0-only",
+      "status": "wip_unexported",
+      "match_basis": "unmatched",
+      "export_method": "none",
+      "exports": [],
+      "notes": "6K locomotive working source."
+    },
+    {
+      "source": "art_assets/locos/6K/6K双马尾.png",
+      "license": "GPL-3.0-only",
+      "status": "wip_unexported",
+      "match_basis": "unmatched",
+      "export_method": "none",
+      "exports": [],
+      "notes": "6K locomotive working source."
+    },
+    {
+      "source": "art_assets/locos/6K/6K地板内侧.png",
+      "license": "GPL-3.0-only",
+      "status": "wip_unexported",
+      "match_basis": "unmatched",
+      "export_method": "none",
+      "exports": [],
+      "notes": "6K locomotive working source."
+    },
+    {
+      "source": "art_assets/locos/6K/6K地板外侧.png",
+      "license": "GPL-3.0-only",
+      "status": "wip_unexported",
+      "match_basis": "unmatched",
+      "export_method": "none",
+      "exports": [],
+      "notes": "6K locomotive working source."
+    },
+    {
+      "source": "art_assets/locos/6K/6K小小通气管.png",
+      "license": "GPL-3.0-only",
+      "status": "wip_unexported",
+      "match_basis": "unmatched",
+      "export_method": "none",
+      "exports": [],
+      "notes": "6K locomotive working source."
+    },
+    {
+      "source": "art_assets/locos/6K/6K小通气管.png",
+      "license": "GPL-3.0-only",
+      "status": "wip_unexported",
+      "match_basis": "unmatched",
+      "export_method": "none",
+      "exports": [],
+      "notes": "6K locomotive working source."
+    },
+    {
+      "source": "art_assets/locos/6K/6K排气扇框.png",
+      "license": "GPL-3.0-only",
+      "status": "wip_unexported",
+      "match_basis": "unmatched",
+      "export_method": "none",
+      "exports": [],
+      "notes": "6K locomotive working source."
+    },
+    {
+      "source": "art_assets/locos/6K/6K排障器.png",
+      "license": "GPL-3.0-only",
+      "status": "wip_unexported",
+      "match_basis": "unmatched",
+      "export_method": "none",
+      "exports": [],
+      "notes": "6K locomotive working source."
+    },
+    {
+      "source": "art_assets/locos/6K/6K排障器补充设备.png",
+      "license": "GPL-3.0-only",
+      "status": "wip_unexported",
+      "match_basis": "unmatched",
+      "export_method": "none",
+      "exports": [],
+      "notes": "6K locomotive working source."
+    },
+    {
+      "source": "art_assets/locos/6K/6K登车梯扶手.png",
+      "license": "GPL-3.0-only",
+      "status": "wip_unexported",
+      "match_basis": "unmatched",
+      "export_method": "none",
+      "exports": [],
+      "notes": "6K locomotive working source."
+    },
+    {
+      "source": "art_assets/locos/6K/6K绝绝子.png",
+      "license": "GPL-3.0-only",
+      "status": "wip_unexported",
+      "match_basis": "unmatched",
+      "export_method": "none",
+      "exports": [],
+      "notes": "6K locomotive working source."
+    },
+    {
+      "source": "art_assets/locos/6K/6K绝绝子2.png",
+      "license": "GPL-3.0-only",
+      "status": "wip_unexported",
+      "match_basis": "unmatched",
+      "export_method": "none",
+      "exports": [],
+      "notes": "6K locomotive working source."
+    },
+    {
+      "source": "art_assets/locos/6K/6K绝缘子支座.png",
+      "license": "GPL-3.0-only",
+      "status": "wip_unexported",
+      "match_basis": "unmatched",
+      "export_method": "none",
+      "exports": [],
+      "notes": "6K locomotive working source."
+    },
+    {
+      "source": "art_assets/locos/6K/6K绝缘子线.png",
+      "license": "GPL-3.0-only",
+      "status": "wip_unexported",
+      "match_basis": "unmatched",
+      "export_method": "none",
+      "exports": [],
+      "notes": "6K locomotive working source."
+    },
+    {
+      "source": "art_assets/locos/6K/6K车厢板特殊材质A.png",
+      "license": "GPL-3.0-only",
+      "status": "wip_unexported",
+      "match_basis": "unmatched",
+      "export_method": "none",
+      "exports": [],
+      "notes": "6K locomotive working source."
+    },
+    {
+      "source": "art_assets/locos/6K/6K车厢板特殊材质B.png",
+      "license": "GPL-3.0-only",
+      "status": "wip_unexported",
+      "match_basis": "unmatched",
+      "export_method": "none",
+      "exports": [],
+      "notes": "6K locomotive working source."
+    },
+    {
+      "source": "art_assets/locos/6K/6K车厢板特殊材质C.png",
+      "license": "GPL-3.0-only",
+      "status": "wip_unexported",
+      "match_basis": "unmatched",
+      "export_method": "none",
+      "exports": [],
+      "notes": "6K locomotive working source."
+    },
+    {
+      "source": "art_assets/locos/6K/6K车头.png",
+      "license": "GPL-3.0-only",
+      "status": "wip_unexported",
+      "match_basis": "unmatched",
+      "export_method": "none",
+      "exports": [],
+      "notes": "6K locomotive working source."
+    },
+    {
+      "source": "art_assets/locos/6K/6K车头2.png",
+      "license": "GPL-3.0-only",
+      "status": "wip_unexported",
+      "match_basis": "unmatched",
+      "export_method": "none",
+      "exports": [],
+      "notes": "6K locomotive working source."
+    },
+    {
+      "source": "art_assets/locos/6K/6K车头大灯.png",
+      "license": "GPL-3.0-only",
+      "status": "wip_unexported",
+      "match_basis": "unmatched",
+      "export_method": "none",
+      "exports": [],
+      "notes": "6K locomotive working source."
+    },
+    {
+      "source": "art_assets/locos/6K/6K车底设备.png",
+      "license": "GPL-3.0-only",
+      "status": "wip_unexported",
+      "match_basis": "unmatched",
+      "export_method": "none",
+      "exports": [],
+      "notes": "6K locomotive working source."
+    },
+    {
+      "source": "art_assets/locos/6K/6K车底设备补充.png",
+      "license": "GPL-3.0-only",
+      "status": "wip_unexported",
+      "match_basis": "unmatched",
+      "export_method": "none",
+      "exports": [],
+      "notes": "6K locomotive working source."
+    },
+    {
+      "source": "art_assets/locos/6K/6K车灯灯.png",
+      "license": "GPL-3.0-only",
+      "status": "wip_unexported",
+      "match_basis": "unmatched",
+      "export_method": "none",
+      "exports": [],
+      "notes": "6K locomotive working source."
+    },
+    {
+      "source": "art_assets/locos/6K/6K车窗A.png",
+      "license": "GPL-3.0-only",
+      "status": "wip_unexported",
+      "match_basis": "unmatched",
+      "export_method": "none",
+      "exports": [],
+      "notes": "6K locomotive working source."
+    },
+    {
+      "source": "art_assets/locos/6K/6K车窗B.png",
+      "license": "GPL-3.0-only",
+      "status": "wip_unexported",
+      "match_basis": "unmatched",
+      "export_method": "none",
+      "exports": [],
+      "notes": "6K locomotive working source."
+    },
+    {
+      "source": "art_assets/locos/6K/6K车铭牌.png",
+      "license": "GPL-3.0-only",
+      "status": "wip_unexported",
+      "match_basis": "unmatched",
+      "export_method": "none",
+      "exports": [],
+      "notes": "6K locomotive working source."
+    },
+    {
+      "source": "art_assets/locos/6K/6K车门地板特殊纹理.png",
+      "license": "GPL-3.0-only",
+      "status": "wip_unexported",
+      "match_basis": "unmatched",
+      "export_method": "none",
+      "exports": [],
+      "notes": "6K locomotive working source."
+    },
+    {
+      "source": "art_assets/locos/6K/6K车门独立纹理A.png",
+      "license": "GPL-3.0-only",
+      "status": "wip_unexported",
+      "match_basis": "unmatched",
+      "export_method": "none",
+      "exports": [],
+      "notes": "6K locomotive working source."
+    },
+    {
+      "source": "art_assets/locos/6K/6K车顶棚A.png",
+      "license": "GPL-3.0-only",
+      "status": "wip_unexported",
+      "match_basis": "unmatched",
+      "export_method": "none",
+      "exports": [],
+      "notes": "6K locomotive working source."
+    },
+    {
+      "source": "art_assets/locos/6K/6K车顶棚B.png",
+      "license": "GPL-3.0-only",
+      "status": "wip_unexported",
+      "match_basis": "unmatched",
+      "export_method": "none",
+      "exports": [],
+      "notes": "6K locomotive working source."
+    },
+    {
+      "source": "art_assets/locos/6K/6K车顶绝缘子.png",
+      "license": "GPL-3.0-only",
+      "status": "exported",
+      "match_basis": "sha256_exact",
+      "export_method": "texture_export",
+      "exports": [
+        "resources/packs/ss7d/assets/hexie/textures/block/locos/ss7d/ss7d_carport_mid_4.png"
+      ],
+      "notes": "Shared texture identical to an existing runtime asset."
+    },
+    {
+      "source": "art_assets/locos/6K/6K车顶设备平台.png",
+      "license": "GPL-3.0-only",
+      "status": "wip_unexported",
+      "match_basis": "unmatched",
+      "export_method": "none",
+      "exports": [],
+      "notes": "6K locomotive working source."
+    },
+    {
+      "source": "art_assets/locos/6K/6K车顶设备箱.png",
+      "license": "GPL-3.0-only",
+      "status": "wip_unexported",
+      "match_basis": "unmatched",
+      "export_method": "none",
+      "exports": [],
+      "notes": "6K locomotive working source."
+    },
+    {
+      "source": "art_assets/locos/6K/6K车顶顶棚.png",
+      "license": "GPL-3.0-only",
+      "status": "wip_unexported",
+      "match_basis": "unmatched",
+      "export_method": "none",
+      "exports": [],
+      "notes": "6K locomotive working source."
+    },
+    {
+      "source": "art_assets/locos/6K/6K车顶顶棚B.png",
+      "license": "GPL-3.0-only",
+      "status": "wip_unexported",
+      "match_basis": "unmatched",
+      "export_method": "none",
+      "exports": [],
+      "notes": "6K locomotive working source."
+    },
+    {
+      "source": "art_assets/locos/6K/6K雨刮.png",
+      "license": "GPL-3.0-only",
+      "status": "wip_unexported",
+      "match_basis": "unmatched",
+      "export_method": "none",
+      "exports": [],
+      "notes": "6K locomotive working source."
+    },
+    {
+      "source": "art_assets/locos/6K/大通气管.png",
+      "license": "GPL-3.0-only",
+      "status": "wip_unexported",
+      "match_basis": "unmatched",
+      "export_method": "none",
+      "exports": [],
+      "notes": "6K locomotive working source."
+    },
+    {
+      "source": "art_assets/locos/6K/超级无敌车钩.png",
+      "license": "GPL-3.0-only",
+      "status": "wip_unexported",
+      "match_basis": "unmatched",
+      "export_method": "none",
+      "exports": [],
+      "notes": "6K locomotive working source."
+    },
+    {
+      "source": "art_assets/locos/6K/车头雨檐.png",
+      "license": "GPL-3.0-only",
+      "status": "wip_unexported",
+      "match_basis": "unmatched",
+      "export_method": "none",
+      "exports": [],
+      "notes": "6K locomotive working source."
+    },
+    {
       "source": "art_assets/locos/SS7D/！？wheelwheel？！.bbmodel",
       "license": "GPL-3.0-only",
       "status": "exported",
@@ -6588,6 +6977,246 @@
       "notes": "25B/25O carriage source artwork; not yet exported to runtime packs/carriage25."
     },
     {
+      "source": "art_assets/normal_speed_carriage/carriage25b_willow/carriage25b_all.bbmodel",
+      "license": "GPL-3.0-only",
+      "status": "wip_unexported",
+      "match_basis": "unmatched",
+      "export_method": "none",
+      "exports": [],
+      "notes": "Willow 25B carriage working source."
+    },
+    {
+      "source": "art_assets/normal_speed_carriage/carriage25b_willow/carriage25b_carport_side.png",
+      "license": "GPL-3.0-only",
+      "status": "wip_unexported",
+      "match_basis": "unmatched",
+      "export_method": "none",
+      "exports": [],
+      "notes": "Willow 25B carriage working source."
+    },
+    {
+      "source": "art_assets/normal_speed_carriage/carriage25b_willow/carriage25b_endface.png",
+      "license": "GPL-3.0-only",
+      "status": "wip_unexported",
+      "match_basis": "unmatched",
+      "export_method": "none",
+      "exports": [],
+      "notes": "Willow 25B carriage working source."
+    },
+    {
+      "source": "art_assets/normal_speed_carriage/carriage25b_willow/carriage25b_endface2.png",
+      "license": "GPL-3.0-only",
+      "status": "wip_unexported",
+      "match_basis": "unmatched",
+      "export_method": "none",
+      "exports": [],
+      "notes": "Willow 25B carriage working source."
+    },
+    {
+      "source": "art_assets/normal_speed_carriage/carriage25b_willow/carriage25b_endface_B.png",
+      "license": "GPL-3.0-only",
+      "status": "wip_unexported",
+      "match_basis": "unmatched",
+      "export_method": "none",
+      "exports": [],
+      "notes": "Willow 25B carriage working source."
+    },
+    {
+      "source": "art_assets/normal_speed_carriage/carriage25b_willow/carriage25b_endface_plus.png",
+      "license": "GPL-3.0-only",
+      "status": "wip_unexported",
+      "match_basis": "unmatched",
+      "export_method": "none",
+      "exports": [],
+      "notes": "Willow 25B carriage working source."
+    },
+    {
+      "source": "art_assets/normal_speed_carriage/carriage25b_willow/carriage25b_folding_door.png",
+      "license": "GPL-3.0-only",
+      "status": "wip_unexported",
+      "match_basis": "unmatched",
+      "export_method": "none",
+      "exports": [],
+      "notes": "Willow 25B carriage working source."
+    },
+    {
+      "source": "art_assets/normal_speed_carriage/carriage25b_willow/carriage25b_foldingdoor_ladder.png",
+      "license": "GPL-3.0-only",
+      "status": "wip_unexported",
+      "match_basis": "unmatched",
+      "export_method": "none",
+      "exports": [],
+      "notes": "Willow 25B carriage working source."
+    },
+    {
+      "source": "art_assets/normal_speed_carriage/carriage25b_willow/carriage25b_panel_bottom.png",
+      "license": "GPL-3.0-only",
+      "status": "wip_unexported",
+      "match_basis": "unmatched",
+      "export_method": "none",
+      "exports": [],
+      "notes": "Willow 25B carriage working source."
+    },
+    {
+      "source": "art_assets/normal_speed_carriage/carriage25b_willow/carriage25b_panel_upper.png",
+      "license": "GPL-3.0-only",
+      "status": "wip_unexported",
+      "match_basis": "unmatched",
+      "export_method": "none",
+      "exports": [],
+      "notes": "Willow 25B carriage working source."
+    },
+    {
+      "source": "art_assets/normal_speed_carriage/carriage25b_willow/carriage25b_slab.png",
+      "license": "GPL-3.0-only",
+      "status": "wip_unexported",
+      "match_basis": "unmatched",
+      "export_method": "none",
+      "exports": [],
+      "notes": "Willow 25B carriage working source."
+    },
+    {
+      "source": "art_assets/normal_speed_carriage/carriage25b_willow/carriage25g_ac_kld29kld40.png",
+      "license": "GPL-3.0-only",
+      "status": "wip_unexported",
+      "match_basis": "unmatched",
+      "export_method": "none",
+      "exports": [],
+      "notes": "Willow 25B carriage working source."
+    },
+    {
+      "source": "art_assets/normal_speed_carriage/carriage25b_willow/carriage25g_carport_mid.png",
+      "license": "GPL-3.0-only",
+      "status": "wip_unexported",
+      "match_basis": "unmatched",
+      "export_method": "none",
+      "exports": [],
+      "notes": "Willow 25B carriage working source."
+    },
+    {
+      "source": "art_assets/normal_speed_carriage/carriage25b_willow/carriage25g_carport_side.png",
+      "license": "GPL-3.0-only",
+      "status": "wip_unexported",
+      "match_basis": "unmatched",
+      "export_method": "none",
+      "exports": [],
+      "notes": "Willow 25B carriage working source."
+    },
+    {
+      "source": "art_assets/normal_speed_carriage/carriage25b_willow/carriage25g_endface.png",
+      "license": "GPL-3.0-only",
+      "status": "wip_unexported",
+      "match_basis": "unmatched",
+      "export_method": "none",
+      "exports": [],
+      "notes": "Willow 25B carriage working source."
+    },
+    {
+      "source": "art_assets/normal_speed_carriage/carriage25b_willow/carriage25g_folding_door.png",
+      "license": "GPL-3.0-only",
+      "status": "wip_unexported",
+      "match_basis": "unmatched",
+      "export_method": "none",
+      "exports": [],
+      "notes": "Willow 25B carriage working source."
+    },
+    {
+      "source": "art_assets/normal_speed_carriage/carriage25b_willow/carriage25g_foldingdoor_ladder.png",
+      "license": "GPL-3.0-only",
+      "status": "wip_unexported",
+      "match_basis": "unmatched",
+      "export_method": "none",
+      "exports": [],
+      "notes": "Willow 25B carriage working source."
+    },
+    {
+      "source": "art_assets/normal_speed_carriage/carriage25b_willow/carriage25g_panel_bottom.png",
+      "license": "GPL-3.0-only",
+      "status": "wip_unexported",
+      "match_basis": "unmatched",
+      "export_method": "none",
+      "exports": [],
+      "notes": "Willow 25B carriage working source."
+    },
+    {
+      "source": "art_assets/normal_speed_carriage/carriage25b_willow/carriage25g_panel_upper.png",
+      "license": "GPL-3.0-only",
+      "status": "wip_unexported",
+      "match_basis": "unmatched",
+      "export_method": "none",
+      "exports": [],
+      "notes": "Willow 25B carriage working source."
+    },
+    {
+      "source": "art_assets/normal_speed_carriage/carriage25b_willow/carriage25g_slab.png",
+      "license": "GPL-3.0-only",
+      "status": "exported",
+      "match_basis": "sha256_exact+filename_exact",
+      "export_method": "texture_export",
+      "exports": [
+        "resources/packs/carriage25/assets/hexie/textures/block/carriage25/25g/carriage25g_slab.png"
+      ],
+      "notes": "Shared texture identical to an existing runtime asset."
+    },
+    {
+      "source": "art_assets/normal_speed_carriage/carriage25b_willow/carriage_25b_endface_C.png",
+      "license": "GPL-3.0-only",
+      "status": "wip_unexported",
+      "match_basis": "unmatched",
+      "export_method": "none",
+      "exports": [],
+      "notes": "Willow 25B carriage working source."
+    },
+    {
+      "source": "art_assets/normal_speed_carriage/carriage25b_willow/general_janney_coupler.png",
+      "license": "GPL-3.0-only",
+      "status": "exported",
+      "match_basis": "sha256_exact+filename_exact",
+      "export_method": "texture_export",
+      "exports": [
+        "resources/core-generated/assets/hexie/textures/block/coupler/general_janney/general_janney_coupler.png",
+        "resources/packs/carriage25/assets/hexie/textures/block/carriage25/25g/endface/general_janney_coupler.png",
+        "resources/packs/ss7d/assets/hexie/textures/block/locos/ss7d/head/general_janney_coupler.png"
+      ],
+      "notes": "Shared texture identical to an existing runtime asset."
+    },
+    {
+      "source": "art_assets/normal_speed_carriage/carriage25b_willow/mushroom_a.png",
+      "license": "GPL-3.0-only",
+      "status": "wip_unexported",
+      "match_basis": "unmatched",
+      "export_method": "none",
+      "exports": [],
+      "notes": "Willow 25B carriage working source."
+    },
+    {
+      "source": "art_assets/normal_speed_carriage/carriage25b_willow/mushroom_b.png",
+      "license": "GPL-3.0-only",
+      "status": "wip_unexported",
+      "match_basis": "unmatched",
+      "export_method": "none",
+      "exports": [],
+      "notes": "Willow 25B carriage working source."
+    },
+    {
+      "source": "art_assets/normal_speed_carriage/carriage25b_willow/mushroom_c.png",
+      "license": "GPL-3.0-only",
+      "status": "wip_unexported",
+      "match_basis": "unmatched",
+      "export_method": "none",
+      "exports": [],
+      "notes": "Willow 25B carriage working source."
+    },
+    {
+      "source": "art_assets/normal_speed_carriage/carriage25b_willow/登车把手补充.png",
+      "license": "GPL-3.0-only",
+      "status": "wip_unexported",
+      "match_basis": "unmatched",
+      "export_method": "none",
+      "exports": [],
+      "notes": "Willow 25B carriage working source."
+    },
+    {
       "source": "art_assets/normal_speed_carriage/carriage25g/carriage25g_ac_kld29kld40.png",
       "license": "GPL-3.0-only",
       "status": "exported",
@@ -8862,6 +9491,15 @@
         "resources/core-generated/assets/hexie/textures/block/coupler/general_janney/general_janney_coupler.png",
         "resources/core-main/assets/hexie/models/block/free_paint_panel.json",
         "resources/core-main/assets/hexie/models/block/free_paint_roof.json",
+        "resources/packs/carriage25/assets/hexie/models/block/carriage25/25b/carriage25b_roof_vent_a.json",
+        "resources/packs/carriage25/assets/hexie/models/block/carriage25/25b/carriage25b_roof_vent_a.mtl",
+        "resources/packs/carriage25/assets/hexie/models/block/carriage25/25b/carriage25b_roof_vent_a.obj",
+        "resources/packs/carriage25/assets/hexie/models/block/carriage25/25b/carriage25b_roof_vent_b.json",
+        "resources/packs/carriage25/assets/hexie/models/block/carriage25/25b/carriage25b_roof_vent_b.mtl",
+        "resources/packs/carriage25/assets/hexie/models/block/carriage25/25b/carriage25b_roof_vent_b.obj",
+        "resources/packs/carriage25/assets/hexie/models/block/carriage25/25b/carriage25b_roof_vent_c.json",
+        "resources/packs/carriage25/assets/hexie/models/block/carriage25/25b/carriage25b_roof_vent_c.mtl",
+        "resources/packs/carriage25/assets/hexie/models/block/carriage25/25b/carriage25b_roof_vent_c.obj",
         "resources/packs/carriage25/assets/hexie/models/block/carriage25/25g/carriage25g_carport_mid.json",
         "resources/packs/carriage25/assets/hexie/models/block/carriage25/25g/carriage25g_carport_mid.mtl",
         "resources/packs/carriage25/assets/hexie/models/block/carriage25/25g/carriage25g_carport_mid.obj",
@@ -8978,6 +9616,9 @@
         "resources/packs/carriage25/assets/hexie/models/block/carriage25/25g/endface/world_no_ac.json",
         "resources/packs/carriage25/assets/hexie/models/block/carriage25/25g/endface/world_no_ac.obj",
         "resources/packs/carriage25/assets/hexie/models/block/carriage25/25g/panel_member.json",
+        "resources/packs/carriage25/assets/hexie/models/item/carriage25b_roof_vent_a.json",
+        "resources/packs/carriage25/assets/hexie/models/item/carriage25b_roof_vent_b.json",
+        "resources/packs/carriage25/assets/hexie/models/item/carriage25b_roof_vent_c.json",
         "resources/packs/carriage25/assets/hexie/models/item/carriage25g_carport_mid.json",
         "resources/packs/carriage25/assets/hexie/models/item/carriage25g_carport_side.json",
         "resources/packs/carriage25/assets/hexie/models/item/carriage25g_folding_door.json",
@@ -8993,6 +9634,9 @@
         "resources/packs/carriage25/assets/hexie/textures/block/carriage25/25g/carriage25g_slab.png",
         "resources/packs/carriage25/assets/hexie/textures/block/carriage25/25g/endface/carriage25g_endface.png",
         "resources/packs/carriage25/assets/hexie/textures/block/carriage25/25g/endface/general_janney_coupler.png",
+        "resources/packs/carriage25/assets/hexie/textures/item/carriage25/carriage25b_roof_vent_a.png",
+        "resources/packs/carriage25/assets/hexie/textures/item/carriage25/carriage25b_roof_vent_b.png",
+        "resources/packs/carriage25/assets/hexie/textures/item/carriage25/carriage25b_roof_vent_c.png",
         "resources/packs/ss7d/assets/hexie/models/block/locos/ss7d/head/body_opaque.json",
         "resources/packs/ss7d/assets/hexie/models/block/locos/ss7d/head/body_opaque.obj",
         "resources/packs/ss7d/assets/hexie/models/block/locos/ss7d/head/glass.json",
@@ -9010,7 +9654,7 @@
         "resources/packs/ss7d/assets/hexie/models/block/locos/ss7d/head/wiper_right.obj",
         "resources/packs/ss7d/assets/hexie/textures/block/locos/ss7d/head/general_janney_coupler.png"
       ],
-      "notes": ""
+      "notes": "Roof vents A/B/C retain the original UVs and mount at (8, 0, 8). Placement clips the octagonal stem footprint against the roof surface to determine the vertical offset. The 16x16 item icons are orthographic renders."
     },
     {
       "source": "art_assets/train_collection/大吼二声，扑向25B车厢/carriage25b_carport_side.png",
@@ -9206,29 +9850,35 @@
     {
       "source": "art_assets/train_collection/大吼二声，扑向25B车厢/mushroom_a.png",
       "license": "GPL-3.0-only",
-      "status": "wip_unexported",
-      "match_basis": "unmatched",
-      "export_method": "none",
-      "exports": [],
-      "notes": "25B/25O carriage source artwork; not yet exported to runtime packs/carriage25."
+      "status": "exported",
+      "match_basis": "sha256_exact",
+      "export_method": "texture_export",
+      "exports": [
+        "resources/packs/carriage25/assets/hexie/textures/block/carriage25/25b/carriage25b_roof_vent_a.png"
+      ],
+      "notes": ""
     },
     {
       "source": "art_assets/train_collection/大吼二声，扑向25B车厢/mushroom_b.png",
       "license": "GPL-3.0-only",
-      "status": "wip_unexported",
-      "match_basis": "unmatched",
-      "export_method": "none",
-      "exports": [],
-      "notes": "25B/25O carriage source artwork; not yet exported to runtime packs/carriage25."
+      "status": "exported",
+      "match_basis": "sha256_exact",
+      "export_method": "texture_export",
+      "exports": [
+        "resources/packs/carriage25/assets/hexie/textures/block/carriage25/25b/carriage25b_roof_vent_b.png"
+      ],
+      "notes": ""
     },
     {
       "source": "art_assets/train_collection/大吼二声，扑向25B车厢/mushroom_c.png",
       "license": "GPL-3.0-only",
-      "status": "wip_unexported",
-      "match_basis": "unmatched",
-      "export_method": "none",
-      "exports": [],
-      "notes": "25B/25O carriage source artwork; not yet exported to runtime packs/carriage25."
+      "status": "exported",
+      "match_basis": "sha256_exact",
+      "export_method": "texture_export",
+      "exports": [
+        "resources/packs/carriage25/assets/hexie/textures/block/carriage25/25b/carriage25b_roof_vent_c.png"
+      ],
+      "notes": ""
     },
     {
       "source": "art_assets/train_collection/大吼二声，扑向25B车厢/登车把手补充.png",

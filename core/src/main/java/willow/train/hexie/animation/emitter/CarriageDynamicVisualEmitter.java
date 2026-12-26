@@ -2609,7 +2609,6 @@ public final class CarriageDynamicVisualEmitter {
         private void emitFreePlace(DynamicCellEntry entry, BlockStateData b) {
             Cell cell = entry.cell();
             String cKey = entry.cellKey();
-            String path = b.blockId().path();
             long gid = ActionGroupId.forMovingPart(carId, "fpl:" + cKey);
             liveChildren.add(gid);
             CachedStaticAttachment cached = staticAttachmentCache.get(gid);
@@ -2617,7 +2616,7 @@ public final class CarriageDynamicVisualEmitter {
                 builder.addGroup(cached.frame);
                 return;
             }
-            FreePlaceConfig cfg = resolveFreePlaceConfig(b, path);
+            FreePlaceConfig cfg = resolveFreePlaceConfig(b);
             FreePlaceModel model = FreePlaceModel.fromId(cfg.modelId());
             long rev = nextRev(gid, Objects.hash(cfg.modelId(), cfg.yaw(), cfg.pitch(), cfg.roll(),
                     cfg.offsetX(), cfg.offsetY(), cfg.offsetZ()));
@@ -3108,7 +3107,7 @@ public final class CarriageDynamicVisualEmitter {
             if (isStandaloneBogeyBlock(state)) {
                 addBogey(BogeyTop.standalone(state), cell);
             } else if (isFreePlaceBlock(state)) {
-                addFreePlace(cell, resolveFreePlaceConfig(state, path));
+                addFreePlace(cell, resolveFreePlaceConfig(state));
             } else if (isPaint(path)) {
                 addPaint(cell, paintKey(state, facing));
             } else if ("model_workbench".equals(path)) {
@@ -3750,20 +3749,8 @@ public final class CarriageDynamicVisualEmitter {
 
     // ==================== FreePlace, Sticker & Asset Helpers ====================
 
-    private static FreePlaceConfig resolveFreePlaceConfig(BlockStateData b, String path) {
-        Optional<FreePlaceCellData> fpOpt = b.payloadAs(FreePlaceCellData.class);
-        if (fpOpt.isPresent()) {
-            FreePlaceConfig cfg = FreePlaceConfig.fromCellData(fpOpt.get());
-            if (path.startsWith("carriage25g_ac_") && !fpOpt.get().modelId().startsWith("hexie:carriage25g_ac_")) {
-                return cfg.withModel("hexie:" + path);
-            }
-            return cfg;
-        }
-        Optional<FreePlaceModel> byBlock = FreePlaceModel.findByBlockId(b.blockId()).filter(m -> !m.seat());
-        if (byBlock.isPresent()) {
-            return new FreePlaceConfig(byBlock.get().id(), 0f, 0f, 0f, 0f, 0f, 0f);
-        }
-        return FreePlaceConfig.DEFAULT;
+    private static FreePlaceConfig resolveFreePlaceConfig(BlockStateData b) {
+        return FreePlaceConfig.fromCellData(b.blockId(), b.payloadAs(FreePlaceCellData.class).orElse(null));
     }
 
     private static void queueBuiltinDefaultTextures(

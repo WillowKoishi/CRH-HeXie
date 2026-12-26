@@ -74,6 +74,51 @@
       }
     },
     {
+      "item": "hexie:carriage25b_roof_vent_a",
+      "category": "hexie:carriage_25b",
+      "order": 20
+    },
+    {
+      "item": "hexie:carriage25b_roof_vent_b",
+      "category": "hexie:carriage_25b",
+      "order": 21
+    },
+    {
+      "item": "hexie:carriage25b_roof_vent_c",
+      "category": "hexie:carriage_25b",
+      "order": 22
+    },
+    {
+      "item": "hexie:carriage25b_roof_vent_a",
+      "category": "hexie:utility",
+      "order": 52,
+      "gui_background": {
+        "texture": "hexie:textures/gui/item_backgrounds/blue_new.png",
+        "frames": 10,
+        "frame_time": 4
+      }
+    },
+    {
+      "item": "hexie:carriage25b_roof_vent_b",
+      "category": "hexie:utility",
+      "order": 53,
+      "gui_background": {
+        "texture": "hexie:textures/gui/item_backgrounds/blue_new.png",
+        "frames": 10,
+        "frame_time": 4
+      }
+    },
+    {
+      "item": "hexie:carriage25b_roof_vent_c",
+      "category": "hexie:utility",
+      "order": 54,
+      "gui_background": {
+        "texture": "hexie:textures/gui/item_backgrounds/blue_new.png",
+        "frames": 10,
+        "frame_time": 4
+      }
+    },
+    {
       "item": "hexie:carriage25g_foldingdoor_ladder",
       "order": 80,
       "legacy_order": 24,

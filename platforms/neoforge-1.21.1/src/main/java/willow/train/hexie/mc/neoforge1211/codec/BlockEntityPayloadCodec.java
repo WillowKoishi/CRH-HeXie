@@ -1114,6 +1114,9 @@ public final class BlockEntityPayloadCodec {
         registerBlockAlias(BlockId.hexie("crh1a_endface"), BE_COUPLER);
         registerBlockAlias(BlockId.hexie("carriage25g_ac_kld29"), BE_FREE_PLACE);
         registerBlockAlias(BlockId.hexie("carriage25g_ac_kld40"), BE_FREE_PLACE);
+        registerBlockAlias(BlockId.hexie("carriage25b_roof_vent_a"), BE_FREE_PLACE);
+        registerBlockAlias(BlockId.hexie("carriage25b_roof_vent_b"), BE_FREE_PLACE);
+        registerBlockAlias(BlockId.hexie("carriage25b_roof_vent_c"), BE_FREE_PLACE);
 
         // Standalone bogey block IDs -> BE IDs
         registerBlockAlias(BlockId.hexie("dt206_bogey"), BE_CRH_BOGEY);

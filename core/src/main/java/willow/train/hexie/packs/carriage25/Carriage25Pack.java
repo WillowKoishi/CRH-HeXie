@@ -125,6 +125,9 @@ public final class Carriage25Pack implements RollingStockPack {
             BlockSpec.simple("carriage25g_carport_side", BlockKind.CARPORT),
             BlockSpec.simple("carriage25g_ac_kld29", BlockKind.EQUIPMENT),
             BlockSpec.simple("carriage25g_ac_kld40", BlockKind.EQUIPMENT),
+            BlockSpec.simple("carriage25b_roof_vent_a", BlockKind.EQUIPMENT),
+            BlockSpec.simple("carriage25b_roof_vent_b", BlockKind.EQUIPMENT),
+            BlockSpec.simple("carriage25b_roof_vent_c", BlockKind.EQUIPMENT),
             BlockSpec.simple("carriage25g_foldingdoor_ladder", BlockKind.LADDER),
             BlockSpec.door("carriage25g_folding_door", true),
             BlockSpec.simple("carriage25g_endface_dc600", BlockKind.ENDFACE)
@@ -149,6 +152,9 @@ public final class Carriage25Pack implements RollingStockPack {
                 "hexie:carriage25g_carports", List.of("hexie:carriage25g_carport_mid", "hexie:carriage25g_carport_side")));
         ctx.carbodyVariants().registerFamily(new CarbodyVariantRegistry.VariantFamily(
                 "hexie:carriage25g_ac_units", List.of("hexie:carriage25g_ac_kld29", "hexie:carriage25g_ac_kld40")));
+        ctx.carbodyVariants().registerFamily(new CarbodyVariantRegistry.VariantFamily(
+                "hexie:carriage25b_roof_vents", List.of("hexie:carriage25b_roof_vent_a",
+                        "hexie:carriage25b_roof_vent_b", "hexie:carriage25b_roof_vent_c")));
         ctx.carbodyVariants().registerCarriageFlow(new CarbodyVariantRegistry.CarriageFlowEntry(
                 "carriage25g_dc600", "data/hexie/carriage25", "25G DC600V"));
     }

@@ -1,0 +1,6 @@
+{
+  "parent": "minecraft:item/generated",
+  "textures": {
+    "layer0": "hexie:item/carriage25/carriage25b_roof_vent_b"
+  }
+}

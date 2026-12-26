@@ -9,6 +9,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
 import willow.train.hexie.custom.freeplace.FreePlaceConfig;
 import willow.train.hexie.custom.freeplace.FreePlaceEditSession;
+import willow.train.hexie.custom.freeplace.RoofVentPlacement;
 import willow.train.hexie.mc.neoforge1211.custom.CustomNetworkHandlers;
 import willow.train.hexie.mc.neoforge1211.custom.FreePlaceBlockEntity;
 import willow.train.hexie.mc.neoforge1211.world.NeoForgeLevelBlockSpace;
@@ -65,23 +66,39 @@ public final class FreePlaceEditScreen extends Screen {
         offYBox = addOffsetRow(session.formattedOffsetY(), px, y, FreePlaceEditSession.AXIS_Y_OR_PITCH); y += 22;
         offZBox = addOffsetRow(session.formattedOffsetZ(), px, y, FreePlaceEditSession.AXIS_Z_OR_ROLL); y += 26;
 
+        boolean vent = RoofVentPlacement.isVent(session.current().model());
         addRenderableWidget(Button.builder(
                 Component.translatableWithFallback(FreePlaceEditSession.KEY_RESET, FreePlaceEditSession.LABEL_RESET),
                 b -> {
                     session.resetPose();
                     syncCurrent(true);
-                }).bounds(px + 10, y, 56, 18).build());
+                }).bounds(px + 10, y, vent ? 50 : 56, 18).build());
 
         addRenderableWidget(Button.builder(
                 Component.translatableWithFallback(FreePlaceEditSession.KEY_APPLY, FreePlaceEditSession.LABEL_APPLY),
                 b -> {
                     applyTextBoxesQuietly();
                     syncCurrent(true);
-                }).bounds(px + 72, y, 90, 18).build());
+                }).bounds(px + (vent ? 64 : 72), y, vent ? 64 : 90, 18).build());
+
+        if (vent) {
+            addRenderableWidget(Button.builder(Component.translatable("gui.hexie.free_place.fit_roof"),
+                    b -> fitRoof()).bounds(px + 132, y, 64, 18).build());
+        }
 
         addRenderableWidget(Button.builder(
                 Component.translatableWithFallback(FreePlaceEditSession.KEY_DONE, FreePlaceEditSession.LABEL_DONE),
-                b -> onClose()).bounds(px + 168, y, 86, 18).build());
+                b -> onClose()).bounds(px + (vent ? 200 : 168), y, vent ? 54 : 86, 18).build());
+    }
+
+    private void fitRoof() {
+        var level = Minecraft.getInstance().level;
+        if (level == null) return;
+        applyTextBoxesQuietly();
+        FreePlaceConfig cfg = session.current();
+        FreePlaceConfig fitted = RoofVentSurface.fit(level, pos, cfg);
+        session.stepOffsetY(fitted.offsetY() - cfg.offsetY());
+        syncCurrent(false);
     }
 
     private EditBox addAngleRow(String initial, int px, int y, int axis) {

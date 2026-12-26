@@ -4,14 +4,14 @@ import static willow.train.hexie.mc.neoforge1211.packs.shared.PackRegistrationHe
 
 import net.neoforged.neoforge.registries.DeferredBlock;
 import willow.train.hexie.custom.freeplace.FreePlaceModel;
+import willow.train.hexie.mc.neoforge1211.custom.FreePlaceBlock;
 import willow.train.hexie.mc.neoforge1211.packs.blocks.Carriage25GBlocks;
 import willow.train.hexie.mc.neoforge1211.packs.blocks.PackEndFaceBlocks;
 import willow.train.hexie.mc.neoforge1211.running.NeoForgeRunningRegistries;
 import willow.train.hexie.mc.neoforge1211.signage.NeoForgeSignageRegistries;
 
 /**
- * Pack 1: {@code carriage25} (10 no-tool blocks — 25G DC600V high-detail passenger coach series,
- * aligned 1:1 with {@code Carriage25Blocks}).
+ * Pack 1: {@code carriage25} — 25G DC600V passenger coach parts and 25B roof vents.
  */
 public final class Carriage25PackRegistries {
     public static final DeferredBlock<PackEndFaceBlocks.Carriage25GEndFaceBlock> CARRIAGE25G_ENDFACE_DC600 =
@@ -42,6 +42,9 @@ public final class Carriage25PackRegistries {
                     () -> new Carriage25GBlocks.Carriage25AirConditionerBlock(
                             metalPropsNoToolSolid(), FreePlaceModel.AC_KLD40),
                     FreePlaceModel.AC_KLD40);
+    public static final DeferredBlock<FreePlaceBlock> CARRIAGE25B_ROOF_VENT_A = roofVent(FreePlaceModel.ROOF_VENT_A);
+    public static final DeferredBlock<FreePlaceBlock> CARRIAGE25B_ROOF_VENT_B = roofVent(FreePlaceModel.ROOF_VENT_B);
+    public static final DeferredBlock<FreePlaceBlock> CARRIAGE25B_ROOF_VENT_C = roofVent(FreePlaceModel.ROOF_VENT_C);
     public static final DeferredBlock<Carriage25GBlocks.Carriage25GFoldingDoorLadderBlock> CARRIAGE25G_FOLDINGDOOR_LADDER =
             regPart("carriage25g_foldingdoor_ladder",
                     () -> new Carriage25GBlocks.Carriage25GFoldingDoorLadderBlock(metalPropsNoTool()));
@@ -56,6 +59,10 @@ public final class Carriage25PackRegistries {
     }
 
     private Carriage25PackRegistries() {}
+
+    private static DeferredBlock<FreePlaceBlock> roofVent(FreePlaceModel model) {
+        return regFreePlaceAc(model.blockId().path(), model);
+    }
 
     public static void init() {}
 }

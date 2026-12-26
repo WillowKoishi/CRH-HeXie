@@ -1627,7 +1627,7 @@ public final class ITrains3DStageState {
         }
         for (StageCell cell : currentScene.cells()) {
             if (!(cell.payload() instanceof FreePlaceCellData fpData)) continue;
-            FreePlaceConfig cfg = FreePlaceConfig.fromCellData(fpData);
+            FreePlaceConfig cfg = FreePlaceConfig.fromCellData(cell.blockId(), fpData);
             Face planeNormalDir = inferFreePlacePlaneNormal(cell.localCell(), cfg, currentMetrics.cellsByPos());
             Vec normal = toCenteredDir(StickerPlaneMath.outward(planeNormalDir));
             Vec axisU = toCenteredDir(StickerPlaneMath.axisU(planeNormalDir));

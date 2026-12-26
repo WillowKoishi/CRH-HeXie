@@ -5,6 +5,7 @@ import java.util.List;
 import java.util.Objects;
 import willow.train.hexie.base.collision.SeatLayout;
 import willow.train.hexie.base.math.Quat;
+import willow.train.hexie.base.space.BlockId;
 import willow.train.hexie.base.space.BlockStateData;
 import willow.train.hexie.base.space.payload.FreePlaceCellData;
 import willow.train.hexie.base.spatial.model.AABB;
@@ -93,6 +94,14 @@ public record FreePlaceConfig(
         }
         return new FreePlaceConfig(data.modelId(), data.yaw(), data.pitch(), data.roll(),
                 data.offsetX(), data.offsetY(), data.offsetZ());
+    }
+
+    /** A missing fp_model decodes as a hard seat. Fixed equipment takes its model from the block. */
+    public static FreePlaceConfig fromCellData(BlockId blockId, FreePlaceCellData data) {
+        FreePlaceConfig cfg = fromCellData(data);
+        FreePlaceModel fixed = FreePlaceModel.findByBlockId(blockId).orElse(null);
+        return fixed != null && !fixed.seat() && !fixed.id().equals(cfg.modelId())
+                ? cfg.withModel(fixed.id()) : cfg;
     }
 
     /** Transforms rotation &amp; sub-block offset by Mirror (applied first) then clockwise 90-deg steps around Y. */
@@ -225,7 +234,7 @@ public record FreePlaceConfig(
             return List.of();
         }
         if (!FreePlaceModel.isKnownId(data.modelId())) return List.of();
-        return fromCellData(data).seatWorldPositions(cell);
+        return fromCellData(state.blockId(), data).seatWorldPositions(cell);
     }
 
     /** Transforms a local AABB through the exact center, YXZ rotation, and sub-block offset used by all renderers. */

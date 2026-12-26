@@ -5,6 +5,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import willow.train.hexie.base.collision.CarriageCollisionShapeCatalog;
 import willow.train.hexie.base.space.BlockId;
 import willow.train.hexie.base.spatial.model.AABB;
 
@@ -85,6 +86,19 @@ public record FreePlaceModel(
             AC_KLD40_BOUNDS,
             centerProbeBounds(AC_KLD40_BOUNDS, AC_PROBE_WIDTH, AC_PROBE_DEPTH)
     );
+
+    public static final FreePlaceModel ROOF_VENT_A = roofVent("carriage25b_roof_vent_a", "车顶通风管 A",
+            CarriageCollisionShapeCatalog.ROOF_VENT_A_BOUNDS, 3);
+    public static final FreePlaceModel ROOF_VENT_B = roofVent("carriage25b_roof_vent_b", "车顶通风管 B",
+            CarriageCollisionShapeCatalog.ROOF_VENT_B_BOUNDS, 3);
+    public static final FreePlaceModel ROOF_VENT_C = roofVent("carriage25b_roof_vent_c", "车顶通风管 C",
+            CarriageCollisionShapeCatalog.ROOF_VENT_C_BOUNDS, 4);
+
+    private static FreePlaceModel roofVent(String path, String name, AABB bounds, int stemWidthPx) {
+        BlockId id = BlockId.hexie(path);
+        double width = stemWidthPx / 16.0;
+        return register(id.toString(), name, id, false, bounds, centerProbeBounds(bounds, width, width));
+    }
 
     public FreePlaceModel {
         Objects.requireNonNull(id, "id");

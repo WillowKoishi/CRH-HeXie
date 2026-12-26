@@ -413,7 +413,7 @@ public final class CarriageFlowPreviewEmitter {
 
         // 2. FreePlace custom-posed interior/roof block
         if (payload instanceof FreePlaceCellData fpData) {
-            FreePlaceConfig cfg = FreePlaceConfig.fromCellData(fpData);
+            FreePlaceConfig cfg = FreePlaceConfig.fromCellData(cell.blockId(), fpData);
             FreePlaceModel fpModel = cfg.model();
             BlockId targetBlock = fpModel.blockId();
             if (targetBlock == null || targetBlock.isAir()) {

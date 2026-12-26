@@ -312,6 +312,11 @@ public final class CarriageCollisionShapeCatalog {
     public static final AABB FREE_PLACE_AC_KLD40_BOUNDS =
             new AABB(-0.5562499999999999, 0.0, -1.0, 1.55625, 0.7015625, 2.0);
 
+    // Roof vents from carriage25b_all, centered at the base of each pipe in block-model pixels.
+    public static final AABB ROOF_VENT_A_BOUNDS = boxPx(5, 0, 5, 11, 9, 11);
+    public static final AABB ROOF_VENT_B_BOUNDS = boxPx(5.5, 0, 5.5, 10.5, 8, 10.5);
+    public static final AABB ROOF_VENT_C_BOUNDS = boxPx(4, 0, 4, 12, 8.875, 12);
+
     private static final String MODEL_ID_HARD_SEAT = "hard_seat";
     private static final String MODEL_ID_SOFT_SEAT = "soft_seat";
     private static final String MODEL_ID_AC_KLD29 = "hexie:carriage25g_ac_kld29";
@@ -639,6 +644,9 @@ public final class CarriageCollisionShapeCatalog {
         return switch (path) {
             case "free_place", "free_place_soft_seat", "carriage25g_ac_kld29", "carriage25g_ac_kld40" ->
                     Optional.of(resolveFreePlaceCollision(state, cell, path));
+            case "carriage25b_roof_vent_a" -> Optional.of(equipmentCollision(state, cell, ROOF_VENT_A_BOUNDS));
+            case "carriage25b_roof_vent_b" -> Optional.of(equipmentCollision(state, cell, ROOF_VENT_B_BOUNDS));
+            case "carriage25b_roof_vent_c" -> Optional.of(equipmentCollision(state, cell, ROOF_VENT_C_BOUNDS));
             case "model_workbench" -> Optional.of(resolveModelWorkbenchCollision(state, cell));
             case "model_workbench_collider" -> Optional.of(resolveWorkbenchColliderCollision(state, cell));
             case "crh2a_physical_head_bogey" -> Optional.of(List.of());
@@ -956,6 +964,11 @@ public final class CarriageCollisionShapeCatalog {
             case MODEL_ID_AC_KLD40 -> FREE_PLACE_AC_KLD40_BOUNDS;
             default -> FREE_PLACE_DEFAULT_OUTLINE;
         };
+        return equipmentCollision(state, cell, localBounds);
+    }
+
+    private static List<ConvexShape> equipmentCollision(BlockStateData state, Cell cell, AABB localBounds) {
+        FreePlaceCellData cfg = state.payloadAs(FreePlaceCellData.class).orElse(FreePlaceCellData.DEFAULT);
         Quat q = Quat.fromEulerYXZ(
                 Math.toRadians(-cfg.yaw()),
                 Math.toRadians(cfg.pitch()),

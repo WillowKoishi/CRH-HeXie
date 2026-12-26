@@ -16,6 +16,7 @@ import net.minecraft.world.phys.Vec3;
 import net.minecraft.world.phys.shapes.CollisionContext;
 import net.neoforged.neoforge.client.event.RenderGuiEvent;
 import net.neoforged.neoforge.common.NeoForge;
+import willow.train.hexie.base.spatial.model.Face;
 import willow.train.hexie.base.spatial.model.Vec;
 import willow.train.hexie.custom.freeplace.FreePlaceConfig;
 import willow.train.hexie.custom.freeplace.FreePlaceModel;
@@ -173,26 +174,26 @@ public final class FreePlaceClientController {
         if (solved.isEmpty()) return null;
         var corePreview = solved.get();
         var copiedOpt = FreePlaceNbtCodec.readCopiedConfig(stack);
-        FreePlacePlacementController.PlacementPreview effective = corePreview;
+        FreePlaceConfig config = corePreview.config();
         if (copiedOpt.isPresent()) {
-            FreePlaceConfig baseCfg = corePreview.config();
-            FreePlaceConfig merged = FreePlaceNbtCodec.applyCopiedPoseForPlacement(
+            config = FreePlaceNbtCodec.applyCopiedPoseForPlacement(
                     copiedOpt.get().withModel(modelId),
-                    baseCfg.yaw(),
-                    baseCfg.offsetX(), baseCfg.offsetY(), baseCfg.offsetZ(),
+                    config.yaw(),
+                    config.offsetX(), config.offsetY(), config.offsetZ(),
                     ctrlDown);
-            effective = new FreePlacePlacementController.PlacementPreview(
-                    corePreview.placeCell(),
-                    corePreview.surfaceFace(),
-                    corePreview.hitPos(),
-                    corePreview.surfacePatch(),
-                    merged,
-                    corePreview.fineGrid());
         }
+        BlockPos placePos = NeoForgeLevelBlockSpace.toBlockPos(corePreview.placeCell());
+        // An unsnapped clone explicitly preserves the user's offsets.
+        if (corePreview.surfaceFace() == Face.UP && (copiedOpt.isEmpty() || ctrlDown)) {
+            config = RoofVentSurface.fit(mc.level, placePos, config);
+        }
+        var effective = config == corePreview.config() ? corePreview : new FreePlacePlacementController.PlacementPreview(
+                corePreview.placeCell(), corePreview.surfaceFace(), corePreview.hitPos(),
+                corePreview.surfacePatch(), config, corePreview.fineGrid());
         return new PlacementPreview(
                 clickedPos.immutable(),
                 NeoForgeLevelBlockSpace.toDirection(effective.surfaceFace()),
-                NeoForgeLevelBlockSpace.toBlockPos(effective.placeCell()),
+                placePos,
                 effective);
     }
 

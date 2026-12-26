@@ -51,7 +51,7 @@ final class ITrainsDynamicLayer {
             PoseStack pose = new PoseStack();
             for (var cell : scene.cells()) {
                 if (cell.shell() != exterior || !(cell.payload() instanceof FreePlaceCellData data)) continue;
-                FreePlaceConfig cfg = FreePlaceConfig.fromCellData(data);
+                FreePlaceConfig cfg = FreePlaceConfig.fromCellData(cell.blockId(), data);
                 var id = cfg.model().blockId();
                 var target = BuiltInRegistries.BLOCK.get(
                         ResourceLocation.fromNamespaceAndPath(id.namespace(), id.path())).defaultBlockState();
