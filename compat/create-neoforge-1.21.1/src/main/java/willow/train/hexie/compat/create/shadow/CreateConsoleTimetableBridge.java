@@ -32,7 +32,7 @@ import willow.train.hexie.consist.sync.CarriageBlockSpace;
 import willow.train.hexie.consist.sync.CarriageInteractionProtocol.InteractMsg;
 import willow.train.hexie.mc.neoforge1211.codec.BlockEntityPayloadCodec;
 import willow.train.hexie.mc.neoforge1211.consist.NeoForgeCarriageInteractionAdapter;
-import willow.train.hexie.mc.neoforge1211.packs.blocks.PackDrivingConsoleBlockEntity;
+import willow.train.hexie.mc.neoforge1211.traincontrol.DrivingConsoleBlockEntity;
 import willow.train.hexie.mc.neoforge1211.traincontrol.NeoForgeCabBridge;
 import willow.train.hexie.running.runtime.TrainSimulationWorld;
 import willow.train.hexie.traincontrol.cab.CabServerSessionManager;
@@ -63,7 +63,7 @@ public final class CreateConsoleTimetableBridge {
         if (!acceptsScheduleInteraction(player, hand)) {
             return;
         }
-        if (!(event.getLevel().getBlockEntity(event.getPos()) instanceof PackDrivingConsoleBlockEntity console)) {
+        if (!(event.getLevel().getBlockEntity(event.getPos()) instanceof DrivingConsoleBlockEntity console)) {
             return;
         }
         CompoundTag stored = console.timetable();
@@ -93,7 +93,7 @@ public final class CreateConsoleTimetableBridge {
 
     /** Drops stored ScheduleItem when breaking a static driving console that owns one. */
     private static void onStaticConsoleDrops(BlockDropsEvent event) {
-        if (!(event.getBlockEntity() instanceof PackDrivingConsoleBlockEntity console)) {
+        if (!(event.getBlockEntity() instanceof DrivingConsoleBlockEntity console)) {
             return;
         }
         CompoundTag data = console.timetable();
@@ -129,7 +129,8 @@ public final class CreateConsoleTimetableBridge {
         var live = space.getBlock(msg.localCell());
         if (!CabServerSessionManager.isDrivingConsoleBlock(live)) return false;
         boolean inserting = !player.getItemInHand(hand).isEmpty();
-        if (!inserting && !live.payloadAs(ConsoleCellData.class).orElse(ConsoleCellData.NEUTRAL).hasPendingTimetable()) {
+        if (!inserting && !CabServerSessionManager.extractConsoleCellData(live)
+                .map(ConsoleCellData::hasPendingTimetable).orElse(false)) {
             return false;
         }
         var consoles = enumerateConsistConsoles(sim, topo);
@@ -248,7 +249,7 @@ public final class CreateConsoleTimetableBridge {
             for (Map.Entry<Cell, BlockStateData> entry : space.cells().entrySet()) {
                 BlockStateData st = entry.getValue();
                 if (!CabServerSessionManager.isDrivingConsoleBlock(st)) continue;
-                ConsoleCellData data = st.payloadAs(ConsoleCellData.class).orElse(ConsoleCellData.NEUTRAL);
+                ConsoleCellData data = CabServerSessionManager.extractConsoleCellData(st).orElse(ConsoleCellData.NEUTRAL);
                 out.add(new ConsistConsoleSlot(carId, entry.getKey(), decodeTimetableTag(data.pendingTimetableOpaque())));
             }
         }

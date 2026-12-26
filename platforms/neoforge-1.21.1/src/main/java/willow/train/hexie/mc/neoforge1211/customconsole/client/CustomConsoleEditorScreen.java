@@ -2872,9 +2872,10 @@ public final class CustomConsoleEditorScreen extends Screen {
                     CustomConsoleConfig.createDefaultControl("p_rv", "loco_reverser", new Vec(0.875, 1.000, 0.812), up)));
             ctrls.add(CustomConsoleConfig.createDefaultControl("p_sw", "toggle_switch", new Vec(0.500, 1.000, 0.562), up));
             ctrls.add(CustomConsoleConfig.createDefaultControl("p_bt", "button_red", new Vec(0.375, 1.000, 0.562), up));
-            ctrls.add(CustomConsoleConfig.createDefaultControl("p_dmi", "dmi_dark",
-                    new Vec(0.500, 1.135, 0.425), new Vec(0.0, 0.316, 0.949))
-                    .withPose(new Vec(0.500, 1.135, 0.425), new Vec(0.0, 0.316, 0.949), 0.0, 0.75));
+            Vec center = CustomConsoleCatalog.MINI_DMI_CENTER;
+            Vec normal = CustomConsoleCatalog.MINI_DMI_NORMAL;
+            ctrls.add(CustomConsoleConfig.createDefaultControl("p_dmi", "dmi_dark", center, normal)
+                    .withPose(center, normal, 0.0, 0.75));
             seats.add(CustomConsoleConfig.createDefaultSeat("s_drv", CustomConsoleCatalog.SEAT_GENERIC_LOCO,
                     new Vec(0.500, 0.0, 1.47)));
         } else if ("crh1a".equals(key)) {
@@ -2887,9 +2888,9 @@ public final class CustomConsoleEditorScreen extends Screen {
             ctrls.add(ButtonPreset.CRH1A_DIRECTION.applyTo(
                     CustomConsoleConfig.createDefaultControl("p_dir", "button_yellow", new Vec(0.690, 0.875, 0.620), up)));
             ctrls.add(ButtonPreset.CRH1A_DOOR_LEFT.applyTo(
-                    CustomConsoleConfig.createDefaultControl("p_dl", "button_blue", new Vec(-0.350, 0.875, 0.750), up)));
+                    CustomConsoleConfig.createDefaultControl("p_dl", "button_blue", CustomConsoleCatalog.CRH1A_LEFT_DOOR_BUTTON, up)));
             ctrls.add(ButtonPreset.CRH1A_DOOR_RIGHT.applyTo(
-                    CustomConsoleConfig.createDefaultControl("p_dr", "button_green", new Vec(1.350, 0.875, 0.750), up)));
+                    CustomConsoleConfig.createDefaultControl("p_dr", "button_green", CustomConsoleCatalog.CRH1A_RIGHT_DOOR_BUTTON, up)));
             seats.add(CustomConsoleConfig.createDefaultSeat("s_drv", CustomConsoleCatalog.SEAT_CRH2A_DRIVER,
                     new Vec(0.500, 0.0, 1.42)));
         } else if ("crh2a".equals(key)) {

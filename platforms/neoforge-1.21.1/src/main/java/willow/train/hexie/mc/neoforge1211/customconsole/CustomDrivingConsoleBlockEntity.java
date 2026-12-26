@@ -19,10 +19,10 @@ import willow.train.hexie.base.space.BlockId;
 import willow.train.hexie.base.space.BlockStateData;
 import willow.train.hexie.base.space.payload.ConsoleCellData;
 import willow.train.hexie.base.space.payload.CustomConsoleCellData;
-import willow.train.hexie.mc.neoforge1211.base.HexieBlockEntity;
 import willow.train.hexie.mc.neoforge1211.codec.BlockEntityPayloadCodec;
 import willow.train.hexie.mc.neoforge1211.compat.CustomConsoleCompatHooks;
 import willow.train.hexie.mc.neoforge1211.custom.NeoForgeCustomRegistries;
+import willow.train.hexie.mc.neoforge1211.traincontrol.DrivingConsoleBlockEntity;
 import willow.train.hexie.traincontrol.cab.CabServerSessionManager;
 import willow.train.hexie.traincontrol.cab.CabState;
 import willow.train.hexie.traincontrol.cab.DrivingConsoleVisualEmitter.ConsoleKind;
@@ -43,19 +43,18 @@ import willow.train.hexie.traincontrol.customconsole.CustomConsoleRuntime.Redsto
  * {@code config} updates, this entity evaluates &amp; broadcasts live Create wireless redstone signals
  * and 16 SableWire analog channels ({@code CH 1..16}).</p>
  */
-public final class CustomDrivingConsoleBlockEntity extends HexieBlockEntity {
+public final class CustomDrivingConsoleBlockEntity extends DrivingConsoleBlockEntity {
     private static final Logger LOGGER = LoggerFactory.getLogger("HeXie-CustomConsole");
     public static final String KEY_CONFIG_BYTES = "CustomConsoleConfig";
 
     private CustomConsoleConfig config = CustomConsoleConfig.DEFAULT;
     private byte[] cachedConfigBytes = encodeSafe(CustomConsoleConfig.DEFAULT);
-    private ConsoleCellData cabState = ConsoleCellData.NEUTRAL.withControlValues(
-            CustomConsoleRuntime.defaultControlValues(CustomConsoleConfig.DEFAULT));
     private int[] sableChannels = new int[CustomConsoleConfig.SABLE_CHANNEL_COUNT];
     private Map<CreateFreqKey, Integer> createWireless = Map.of();
 
     public CustomDrivingConsoleBlockEntity(BlockPos pos, BlockState state) {
         super(NeoForgeCustomRegistries.CUSTOM_DRIVING_CONSOLE_BE.get(), pos, state);
+        cellData = ConsoleCellData.NEUTRAL.withControlValues(CustomConsoleRuntime.defaultControlValues(config));
     }
 
     public CustomConsoleConfig config() {
@@ -63,12 +62,12 @@ public final class CustomDrivingConsoleBlockEntity extends HexieBlockEntity {
     }
 
     public ConsoleCellData cabState() {
-        return cabState;
+        return cellData;
     }
 
     public ControlState surfaceState() {
         BlockStateData bsd = currentBlockStateData();
-        CabState st = CabServerSessionManager.fromConsoleCellData(cabState, ConsoleKind.CUSTOM, bsd);
+        CabState st = CabServerSessionManager.fromConsoleCellData(cellData, ConsoleKind.CUSTOM, bsd);
         return CustomConsoleCabHost.INSTANCE.surfaceState(bsd, st);
     }
 
@@ -84,7 +83,7 @@ public final class CustomDrivingConsoleBlockEntity extends HexieBlockEntity {
     }
 
     public CustomConsoleCellData toCellData() {
-        return new CustomConsoleCellData(cabState, cachedConfigBytes, config.referencedAssets());
+        return new CustomConsoleCellData(cellData, cachedConfigBytes, config.referencedAssets());
     }
 
     public BlockStateData currentBlockStateData() {
@@ -112,7 +111,7 @@ public final class CustomDrivingConsoleBlockEntity extends HexieBlockEntity {
         this.config = decoded;
         this.cachedConfigBytes = encodeSafe(decoded);
         Map<String, Integer> norm = CustomConsoleRuntime.normalizeValues(decoded, data.cabState().controlValues());
-        this.cabState = data.cabState().withControlValues(norm);
+        this.cellData = data.cabState().withControlValues(norm);
         recomputeRedstoneAndBroadcast();
         notifyUpdate();
     }
@@ -121,7 +120,7 @@ public final class CustomDrivingConsoleBlockEntity extends HexieBlockEntity {
     public void applyCabState(ConsoleCellData nextCab) {
         if (nextCab == null) return;
         Map<String, Integer> norm = CustomConsoleRuntime.normalizeValues(config, nextCab.controlValues());
-        this.cabState = nextCab.withControlValues(norm);
+        this.cellData = nextCab.withControlValues(norm);
         recomputeRedstoneAndBroadcast();
         notifyUpdate();
     }
@@ -130,8 +129,8 @@ public final class CustomDrivingConsoleBlockEntity extends HexieBlockEntity {
         CustomConsoleConfig effective = nextConfig != null ? nextConfig : CustomConsoleConfig.DEFAULT;
         this.config = effective;
         this.cachedConfigBytes = encodeSafe(effective);
-        Map<String, Integer> norm = CustomConsoleRuntime.normalizeValues(effective, cabState.controlValues());
-        this.cabState = cabState.withControlValues(norm);
+        Map<String, Integer> norm = CustomConsoleRuntime.normalizeValues(effective, cellData.controlValues());
+        this.cellData = cellData.withControlValues(norm);
         recomputeRedstoneAndBroadcast();
         notifyUpdate();
     }
@@ -171,7 +170,7 @@ public final class CustomDrivingConsoleBlockEntity extends HexieBlockEntity {
     }
 
     public void recomputeRedstoneAndBroadcast() {
-        RedstoneSnapshot snap = CustomConsoleRuntime.evaluateRedstone(config, cabState.controlValues());
+        RedstoneSnapshot snap = CustomConsoleRuntime.evaluateRedstone(config, cellData.controlValues());
         int prevMax = maxRedstoneOutput();
         this.sableChannels = snap.sableChannelsCopy();
         this.createWireless = snap.createWireless();
@@ -213,14 +212,12 @@ public final class CustomDrivingConsoleBlockEntity extends HexieBlockEntity {
     @Override
     protected void write(CompoundTag tag, HolderLookup.Provider registries, boolean clientPacket) {
         super.write(tag, registries, clientPacket);
-        BlockEntityPayloadCodec.writeConsole(tag, cabState);
         tag.putByteArray(KEY_CONFIG_BYTES, cachedConfigBytes);
     }
 
     @Override
     public void writeSafe(CompoundTag tag, HolderLookup.Provider registries) {
         super.writeSafe(tag, registries);
-        BlockEntityPayloadCodec.writeConsole(tag, cabState);
         tag.putByteArray(KEY_CONFIG_BYTES, cachedConfigBytes);
     }
 
@@ -239,7 +236,7 @@ public final class CustomDrivingConsoleBlockEntity extends HexieBlockEntity {
         this.config = decoded;
         this.cachedConfigBytes = encodeSafe(decoded);
         Map<String, Integer> norm = CustomConsoleRuntime.normalizeValues(decoded, rawCab.controlValues());
-        this.cabState = rawCab.withControlValues(norm);
+        this.cellData = rawCab.withControlValues(norm);
         RedstoneSnapshot snap = CustomConsoleRuntime.evaluateRedstone(decoded, norm);
         this.sableChannels = snap.sableChannelsCopy();
         this.createWireless = snap.createWireless();

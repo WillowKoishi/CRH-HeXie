@@ -370,9 +370,12 @@ public final class CabServerSessionManager {
             this.lastKnownSpeedMps = target.speedMps();
             this.targetInstanceToken = target.targetInstanceToken();
             this.state = Objects.requireNonNull(state, "state");
-            this.pendingTimetableOpaque = pendingTimetableOpaque == null
-                    ? new byte[0] : pendingTimetableOpaque.clone();
+            setPendingTimetable(pendingTimetableOpaque);
             this.inputSequence = seq;
+        }
+
+        void setPendingTimetable(byte[] opaque) {
+            pendingTimetableOpaque = opaque == null ? new byte[0] : opaque.clone();
         }
 
         ConsoleCellData cellData() {
@@ -1364,13 +1367,27 @@ public final class CabServerSessionManager {
         return deskActivity(trainId).selection().conflicting();
     }
 
+    /**
+     * Seated and direct clicks can address the same bench with different target IDs.
+     * Keep all live records in sync so the next input or release cannot undo an item exchange.
+     */
+    public void updateBenchTimetable(String dimensionId, Cell cell, byte[] nextOpaque) {
+        synchronized (lock) {
+            for (ConsoleRecord rec : benchRecords.values()) {
+                if (rec.key.dimensionId().equals(dimensionId) && rec.key.cell().equals(cell)) {
+                    rec.setPendingTimetable(nextOpaque);
+                }
+            }
+        }
+    }
+
     /** Updates the opaque pending timetable payload stored on {@code key} and returns the updated cell data. */
     public Optional<ConsoleCellData> updatePendingTimetable(ConsoleKey key, byte[] nextOpaque) {
         if (key == null) return Optional.empty();
         synchronized (lock) {
             ConsoleRecord rec = findRecord(key);
             if (rec == null) return Optional.empty();
-            rec.pendingTimetableOpaque = nextOpaque == null ? new byte[0] : nextOpaque.clone();
+            rec.setPendingTimetable(nextOpaque);
             return Optional.of(rec.cellData());
         }
     }

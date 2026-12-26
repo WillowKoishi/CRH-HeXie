@@ -5,6 +5,7 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import willow.train.hexie.base.spatial.model.Vec;
 import willow.train.hexie.traincontrol.cab.DrivingConsoleVisualEmitter;
 
 /**
@@ -26,6 +27,13 @@ public final class CustomConsoleCatalog {
     public static final String DESK_CRH1A          = "crh1a";
     public static final String DESK_CRH2A_STD      = "crh2a_standard";
     public static final String DESK_CUSTOM_MODEL   = "custom_model";
+
+    // Midpoint and outward normal of the mini desk's front insert, not the rear layer of the hood.
+    public static final Vec MINI_DMI_CENTER = new Vec(0.5, 1.125, 0.471875);
+    public static final Vec MINI_DMI_NORMAL = new Vec(0.0, 0.249041, 0.968493);
+    // Same exposed wing decks as the factory CRH1A console. The button bases start at deck height.
+    public static final Vec CRH1A_LEFT_DOOR_BUTTON = new Vec(-0.18, 0.875, 0.66);
+    public static final Vec CRH1A_RIGHT_DOOR_BUTTON = new Vec(1.18, 0.875, 0.66);
 
     public static final String DMI_SHELL_GREY = DrivingConsoleVisualEmitter.DMI_SHELL_GREY;
     public static final String DMI_SHELL_DARK = "hexie:component/dmi/lkc_x_2000s_ab";

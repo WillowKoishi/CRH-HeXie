@@ -117,7 +117,7 @@ public final class CustomConsoleBinaryCodec {
         }
         List<PlacedControl> ctrls = new ArrayList<>(ctrlCount);
         for (int i = 0; i < ctrlCount; i++) {
-            ctrls.add(readControl(in, ver));
+            ctrls.add(repairPresetMount(deskStyleId, readControl(in, ver)));
         }
         if (consoleMode == null) {
             // Legacy v1 compatibility: default to REDSTONE only if every interactive control was REDSTONE
@@ -153,6 +153,33 @@ public final class CustomConsoleBinaryCodec {
             }
         }
         return new CustomConsoleConfig(deskStyleId, consoleMode, ref, ctrls, seats);
+    }
+
+    /**
+     * Old saves, carriage payloads and share codes have no preset identifier. Match only the original
+     * preset UID and unedited mount (positions are stored as floats), retaining bindings and appearance.
+     */
+    private static PlacedControl repairPresetMount(String desk, PlacedControl c) {
+        if (c.rotDeg() != 0.0) return c;
+        if (CustomConsoleCatalog.DESK_MINI_LOCO_A.equals(desk) && c.kind() == ControlKind.DMI
+                && "p_dmi".equals(c.uid()) && c.scale() == 0.75
+                && c.pos().equals(new Vec(0.5, 1.135f, 0.425f))) {
+            Vec oldNormal = new Vec(0.0, 0.316, 0.949);
+            if (c.normal().subtract(oldNormal.scale(1.0 / oldNormal.length())).lengthSquared() < 1e-12) {
+                return c.withPose(CustomConsoleCatalog.MINI_DMI_CENTER, CustomConsoleCatalog.MINI_DMI_NORMAL,
+                        c.rotDeg(), c.scale());
+            }
+        }
+        if (CustomConsoleCatalog.DESK_CRH1A.equals(desk) && c.kind() == ControlKind.BUTTON
+                && c.scale() == 1.0 && c.normal().y() == 1.0) {
+            if ("p_dl".equals(c.uid()) && c.pos().equals(new Vec(-0.35f, 0.875, 0.75))) {
+                return c.withPose(CustomConsoleCatalog.CRH1A_LEFT_DOOR_BUTTON, c.normal(), c.rotDeg(), c.scale());
+            }
+            if ("p_dr".equals(c.uid()) && c.pos().equals(new Vec(1.35f, 0.875, 0.75))) {
+                return c.withPose(CustomConsoleCatalog.CRH1A_RIGHT_DOOR_BUTTON, c.normal(), c.rotDeg(), c.scale());
+            }
+        }
+        return c;
     }
 
     private static void writeControl(DataOutput out, PlacedControl c) throws IOException {

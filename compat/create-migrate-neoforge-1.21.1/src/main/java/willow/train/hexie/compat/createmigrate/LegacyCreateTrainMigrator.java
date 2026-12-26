@@ -114,6 +114,7 @@ import willow.train.hexie.running.dynamics.RouteBinding;
 import willow.train.hexie.running.kinematics.VehicleConstraintSolver;
 import willow.train.hexie.running.runtime.TrainSimulationWorld;
 import willow.train.hexie.track.graph.TrackNetwork;
+import willow.train.hexie.traincontrol.cab.CabServerSessionManager;
 
 /** Converts only legacy CompatibilityTrain records isolated from Create during deserialization. */
 public final class LegacyCreateTrainMigrator {
@@ -1226,7 +1227,7 @@ public final class LegacyCreateTrainMigrator {
         }
         if (expected.isEmpty()) return;
         for (var block : carriage.canonicalBlocks().values()) {
-            var console = block.payloadAs(ConsoleCellData.class);
+            var console = CabServerSessionManager.extractConsoleCellData(block);
             if (console.isEmpty()) continue;
             expected.remove(BlockEntityPayloadCodec.decodeTagGzip(console.get().pendingTimetableOpaque()));
             if (expected.isEmpty()) return;

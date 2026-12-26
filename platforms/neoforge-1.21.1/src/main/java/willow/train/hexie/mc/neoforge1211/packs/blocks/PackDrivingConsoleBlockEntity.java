@@ -18,10 +18,10 @@ import willow.train.hexie.base.picking.ControlState;
 import willow.train.hexie.base.space.BlockId;
 import willow.train.hexie.base.space.BlockStateData;
 import willow.train.hexie.base.space.payload.ConsoleCellData;
-import willow.train.hexie.mc.neoforge1211.base.HexieBlockEntity;
 import willow.train.hexie.mc.neoforge1211.codec.BlockEntityPayloadCodec;
 import willow.train.hexie.mc.neoforge1211.host.NeoForgeRayPickBridge;
 import willow.train.hexie.mc.neoforge1211.packs.NeoForgePacksRegistries;
+import willow.train.hexie.mc.neoforge1211.traincontrol.DrivingConsoleBlockEntity;
 import willow.train.hexie.traincontrol.cab.CabControlHost;
 import willow.train.hexie.traincontrol.cab.CabControlLayouts;
 import willow.train.hexie.traincontrol.cab.CabDeskControls;
@@ -43,12 +43,11 @@ import willow.train.hexie.traincontrol.cab.SimpleCabControls;
  * bench cab state via {@code :core} {@link CabServerSessionManager}. Static world benches always report
  * {@code speed = 0} via {@link DrivingConsoleVisualEmitter#staticBenchDisplayState()}.
  */
-public final class PackDrivingConsoleBlockEntity extends HexieBlockEntity {
+public final class PackDrivingConsoleBlockEntity extends DrivingConsoleBlockEntity {
     private final DrivingConsoleVisualEmitter.VisualTravelTracker visualTravel =
             new DrivingConsoleVisualEmitter.VisualTravelTracker();
 
     private CabState cabState;
-    private ConsoleCellData cellData;
     private Supplier<CabState> controlsSource;
     private boolean vehicleSource;
     private Supplier<CabDisplayState> displaySource = DrivingConsoleVisualEmitter::staticBenchDisplayState;
@@ -70,10 +69,6 @@ public final class PackDrivingConsoleBlockEntity extends HexieBlockEntity {
         }
         ConsoleKind resolved = NeoForgeRayPickBridge.resolveConsoleKind(state);
         return resolved != null ? resolved : ConsoleKind.CRH2A_STANDARD;
-    }
-
-    public ConsoleCellData cellData() {
-        return cellData;
     }
 
     public void applyCellData(ConsoleCellData next) {
@@ -111,20 +106,6 @@ public final class PackDrivingConsoleBlockEntity extends HexieBlockEntity {
 
     public ControlSurface.Animation animationAt(double gameTime) {
         return visualTravel.at(gameTime);
-    }
-
-    /** Opaque timetable data matching {@code DrivingConsoleEntity.timetable()}. */
-    public CompoundTag timetable() {
-        CompoundTag decoded = BlockEntityPayloadCodec.decodeTagGzip(cellData.pendingTimetableOpaque());
-        return decoded != null ? decoded : new CompoundTag();
-    }
-
-    public void readTimetable(CompoundTag data) {
-        byte[] encoded = (data == null || data.isEmpty())
-                ? new byte[0]
-                : BlockEntityPayloadCodec.encodeTagGzip(data);
-        this.cellData = this.cellData.withPendingTimetableOpaque(encoded);
-        notifyUpdate();
     }
 
     /** Operates a stationary bench control at strictly {@code speed = 0.0} (ZERO bench physics). */
@@ -168,18 +149,6 @@ public final class PackDrivingConsoleBlockEntity extends HexieBlockEntity {
 
     public double speedKmh() {
         return displayState().speedKmh();
-    }
-
-    @Override
-    protected void write(CompoundTag tag, HolderLookup.Provider registries, boolean clientPacket) {
-        super.write(tag, registries, clientPacket);
-        BlockEntityPayloadCodec.writeConsole(tag, cellData);
-    }
-
-    @Override
-    public void writeSafe(CompoundTag tag, HolderLookup.Provider registries) {
-        super.writeSafe(tag, registries);
-        BlockEntityPayloadCodec.writeConsole(tag, cellData);
     }
 
     @Override
