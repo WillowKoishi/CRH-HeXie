@@ -50,9 +50,10 @@ import willow.train.hexie.consist.model.ConsistTopology;
 import willow.train.hexie.consist.model.TrainCommand;
 import willow.train.hexie.consist.sync.CarriageBlockSpace;
 import willow.train.hexie.mc.neoforge1211.base.HexieSeatEntity;
+import willow.train.hexie.mc.neoforge1211.compat.CustomConsoleCompatHooks;
 import willow.train.hexie.mc.neoforge1211.consist.NeoForgeConsistRuntimeBridge;
 import willow.train.hexie.mc.neoforge1211.consist.ServerCarriagePlayerManager;
-import willow.train.hexie.mc.neoforge1211.omniconsole.OmniConsoleBlockEntity;
+import willow.train.hexie.mc.neoforge1211.customconsole.CustomDrivingConsoleBlockEntity;
 import willow.train.hexie.mc.neoforge1211.packs.Crh1AndCrh2DoorBlocks;
 import willow.train.hexie.mc.neoforge1211.world.NeoForgeHexieServerState;
 import willow.train.hexie.mc.neoforge1211.world.NeoForgeLevelBlockSpace;
@@ -77,7 +78,7 @@ import willow.train.hexie.traincontrol.cab.CabServerSessionManager.SessionTickCh
 import willow.train.hexie.traincontrol.cab.Crh1CabControls;
 import willow.train.hexie.traincontrol.cab.DrivingConsoleVisualEmitter.ConsoleKind;
 import willow.train.hexie.traincontrol.cab.StationStopControl;
-import willow.train.hexie.traincontrol.omniconsole.OmniConsoleCabHost;
+import willow.train.hexie.traincontrol.customconsole.CustomConsoleCabHost;
 import willow.train.hexie.traincontrol.spi.DispatchSources;
 import willow.train.hexie.traincontrol.spi.RouteLimits;
 import willow.train.hexie.traincontrol.ctcs2.Z1SignalRouteObserver;
@@ -294,6 +295,7 @@ public final class NeoForgeCabBridge {
 
     public static void clearState() {
         SESSIONS.clearAll();
+        CustomConsoleCompatHooks.clearAll();
         UNATTENDED_COMMANDS.clear();
         MANUAL_INPUTS.clear();
         LAST_BROADCAST_HANDLES.clear();
@@ -363,11 +365,11 @@ public final class NeoForgeCabBridge {
         ActionResult result = SESSIONS.handleCaptureAction(resolved.auth(), resolved.target(), msg, nowTick);
         if (result.accepted() && resolved.target() != null && phase == ActionPhase.OPERATE) {
             Crh1CabControls.DoorButton doorButton = Crh1CabControls.DoorButton.find(msg.input().controlId());
-            if (doorButton == null && resolved.target().kind() == ConsoleKind.OMNI) {
+            if (doorButton == null && resolved.target().kind() == ConsoleKind.CUSTOM) {
                 var afterState = result.updatedCellData() != null
                         ? new willow.train.hexie.base.picking.ControlState(result.updatedCellData().controlValues())
                         : willow.train.hexie.base.picking.ControlState.EMPTY;
-                doorButton = OmniConsoleCabHost.doorButtonForOperation(
+                doorButton = CustomConsoleCabHost.doorButtonForOperation(
                         resolved.target().blockState(), msg.input().controlId(), afterState);
             }
             if (doorButton != null) {
@@ -789,8 +791,8 @@ public final class NeoForgeCabBridge {
         if (chunk == null) return;
         BlockEntity be = chunk.getBlockEntity(pos, LevelChunk.EntityCreationType.CHECK);
         if (be != null && be.isRemoved()) return;
-        if (be instanceof OmniConsoleBlockEntity customBe) {
-            // Preserves OmniConsoleConfig + immediately broadcasts live Create wireless & 16 SableWire channels!
+        if (be instanceof CustomDrivingConsoleBlockEntity customBe) {
+            // Preserves CustomConsoleConfig + immediately broadcasts live Create wireless & 16 SableWire channels!
             customBe.applyCabState(cellData);
             return;
         }
@@ -1225,7 +1227,7 @@ public final class NeoForgeCabBridge {
             ConsoleTarget target,
             Crh1CabControls.DoorButton button) {
         if (player == null || !player.isAlive() || player.isSpectator() || !player.mayBuild()
-                || target == null || (target.kind() != ConsoleKind.CRH1A && target.kind() != ConsoleKind.OMNI)) {
+                || target == null || (target.kind() != ConsoleKind.CRH1A && target.kind() != ConsoleKind.CUSTOM)) {
             return;
         }
         Face sourceSide = button.doorSideFacing(target.facing());

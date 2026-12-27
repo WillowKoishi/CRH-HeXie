@@ -36,22 +36,15 @@ public final class DrivingConsoleVisualEmitter {
         CRH1A,
         CRH2A_NONSTANDARD,
         CRH2A_STANDARD,
-        OMNI;
+        CUSTOM;
 
         public static ConsoleKind fromBlockPath(String path) {
             if (path == null) return CRH2A_STANDARD;
-            if (willow.train.hexie.traincontrol.omniconsole.OmniConsoleCabHost.isOmniConsolePath(path)) return OMNI;
+            if ("custom_driving_console".equals(path)) return CUSTOM;
             if (path.contains("crh1a")) return CRH1A;
             if (path.contains("nonstandard")) return CRH2A_NONSTANDARD;
             return CRH2A_STANDARD;
         }
-    }
-
-    /** Matches every HeXie console block path, including {@code omni_console} and legacy {@code custom_driving_console}. */
-    public static boolean isConsoleBlockPath(String path) {
-        return path != null && (path.endsWith("_driving_console")
-                || "driving_console".equals(path)
-                || willow.train.hexie.traincontrol.omniconsole.OmniConsoleCabHost.isOmniConsolePath(path));
     }
 
     /**

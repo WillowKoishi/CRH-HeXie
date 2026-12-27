@@ -161,7 +161,7 @@ record DynamicCellIndex(
             boolean display = nativeBlock && isLivePisCell(path, state.properties());
             if (plain && !display && staticPaths.contains(path)) return;
             if (!liveDisplay && nativeBlock) {
-                liveDisplay = display || willow.train.hexie.traincontrol.cab.DrivingConsoleVisualEmitter.isConsoleBlockPath(path) || path.contains("display")
+                liveDisplay = display || path.endsWith("_driving_console") || path.contains("display")
                         || path.contains("pis") || path.contains("sign");
             }
             if (firstBogey == null && state.payload().isPresent()) firstBogey = state.payloadAs(BogeyCellData.class).orElse(null);
@@ -211,7 +211,7 @@ record DynamicCellIndex(
         return state.payload().isPresent() || isBlockStateDoor(path) || isCustomRenderedDoorPath(path)
                 || isObjEndFacePath(path) || isStandaloneCouplerPath(path) || EndFaceDeformEmitter.isSupportedEndFace(path)
                 || "crh1a_head".equals(path) || "cr200j_front".equals(path) || "ss7d_head".equals(path)
-                || willow.train.hexie.traincontrol.cab.DrivingConsoleVisualEmitter.isConsoleBlockPath(path) || "crh2a_head".equals(path) || "crh2a_physical_head".equals(path)
+                || path.endsWith("_driving_console") || "crh2a_head".equals(path) || "crh2a_physical_head".equals(path)
                 || "model_workbench".equals(path) || "articulated_seat".equals(path) || isPaint(path) || isFreePlaceBlock(state)
                 || "laquered_board_block".equals(path)
                 || "laquered_board".equals(path)
@@ -251,7 +251,7 @@ record DynamicCellIndex(
         } else if ("ss7d_head".equals(path)) {
             targets.add(new TickTarget(entry, TickAction.WIPER, ActionGroupId.forMovingPart(carId, "wiper:" + key)));
             targets.add(new TickTarget(entry, TickAction.HOOK, ActionGroupId.forCoupler(carId, "ss7d_hook:" + key)));
-        } else if (willow.train.hexie.traincontrol.cab.DrivingConsoleVisualEmitter.isConsoleBlockPath(path) && ConsoleKind.fromBlockPath(path) != ConsoleKind.CRH2A_STANDARD) {
+        } else if (path.endsWith("_driving_console") && ConsoleKind.fromBlockPath(path) != ConsoleKind.CRH2A_STANDARD) {
             targets.add(new TickTarget(entry, TickAction.HANDLES, ActionGroupId.forMovingPart(carId, "cab:" + key)));
         }
     }

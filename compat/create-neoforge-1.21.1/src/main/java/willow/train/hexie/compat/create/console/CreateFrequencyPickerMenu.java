@@ -14,8 +14,8 @@ import net.minecraft.world.item.Items;
 import net.neoforged.neoforge.items.ItemStackHandler;
 import net.neoforged.neoforge.items.SlotItemHandler;
 import willow.train.hexie.compat.create.blocks.CreateTrackRegistries;
-import willow.train.hexie.mc.neoforge1211.omniconsole.OmniConsoleNetwork;
-import willow.train.hexie.mc.neoforge1211.omniconsole.OmniConsoleBlockEntity;
+import willow.train.hexie.mc.neoforge1211.customconsole.CustomConsoleNetwork;
+import willow.train.hexie.mc.neoforge1211.customconsole.CustomDrivingConsoleBlockEntity;
 
 /**
  * Native Create {@link GhostItemMenu} mirroring {@code LinkedControllerMenu} for configuring a
@@ -38,11 +38,11 @@ public final class CreateFrequencyPickerMenu extends GhostItemMenu<CreateFrequen
     private boolean committed = false;
 
     public CreateFrequencyPickerMenu(int id, Inventory inv, RegistryFriendlyByteBuf extraData) {
-        super(CreateTrackRegistries.OMNI_CONSOLE_CREATE_FREQ_MENU.get(), id, inv, extraData);
+        super(CreateTrackRegistries.CUSTOM_CONSOLE_CREATE_FREQ_MENU.get(), id, inv, extraData);
     }
 
     public CreateFrequencyPickerMenu(int id, Inventory inv, Target target) {
-        super(CreateTrackRegistries.OMNI_CONSOLE_CREATE_FREQ_MENU.get(), id, inv, target);
+        super(CreateTrackRegistries.CUSTOM_CONSOLE_CREATE_FREQ_MENU.get(), id, inv, target);
     }
 
     @Override
@@ -90,7 +90,7 @@ public final class CreateFrequencyPickerMenu extends GhostItemMenu<CreateFrequen
         BlockPos pos = contentHolder.consolePos();
         return player.isAlive() && !player.isSpectator()
                 && player.level().isLoaded(pos)
-                && player.level().getBlockEntity(pos) instanceof OmniConsoleBlockEntity;
+                && player.level().getBlockEntity(pos) instanceof CustomDrivingConsoleBlockEntity;
     }
 
     @Override
@@ -100,12 +100,12 @@ public final class CreateFrequencyPickerMenu extends GhostItemMenu<CreateFrequen
         committed = true;
         BlockPos pos = target.consolePos();
         if (sp.serverLevel().isLoaded(pos)
-                && sp.serverLevel().getBlockEntity(pos) instanceof OmniConsoleBlockEntity be) {
+                && sp.serverLevel().getBlockEntity(pos) instanceof CustomDrivingConsoleBlockEntity be) {
             String id1 = encodeStackId(ghostInventory.getStackInSlot(0));
             String id2 = encodeStackId(ghostInventory.getStackInSlot(1));
             be.updateCreateFrequencyBinding(
                     target.controlUid(), target.notchIndex(), target.bindingIndex(), id1, id2);
-            OmniConsoleNetwork.sendReopenEditor(sp, pos, target.controlUid());
+            CustomConsoleNetwork.sendReopenEditor(sp, pos, target.controlUid());
         }
     }
 

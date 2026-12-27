@@ -17,8 +17,6 @@ import willow.train.hexie.base.spatial.model.Vec;
  */
 public final class DecalProjection {
     private static final double EPS = 1e-9;
-    /** Distance in blocks on each side of the hit plane, independent of image rotation and zoom. */
-    public static final double MAX_DEPTH = 4.0;
     /** Lift along the projector axis, also used to compare brush hits on a shared surface. */
     public static final double BIAS = 0.003;
     /** The block compiler lifts tinted overlays to avoid z fighting. This is not physical depth. */
@@ -32,9 +30,29 @@ public final class DecalProjection {
 
     public enum Layer { MODEL, BLOCK_ATLAS, EXCLUSION }
 
-    public record Plane(Vec center, Vec right, Vec up, Vec normal, double width, double height) {
+    /** Distances in blocks from the hit plane along its outward and inward normals. */
+    public record Range(double towardPlayer, double inward) {
+        public static final int MAX = 8;
+        public static final Range DEFAULT = new Range(1, 4);
+
+        public Range {
+            if (!(towardPlayer >= 0 && towardPlayer <= MAX && inward >= 0 && inward <= MAX)) {
+                throw new IllegalArgumentException("Invalid decal projection range");
+            }
+        }
+
+        public double span() { return towardPlayer + inward; }
+        public double reach() { return Math.max(towardPlayer, inward); }
+    }
+
+    public record Plane(Vec center, Vec right, Vec up, Vec normal, double width, double height, Range range) {
         public static Plane at(Vec point, Vec outward, Vec referenceUp, Vec referenceForward,
                                Vec gridOrigin, double width, double height, double degrees) {
+            return at(point, outward, referenceUp, referenceForward, gridOrigin, width, height, degrees, Range.DEFAULT);
+        }
+
+        public static Plane at(Vec point, Vec outward, Vec referenceUp, Vec referenceForward,
+                               Vec gridOrigin, double width, double height, double degrees, Range range) {
             Vec n = unit(outward);
             Vec ref = Math.abs(n.dot(referenceUp)) > 0.99 ? referenceForward : referenceUp;
             Vec x = unit(ref.cross(n));
@@ -46,13 +64,18 @@ public final class DecalProjection {
             }
             double angle = Math.toRadians(degrees), cos = Math.cos(angle), sin = Math.sin(angle);
             return new Plane(point, x.scale(cos).add(y.scale(sin)), y.scale(cos).subtract(x.scale(sin)),
-                    n, width, height);
+                    n, width, height, range);
         }
 
         private static Vec unit(Vec v) {
             double len = v.length();
             if (!(len > 1e-10)) throw new IllegalArgumentException("Degenerate projection frame");
             return v.scale(1 / len);
+        }
+
+        /** Shift only the search volume. UVs and signed depths still use the hit point. */
+        public Vec volumeCenter() {
+            return center.add(normal.scale((range.towardPlayer - range.inward) * .5));
         }
 
         /** Conservative bounds of the entire projection volume for locating candidate owners. */
@@ -62,7 +85,7 @@ public final class DecalProjection {
         }
 
         private double extent(double x, double y, double z) {
-            return Math.abs(x) * width * .5 + Math.abs(y) * height * .5 + Math.abs(z) * MAX_DEPTH;
+            return (Math.abs(x) * width + Math.abs(y) * height + Math.abs(z) * range.span()) * .5;
         }
 
         public Vec at(double u, double v, double z) {
@@ -178,7 +201,9 @@ public final class DecalProjection {
         if (facing <= 1e-13) return;
         double da = a.dot(plane.normal), db = b.dot(plane.normal), dc = c.dot(plane.normal);
         double near = Math.max(da, Math.max(db, dc)), far = Math.min(da, Math.min(db, dc));
-        if (far > MAX_DEPTH || near < -MAX_DEPTH) return;
+        double front = plane.range.towardPlayer, back = -plane.range.inward;
+        // Keep coplanar faces when either slider is zero, including on rotated carriages.
+        if (far > front + PLANE_EPS || near < back - PLANE_EPS) return;
         Point p = plane.project(a), q = plane.project(b), r = plane.project(c);
         if (Math.max(p.x, Math.max(q.x, r.x)) <= 0 || Math.min(p.x, Math.min(q.x, r.x)) >= 1
                 || Math.max(p.y, Math.max(q.y, r.y)) <= 0 || Math.min(p.y, Math.min(q.y, r.y)) >= 1) return;
@@ -187,8 +212,8 @@ public final class DecalProjection {
         Line depth = new Line(dzX, dzY, da - dzX * p.x - dzY * p.y);
         List<Point> poly = List.of(p, q, r);
         for (var line : RECT) poly = clip(poly, line);
-        if (far < -MAX_DEPTH) poly = clip(poly, depth.above(-MAX_DEPTH));
-        if (near > MAX_DEPTH) poly = clip(poly, depth.below(MAX_DEPTH));
+        if (far < back - PLANE_EPS) poly = clip(poly, depth.above(back));
+        if (near > front + PLANE_EPS) poly = clip(poly, depth.below(front));
         if (!hasArea(poly)) return;
         if (faces.size() >= MAX_FACES) throw new IllegalArgumentException("Projection too complex");
         Face face = new Face(owner, layer, poly, depth, faces.size());

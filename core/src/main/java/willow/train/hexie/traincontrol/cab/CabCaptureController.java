@@ -1796,7 +1796,7 @@ public final class CabCaptureController {
     }
 
     private ControlInputLayout resolveLayoutFor(ConsoleDescriptor descriptor, boolean simple) {
-        if (descriptor != null && descriptor.kind() == ConsoleKind.OMNI && hostCallbacks != null) {
+        if (descriptor != null && descriptor.kind() == ConsoleKind.CUSTOM && hostCallbacks != null) {
             ControlInputLayout custom = hostCallbacks.resolveCustomLayout(descriptor, simple);
             if (custom != null) return custom;
         }
@@ -1836,7 +1836,7 @@ public final class CabCaptureController {
 
         @Override
         public BlockControl control(String id) {
-            if (descriptor.kind() == ConsoleKind.OMNI && hostCallbacks != null) {
+            if (descriptor.kind() == ConsoleKind.CUSTOM && hostCallbacks != null) {
                 BlockControl custom = hostCallbacks.resolveCustomControl(descriptor, id);
                 if (custom != null) return custom;
             }

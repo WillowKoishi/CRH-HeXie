@@ -285,6 +285,8 @@ dependencies {
     aeronauticsCompatCompileOnly "dev.engine-room.flywheel:flywheel-neoforge-api-${mc_1_21_1_version}:${flywheel_1_21_1_version}"
     aeronauticsCompatCompileOnly('com.crystaelix:simurail:0.1.4+mc1.21.1') { transitive = false }
     aeronauticsCompatCompileOnly('maven.modrinth:sable:fg9dTRz9') { transitive = false }
+    // Drive-By-Wire with Sable 0.3.0. Only the optional cable adapter uses this API.
+    aeronauticsCompatCompileOnly('maven.modrinth:drive-by-wire-sable:zdSwg9kS') { transitive = false }
     aeronauticsCompatCompileOnly('dev.ryanhcode.sable-companion:sable-companion-common-1.21.1:1.6.0') { transitive = false }
     aeronauticsCompatCompileOnly('dev.simulated_team.simulated:simulated-neoforge-1.21.1:1.3.2') { transitive = false }
     aeronauticsCompatCompileOnly('cc.tweaked:cc-tweaked-1.21.1-forge:1.116.1') { transitive = false }

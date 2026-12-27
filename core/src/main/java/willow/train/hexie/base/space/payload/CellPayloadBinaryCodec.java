@@ -125,8 +125,8 @@ public final class CellPayloadBinaryCodec {
             writeDoor(out, d);
         } else if (payload instanceof ConsoleCellData c) {
             writeConsole(out, c);
-        } else if (payload instanceof OmniConsoleCellData cc) {
-            writeOmniConsole(out, cc);
+        } else if (payload instanceof CustomConsoleCellData cc) {
+            writeCustomConsole(out, cc);
         } else if (payload instanceof SignageCellData s) {
             writeSignage(out, s);
         } else if (payload instanceof FreePaintPanelCellData p) {
@@ -182,7 +182,7 @@ public final class CellPayloadBinaryCodec {
             case CellPayload.TAG_COUPLER -> readCoupler(in);
             case CellPayload.TAG_DOOR -> readDoor(in);
             case CellPayload.TAG_CONSOLE -> readConsole(in);
-            case CellPayload.TAG_OMNI_CONSOLE -> readOmniConsole(in);
+            case CellPayload.TAG_CUSTOM_CONSOLE -> readCustomConsole(in);
             case CellPayload.TAG_SIGNAGE -> readSignage(in);
             case CellPayload.TAG_FREE_PAINT_PANEL -> readFreePaintPanel(in);
             case CellPayload.TAG_FREE_PAINT_ROOF -> readFreePaintRoof(in);
@@ -512,10 +512,10 @@ public final class CellPayloadBinaryCodec {
     }
 
     // -------------------------------------------------------------------------
-    // 0x0F OmniConsoleCellData
+    // 0x0F CustomConsoleCellData
     // -------------------------------------------------------------------------
 
-    private static void writeOmniConsole(DataOutput out, OmniConsoleCellData cc) throws IOException {
+    private static void writeCustomConsole(DataOutput out, CustomConsoleCellData cc) throws IOException {
         writeConsole(out, cc.cabState());
         writeBytes(out, cc.configBytes());
         Set<AssetHash> assets = cc.assetHashes();
@@ -525,10 +525,10 @@ public final class CellPayloadBinaryCodec {
         }
     }
 
-    private static OmniConsoleCellData readOmniConsole(DataInput in) throws IOException {
+    private static CustomConsoleCellData readCustomConsole(DataInput in) throws IOException {
         ConsoleCellData cab = readConsole(in);
         byte[] configBytes = readBytes(in);
-        int assetCount = readCount(in, "OmniConsoleCellData assets");
+        int assetCount = readCount(in, "CustomConsoleCellData assets");
         Set<AssetHash> assets = new LinkedHashSet<>();
         for (int i = 0; i < assetCount; i++) {
             String hex = readUtf(in, 128);
@@ -536,7 +536,7 @@ public final class CellPayloadBinaryCodec {
                 assets.add(new AssetHash(hex));
             }
         }
-        return new OmniConsoleCellData(cab, configBytes, assets);
+        return new CustomConsoleCellData(cab, configBytes, assets);
     }
 
     // -------------------------------------------------------------------------

@@ -458,8 +458,8 @@
   "gui.hexie.free_paint_omni.share_code_copied": "已复制万象方块分享码（共 %d 字符）",
   "message.hexie.asset.transfer_failed": "资源传输失败或队列已满，请稍后重试。",
   "message.hexie.paint.missing_image": "图片缺失或保存失败，未应用更改。请重新导入图片后再试。",
-  "block.hexie.omni_console": "万象操作台",
-  "item.hexie.omni_console": "万象操作台",
-  "gui.hexie.omni_console.title": "万象操作台",
-  "gui.hexie.omni_console.create_freq.title": "机械动力无线频率"
+  "block.hexie.custom_driving_console": "自定义驾驶台",
+  "item.hexie.custom_driving_console": "自定义驾驶台",
+  "gui.hexie.custom_console.title": "自定义驾驶台",
+  "gui.hexie.custom_console.create_freq.title": "机械动力无线频率"
 }

@@ -20,9 +20,9 @@ import willow.train.hexie.custom.freeplace.FreePlaceConfig;
 import willow.train.hexie.interaction.CarriageInteractionEngine.InteractOutcome.MountSeat;
 import willow.train.hexie.mc.neoforge1211.base.HexieSeatEntity;
 import willow.train.hexie.mc.neoforge1211.world.NeoForgeLevelBlockSpace;
-import willow.train.hexie.traincontrol.omniconsole.OmniConsoleCabHost;
-import willow.train.hexie.traincontrol.omniconsole.OmniConsoleConfig;
-import willow.train.hexie.traincontrol.omniconsole.OmniConsoleRuntime;
+import willow.train.hexie.traincontrol.customconsole.CustomConsoleCabHost;
+import willow.train.hexie.traincontrol.customconsole.CustomConsoleConfig;
+import willow.train.hexie.traincontrol.customconsole.CustomConsoleRuntime;
 
 /** Resolves the same carriage, block and slot for interaction and reconnection. */
 public final class CarriageSeats {
@@ -51,9 +51,9 @@ public final class CarriageSeats {
     }
 
     /** Mounts {@code player} onto a placed driver seat belonging to a moving carriage's custom driving console. */
-    public static void interactOmniConsoleSeat(
+    public static void interactCustomConsoleSeat(
             ServerPlayer player, UUID trainId, CarriageBlockSpace space, Cell consoleCell,
-            Face consoleFacing, OmniConsoleConfig.PlacedSeat seat, int slot) {
+            Face consoleFacing, CustomConsoleConfig.PlacedSeat seat, int slot) {
         if (player == null || space == null || consoleCell == null || seat == null || slot < 0) return;
         if (player.getVehicle() instanceof HexieSeatEntity current && current.seatSlot() == slot
                 && current.attachedCarriageId().filter(space.spaceId()::equals).isPresent()
@@ -61,7 +61,7 @@ public final class CarriageSeats {
             player.stopRiding();
             return;
         }
-        Vec localSeatPos = OmniConsoleRuntime.seatWorldPosition(consoleFacing, consoleCell, seat);
+        Vec localSeatPos = CustomConsoleRuntime.seatWorldPosition(consoleFacing, consoleCell, seat);
         var spec = new SeatMountSpec(localSeatPos, seat.eyeHeight(), true, false, consoleCell, null, null, slot);
         mount(player, trainId, space, consoleCell, spec, space.worldPose().transform(localSeatPos), 0, false);
     }
@@ -96,13 +96,13 @@ public final class CarriageSeats {
 
     private static SeatMountSpec matchingSeat(CarriageBlockSpace space, Cell cell, RestorePlan.RestoreSeated plan) {
         BlockStateData block = space.getBlock(cell);
-        if (OmniConsoleCabHost.isOmniConsolePath(block.blockId().path())) {
-            OmniConsoleConfig cfg = OmniConsoleCabHost.extractConfig(block);
-            Face facing = OmniConsoleCabHost.INSTANCE.cabFacing(block);
+        if ("custom_driving_console".equals(block.blockId().path())) {
+            CustomConsoleConfig cfg = CustomConsoleCabHost.extractConfig(block);
+            Face facing = CustomConsoleCabHost.INSTANCE.cabFacing(block);
             for (int slot = 0; slot < cfg.seats().size(); slot++) {
                 if (plan.seatSlot() >= 0 && plan.seatSlot() != slot) continue;
-                OmniConsoleConfig.PlacedSeat s = cfg.seats().get(slot);
-                Vec localPos = OmniConsoleRuntime.seatWorldPosition(facing, cell, s);
+                CustomConsoleConfig.PlacedSeat s = cfg.seats().get(slot);
+                Vec localPos = CustomConsoleRuntime.seatWorldPosition(facing, cell, s);
                 if (samePosition(localPos, plan.localPos())) {
                     return new SeatMountSpec(localPos, s.eyeHeight(), true, false, cell, null, null, slot);
                 }

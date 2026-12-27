@@ -5,7 +5,6 @@ import java.util.Arrays;
 import java.util.WeakHashMap;
 import willow.train.hexie.base.math.Mat4;
 import willow.train.hexie.base.spatial.model.Vec;
-import willow.train.hexie.custom.sticker.DecalProjection;
 import willow.train.hexie.custom.sticker.DecalProjection.Plane;
 
 /**
@@ -42,7 +41,7 @@ final class ProjectionIndex {
         Footprint(Plane plane, Mat4 world) {
             this(new Axis(plane.right(), plane.width(), plane.center(), world),
                     new Axis(plane.up(), plane.height(), plane.center(), world),
-                    new Axis(plane.normal(), 2 * DecalProjection.MAX_DEPTH, plane.center(), world));
+                    new Axis(plane.normal(), plane.range().span(), plane.volumeCenter(), world));
         }
 
         @Override

@@ -36,7 +36,7 @@ import willow.train.hexie.traincontrol.cab.CabControlHost.MouseAction;
 import willow.train.hexie.traincontrol.cab.CabControlHost.MouseBinding;
 import willow.train.hexie.traincontrol.cab.DrivingConsoleVisualEmitter.ConsoleKind;
 import willow.train.hexie.traincontrol.ctcs2.Ctcs2Panel;
-import willow.train.hexie.traincontrol.omniconsole.OmniConsoleCabHost;
+import willow.train.hexie.traincontrol.customconsole.CustomConsoleCabHost;
 
 /**
  * Pure-Java 1:1 port of original {@code CabBlockInteract.ForDrivingConsoleBlock},
@@ -137,8 +137,8 @@ public final class CabControlLayouts {
     private static final Map<Face, ControlInputLayout> CRH1A_SIMPLE = buildFacingCache(ConsoleKind.CRH1A, true);
     private static final Map<Face, ControlInputLayout> CRH2A_DETAILED = buildFacingCache(ConsoleKind.CRH2A_NONSTANDARD, false);
     private static final Map<Face, ControlInputLayout> CRH2A_SIMPLE = buildFacingCache(ConsoleKind.CRH2A_NONSTANDARD, true);
-    private static final Map<Face, ControlInputLayout> CUSTOM_DETAILED = buildFacingCache(ConsoleKind.OMNI, false);
-    private static final Map<Face, ControlInputLayout> CUSTOM_SIMPLE = buildFacingCache(ConsoleKind.OMNI, true);
+    private static final Map<Face, ControlInputLayout> CUSTOM_DETAILED = buildFacingCache(ConsoleKind.CUSTOM, false);
+    private static final Map<Face, ControlInputLayout> CUSTOM_SIMPLE = buildFacingCache(ConsoleKind.CUSTOM, true);
 
     private static final Map<String, BlockControl> CRH1A_PHYSICAL = Map.of(
             Crh1CabHandle.INSTANCE.id(), Crh1CabHandle.INSTANCE,
@@ -199,7 +199,7 @@ public final class CabControlLayouts {
         return switch (kind) {
             case CRH1A -> rotateBoundsFromNorth(CRH1A_BOUNDS_NORTH, facing);
             case CRH2A_NONSTANDARD -> rotateBoundsFromNorth(CRH2A_BOUNDS_NORTH, facing);
-            case OMNI -> rotateBoundsFromNorth(CUSTOM_BOUNDS_NORTH, facing);
+            case CUSTOM -> rotateBoundsFromNorth(CUSTOM_BOUNDS_NORTH, facing);
             case CRH2A_STANDARD -> null;
         };
     }
@@ -235,7 +235,7 @@ public final class CabControlLayouts {
         return switch (kind) {
             case CRH1A -> crh1a(facing, simple);
             case CRH2A_NONSTANDARD -> crh2aNonstandard(facing, simple);
-            case OMNI -> (simple ? CUSTOM_SIMPLE : CUSTOM_DETAILED).get(normalizeHorizontal(facing));
+            case CUSTOM -> (simple ? CUSTOM_SIMPLE : CUSTOM_DETAILED).get(normalizeHorizontal(facing));
             case CRH2A_STANDARD -> crh2aStandard();
         };
     }
@@ -262,13 +262,13 @@ public final class CabControlLayouts {
     public static ControlInputLayout createInputLayout(CabControlHost host, BlockStateData block, boolean simple) {
         ControlInputLayout base = createBaseInputLayout(host, block, simple);
         if (base == ControlInputLayout.EMPTY) {
-            if (host == OmniConsoleCabHost.INSTANCE) {
-                return forConsole(ConsoleKind.OMNI, host.cabFacing(block), simple);
+            if (host == CustomConsoleCabHost.INSTANCE) {
+                return forConsole(ConsoleKind.CUSTOM, host.cabFacing(block), simple);
             }
             return base;
         }
-        if (host == OmniConsoleCabHost.INSTANCE) {
-            return OmniConsoleCabHost.augmentInputLayout(base, block, simple);
+        if (host == CustomConsoleCabHost.INSTANCE) {
+            return CustomConsoleCabHost.augmentInputLayout(base, block, simple);
         }
         CabTrainControl desk = host.trainControl(block);
         if (desk == Crh1CabControls.INSTANCE) {
@@ -285,7 +285,7 @@ public final class CabControlLayouts {
         return switch (kind) {
             case CRH1A -> Crh1CabControls.INSTANCE;
             case CRH2A_NONSTANDARD -> Crh2CabControls.INSTANCE;
-            case CRH2A_STANDARD, OMNI -> CabTrainControl.NONE;
+            case CRH2A_STANDARD, CUSTOM -> CabTrainControl.NONE;
         };
     }
 
@@ -294,7 +294,7 @@ public final class CabControlLayouts {
         return switch (kind) {
             case CRH1A -> Crh1CabControls.NEUTRAL_POSITIONS;
             case CRH2A_NONSTANDARD -> Crh2CabControls.NEUTRAL_POSITIONS;
-            case CRH2A_STANDARD, OMNI -> CabNeutralPositions.FROM_REQUEST;
+            case CRH2A_STANDARD, CUSTOM -> CabNeutralPositions.FROM_REQUEST;
         };
     }
 
@@ -316,13 +316,13 @@ public final class CabControlLayouts {
         return switch (kind) {
             case CRH1A -> CRH1A_PHYSICAL.get(id);
             case CRH2A_NONSTANDARD -> CRH2A_PHYSICAL.get(id);
-            case CRH2A_STANDARD, OMNI -> null;
+            case CRH2A_STANDARD, CUSTOM -> null;
         };
     }
 
     public static BlockControl physicalControlForConsole(ConsoleKind kind, BlockStateData block, String id) {
-        if (kind == ConsoleKind.OMNI && block != null && id != null && !id.isEmpty()) {
-            return OmniConsoleCabHost.INSTANCE.control(block, id);
+        if (kind == ConsoleKind.CUSTOM && block != null && id != null && !id.isEmpty()) {
+            return CustomConsoleCabHost.INSTANCE.control(block, id);
         }
         return physicalControlForConsole(kind, id);
     }
@@ -635,7 +635,7 @@ public final class CabControlLayouts {
             ControlInputLayout layout = switch (kind) {
                 case CRH1A -> augmentCrh1a(base, simple);
                 case CRH2A_NONSTANDARD -> simple ? base : augmentCrh2aDetailed(base);
-                case OMNI -> base;
+                case CUSTOM -> base;
                 case CRH2A_STANDARD -> CRH2A_STANDARD_LAYOUT;
             };
             map.put(facing, layout);

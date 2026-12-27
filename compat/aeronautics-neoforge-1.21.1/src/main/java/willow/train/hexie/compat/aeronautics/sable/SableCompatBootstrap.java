@@ -9,6 +9,7 @@ import net.minecraft.world.entity.Entity;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.phys.Vec3;
 import net.neoforged.bus.api.IEventBus;
+import net.neoforged.fml.ModList;
 import net.neoforged.fml.event.lifecycle.FMLCommonSetupEvent;
 import org.joml.Vector3d;
 import willow.train.hexie.base.math.Quat;
@@ -27,7 +28,9 @@ public final class SableCompatBootstrap {
     private SableCompatBootstrap() {}
 
     public static void init(IEventBus modBus, boolean isClient) {
-        modBus.addListener((FMLCommonSetupEvent event) -> event.enqueueWork(SableWireConsoleBridge::register));
+        if (ModList.get().isLoaded("drivebywire")) {
+            modBus.addListener((FMLCommonSetupEvent event) -> event.enqueueWork(SableWireConsoleBridge::register));
+        }
         if (isClient) {
             SableClientCompatBootstrap.init(modBus);
             return;

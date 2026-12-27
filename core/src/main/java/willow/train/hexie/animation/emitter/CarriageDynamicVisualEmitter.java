@@ -39,7 +39,7 @@ import willow.train.hexie.base.space.BlockStateData;
 import willow.train.hexie.base.space.payload.BogeyAttachmentPayload;
 import willow.train.hexie.base.space.payload.BogeyCellData;
 import willow.train.hexie.base.space.payload.ConsoleCellData;
-import willow.train.hexie.base.space.payload.OmniConsoleCellData;
+import willow.train.hexie.base.space.payload.CustomConsoleCellData;
 import willow.train.hexie.base.space.payload.CouplerCellData;
 import willow.train.hexie.base.space.payload.DoorCellData;
 import willow.train.hexie.base.space.payload.FreePaintOmniCellData;
@@ -113,10 +113,10 @@ import willow.train.hexie.traincontrol.cab.DrivingConsoleVisualEmitter.ConsoleKi
 import willow.train.hexie.traincontrol.cab.DrivingConsoleVisualEmitter.HandleState;
 import willow.train.hexie.traincontrol.cab.DrivingConsoleVisualEmitter;
 import willow.train.hexie.traincontrol.ctcs2.Ctcs2DmiSurface;
-import willow.train.hexie.traincontrol.omniconsole.OmniConsoleBinaryCodec;
-import willow.train.hexie.traincontrol.omniconsole.OmniConsoleCatalog;
-import willow.train.hexie.traincontrol.omniconsole.OmniConsoleConfig;
-import willow.train.hexie.traincontrol.omniconsole.OmniConsoleVisualEmitter;
+import willow.train.hexie.traincontrol.customconsole.CustomConsoleBinaryCodec;
+import willow.train.hexie.traincontrol.customconsole.CustomConsoleCatalog;
+import willow.train.hexie.traincontrol.customconsole.CustomConsoleConfig;
+import willow.train.hexie.traincontrol.customconsole.CustomConsoleVisualEmitter;
 
 /**
  * Emits live carriage components from a shared body layout and the latest motion state.
@@ -169,8 +169,8 @@ public final class CarriageDynamicVisualEmitter {
         }
 
         /** Live control positions map for custom driving consoles (synced via HANDLE_STATE_S2C). */
-        default Map<String, Integer> forOmniConsole(UUID trainId, UUID carriageId, Cell cell, BlockStateData state) {
-            return state.payloadAs(OmniConsoleCellData.class)
+        default Map<String, Integer> forCustomConsole(UUID trainId, UUID carriageId, Cell cell, BlockStateData state) {
+            return state.payloadAs(CustomConsoleCellData.class)
                     .map(cc -> cc.cabState().controlValues())
                     .orElse(Map.of());
         }
@@ -1727,8 +1727,8 @@ public final class CarriageDynamicVisualEmitter {
                     stepLinearChaser(gid, open ? 1f : 0f, COUPLER_STEP);
                 }
                 case HANDLES -> {
-                    if (willow.train.hexie.traincontrol.omniconsole.OmniConsoleCabHost.isOmniConsolePath(b.blockId().path())) {
-                        Map<String, Integer> nextInts = safeHandles.forOmniConsole(trainId, carId, cell, b);
+                    if ("custom_driving_console".equals(b.blockId().path())) {
+                        Map<String, Integer> nextInts = safeHandles.forCustomConsole(trainId, carId, cell, b);
                         Map<String, Double> prev = currCustomHandles.get(gid);
                         if (prev == null) {
                             Map<String, Double> init = toDoubleControls(nextInts);
@@ -2017,7 +2017,7 @@ public final class CarriageDynamicVisualEmitter {
                 emitWorkbench(entry, b);
             } else if ("ss7d_head".equals(path)) {
                 emitSs7dHead(entry, b);
-            } else if (willow.train.hexie.traincontrol.cab.DrivingConsoleVisualEmitter.isConsoleBlockPath(path)) {
+            } else if (path.endsWith("_driving_console")) {
                 emitConsole(entry, b);
             } else {
                 emitLivePisSignageOnly(carKey, bodyGid, cell, b, path, entry.facing(), b.properties(),
@@ -2445,8 +2445,8 @@ public final class CarriageDynamicVisualEmitter {
             String cKey = entry.cellKey();
             Face facing = entry.facing();
             String path = b.blockId().path();
-            if (willow.train.hexie.traincontrol.omniconsole.OmniConsoleCabHost.isOmniConsolePath(path)) {
-                emitOmniConsole(entry, b);
+            if ("custom_driving_console".equals(path)) {
+                emitCustomConsole(entry, b);
                 return;
             }
             ConsoleKind kind = ConsoleKind.fromBlockPath(path);
@@ -2530,20 +2530,20 @@ public final class CarriageDynamicVisualEmitter {
             }
         }
 
-        private void emitOmniConsole(DynamicCellEntry entry, BlockStateData b) {
+        private void emitCustomConsole(DynamicCellEntry entry, BlockStateData b) {
             Cell cell = entry.cell();
             String cKey = entry.cellKey();
             Face facing = entry.facing();
-            OmniConsoleCellData payload = b.payloadAs(OmniConsoleCellData.class)
-                    .orElse(OmniConsoleCellData.EMPTY);
-            OmniConsoleConfig cfg;
+            CustomConsoleCellData payload = b.payloadAs(CustomConsoleCellData.class)
+                    .orElse(CustomConsoleCellData.EMPTY);
+            CustomConsoleConfig cfg;
             try {
-                cfg = OmniConsoleBinaryCodec.decode(payload.configBytes());
+                cfg = CustomConsoleBinaryCodec.decode(payload.configBytes());
             } catch (Exception e) {
-                cfg = OmniConsoleConfig.DEFAULT;
+                cfg = CustomConsoleConfig.DEFAULT;
             }
             long tickGid = ActionGroupId.forMovingPart(carId, "cab:" + cKey);
-            Map<String, Integer> liveVals = ctx.handleLookup().forOmniConsole(ctx.trainId(), carId, cell, b);
+            Map<String, Integer> liveVals = ctx.handleLookup().forCustomConsole(ctx.trainId(), carId, cell, b);
             Map<String, Integer> ctrlValues = (liveVals != null && !liveVals.isEmpty())
                     ? liveVals
                     : payload.cabState().controlValues();
@@ -2562,7 +2562,7 @@ public final class CarriageDynamicVisualEmitter {
                     }
                 }
             } else if (cfg.hasDmi()) {
-                OmniConsoleCatalog.DeskStyleDef style = OmniConsoleCatalog.deskStyle(cfg.deskStyleId());
+                CustomConsoleCatalog.DeskStyleDef style = CustomConsoleCatalog.deskStyle(cfg.deskStyleId());
                 if (!style.paintTextureId().isEmpty()) {
                     DynamicTextureSpec builtinTex = ctx.assets().builtinDefaultTextures().get(style.paintTextureId());
                     if (builtinTex != null) {
@@ -2596,13 +2596,13 @@ public final class CarriageDynamicVisualEmitter {
                 planRange = dmiOpt.map(CabDmiClientState.Entry::planningRangeM).orElse(Ctcs2DmiSurface.RANGE_16KM);
             }
 
-            OmniConsoleVisualEmitter.emitIntoSmooth(
+            CustomConsoleVisualEmitter.emitIntoSmooth(
                     builder, deskGid, ctrlGid, bodyGid,
                     attachmentKind(),
                     deskRev, ctrlRev, cell, facing, cfg, smoothVals,
                     ctx.assets()::meshForHash,
                     display, planRange, ctx.gameTimeTicks(),
-                    "omnidmi_" + carKey + "_" + cellUnderscoreKey(cell),
+                    "ccdmi_" + carKey + "_" + cellUnderscoreKey(cell),
                     !cfg.hasCustomModel());
         }
 
@@ -3127,9 +3127,9 @@ public final class CarriageDynamicVisualEmitter {
             } else if (isStandaloneCouplerPath(path)) {
                 addCouplerBase(cell, facing, defaultCouplerModelId(path));
                 nonRigid.add(entry);
-            } else if (willow.train.hexie.traincontrol.omniconsole.OmniConsoleCabHost.isOmniConsolePath(path)) {
+            } else if ("custom_driving_console".equals(path)) {
                 nonRigid.add(entry);
-            } else if (willow.train.hexie.traincontrol.cab.DrivingConsoleVisualEmitter.isConsoleBlockPath(path)) {
+            } else if (path.endsWith("_driving_console")) {
                 var kind = ConsoleKind.fromBlockPath(path);
                 if (kind == ConsoleKind.CRH2A_STANDARD) return;
                 addConsole(cell, facing, kind);
@@ -3908,7 +3908,7 @@ public final class CarriageDynamicVisualEmitter {
             visitFrames(sink, "coupler", ActionGroupId.forCoupler(car, cellKey(cell)));
         } else if (includeVisuals && "cr200j_front".equals(path)) {
             visitFrames(sink, "fairing", ActionGroupId.forMovingPart(car, "cr200fair:" + cellKey(cell)));
-        } else if (includeVisuals && willow.train.hexie.traincontrol.cab.DrivingConsoleVisualEmitter.isConsoleBlockPath(path)) {
+        } else if (includeVisuals && path.endsWith("_driving_console")) {
             visitFrames(sink, "cab", ActionGroupId.forMovingPart(car, "cab:" + cellKey(cell)));
         }
     }

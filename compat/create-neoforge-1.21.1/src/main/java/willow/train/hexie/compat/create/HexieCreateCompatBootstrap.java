@@ -18,7 +18,7 @@ import willow.train.hexie.compat.create.blocks.StandardTrackPavingDataInit;
 import willow.train.hexie.compat.create.blocks.TrackBallastPacket;
 import willow.train.hexie.compat.create.builder.CreateSchematicConverter;
 import willow.train.hexie.compat.create.client.CreateCompatClientInit;
-import willow.train.hexie.compat.create.console.CreateOmniConsoleWirelessBridge;
+import willow.train.hexie.compat.create.console.CreateCustomConsoleWirelessBridge;
 import willow.train.hexie.compat.create.dining.BasinCooking;
 import willow.train.hexie.compat.create.shadow.CreateConsoleTimetableBridge;
 import willow.train.hexie.compat.create.shadow.CreateShadowTrainManager;
@@ -96,7 +96,7 @@ public final class HexieCreateCompatBootstrap {
             CreateSignalDispatchBridge.register();
             CreateOccupancyBridge.register();
             CreateSchematicBridge.register(new CreateSchematicConverter());
-            CreateOmniConsoleWirelessBridge.register();
+            CreateCustomConsoleWirelessBridge.register();
         });
     }
 }

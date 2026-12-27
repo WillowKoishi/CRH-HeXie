@@ -36,7 +36,7 @@ import willow.train.hexie.base.space.BlockId;
 import willow.train.hexie.base.space.payload.BogeyCellData;
 import willow.train.hexie.base.space.payload.CellPayload;
 import willow.train.hexie.base.space.payload.ConsoleCellData;
-import willow.train.hexie.base.space.payload.OmniConsoleCellData;
+import willow.train.hexie.base.space.payload.CustomConsoleCellData;
 import willow.train.hexie.base.space.payload.CouplerCellData;
 import willow.train.hexie.base.space.payload.DoorCellData;
 import willow.train.hexie.base.space.payload.FreePaintOmniCellData;
@@ -63,7 +63,7 @@ import willow.train.hexie.mc.neoforge1211.custom.FreePaintRoofBlockEntity;
 import willow.train.hexie.mc.neoforge1211.custom.FreePlaceNbtCodec;
 import willow.train.hexie.mc.neoforge1211.custom.ModelWorkbenchBlockEntity;
 import willow.train.hexie.mc.neoforge1211.custom.WorkbenchNbtCodec;
-import willow.train.hexie.mc.neoforge1211.omniconsole.OmniConsoleBlockEntity;
+import willow.train.hexie.mc.neoforge1211.customconsole.CustomDrivingConsoleBlockEntity;
 import willow.train.hexie.mc.neoforge1211.running.StandaloneBogeyBlock;
 import willow.train.hexie.mc.neoforge1211.station.ElectricFenceDoorEntity;
 import willow.train.hexie.mc.neoforge1211.world.NeoForgeLevelBlockSpace;
@@ -95,8 +95,7 @@ public final class BlockEntityPayloadCodec {
     public static final BlockId BE_COUPLER = BlockId.hexie("coupler");
     public static final BlockId BE_CUSTOM_RENDERED_DOOR = BlockId.hexie("custom_rendered_door_entity");
     public static final BlockId BE_DRIVING_CONSOLE = BlockId.hexie("driving_console");
-    public static final BlockId BE_OMNI_CONSOLE = BlockId.hexie("omni_console");
-    public static final BlockId BE_LEGACY_CUSTOM_DRIVING_CONSOLE = BlockId.hexie("custom_driving_console");
+    public static final BlockId BE_CUSTOM_DRIVING_CONSOLE = BlockId.hexie("custom_driving_console");
 
     public static final BlockId BE_CARRIAGE_TYPE_SIGN = BlockId.hexie("carriage_type_sign");
     public static final BlockId BE_CARRIAGE_NO_SIGN = BlockId.hexie("carriage_no_sign");
@@ -985,27 +984,25 @@ public final class BlockEntityPayloadCodec {
 
         registerSubCodec(BE_DRIVING_CONSOLE, ConsoleCellData.class,
                 new TagCodec<>((tag, state) -> readConsole(tag), BlockEntityPayloadCodec::writeConsole));
-        PayloadSubCodec<OmniConsoleCellData> omniConsoleCodec = new PayloadSubCodec<>() {
+        registerSubCodec(BE_CUSTOM_DRIVING_CONSOLE, CustomConsoleCellData.class, new PayloadSubCodec<>() {
             @Override
-            public OmniConsoleCellData readLive(BlockEntity entity, HolderLookup.Provider registries) {
-                if (entity instanceof OmniConsoleBlockEntity custom) {
+            public CustomConsoleCellData readLive(BlockEntity entity, HolderLookup.Provider registries) {
+                if (entity instanceof CustomDrivingConsoleBlockEntity custom) {
                     return custom.toCellData();
                 }
                 return PayloadSubCodec.super.readLive(entity, registries);
             }
 
             @Override
-            public OmniConsoleCellData read(CompoundTag tag, @Nullable BlockState state, @Nullable BlockPos pos) {
-                return OmniConsoleBlockEntity.readOmniConsoleTag(tag);
+            public CustomConsoleCellData read(CompoundTag tag, @Nullable BlockState state, @Nullable BlockPos pos) {
+                return CustomDrivingConsoleBlockEntity.readCustomConsoleTag(tag);
             }
 
             @Override
-            public void write(CompoundTag target, OmniConsoleCellData payload, @Nullable BlockState state, @Nullable BlockPos pos) {
-                OmniConsoleBlockEntity.writeOmniConsoleTag(target, payload);
+            public void write(CompoundTag target, CustomConsoleCellData payload, @Nullable BlockState state, @Nullable BlockPos pos) {
+                CustomDrivingConsoleBlockEntity.writeCustomConsoleTag(target, payload);
             }
-        };
-        registerSubCodec(BE_OMNI_CONSOLE, OmniConsoleCellData.class, omniConsoleCodec);
-        registerSubCodec(BE_LEGACY_CUSTOM_DRIVING_CONSOLE, null, omniConsoleCodec);
+        });
 
         registerSubCodec(BE_CARRIAGE_TYPE_SIGN, SignageCellData.CarriageTypeSign.class,
                 new TagCodec<>(SignageNbtCodec::readCarriageTypeSignCellData, SignageNbtCodec::writeCarriageTypeSign));
@@ -1107,8 +1104,7 @@ public final class BlockEntityPayloadCodec {
         registerBlockAlias(BlockId.hexie("crh1a_driving_console"), BE_DRIVING_CONSOLE);
         registerBlockAlias(BlockId.hexie("crh2a_driving_console"), BE_DRIVING_CONSOLE);
         registerBlockAlias(BlockId.hexie("crh2a_nonstandard_driving_console"), BE_DRIVING_CONSOLE);
-        registerBlockAlias(BlockId.hexie("omni_console"), BE_OMNI_CONSOLE);
-        registerBlockAlias(BlockId.hexie("custom_driving_console"), BE_OMNI_CONSOLE);
+        registerBlockAlias(BlockId.hexie("custom_driving_console"), BE_CUSTOM_DRIVING_CONSOLE);
         registerBlockAlias(BlockId.hexie("general_janney_coupler"), BE_COUPLER);
         registerBlockAlias(BlockId.hexie("scharfenberg_coupler"), BE_COUPLER);
         registerBlockAlias(BlockId.hexie("crh2a_auto_coupler"), BE_COUPLER);

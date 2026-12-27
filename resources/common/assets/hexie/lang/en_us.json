@@ -458,8 +458,8 @@
   "gui.hexie.free_paint_omni.share_code_copied": "Copied omni share code (%d chars)",
   "message.hexie.asset.transfer_failed": "Asset transfer failed or the queue is full. Please try again shortly.",
   "message.hexie.paint.missing_image": "An image is missing or could not be saved. Reimport it and try again; changes were not applied.",
-  "block.hexie.omni_console": "Omni Console",
-  "item.hexie.omni_console": "Omni Console",
-  "gui.hexie.omni_console.title": "Omni Console",
-  "gui.hexie.omni_console.create_freq.title": "Create Wireless Frequency"
+  "block.hexie.custom_driving_console": "Custom Driving Console",
+  "item.hexie.custom_driving_console": "Custom Driving Console",
+  "gui.hexie.custom_console.title": "Custom Driving Console",
+  "gui.hexie.custom_console.create_freq.title": "Create Wireless Frequency"
 }

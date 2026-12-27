@@ -17,7 +17,7 @@ public sealed interface CellPayload permits
         CouplerCellData,
         DoorCellData,
         ConsoleCellData,
-        OmniConsoleCellData,
+        CustomConsoleCellData,
         SignageCellData,
         FreePaintPanelCellData,
         FreePaintRoofCellData,
@@ -42,7 +42,7 @@ public sealed interface CellPayload permits
     int TAG_STATION_DEVICE = 0x0C;
     int TAG_OPAQUE_NBT = 0x0D;
     int TAG_FREE_PAINT_OMNI = 0x0E;
-    int TAG_OMNI_CONSOLE = 0x0F;
+    int TAG_CUSTOM_CONSOLE = 0x0F;
 
     /** Binary wire/storage discriminant tag ({@code 0x01..0x0E}) for {@link CellPayloadBinaryCodec}. */
     int typeTag();

@@ -99,8 +99,8 @@ public final class CreateTrackRegistries {
     public static final DeferredHolder<MenuType<?>, MenuType<StandardTrackPavingMenu>> STANDARD_TRACK_PAVING_MENU =
             MENUS.register("standard_track_paving", () -> IMenuTypeExtension.create(StandardTrackPavingMenu::new));
 
-    public static final DeferredHolder<MenuType<?>, MenuType<CreateFrequencyPickerMenu>> OMNI_CONSOLE_CREATE_FREQ_MENU =
-            MENUS.register("omni_console_create_freq", () -> IMenuTypeExtension.create(CreateFrequencyPickerMenu::new));
+    public static final DeferredHolder<MenuType<?>, MenuType<CreateFrequencyPickerMenu>> CUSTOM_CONSOLE_CREATE_FREQ_MENU =
+            MENUS.register("custom_console_create_freq", () -> IMenuTypeExtension.create(CreateFrequencyPickerMenu::new));
 
     private CreateTrackRegistries() {}
 

@@ -100,7 +100,7 @@ final class DecalScene {
         }
     }
 
-    Plane aim(DecalParams image, boolean filterSurfaces) {
+    Plane aim(DecalParams image, DecalProjection.Range range, boolean filterSurfaces) {
         this.filterSurfaces = filterSurfaces;
         scanRay();
         if (aimed == null) return null;
@@ -110,7 +110,7 @@ final class DecalScene {
         Vec north = matrix.transformNormal(NORTH);
         if (normal.dot(up) < -.99) north = north.scale(-1);
         plane = Plane.at(point, normal, up, north, null,
-                image.width(), image.height(), image.rotationDegrees());
+                image.width(), image.height(), image.rotationDegrees(), range);
         return plane;
     }
 
@@ -122,7 +122,7 @@ final class DecalScene {
     Exposure expose() {
         if (plane == null) return null;
         projection = new DecalProjection(plane);
-        Box box = new Box(plane.center(), plane.extent());
+        Box box = new Box(plane.volumeCenter(), plane.extent());
         for (var space : spaces) space.scan(box);
         List<Piece> pieces = new ArrayList<>();
         projection.bake().forEach((owner, mesh) -> {

@@ -1,0 +1,13 @@
+{
+  "parent": "minecraft:block/block",
+  "loader": "neoforge:obj",
+  "ambientocclusion": false,
+  "automatic_culling": false,
+  "flip_v": true,
+  "render_type": "minecraft:cutout",
+  "model": "hexie:models/block/custom_console/controls/button_cap.obj",
+  "textures": {
+    "particle": "hexie:block/custom_console/button_green",
+    "t0": "hexie:block/custom_console/button_green"
+  }
+}

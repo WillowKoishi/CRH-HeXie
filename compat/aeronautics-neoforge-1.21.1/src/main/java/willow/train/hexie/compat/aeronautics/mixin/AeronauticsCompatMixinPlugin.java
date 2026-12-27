@@ -13,6 +13,7 @@ import org.spongepowered.asm.mixin.extensibility.IMixinInfo;
  */
 public final class AeronauticsCompatMixinPlugin implements IMixinConfigPlugin {
     private boolean sableLoaded;
+    private boolean driveByWireLoaded;
     private boolean simulatedLoaded;
     private boolean simurailLoaded;
     private boolean createLoaded;
@@ -21,6 +22,7 @@ public final class AeronauticsCompatMixinPlugin implements IMixinConfigPlugin {
     public void onLoad(String mixinPackage) {
         LoadingModList mods = LoadingModList.get();
         sableLoaded = mods != null && mods.getModFileById("sable") != null;
+        driveByWireLoaded = sableLoaded && mods.getModFileById("drivebywire") != null;
         simulatedLoaded = mods != null && mods.getModFileById("simulated") != null;
         simurailLoaded = mods != null && mods.getModFileById("simurail") != null;
         createLoaded = mods != null && mods.getModFileById("create") != null;
@@ -33,6 +35,9 @@ public final class AeronauticsCompatMixinPlugin implements IMixinConfigPlugin {
 
     @Override
     public boolean shouldApplyMixin(String targetClassName, String mixinClassName) {
+        if (mixinClassName.contains(".drivebywire.")) {
+            return driveByWireLoaded;
+        }
         if (mixinClassName.contains(".simulated.")) {
             return simulatedLoaded && sableLoaded;
         }

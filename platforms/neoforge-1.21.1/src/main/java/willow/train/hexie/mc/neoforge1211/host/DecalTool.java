@@ -17,8 +17,8 @@ import willow.train.hexie.base.math.Mat4;
 import willow.train.hexie.base.picking.SurfaceRay;
 import willow.train.hexie.custom.protocol.DecalPlacement;
 import willow.train.hexie.custom.sticker.DecalMeshes;
-import willow.train.hexie.custom.sticker.DecalProjection;
 import willow.train.hexie.custom.sticker.DecalProjection.Plane;
+import willow.train.hexie.custom.sticker.DecalProjection.Range;
 import willow.train.hexie.custom.sticker.StickerData.DecalParams;
 import willow.train.hexie.custom.sticker.StickerData.StickerMode;
 import willow.train.hexie.custom.sticker.StickerEditorController;
@@ -52,7 +52,7 @@ final class DecalTool {
     private long lastSample;
     private long retryDelay;
     private Request last;
-    private record Request(SurfaceRay ray, DecalParams image, boolean filterSurfaces, long assets, long windows) {}
+    private record Request(SurfaceRay ray, DecalParams image, Range range, boolean filterSurfaces, long assets, long windows) {}
 
     DecalTool(HexieV3NeoForgeRenderConsumer renderer, long group, String grid) {
         this.renderer = renderer;
@@ -132,11 +132,11 @@ final class DecalTool {
         return NeoForgeRayPickBridge.toSurfaceRay(ClientRayPicker.eye(mc, pt), mc.player.getViewVector(pt));
     }
 
-    private DecalScene aim(Minecraft mc, SurfaceRay ray, float pt, DecalParams image) {
+    private DecalScene aim(Minecraft mc, SurfaceRay ray, float pt, DecalParams image, Range range) {
         if (ray == null) return null;
-        double radius = Math.hypot(.5 * Math.hypot(image.width(), image.height()), DecalProjection.MAX_DEPTH);
+        double radius = Math.hypot(.5 * Math.hypot(image.width(), image.height()), range.reach());
         var scene = new DecalScene(mc.level, renderer, textures, index, ray, pt, radius);
-        return scene.aim(image, filterSurfaces) != null ? scene : null;
+        return scene.aim(image, range, filterSurfaces) != null ? scene : null;
     }
 
     boolean confirm(Minecraft mc) {
@@ -146,7 +146,7 @@ final class DecalTool {
         float pt = ClientRayPicker.partialTick(mc);
         try {
             var scene = mc.player.isShiftKeyDown() ? null :
-                    aim(mc, ray(mc, pt), pt, image == null ? DecalParams.DEFAULT : image);
+                    aim(mc, ray(mc, pt), pt, image == null ? DecalParams.DEFAULT : image, state.projectionRange());
             if (scene == null) {
                 StickerClientController.openSettingsScreen(StickerMode.DECAL);
                 return false;
@@ -177,13 +177,14 @@ final class DecalTool {
     }
 
     boolean preview(Minecraft mc, long tick) {
-        var image = StickerClientController.toolState().localDecalParams();
+        var state = StickerClientController.toolState();
+        var image = state.localDecalParams();
         if (image == null || mc.player == null || mc.player.isShiftKeyDown()) {
             dismiss();
             return false;
         }
         float pt = ClientRayPicker.partialTick(mc);
-        var request = new Request(ray(mc, pt), image, filterSurfaces,
+        var request = new Request(ray(mc, pt), image, state.projectionRange(), filterSurfaces,
                 CustomClientAssetCache.generation(), StickerClientController.cutoutEpoch());
         long now = System.nanoTime();
         if (request.ray() == null) {
@@ -201,7 +202,7 @@ final class DecalTool {
         if (spec == null) return false;
         DecalScene.Exposure exposure;
         try {
-            var scene = aim(mc, request.ray(), pt, image);
+            var scene = aim(mc, request.ray(), pt, image, request.range());
             if (scene == null) return false;
             exposure = scene.expose();
             if (!scene.animated()) retryDelay = 500_000_000L;

@@ -1,0 +1,13 @@
+{
+  "parent": "minecraft:block/block",
+  "loader": "neoforge:obj",
+  "ambientocclusion": false,
+  "automatic_culling": false,
+  "flip_v": true,
+  "render_type": "minecraft:cutout",
+  "model": "hexie:models/block/custom_console/desks/crh2a_nonstandard_bare.obj",
+  "textures": {
+    "particle": "hexie:block/crh2a/nonstandard_driving_console/crh2a_unstandardized_control_panel",
+    "t0": "hexie:block/crh2a/nonstandard_driving_console/crh2a_unstandardized_control_panel"
+  }
+}

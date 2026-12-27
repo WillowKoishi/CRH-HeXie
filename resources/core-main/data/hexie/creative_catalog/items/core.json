@@ -91,7 +91,7 @@
       }
     },
     {
-      "item": "hexie:omni_console",
+      "item": "hexie:custom_driving_console",
       "order": 19,
       "category": "hexie:utility",
       "gui_background": {

@@ -163,7 +163,7 @@ public final class WorldVisualEmitter {
                 || CarriageDynamicVisualEmitter.isStandaloneCouplerPath(path)
                 || EndFaceDeformEmitter.CARRIAGE25G_ENDFACE_PATH.equals(path)
                 || "crh1a_head".equals(path) || "ss7d_head".equals(path) || "cr200j_front".equals(path)
-                || willow.train.hexie.traincontrol.cab.DrivingConsoleVisualEmitter.isConsoleBlockPath(path);
+                || path.endsWith("_driving_console");
     }
 
     /** Bake one preview layer, with block meshes already drawn and no live world animation state. */

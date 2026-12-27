@@ -181,7 +181,7 @@ public final class CarriageRayScene {
                     .orElseGet(() -> NeoForgeConsistClientBridge.toSpatialPose(pose.bodyPose()));
             owners.get(id).index(body.cells()).query(ray.local(spatial), reach, cell -> {
                 var state = body.cells().get(cell);
-                if (state != null && willow.train.hexie.traincontrol.cab.DrivingConsoleVisualEmitter.isConsoleBlockPath(state.blockId().path())) {
+                if (state != null && state.blockId().path().endsWith("_driving_console")) {
                     found.add(new Console(pose, cell, state));
                 }
             });

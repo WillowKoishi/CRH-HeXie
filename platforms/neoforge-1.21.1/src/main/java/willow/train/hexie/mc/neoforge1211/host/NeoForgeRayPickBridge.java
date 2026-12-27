@@ -277,7 +277,7 @@ public final class NeoForgeRayPickBridge {
             ResourceLocation id = BuiltInRegistries.BLOCK.getKey(block);
             if (id == null || !HexieCore.MOD_ID.equals(id.getNamespace())) return Optional.empty();
             String path = id.getPath();
-            if (!willow.train.hexie.traincontrol.cab.DrivingConsoleVisualEmitter.isConsoleBlockPath(path)) return Optional.empty();
+            if (!path.endsWith("_driving_console")) return Optional.empty();
             return Optional.ofNullable(ConsoleKind.fromBlockPath(path));
         }).orElse(null);
     }

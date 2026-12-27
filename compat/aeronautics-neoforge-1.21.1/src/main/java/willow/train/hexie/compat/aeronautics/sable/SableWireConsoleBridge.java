@@ -1,76 +1,53 @@
 package willow.train.hexie.compat.aeronautics.sable;
 
-import java.lang.reflect.Method;
+import edn.stratodonut.drivebywire.WireItems;
+import edn.stratodonut.drivebywire.wire.MultiChannelWireSource;
+import edn.stratodonut.drivebywire.wire.WireNetworkManager;
+import java.util.List;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
-import net.neoforged.fml.ModList;
+import net.minecraft.world.item.ItemStack;
 import willow.train.hexie.compat.aeronautics.HexieAeronauticsMod;
-import willow.train.hexie.mc.neoforge1211.compat.OmniConsoleCompatHooks;
+import willow.train.hexie.mc.neoforge1211.compat.CustomConsoleCompatHooks;
+import willow.train.hexie.mc.neoforge1211.customconsole.CustomDrivingConsoleBlock;
+import willow.train.hexie.traincontrol.customconsole.CustomConsoleConfig;
 
-/**
- * SableWire ({@code Drive-By-Wire-with-Sable}, modId {@code drivebywire}) 16-channel bridge for
- * {@code hexie:omni_console}.
- *
- * <p>Propagates the console's 16 built-in cable channels ({@code CH 1..16}, analog {@code 0..15})
- * into Drive-By-Wire's controller network when {@code drivebywire} is present on the runtime
- * classpath, while remaining safely zero-crash when only Sable is loaded.</p>
- */
-public final class SableWireConsoleBridge implements OmniConsoleCompatHooks.SableWireBridge {
-    private static final SableWireConsoleBridge INSTANCE = new SableWireConsoleBridge();
-    private static volatile boolean reflectionInitialized;
-    private static volatile Method driveByWireSetChannel;
+/** Drive-By-Wire uses the exact channel string selected by the cable on the source block. */
+public final class SableWireConsoleBridge implements CustomConsoleCompatHooks.SableWireBridge {
+    public static final List<String> CHANNELS = CustomConsoleConfig.SABLE_CHANNEL_NAMES;
 
     private SableWireConsoleBridge() {}
 
     public static void register() {
-        OmniConsoleCompatHooks.setSableWireBridge(INSTANCE);
-        if (ModList.get().isLoaded("drivebywire")) {
-            initReflection();
+        if (!MultiChannelWireSource.class.isAssignableFrom(CustomDrivingConsoleBlock.class)) {
+            HexieAeronauticsMod.LOGGER.error("Custom console is missing its Drive-By-Wire source interface");
+            return;
         }
+        CustomConsoleCompatHooks.setSableWireBridge(new SableWireConsoleBridge());
+        HexieAeronauticsMod.LOGGER.info("Registered {} custom console channels with Drive-By-Wire", CHANNELS.size());
     }
 
-    private static void initReflection() {
-        if (reflectionInitialized) return;
-        reflectionInitialized = true;
-        // Soft-bind to Drive-By-Wire-with-Sable's channel hub if its API class is present at runtime
-        String[] candidates = {
-                "com.deltaswift.drivebywire.wire.WireNetworkManager",
-                "org.valkyrienskies.drivebywire.wire.WireNetworkManager",
-                "dev.ryanhcode.drivebywire.wire.WireNetworkManager"
-        };
-        for (String clsName : candidates) {
-            try {
-                Class<?> cls = Class.forName(clsName);
-                for (Method m : cls.getMethods()) {
-                    if ("setChannelSignal".equals(m.getName()) && m.getParameterCount() == 4) {
-                        driveByWireSetChannel = m;
-                        HexieAeronauticsMod.LOGGER.info("Bound SableWire 16-channel bridge to {}", clsName);
-                        return;
-                    }
-                }
-            } catch (ClassNotFoundException ignored) {
-                // Try next known Drive-By-Wire package layout
-            } catch (Throwable t) {
-                HexieAeronauticsMod.LOGGER.debug("SableWire reflection probe skipped for {}: {}", clsName, t.toString());
-            }
-        }
+    public static String nextChannel(String current, boolean forward) {
+        int index = current == null ? -1 : CHANNELS.indexOf(current);
+        if (index < 0) return CHANNELS.getFirst();
+        return CHANNELS.get(Math.floorMod(index + (forward ? 1 : -1), CHANNELS.size()));
     }
 
     @Override
-    public void pushConsoleChannels(ServerLevel level, BlockPos pos, int[] channels16) {
-        if (level == null || pos == null || channels16 == null) return;
-        Method setter = driveByWireSetChannel;
-        if (setter != null) {
-            for (int ch = 0; ch < Math.min(16, channels16.length); ch++) {
-                try {
-                    setter.invoke(null, level, pos, ch + 1, channels16[ch]);
-                } catch (Throwable ignored) {}
-            }
+    public boolean isWiringTool(ItemStack stack) {
+        return stack.is(WireItems.WIRE.get()) || stack.is(WireItems.WIRE_CUTTER.get());
+    }
+
+    @Override
+    public void pushConsoleChannels(ServerLevel level, BlockPos pos, int[] strengths) {
+        WireNetworkManager network = WireNetworkManager.get(level);
+        for (int i = 0; i < CHANNELS.size(); i++) {
+            network.setSource(level, pos, CHANNELS.get(i), strengths[i]);
         }
     }
 
     @Override
     public void clearConsoleChannels(ServerLevel level, BlockPos pos) {
-        pushConsoleChannels(level, pos, new int[16]);
+        pushConsoleChannels(level, pos, new int[CHANNELS.size()]);
     }
 }

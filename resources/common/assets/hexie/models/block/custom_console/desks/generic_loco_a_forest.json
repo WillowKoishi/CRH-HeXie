@@ -1,0 +1,13 @@
+{
+  "parent": "minecraft:block/block",
+  "loader": "neoforge:obj",
+  "ambientocclusion": false,
+  "automatic_culling": false,
+  "flip_v": true,
+  "render_type": "minecraft:cutout",
+  "model": "hexie:models/block/custom_console/desks/generic_loco_a.obj",
+  "textures": {
+    "particle": "hexie:block/custom_console/generic_loco_a_forest",
+    "t0": "hexie:block/custom_console/generic_loco_a_forest"
+  }
+}

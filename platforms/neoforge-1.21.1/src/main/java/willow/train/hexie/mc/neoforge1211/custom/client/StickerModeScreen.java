@@ -13,12 +13,14 @@ import org.lwjgl.PointerBuffer;
 import org.lwjgl.system.MemoryStack;
 import org.lwjgl.util.tinyfd.TinyFileDialogs;
 import willow.train.hexie.base.asset.AssetKind;
+import willow.train.hexie.custom.sticker.DecalProjection.Range;
 import willow.train.hexie.custom.sticker.StickerData.StickerMode;
 import willow.train.hexie.custom.sticker.StickerData.WindowParams;
 import willow.train.hexie.custom.sticker.StickerEditorController;
 import willow.train.hexie.custom.sticker.StickerEditorController.WindowField;
 import willow.train.hexie.custom.sticker.StickerToolState;
 import willow.train.hexie.custom.sticker.StickerToolState.ImageLoadResult;
+import willow.train.hexie.mc.neoforge1211.base.client.AquaIntSlider;
 
 /**
  * Thin NeoForge 1.21.1 parameter dialog for the dedicated window (万象车窗) or image-decal (图片贴花) tool,
@@ -29,11 +31,13 @@ import willow.train.hexie.custom.sticker.StickerToolState.ImageLoadResult;
 public final class StickerModeScreen extends Screen {
     private static final int PANEL_W = StickerEditorController.MODE_PANEL_W;
     private static final int PANEL_H = StickerEditorController.MODE_PANEL_H;
+    private static final int STEPS_PER_BLOCK = 16;
 
     private final StickerMode mode;
     private int left, top;
     private EditBox frameColorBox, glassColorBox, glassAlphaBox, thicknessBox, radiusBox, widthBox, heightBox;
     private EditBox imagePathBox;
+    private AquaIntSlider towardPlayer, inward;
     private String statusMessage = "";
 
     public StickerModeScreen(StickerMode mode) {
@@ -55,10 +59,8 @@ public final class StickerModeScreen extends Screen {
             initDecalControls();
         }
 
-        addRenderableWidget(Button.builder(Component.translatable(StickerEditorController.KEY_CONFIRM), b -> {
-            applyCurrentInputs();
-            onClose();
-        }).bounds(left + PANEL_W - 82, top + PANEL_H - 28, 70, 20).build());
+        addRenderableWidget(Button.builder(Component.translatable(StickerEditorController.KEY_CONFIRM), b -> onClose())
+                .bounds(left + PANEL_W - 82, top + PANEL_H - 28, 70, 20).build());
     }
 
     private void initWindowControls() {
@@ -99,7 +101,7 @@ public final class StickerModeScreen extends Screen {
 
     private void initDecalControls() {
         String previous = imagePathBox != null ? imagePathBox.getValue() : "";
-        imagePathBox = new EditBox(font, left + 14, top + 64, PANEL_W - 28, 18,
+        imagePathBox = new EditBox(font, left + 14, top + 40, PANEL_W - 28, 18,
                 Component.translatable("gui.hexie.sticker.image_path"));
         imagePathBox.setMaxLength(512);
         if (!previous.isEmpty()) {
@@ -108,10 +110,35 @@ public final class StickerModeScreen extends Screen {
         addRenderableWidget(imagePathBox);
 
         addRenderableWidget(Button.builder(Component.translatable("gui.hexie.sticker.browse_image"), b -> openNativeFileDialog())
-                .bounds(left + 14, top + 90, 132, 20).build());
+                .bounds(left + 14, top + 65, 132, 20).build());
 
         addRenderableWidget(Button.builder(Component.translatable("gui.hexie.sticker.load_path"), b -> loadPath(imagePathBox.getValue()))
-                .bounds(left + 154, top + 90, 122, 20).build());
+                .bounds(left + 154, top + 65, 122, 20).build());
+
+        Range range = StickerClientController.toolState().projectionRange();
+        towardPlayer = addDepthSlider("gui.hexie.sticker.depth_toward_player", top + 120, range.towardPlayer());
+        inward = addDepthSlider("gui.hexie.sticker.depth_inward", top + 144, range.inward());
+        addRenderableWidget(Button.builder(Component.translatable("gui.hexie.sticker.reset_depth"), b -> {
+            towardPlayer.setIntValue(steps(Range.DEFAULT.towardPlayer()));
+            inward.setIntValue(steps(Range.DEFAULT.inward()));
+            updateRange();
+        }).bounds(left + 14, top + PANEL_H - 28, 132, 20).build());
+    }
+
+    private static int steps(double blocks) {
+        return (int) Math.round(blocks * STEPS_PER_BLOCK);
+    }
+
+    private AquaIntSlider addDepthSlider(String key, int y, double blocks) {
+        return addRenderableWidget(new AquaIntSlider(left + 14, y, PANEL_W - 28, 20,
+                0, Range.MAX * STEPS_PER_BLOCK, steps(blocks),
+                value -> Component.translatable(key, value / (float) STEPS_PER_BLOCK),
+                value -> updateRange()));
+    }
+
+    private void updateRange() {
+        StickerClientController.toolState().setProjectionRange(new Range(
+                towardPlayer.intValue() / (double) STEPS_PER_BLOCK, inward.intValue() / (double) STEPS_PER_BLOCK));
     }
 
     private void openNativeFileDialog() {
@@ -212,16 +239,17 @@ public final class StickerModeScreen extends Screen {
         } else {
             StickerToolState state = StickerClientController.toolState();
             gui.drawString(font, Component.translatable("gui.hexie.sticker.local_image_path"),
-                    left + 14, top + 52, 0xDCE3EC);
+                    left + 14, top + 28, 0xDCE3EC);
             String loaded = state.hasLocalImage()
                     ? Component.translatable("gui.hexie.sticker.image_loaded", state.localImageName()).getString()
                     : Component.translatable("gui.hexie.sticker.no_image").getString();
-            gui.drawString(font, loaded, left + 14, top + 122, 0xA8E0B4);
-            gui.drawString(font, Component.translatable("gui.hexie.sticker.projection_controls"),
-                    left + 14, top + 140, 0x9BB4D0);
+            gui.drawString(font, font.plainSubstrByWidth(loaded, PANEL_W - 28), left + 14, top + 92, 0xA8E0B4);
             if (!statusMessage.isEmpty()) {
-                gui.drawString(font, statusMessage, left + 14, top + 160, 0xFFD27F);
+                gui.drawString(font, font.plainSubstrByWidth(statusMessage, PANEL_W - 28),
+                        left + 14, top + 105, 0xFFD27F);
             }
+            gui.drawWordWrap(font, Component.translatable("gui.hexie.sticker.projection_controls"),
+                    left + 14, top + 174, PANEL_W - 28, 0x9BB4D0);
         }
     }
 

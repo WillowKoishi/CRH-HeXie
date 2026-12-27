@@ -521,8 +521,6 @@ public final class CarriageCollisionBaker {
             case "crh2a_driving_console", "crh2a_nonstandard_driving_console" ->
                     PackShapeCatalog.builtin(BuiltinShape.CRH2A_DRIVING_CONSOLE, facing);
             case "test_driving_console" -> TEST_DRIVING_CONSOLE.get(facing);
-            case "omni_console", "custom_driving_console" ->
-                    PackShapeCatalog.builtin(BuiltinShape.DRIVING_CONSOLE, facing);
             case "air_condition_bsp25t" -> PackShapeCatalog.builtin(BuiltinShape.BSP25T_AC, facing);
             case "df11g_cowcatcher" -> PackShapeCatalog.builtin(BuiltinShape.DF11G_COWCATCHER, facing);
             case "df11g_end_face" -> PackShapeCatalog.builtin(BuiltinShape.DF11G_ENDFACE_COLLISION, facing);

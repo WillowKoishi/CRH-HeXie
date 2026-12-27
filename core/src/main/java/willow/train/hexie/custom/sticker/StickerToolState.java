@@ -187,6 +187,7 @@ public final class StickerToolState {
 
     private WindowParams windowParams = WindowParams.DEFAULT;
     private DecalParams decalParams = DecalParams.DEFAULT;
+    private DecalProjection.Range projectionRange = DecalProjection.Range.DEFAULT;
 
     // Locally loaded image (kept strictly client-only until user confirms placement with right-click)
     private byte[] localImageBytes;
@@ -230,6 +231,14 @@ public final class StickerToolState {
         if (next != null) {
             decalParams = next;
         }
+    }
+
+    public synchronized DecalProjection.Range projectionRange() {
+        return projectionRange;
+    }
+
+    public synchronized void setProjectionRange(DecalProjection.Range range) {
+        projectionRange = Objects.requireNonNull(range);
     }
 
     public synchronized byte[] localImageBytes() {
@@ -691,6 +700,7 @@ public final class StickerToolState {
         synchronized (this) {
             windowParams = WindowParams.DEFAULT;
             decalParams = DecalParams.DEFAULT;
+            projectionRange = DecalProjection.Range.DEFAULT;
             localImageBytes = null;
             localImageHash = "";
             localImageName = "";
