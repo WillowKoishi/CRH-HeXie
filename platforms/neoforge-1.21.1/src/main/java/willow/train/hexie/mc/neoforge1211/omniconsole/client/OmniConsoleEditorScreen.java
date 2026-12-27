@@ -47,6 +47,7 @@ import willow.train.hexie.traincontrol.omniconsole.OmniConsoleCatalog;
 import willow.train.hexie.traincontrol.omniconsole.OmniConsoleCatalog.ControlPartDef;
 import willow.train.hexie.traincontrol.omniconsole.OmniConsoleCatalog.DeskStyleDef;
 import willow.train.hexie.traincontrol.omniconsole.OmniConsoleCatalog.SeatStyleDef;
+import willow.train.hexie.traincontrol.omniconsole.OmniConsoleClassicalCodec;
 import willow.train.hexie.traincontrol.omniconsole.OmniConsoleConfig;
 import willow.train.hexie.traincontrol.omniconsole.OmniConsoleConfig.*;
 import willow.train.hexie.traincontrol.omniconsole.OmniConsoleMeshLibrary;
@@ -187,6 +188,7 @@ public final class OmniConsoleEditorScreen extends Screen {
     private record Card3DJob(int vx, int vy, int vw, int vh, Runnable renderTask) {}
 
     private static volatile boolean clientHooksInstalled;
+    private static volatile boolean classicalWarmupStarted;
 
     private final BlockPos anchorPos;
     private final OmniConsoleConfig initialConfig;
@@ -217,9 +219,16 @@ public final class OmniConsoleEditorScreen extends Screen {
     private boolean listCollapsed = false;
     private boolean uiHidden = false;
 
-    // Placement & Relocate state (click-to-place & explicit 重新放置 button — zero accidental LMB drag!)
+    // Placement, Relocate & Direct Surface-Drag state
+    private static final double CONTROL_DRAG_THRESHOLD_VX = 4.0;
     private String placingPartId = null;
     private String relocatingUid = null;
+    private String draggingControlUid = null;
+    private boolean draggingControlActive = false;
+    private double dragControlStartVX = 0.0;
+    private double dragControlStartVY = 0.0;
+    private Vec dragControlOrigPos = null;
+    private Vec dragControlOrigNormal = null;
     private boolean snapGrid = true;
     private MeshHit activeDragHit = null;
     private SliderZone activeSliderDrag = null;
@@ -255,6 +264,7 @@ public final class OmniConsoleEditorScreen extends Screen {
     private double panX = 0.0, panY = 0.0, panZ = 0.0;
     private boolean orbiting = false;
     private boolean panning = false;
+    private double panPlaneY = 0.0;
     private double lastMouseVX, lastMouseVY;
 
     // Inline editing & keybind capture
@@ -262,6 +272,9 @@ public final class OmniConsoleEditorScreen extends Screen {
     private TextEditTarget textEdit = TextEditTarget.NONE;
     private String editBuffer = "";
     private String shareImportText = "";
+    private OmniConsoleConfig cachedShareConfig = null;
+    private boolean cachedShareUseClassical = false;
+    private String cachedShareCode = "";
     private String toastMessage = "";
     private long toastExpireMs = 0L;
     private volatile boolean fileDialogBusy = false;
@@ -308,6 +321,12 @@ public final class OmniConsoleEditorScreen extends Screen {
     @Override
     protected void init() {
         super.init();
+        if (!classicalWarmupStarted && useChineseShareCode()) {
+            classicalWarmupStarted = true;
+            Thread warm = new Thread(OmniConsoleClassicalCodec::warmUp, "hexie-omni-share-warmup");
+            warm.setDaemon(true);
+            warm.start();
+        }
         computeVirtualMetrics();
         deskBounds = OmniConsoleStudioViewport.computeDeskBounds(draft);
         applyCamPreset(activeCamPreset != null ? activeCamPreset : CamPreset.DRIVER);
@@ -528,13 +547,17 @@ public final class OmniConsoleEditorScreen extends Screen {
                 if (rc != null) activeGhostPart = rc.partId();
             }
         }
+        boolean deferDmiCutout = draggingControlActive
+                && draggingControlUid != null
+                && draft.findControl(draggingControlUid) instanceof PlacedControl dc
+                && dc.kind() == ControlKind.DMI;
         studioViewport.renderScene(
                 0, 0, width, height,
                 draft, testValues,
                 computeFramedLookAt(), camYawDeg, camPitchDeg, camDist,
                 selectedUid, hoveredControlUid,
                 selectedSeatUid, activeNav == Nav.SEATS && !uiHidden,
-                activeGhostPart, activeDragHit, deskBounds);
+                activeGhostPart, activeDragHit, deskBounds, deferDmiCutout);
 
         // ------------------------------------------------------------------
         // PASS 3: Translucent Koikatsu Left Scrim & Floating Parameter Window Body
@@ -593,6 +616,7 @@ public final class OmniConsoleEditorScreen extends Screen {
                     renderTestDragOverlay(gui, dc);
                 }
             } else if (hoveredControlUid != null && placingPartId == null && relocatingUid == null
+                    && !draggingControlActive
                     && openDropdown == null && !hasModalOpen()
                     && !orbiting && !panning && !isOverUiChrome(mx, my)) {
                 PlacedControl hc = draft.findControl(hoveredControlUid);
@@ -629,6 +653,10 @@ public final class OmniConsoleEditorScreen extends Screen {
     }
 
     private void updateViewportHoverState(int mx, int my) {
+        if (draggingControlActive) {
+            hoveredControlUid = null;
+            return;
+        }
         if (openDropdown != null || hasModalOpen() || isOverUiChrome(mx, my)) {
             hoveredControlUid = null;
             activeDragHit = null;
@@ -1866,6 +1894,7 @@ public final class OmniConsoleEditorScreen extends Screen {
             return y + 10;
         }
 
+        boolean useClassical = useChineseShareCode();
         if (draft.hasCustomModel()) {
             KoikatsuTheme.drawWarnCard(gui, x, y, w, 72);
             KoikatsuTheme.drawScaledText(gui, font, "自定义模型不支持分享码", x + 12, y + 12, KoikatsuTheme.FONT_BODY, KoikatsuTheme.TEXT_WARN);
@@ -1875,24 +1904,41 @@ public final class OmniConsoleEditorScreen extends Screen {
                     selectDeskStyle(OmniConsoleCatalog.deskStyle(OmniConsoleCatalog.DESK_GENERIC_NAVY)));
             y += 84;
         } else {
-            String shareCode = "";
-            try { shareCode = OmniConsoleShareCode.encode(draft); } catch (Exception ignored) {}
-            int expH = 98;
+            String shareCode = resolvePrimaryShareCode(useClassical);
+            int expH = useClassical ? 114 : 94;
             KoikatsuTheme.drawCard(gui, x, y, w, expH, false, false);
-            KoikatsuTheme.drawScaledText(gui, font, "导出分享码", x + 10, y + 8, KoikatsuTheme.FONT_BODY, KoikatsuTheme.TEXT_TITLE);
+            KoikatsuTheme.drawScaledText(gui, font, "分享码", x + 10, y + 8, KoikatsuTheme.FONT_BODY, KoikatsuTheme.TEXT_TITLE);
+            if (!shareCode.isEmpty()) {
+                String countTxt = useClassical ? (shareCode.length() + " 字") : (shareCode.length() + " chars");
+                int cw = KoikatsuTheme.textWidth(font, countTxt, KoikatsuTheme.FONT_BADGE);
+                KoikatsuTheme.drawScaledText(gui, font, countTxt, x + w - cw - 10, y + 10,
+                        KoikatsuTheme.FONT_BADGE, KoikatsuTheme.TEXT_MUTED);
+            }
             KoikatsuTheme.drawInputBox(gui, x + 10, y + 26, w - 20, 26, false);
             String preview = KoikatsuTheme.trimText(font, shareCode, w - 34, KoikatsuTheme.FONT_SMALL);
             KoikatsuTheme.drawText(gui, font, preview, x + 16, y + 35, KoikatsuTheme.TEXT_DARK, false);
-            KoikatsuTheme.drawRoyalBlueButton(gui, font, x + 10, y + 62, w - 20, 24, "复制分享码",
-                    my >= BODY_TOP && my <= bodyBot() && isHover(x + 10, y + 62, w - 20, 24, mx, my));
-            addDrawerHitRect(x + 10, y + 62, w - 20, 24, this::copyShareCodeToClipboard);
+            KoikatsuTheme.drawRoyalBlueButton(gui, font, x + 10, y + 58, w - 20, 26, "复制分享码",
+                    my >= BODY_TOP && my <= bodyBot() && isHover(x + 10, y + 58, w - 20, 26, mx, my));
+            addDrawerHitRect(x + 10, y + 58, w - 20, 26, this::copyShareCodeToClipboard);
+
+            if (useClassical) {
+                // Secondary backup option (Base64) intentionally much smaller than the primary share code
+                int bakY = y + 92;
+                KoikatsuTheme.drawScaledText(gui, font, "备用", x + 10, bakY + 4, KoikatsuTheme.FONT_BADGE, KoikatsuTheme.TEXT_MUTED);
+                int bakBtnW = 42, bakBtnH = 15;
+                int bakBtnX = x + w - 10 - bakBtnW;
+                boolean bakHov = my >= BODY_TOP && my <= bodyBot() && isHover(bakBtnX, bakY, bakBtnW, bakBtnH, mx, my);
+                KoikatsuTheme.drawSilverButton(gui, font, bakBtnX, bakY, bakBtnW, bakBtnH, "复制", bakHov);
+                addDrawerHitRect(bakBtnX, bakY, bakBtnW, bakBtnH, this::copyBackupShareCodeToClipboard);
+            }
             y += expH + 10;
         }
 
         int impH = 104;
         KoikatsuTheme.drawCard(gui, x, y, w, impH, false, false);
         KoikatsuTheme.drawScaledText(gui, font, "导入分享码", x + 10, y + 8, KoikatsuTheme.FONT_BODY, KoikatsuTheme.TEXT_TITLE);
-        renderInlineTextBox(gui, x + 10, y + 26, w - 20, 26, shareImportText, TextEditTarget.SHARE_IMPORT, "HXCB1:...");
+        String importHint = useClassical ? "格致和谐… 或备用码" : "HXCB1:...";
+        renderInlineTextBox(gui, x + 10, y + 26, w - 20, 26, shareImportText, TextEditTarget.SHARE_IMPORT, importHint);
         int halfW = (w - 28) / 2;
         KoikatsuTheme.drawSilverButton(gui, font, x + 10, y + 64, halfW, 24, "粘贴剪贴板",
                 my >= BODY_TOP && my <= bodyBot() && isHover(x + 10, y + 64, halfW, 24, mx, my));
@@ -1903,21 +1949,54 @@ public final class OmniConsoleEditorScreen extends Screen {
         });
         KoikatsuTheme.drawRoyalBlueButton(gui, font, x + 18 + halfW, y + 64, halfW, 24, "导入",
                 my >= BODY_TOP && my <= bodyBot() && isHover(x + 18 + halfW, y + 64, halfW, 24, mx, my));
-        addDrawerHitRect(x + 20 + halfW, y + 70, halfW, 28, () -> {
+        addDrawerHitRect(x + 18 + halfW, y + 64, halfW, 24, () -> {
             commitActiveTextEdit();
             String raw = shareImportText.isBlank() ? Minecraft.getInstance().keyboardHandler.getClipboard() : shareImportText;
             try {
-                OmniConsoleConfig imported = OmniConsoleShareCode.decode(raw);
+                OmniConsoleShareCode.DecodedShareCode decoded = OmniConsoleShareCode.decodeWithFormat(raw);
+                OmniConsoleConfig imported = decoded.config();
                 selectedUid = imported.controls().isEmpty() ? null : imported.controls().get(0).uid();
                 selectedSeatUid = imported.seats().isEmpty() ? null : imported.seats().get(0).uid();
                 updateDraft(imported);
                 applyCamPreset(CamPreset.DRIVER);
-                toast("已导入 " + imported.controls().size() + " 个控件");
+                String kindLabel = (useChineseShareCode() && decoded.format() == OmniConsoleShareCode.Format.BASE64_BACKUP)
+                        ? "备用分享码" : "分享码";
+                toast("已导入" + kindLabel + "（" + imported.controls().size() + " 个控件）");
             } catch (Exception e) {
                 toast("导入失败: " + e.getMessage());
             }
         });
         return y + impH + 14;
+    }
+
+    private static boolean useChineseShareCode() {
+        Minecraft mc = Minecraft.getInstance();
+        if (mc == null) return false;
+        String lang = mc.getLanguageManager() != null
+                ? mc.getLanguageManager().getSelected()
+                : (mc.options != null ? mc.options.languageCode : null);
+        return OmniConsoleShareCode.isChineseLanguageCode(lang);
+    }
+
+    private String resolvePrimaryShareCode(boolean useClassical) {
+        if (draft.hasCustomModel()) {
+            cachedShareConfig = draft;
+            cachedShareUseClassical = useClassical;
+            cachedShareCode = "";
+            return "";
+        }
+        if (cachedShareConfig != draft || cachedShareUseClassical != useClassical) {
+            cachedShareConfig = draft;
+            cachedShareUseClassical = useClassical;
+            try {
+                cachedShareCode = useClassical
+                        ? OmniConsoleShareCode.encodeClassical(draft)
+                        : OmniConsoleShareCode.encodeBase64Backup(draft);
+            } catch (Exception ignored) {
+                cachedShareCode = "";
+            }
+        }
+        return cachedShareCode;
     }
 
     private void copyShareCodeToClipboard() {
@@ -1926,9 +2005,29 @@ public final class OmniConsoleEditorScreen extends Screen {
             return;
         }
         try {
-            String code = OmniConsoleShareCode.encode(draft);
+            boolean useClassical = useChineseShareCode();
+            String code = resolvePrimaryShareCode(useClassical);
+            if (code.isEmpty()) {
+                code = useClassical
+                        ? OmniConsoleShareCode.encodeClassical(draft)
+                        : OmniConsoleShareCode.encodeBase64Backup(draft);
+            }
             Minecraft.getInstance().keyboardHandler.setClipboard(code);
             toast("已复制分享码");
+        } catch (Exception e) {
+            toast(e.getMessage());
+        }
+    }
+
+    private void copyBackupShareCodeToClipboard() {
+        if (draft.hasCustomModel()) {
+            toast("自定义模型不支持分享码");
+            return;
+        }
+        try {
+            String code = OmniConsoleShareCode.encodeBase64Backup(draft);
+            Minecraft.getInstance().keyboardHandler.setClipboard(code);
+            toast("已复制备用分享码");
         } catch (Exception e) {
             toast(e.getMessage());
         }
@@ -1972,8 +2071,19 @@ public final class OmniConsoleEditorScreen extends Screen {
             }
         }));
 
-        // Active Placing or Relocating banner cleanly floating above the nameplate
-        if (mode == EditorMode.EDIT && (placingPartId != null || relocatingUid != null)) {
+        // Active Placing, Relocating, or Direct Dragging banner cleanly floating above the nameplate
+        if (mode == EditorMode.EDIT && draggingControlActive && draggingControlUid != null) {
+            PlacedControl dc = draft.findControl(draggingControlUid);
+            String labelTxt = "拖动中：" + (dc != null ? displayControlName(dc) : "") + "（松开确认 · 右键/ESC 取消）";
+            int banW = Math.min(availW - 24, KoikatsuTheme.textWidth(font, labelTxt, KoikatsuTheme.FONT_BODY) + 20);
+            int banX = left + (availW - banW) / 2;
+            int banY = npY - 30;
+            gui.fill(banX, banY, banX + banW, banY + 24, 0xD814181F);
+            gui.renderOutline(banX, banY, banW, 24, KoikatsuTheme.TILE_SEL_BORDER);
+            String clipped = KoikatsuTheme.trimText(font, labelTxt, Math.max(24, banW - 16), KoikatsuTheme.FONT_BODY);
+            KoikatsuTheme.drawCenteredLabel(gui, font, clipped, banX, banY, banW, 24,
+                    KoikatsuTheme.FONT_BODY, KoikatsuTheme.TEXT_PINK_DEEP, true);
+        } else if (mode == EditorMode.EDIT && (placingPartId != null || relocatingUid != null)) {
             boolean isReloc = relocatingUid != null;
             String labelTxt;
             if (isReloc) {
@@ -2426,6 +2536,11 @@ public final class OmniConsoleEditorScreen extends Screen {
             return true;
         }
 
+        if (button == GLFW.GLFW_MOUSE_BUTTON_RIGHT && draggingControlUid != null && draggingControlActive) {
+            cancelControlDrag();
+            return true;
+        }
+
         // 0B. Open Layer-3 Dropdown Popup captures clicks cleanly
         if (openDropdown != null) {
             if (button == GLFW.GLFW_MOUSE_BUTTON_LEFT && openDropdown.containsPopup(mx, my)) {
@@ -2560,12 +2675,19 @@ public final class OmniConsoleEditorScreen extends Screen {
                 return true;
             }
 
-            // Normal EDIT click: select control (NO accidental drag!) or select placed seat
+            // Normal EDIT click: select control (and arm direct surface drag) or select placed seat
             var picked = OmniConsoleRuntime.pickLocalNorth(draft, northRay.origin(), northRay.direction(), 32.0);
             if (picked.isPresent()) {
-                selectedUid = picked.get().control().uid();
+                PlacedControl hitCtrl = picked.get().control();
+                selectedUid = hitCtrl.uid();
                 expandedNotchIdx = 0;
                 if (activeNav != Nav.INSPECTOR) setNav(Nav.INSPECTOR, 0);
+                draggingControlUid = hitCtrl.uid();
+                draggingControlActive = false;
+                dragControlStartVX = mx;
+                dragControlStartVY = my;
+                dragControlOrigPos = hitCtrl.pos();
+                dragControlOrigNormal = hitCtrl.normal();
                 return true;
             }
             var pickedSeat = OmniConsoleRuntime.pickSeatLocalNorth(draft, northRay.origin(), northRay.direction(), 32.0);
@@ -2576,11 +2698,16 @@ public final class OmniConsoleEditorScreen extends Screen {
             return true;
         }
         if (button == GLFW.GLFW_MOUSE_BUTTON_RIGHT) {
+            if (draggingControlUid != null && draggingControlActive) {
+                cancelControlDrag();
+                return true;
+            }
             orbiting = true;
             return true;
         }
         if (button == GLFW.GLFW_MOUSE_BUTTON_MIDDLE) {
             panning = true;
+            panPlaneY = deskBounds.center().y() + panY;
             return true;
         }
         return super.mouseClicked(mouseX, mouseY, button);
@@ -2591,8 +2718,10 @@ public final class OmniConsoleEditorScreen extends Screen {
         if (hasModalOpen()) return true;
         double mx = toVX(mouseX);
         double my = toVY(mouseY);
-        double dx = mx - lastMouseVX;
-        double dy = my - lastMouseVY;
+        double prevMX = lastMouseVX;
+        double prevMY = lastMouseVY;
+        double dx = mx - prevMX;
+        double dy = my - prevMY;
         lastMouseVX = mx;
         lastMouseVY = my;
 
@@ -2603,6 +2732,30 @@ public final class OmniConsoleEditorScreen extends Screen {
 
         if (activeSliderDrag != null && button == GLFW.GLFW_MOUSE_BUTTON_LEFT) {
             activeSliderDrag.applyAt(mx);
+            return true;
+        }
+
+        if (mode == EditorMode.EDIT && draggingControlUid != null && button == GLFW.GLFW_MOUSE_BUTTON_LEFT) {
+            PlacedControl ctrl = draft.findControl(draggingControlUid);
+            if (ctrl == null) {
+                clearControlDragState();
+                return true;
+            }
+            if (!draggingControlActive) {
+                if (Math.hypot(mx - dragControlStartVX, my - dragControlStartVY) < CONTROL_DRAG_THRESHOLD_VX) {
+                    return true;
+                }
+                draggingControlActive = true;
+                hoveredControlUid = null;
+            }
+            SurfaceRay northRay = viewportRay(mx, my);
+            if (northRay != null) {
+                MeshHit hit = raycastRawDesk(northRay);
+                if (hit != null) {
+                    activeDragHit = hit;
+                    updateDraft(draft.replaceControl(ctrl.withPose(hit.pos(), hit.normal(), ctrl.rotDeg(), ctrl.scale())));
+                }
+            }
             return true;
         }
 
@@ -2629,14 +2782,28 @@ public final class OmniConsoleEditorScreen extends Screen {
             return true;
         }
         if (panning && button == GLFW.GLFW_MOUSE_BUTTON_MIDDLE) {
+            double maxPanX = Math.max(3.5, deskBounds.hx() + 2.0);
+            double maxPanZ = Math.max(3.5, deskBounds.hz() + 2.0);
+            Vec prevHit = intersectHorizontalPlane(viewportRay(prevMX, prevMY), panPlaneY);
+            Vec curHit = intersectHorizontalPlane(viewportRay(mx, my), panPlaneY);
+            if (prevHit != null && curHit != null) {
+                double moveX = curHit.x() - prevHit.x();
+                double moveZ = curHit.z() - prevHit.z();
+                double stepLimit = Math.max(1.5, camDist * 0.75);
+                if (Math.hypot(moveX, moveZ) <= stepLimit) {
+                    panX = MathClamp.clamp(panX - moveX, -maxPanX, maxPanX);
+                    panZ = MathClamp.clamp(panZ - moveZ, -maxPanZ, maxPanZ);
+                    activeCamPreset = null;
+                    return true;
+                }
+            }
+            // Fallback for low/grazing pitch angles: exact horizontal XZ camera basis vectors (panY unchanged)
             double yr = Math.toRadians(camYawDeg);
-            double pr = Math.toRadians(camPitchDeg);
-            double rightX = Math.cos(yr), rightZ = -Math.sin(yr);
-            double upX = Math.sin(pr) * Math.sin(yr), upY = Math.cos(pr), upZ = Math.sin(pr) * Math.cos(yr);
-            double scale = camDist * 0.0018;
-            panX = MathClamp.clamp(panX - rightX * dx * scale + upX * dy * scale, -2.5, 2.5);
-            panY = MathClamp.clamp(panY + upY * dy * scale, -1.2, 1.5);
-            panZ = MathClamp.clamp(panZ - rightZ * dx * scale + upZ * dy * scale, -2.5, 2.5);
+            double rightX = Math.cos(yr), rightZ = Math.sin(yr);
+            double fwdX = Math.sin(yr), fwdZ = -Math.cos(yr);
+            double scale = camDist * 0.0022;
+            panX = MathClamp.clamp(panX - rightX * dx * scale + fwdX * dy * scale, -maxPanX, maxPanX);
+            panZ = MathClamp.clamp(panZ - rightZ * dx * scale + fwdZ * dy * scale, -maxPanZ, maxPanZ);
             activeCamPreset = null;
             return true;
         }
@@ -2648,6 +2815,9 @@ public final class OmniConsoleEditorScreen extends Screen {
         if (button == GLFW.GLFW_MOUSE_BUTTON_LEFT) {
             activeScrollbarDrag = null;
             activeSliderDrag = null;
+            if (draggingControlUid != null) {
+                clearControlDragState();
+            }
             if (testHeldMomentaryUid != null) {
                 PlacedControl c = draft.findControl(testHeldMomentaryUid);
                 if (c != null) setTestButtonMomentary(c, false);
@@ -2753,6 +2923,10 @@ public final class OmniConsoleEditorScreen extends Screen {
                 openDropdown = null;
                 return true;
             }
+            if (draggingControlUid != null) {
+                cancelControlDrag();
+                return true;
+            }
             if (relocatingUid != null) {
                 relocatingUid = null;
                 activeDragHit = null;
@@ -2821,7 +2995,7 @@ public final class OmniConsoleEditorScreen extends Screen {
 
     private static int textEditLimit(TextEditTarget target) {
         return switch (target) {
-            case SHARE_IMPORT -> 4096;
+            case SHARE_IMPORT -> OmniConsoleClassicalCodec.MAX_TEXT_LENGTH;
             case CONSOLE_NAME -> OmniConsoleConfig.MAX_CONSOLE_NAME_LENGTH;
             default -> 32;
         };
@@ -2831,6 +3005,34 @@ public final class OmniConsoleEditorScreen extends Screen {
 
     private SurfaceRay viewportRay(double vmx, double vmy) {
         return studioViewport.unprojectNorthLocalRay(vmx / Math.max(1.0, (double) vw), vmy / Math.max(1.0, (double) vh));
+    }
+
+    private Vec intersectHorizontalPlane(SurfaceRay ray, double planeY) {
+        if (ray == null) return null;
+        double dy = ray.direction().y();
+        if (Math.abs(dy) < 0.18) return null;
+        double t = (planeY - ray.origin().y()) / dy;
+        if (!Double.isFinite(t) || t <= 0.05 || t > Math.max(16.0, camDist * 8.0)) return null;
+        return ray.origin().add(ray.direction().scale(t));
+    }
+
+    private void clearControlDragState() {
+        draggingControlUid = null;
+        draggingControlActive = false;
+        dragControlOrigPos = null;
+        dragControlOrigNormal = null;
+        activeDragHit = null;
+    }
+
+    private void cancelControlDrag() {
+        if (draggingControlUid != null && draggingControlActive && dragControlOrigPos != null && dragControlOrigNormal != null) {
+            PlacedControl ctrl = draft.findControl(draggingControlUid);
+            if (ctrl != null) {
+                updateDraft(draft.replaceControl(ctrl.withPose(dragControlOrigPos, dragControlOrigNormal, ctrl.rotDeg(), ctrl.scale())));
+                toast("已取消拖动");
+            }
+        }
+        clearControlDragState();
     }
 
     private MeshHit raycastRawDesk(SurfaceRay northRay) {
@@ -2864,6 +3066,7 @@ public final class OmniConsoleEditorScreen extends Screen {
         commitActiveTextEdit();
         openDropdown = null;
         mode = next;
+        clearControlDragState();
         placingPartId = null;
         relocatingUid = null;
         activeDragHit = null;
@@ -2979,6 +3182,7 @@ public final class OmniConsoleEditorScreen extends Screen {
 
     private void deleteControl(String uid) {
         if (uid != null && uid.equals(relocatingUid)) relocatingUid = null;
+        if (uid != null && uid.equals(draggingControlUid)) clearControlDragState();
         OmniConsoleConfig next = draft.removeControl(uid);
         selectedUid = next.controls().isEmpty() ? null : next.controls().get(0).uid();
         updateDraft(next);

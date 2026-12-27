@@ -167,6 +167,25 @@ public final class OmniConsoleStudioViewport {
             String ghostPartId,
             MeshHit activeHit,
             DeskBounds bounds) {
+        renderScene(screenX, screenY, screenW, screenH, draft, controlValues,
+                lookAt, camYawDeg, camPitchDeg, camDist,
+                selectedUid, hoveredUid, selectedSeatUid, showSeatEyeMarker,
+                ghostPartId, activeHit, bounds, false);
+    }
+
+    public void renderScene(
+            int screenX, int screenY, int screenW, int screenH,
+            OmniConsoleConfig draft,
+            Map<String, Integer> controlValues,
+            Vec lookAt, double camYawDeg, double camPitchDeg, double camDist,
+            String selectedUid,
+            String hoveredUid,
+            String selectedSeatUid,
+            boolean showSeatEyeMarker,
+            String ghostPartId,
+            MeshHit activeHit,
+            DeskBounds bounds,
+            boolean deferDmiCutoutRebuild) {
         if (screenW <= 4 || screenH <= 4 || draft == null) return;
 
         // 1. Update exact inverse VP matching Viewport3DRenderer.renderGuiViewport verbatim
@@ -201,7 +220,7 @@ public final class OmniConsoleStudioViewport {
                         1L, RenderPose.IDENTITY, Optional.empty(), List.of(deskRef), InstanceParams.DEFAULT));
             }
         } else {
-            ProceduralMeshSpec deskMesh = resolveProceduralDesk(draft);
+            ProceduralMeshSpec deskMesh = resolveProceduralDesk(draft, deferDmiCutoutRebuild);
             if (deskMesh != null && !deskMesh.isEmpty()) {
                 inlineMeshes.add(deskMesh);
                 groups.add(new ActionGroupFrame(
@@ -294,7 +313,10 @@ public final class OmniConsoleStudioViewport {
         return new double[]{(ndcX + 1.0) * 0.5, (1.0 - ndcY) * 0.5};
     }
 
-    private ProceduralMeshSpec resolveProceduralDesk(OmniConsoleConfig draft) {
+    private ProceduralMeshSpec resolveProceduralDesk(OmniConsoleConfig draft, boolean deferDmiCutoutRebuild) {
+        if (deferDmiCutoutRebuild && cachedDeskMesh != null) {
+            return cachedDeskMesh;
+        }
         String key = buildDeskMeshKey(draft);
         if (key.equals(cachedDeskKey) && cachedDeskMesh != null) {
             return cachedDeskMesh;
