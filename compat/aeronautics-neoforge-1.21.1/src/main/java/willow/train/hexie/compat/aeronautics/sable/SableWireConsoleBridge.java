@@ -8,23 +8,23 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.item.ItemStack;
 import willow.train.hexie.compat.aeronautics.HexieAeronauticsMod;
-import willow.train.hexie.mc.neoforge1211.compat.CustomConsoleCompatHooks;
-import willow.train.hexie.mc.neoforge1211.customconsole.CustomDrivingConsoleBlock;
-import willow.train.hexie.traincontrol.customconsole.CustomConsoleConfig;
+import willow.train.hexie.mc.neoforge1211.compat.OmniConsoleCompatHooks;
+import willow.train.hexie.mc.neoforge1211.omniconsole.OmniConsoleBlock;
+import willow.train.hexie.traincontrol.omniconsole.OmniConsoleConfig;
 
 /** Drive-By-Wire uses the exact channel string selected by the cable on the source block. */
-public final class SableWireConsoleBridge implements CustomConsoleCompatHooks.SableWireBridge {
-    public static final List<String> CHANNELS = CustomConsoleConfig.SABLE_CHANNEL_NAMES;
+public final class SableWireConsoleBridge implements OmniConsoleCompatHooks.SableWireBridge {
+    public static final List<String> CHANNELS = OmniConsoleConfig.SABLE_CHANNEL_NAMES;
 
     private SableWireConsoleBridge() {}
 
     public static void register() {
-        if (!MultiChannelWireSource.class.isAssignableFrom(CustomDrivingConsoleBlock.class)) {
-            HexieAeronauticsMod.LOGGER.error("Custom console is missing its Drive-By-Wire source interface");
+        if (!MultiChannelWireSource.class.isAssignableFrom(OmniConsoleBlock.class)) {
+            HexieAeronauticsMod.LOGGER.error("Omni console is missing its Drive-By-Wire source interface");
             return;
         }
-        CustomConsoleCompatHooks.setSableWireBridge(new SableWireConsoleBridge());
-        HexieAeronauticsMod.LOGGER.info("Registered {} custom console channels with Drive-By-Wire", CHANNELS.size());
+        OmniConsoleCompatHooks.setSableWireBridge(new SableWireConsoleBridge());
+        HexieAeronauticsMod.LOGGER.info("Registered {} omni console channels with Drive-By-Wire", CHANNELS.size());
     }
 
     public static String nextChannel(String current, boolean forward) {

@@ -693,7 +693,7 @@ public final class CustomClientAssetCache {
             String texId = CustomSceneEmitter.defaultOmniFaceTexId(pf);
             map.put(texId, toTextureSpec(texId, defaultOmniFaceRgba(pf)));
         }
-        for (var desk : willow.train.hexie.traincontrol.customconsole.CustomConsoleCatalog.deskStyles()) {
+        for (var desk : willow.train.hexie.traincontrol.omniconsole.OmniConsoleCatalog.deskStyles()) {
             if (desk.customModel() || desk.paintTextureId().isEmpty() || desk.resourceTexturePath().isEmpty()) continue;
             DynamicTextureSpec spec = loadResourceTextureSpec(desk.paintTextureId(), desk.resourceTexturePath());
             if (spec != null) map.put(desk.paintTextureId(), spec);

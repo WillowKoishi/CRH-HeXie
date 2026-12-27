@@ -16,8 +16,8 @@ import willow.train.hexie.mc.neoforge1211.custom.CustomNetworkHandlers;
 import willow.train.hexie.mc.neoforge1211.custom.FreePlaceBlockEntity;
 import willow.train.hexie.mc.neoforge1211.custom.ModelWorkbenchBlockEntity;
 import willow.train.hexie.mc.neoforge1211.custom.NeoForgeCustomRegistries;
-import willow.train.hexie.mc.neoforge1211.customconsole.CustomConsoleClientHooks;
-import willow.train.hexie.mc.neoforge1211.customconsole.client.CustomConsoleEditorScreen;
+import willow.train.hexie.mc.neoforge1211.omniconsole.OmniConsoleClientHooks;
+import willow.train.hexie.mc.neoforge1211.omniconsole.client.OmniConsoleEditorScreen;
 import willow.train.hexie.mc.neoforge1211.host.NeoForgeWorldRenderBridge;
 import willow.train.hexie.mc.neoforge1211.render.HexieNeoForgeClientInit;
 import willow.train.hexie.itrains.ITrainsConsistOp;
@@ -81,17 +81,17 @@ public final class CustomClientInit {
                 });
         ModelWorkbenchScreen.installClientHooks();
 
-        CustomConsoleClientHooks.setEditorOpener((pos, selectedUid) -> {
+        OmniConsoleClientHooks.setEditorOpener((pos, selectedUid) -> {
             Minecraft mc = Minecraft.getInstance();
-            mc.execute(() -> mc.setScreen(new CustomConsoleEditorScreen(pos, selectedUid)));
+            mc.execute(() -> mc.setScreen(new OmniConsoleEditorScreen(pos, selectedUid)));
         });
-        CustomConsoleClientHooks.setRenderInvalidator(pos -> {
+        OmniConsoleClientHooks.setRenderInvalidator(pos -> {
             Minecraft mc = Minecraft.getInstance();
             if (mc != null && mc.level != null && pos != null) {
                 NeoForgeWorldRenderBridge.onClientBlockEntityPacket(mc.level, pos);
             }
         });
-        CustomConsoleEditorScreen.installClientHooks();
+        OmniConsoleEditorScreen.installClientHooks();
     }
 
     private static void installITrains() {

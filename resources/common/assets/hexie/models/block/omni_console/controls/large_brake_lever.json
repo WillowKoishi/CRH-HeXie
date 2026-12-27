@@ -1,0 +1,13 @@
+{
+  "parent": "minecraft:block/block",
+  "loader": "neoforge:obj",
+  "ambientocclusion": false,
+  "automatic_culling": false,
+  "flip_v": true,
+  "render_type": "minecraft:cutout",
+  "model": "hexie:models/block/omni_console/controls/large_brake_lever.obj",
+  "textures": {
+    "particle": "hexie:block/omni_console/loco_controls",
+    "t0": "hexie:block/omni_console/loco_controls"
+  }
+}

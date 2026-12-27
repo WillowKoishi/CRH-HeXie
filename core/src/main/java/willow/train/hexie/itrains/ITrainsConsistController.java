@@ -851,14 +851,15 @@ public final class ITrainsConsistController {
             }
             if (p instanceof HeadCellData.Crh1Head
                     || p instanceof HeadCellData.Crh2Head
-                    || p instanceof ConsoleCellData) {
+                    || p instanceof ConsoleCellData
+                    || p instanceof willow.train.hexie.base.space.payload.OmniConsoleCellData) {
                 return CarriageRole.HEAD;
             }
         }
         if (HEAD_BLOCKS.contains(blockId)) {
             return CarriageRole.HEAD;
         }
-        if (blockId.isHexie() && blockId.path().endsWith("driving_console")) {
+        if (blockId.isHexie() && willow.train.hexie.traincontrol.cab.DrivingConsoleVisualEmitter.isConsoleBlockPath(blockId.path())) {
             return CarriageRole.HEAD;
         }
         return CarriageRole.COACH;

@@ -68,6 +68,7 @@ public final class MissingBlockMigration {
     public static final BlockId CRH2A_HEAD_FLOOR = BlockId.hexie("crh2a_head_floor");
     public static final BlockId GENERAL_JANNEY_COUPLER = BlockId.hexie("general_janney_coupler");
     public static final BlockId CRH2A_PANEL_WIDE_WINDOW = BlockId.hexie("crh2a_panel_wide_window");
+    public static final BlockId OMNI_CONSOLE = BlockId.hexie("omni_console");
 
     private static final int MAX_BACKUP_NAME_LENGTH = 64;
     private static volatile boolean simurailCompatEnabled;
@@ -83,7 +84,8 @@ public final class MissingBlockMigration {
     private static final Map<BlockId, BlockId> LEGACY_BLOCK_RENAMES = Map.of(
             BlockId.hexie("crh2a_physical_head"), CRH2A_HEAD,
             BlockId.hexie("crh2a_physical_head_floor"), CRH2A_HEAD_FLOOR,
-            BlockId.hexie("universal_coupler"), GENERAL_JANNEY_COUPLER
+            BlockId.hexie("universal_coupler"), GENERAL_JANNEY_COUPLER,
+            BlockId.hexie("custom_driving_console"), OMNI_CONSOLE
     );
 
     /**

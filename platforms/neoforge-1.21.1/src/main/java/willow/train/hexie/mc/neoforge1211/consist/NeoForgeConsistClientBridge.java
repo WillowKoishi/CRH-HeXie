@@ -191,12 +191,12 @@ public final class NeoForgeConsistClientBridge {
         }
 
         @Override
-        public Map<String, Integer> forCustomConsole(UUID trainId, UUID carriageId, Cell cell, BlockStateData state) {
+        public Map<String, Integer> forOmniConsole(UUID trainId, UUID carriageId, Cell cell, BlockStateData state) {
             if (cell != null) {
                 Map<String, Integer> synced = NeoForgeCabClientController.syncedCustomControlValues(carriageId, cell);
                 if (!synced.isEmpty()) return synced;
             }
-            return HandleLookup.super.forCustomConsole(trainId, carriageId, cell, state);
+            return HandleLookup.super.forOmniConsole(trainId, carriageId, cell, state);
         }
     };
 

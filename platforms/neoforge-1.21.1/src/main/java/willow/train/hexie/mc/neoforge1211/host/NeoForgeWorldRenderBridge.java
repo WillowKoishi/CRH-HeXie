@@ -212,7 +212,7 @@ public final class NeoForgeWorldRenderBridge {
         }
 
         @Override
-        public Map<String, Integer> forCustomConsole(UUID trainId, UUID carriageId, Cell cell, BlockStateData stateData) {
+        public Map<String, Integer> forOmniConsole(UUID trainId, UUID carriageId, Cell cell, BlockStateData stateData) {
             if (cell != null) {
                 Map<String, Integer> synced = NeoForgeCabClientController.syncedCustomControlValues(
                         CabCaptureController.NO_CARRIAGE, cell);
@@ -227,7 +227,7 @@ public final class NeoForgeWorldRenderBridge {
                 }
                 if (!synced.isEmpty()) return synced;
             }
-            return HandleLookup.super.forCustomConsole(trainId, carriageId, cell, stateData);
+            return HandleLookup.super.forOmniConsole(trainId, carriageId, cell, stateData);
         }
     };
 
@@ -1032,9 +1032,9 @@ public final class NeoForgeWorldRenderBridge {
             // Ensure any custom-model driving console textures in this chunk are uploaded to BakedPaintTextureCache
             java.util.List<DynamicTextureSpec> customConsoleTex = null;
             for (var wc : b.cells.values()) {
-                var ccOpt = wc.state().payloadAs(willow.train.hexie.base.space.payload.CustomConsoleCellData.class);
+                var ccOpt = wc.state().payloadAs(willow.train.hexie.base.space.payload.OmniConsoleCellData.class);
                 if (ccOpt.isEmpty() || ccOpt.get().configBytes().length == 0) continue;
-                var ccCfg = willow.train.hexie.traincontrol.customconsole.CustomConsoleCabHost.extractConfig(wc.state());
+                var ccCfg = willow.train.hexie.traincontrol.omniconsole.OmniConsoleCabHost.extractConfig(wc.state());
                 if (ccCfg.hasCustomModel() && ccCfg.customDesk() != null) {
                     for (String th : ccCfg.customDesk().textureHashes()) {
                         var rgba = CustomClientAssetCache.rgbaForHash(th);

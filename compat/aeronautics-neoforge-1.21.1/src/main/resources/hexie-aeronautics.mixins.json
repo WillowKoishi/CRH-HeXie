@@ -5,7 +5,7 @@
   "plugin": "willow.train.hexie.compat.aeronautics.mixin.AeronauticsCompatMixinPlugin",
   "compatibilityLevel": "JAVA_21",
   "mixins": [
-    "drivebywire.MixinCustomConsoleWireSource",
+    "drivebywire.MixinOmniConsoleWireSource",
     "drivebywire.MixinConsoleWireSignal",
     "sable.MixinSableBlockAttachments",
     "sable.MixinSableChunkAttachments",
