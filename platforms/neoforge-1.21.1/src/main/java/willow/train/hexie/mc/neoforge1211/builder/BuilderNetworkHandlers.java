@@ -1176,18 +1176,32 @@ public final class BuilderNetworkHandlers {
         Offset offset = settings.offset() != null ? settings.offset() : Offset.of(bench);
         Direction.Axis axis = settings.xAxis() == null ? be.facing().getAxis()
                 : settings.xAxis() ? Direction.Axis.X : Direction.Axis.Z;
-        Face facing = NeoForgeLevelBlockSpace.toFace(be.facingFor(axis));
-        if (bench.wouldContainBenchPos(facing, settings.width(), settings.height(), settings.length(),
+        Direction resolvedDir = be.resolveFacingForAxis(player.level(), axis);
+        if (resolvedDir == null) {
+            sendBenchState(player, bench);
+            sendStatusKey(player, false, "message.hexie.builder.save_failed", "Adjacent space blocked");
+            return;
+        }
+        Face facing = NeoForgeLevelBlockSpace.toFace(resolvedDir);
+        if (be.wouldOverlapBench(facing, settings.width(), settings.height(), settings.length(),
                 offset.x(), offset.y(), offset.z())) {
             sendBenchState(player, bench);
             sendStatusKey(player, false, "message.hexie.builder.bench_offset_self_overlap");
             return;
         }
-        if (axis == be.facing().getAxis()) be.snapshotVoidHelpersBeforeGeometryChange(player.level());
-        else be.setAxis(player.level(), axis);
+        if (resolvedDir == be.facing()) {
+            be.snapshotVoidHelpersBeforeGeometryChange(player.level());
+        } else if (!be.setFacing(player.level(), resolvedDir)) {
+            sendBenchState(player, bench);
+            sendStatusKey(player, false, "message.hexie.builder.save_failed", "Adjacent space blocked");
+            return;
+        }
         bench.configure(settings.title(), settings.floor(), settings.width(), settings.height(), settings.length(),
                 offset.x(), offset.y(), offset.z());
         if (settings.trainName() != null) bench.setTrainName(settings.trainName());
+        if (CarriageAssemblyBenchBlock.isLegacy(be.getBlockState())) {
+            be.tryUpgradeLegacyBench(player.serverLevel());
+        }
         be.alignBogeysInBox(player.level());
         be.reconcileVoidHelpers(player.level(), false);
         be.syncToClients();

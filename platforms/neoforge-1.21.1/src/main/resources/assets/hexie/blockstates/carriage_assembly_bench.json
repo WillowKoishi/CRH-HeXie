@@ -1,0 +1,16 @@
+{
+  "variants": {
+    "facing=north,part=primary":   { "model": "hexie:block/carriage_assembly_bench", "y": 270 },
+    "facing=east,part=primary":    { "model": "hexie:block/carriage_assembly_bench" },
+    "facing=south,part=primary":   { "model": "hexie:block/carriage_assembly_bench", "y": 90 },
+    "facing=west,part=primary":    { "model": "hexie:block/carriage_assembly_bench", "y": 180 },
+    "facing=north,part=legacy":    { "model": "hexie:block/carriage_assembly_bench", "y": 270 },
+    "facing=east,part=legacy":     { "model": "hexie:block/carriage_assembly_bench" },
+    "facing=south,part=legacy":    { "model": "hexie:block/carriage_assembly_bench", "y": 90 },
+    "facing=west,part=legacy":     { "model": "hexie:block/carriage_assembly_bench", "y": 180 },
+    "facing=north,part=secondary": { "model": "hexie:block/carriage_assembly_bench_secondary" },
+    "facing=east,part=secondary":  { "model": "hexie:block/carriage_assembly_bench_secondary" },
+    "facing=south,part=secondary": { "model": "hexie:block/carriage_assembly_bench_secondary" },
+    "facing=west,part=secondary":  { "model": "hexie:block/carriage_assembly_bench_secondary" }
+  }
+}

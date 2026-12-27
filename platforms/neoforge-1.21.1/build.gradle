@@ -376,6 +376,8 @@ tasks.named('processResources', ProcessResources).configure {
             exclude 'assets/hexie/models/block/train_panel_sign.json'
             exclude 'assets/hexie/models/block/sign/carriage_type_sign_block.json'
             exclude 'assets/hexie/models/item/carriage_type_sign.json'
+            exclude 'assets/hexie/blockstates/carriage_assembly_bench.json'
+            exclude 'data/hexie/loot_table/blocks/carriage_assembly_bench.json'
             exclude 'assets/hexie/textures/item/harmony_floppy.png', 'assets/hexie/textures/item/harmony_magneto_optical_disc.png'
             exclude 'data/hexie/creative_catalog/**'
         }

@@ -13,6 +13,7 @@ import net.minecraft.world.level.block.SoundType;
 import net.minecraft.world.level.block.entity.BlockEntityType;
 import net.minecraft.world.level.block.state.BlockBehaviour;
 import net.minecraft.world.level.material.MapColor;
+import net.minecraft.world.level.material.PushReaction;
 import net.neoforged.bus.api.IEventBus;
 import net.neoforged.neoforge.common.extensions.IMenuTypeExtension;
 import net.neoforged.neoforge.registries.DeferredBlock;
@@ -48,6 +49,7 @@ public final class NeoForgeBuilderRegistries {
                             .mapColor(MapColor.METAL)
                             .strength(3.5f, 6.0f)
                             .sound(SoundType.METAL)
+                            .pushReaction(PushReaction.BLOCK)
                             .noOcclusion()));
     public static final DeferredItem<BlockItem> CARRIAGE_ASSEMBLY_BENCH_ITEM =
             ITEMS.registerSimpleBlockItem(CARRIAGE_ASSEMBLY_BENCH);

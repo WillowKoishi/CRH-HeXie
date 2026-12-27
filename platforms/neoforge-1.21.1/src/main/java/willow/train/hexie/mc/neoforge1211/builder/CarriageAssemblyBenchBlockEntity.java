@@ -80,7 +80,96 @@ public final class CarriageAssemblyBenchBlockEntity extends BlockEntity {
         super.onLoad();
         if (level != null) {
             LOADED_BENCHES.computeIfAbsent(level, l -> ConcurrentHashMap.newKeySet()).add(worldPosition.immutable());
+            if (level instanceof ServerLevel sl && CarriageAssemblyBenchBlock.isLegacy(getBlockState())) {
+                scheduleLegacyUpgrade(sl);
+            }
         }
+    }
+
+    void scheduleLegacyUpgrade(ServerLevel level) {
+        if (level == null || isRemoved()) return;
+        BlockPos immutable = worldPosition.immutable();
+        level.getServer().execute(() -> tryUpgradeLegacyBenchAt(level, immutable));
+    }
+
+    static void tryUpgradeLegacyBenchAt(ServerLevel level, BlockPos pos) {
+        if (level == null || pos == null || !level.isLoaded(pos)) return;
+        if (level.getBlockEntity(pos) instanceof CarriageAssemblyBenchBlockEntity be) {
+            be.tryUpgradeLegacyBench(level);
+        }
+    }
+
+    boolean tryUpgradeLegacyBench(ServerLevel level) {
+        if (level == null || isRemoved() || !level.isLoaded(worldPosition)) return false;
+        BlockState state = level.getBlockState(worldPosition);
+        if (!state.is(NeoForgeBuilderRegistries.CARRIAGE_ASSEMBLY_BENCH.get())
+                || !CarriageAssemblyBenchBlock.isLegacy(state)) {
+            return false;
+        }
+        Direction facing = state.getValue(CarriageAssemblyBenchBlock.FACING);
+        BlockPos secondary = CarriageAssemblyBenchBlock.secondaryPos(worldPosition, facing);
+        if (!level.isInWorldBounds(secondary)
+                || !level.isLoaded(secondary)
+                || !level.getWorldBorder().isWithinBounds(secondary)
+                || containsInCaptureBox(secondary)) {
+            return false;
+        }
+        BlockState neighbor = level.getBlockState(secondary);
+        if (!CarriageAssemblyBenchBlock.canAutoClaimForLegacy(neighbor)) {
+            return false;
+        }
+        BlockState primaryState = state.setValue(
+                CarriageAssemblyBenchBlock.PART, CarriageAssemblyBenchBlock.BenchPart.PRIMARY);
+        BlockState secondaryState = state.setValue(
+                CarriageAssemblyBenchBlock.PART, CarriageAssemblyBenchBlock.BenchPart.SECONDARY);
+        CarriageAssemblyBenchBlock.runSuppressingPartnerUpdates(() -> {
+            level.setBlock(worldPosition, primaryState, Block.UPDATE_CLIENTS | Block.UPDATE_KNOWN_SHAPE);
+            level.setBlock(secondary, secondaryState, Block.UPDATE_ALL | Block.UPDATE_KNOWN_SHAPE);
+        });
+        return true;
+    }
+
+    public Optional<BlockPos> secondaryPos() {
+        BlockState state = getBlockState();
+        if (!CarriageAssemblyBenchBlock.isPrimary(state)) {
+            return Optional.empty();
+        }
+        return Optional.of(CarriageAssemblyBenchBlock.secondaryPos(worldPosition, facing()));
+    }
+
+    public boolean occupiesPos(BlockPos pos) {
+        if (pos == null) return false;
+        if (worldPosition.equals(pos)) return true;
+        return secondaryPos().map(pos::equals).orElse(false);
+    }
+
+    boolean wouldOverlapBench(Face targetFacing, int w, int h, int l, int ox, int oy, int oz) {
+        if (bench.wouldContainBenchPos(targetFacing, w, h, l, ox, oy, oz)) {
+            return true;
+        }
+        BlockState state = getBlockState();
+        if (CarriageAssemblyBenchBlock.isLegacy(state)) {
+            return false;
+        }
+        Face resolved = (targetFacing == null || targetFacing == Face.UP || targetFacing == Face.DOWN)
+                ? bench.benchFacing() : targetFacing;
+        Direction dir = NeoForgeLevelBlockSpace.toDirection(resolved);
+        BlockPos secondary = CarriageAssemblyBenchBlock.secondaryPos(worldPosition, dir);
+        return wouldBoxContain(resolved, w, h, l, ox, oy, oz, secondary);
+    }
+
+    private boolean wouldBoxContain(Face resolvedFacing, int w, int h, int l, int ox, int oy, int oz, BlockPos pos) {
+        if (bench.wouldContainBenchPos(resolvedFacing, w, h, l, ox, oy, oz)) {
+            return true;
+        }
+        CarriageAssemblyBench probe = new CarriageAssemblyBench(bench.benchPos(), resolvedFacing);
+        probe.setCaptureBounds(w, h, l);
+        probe.setCaptureOffset(ox, oy, oz);
+        Cell min = probe.boxMin();
+        Cell max = probe.boxMax();
+        return pos.getX() >= min.x() && pos.getX() <= max.x()
+                && pos.getY() >= min.y() && pos.getY() <= max.y()
+                && pos.getZ() >= min.z() && pos.getZ() <= max.z();
     }
 
     @Override
@@ -187,10 +276,11 @@ public final class CarriageAssemblyBenchBlockEntity extends BlockEntity {
         boolean hasRealBlockOnLayer1 = false;
         Set<BlockPos> foundExistingOnLayer1 = new LinkedHashSet<>();
         Set<BlockPos> candidates = new LinkedHashSet<>();
+        BlockPos secondary = secondaryPos().orElse(null);
         for (int x = min.x(); x <= max.x(); x++) {
             for (int z = min.z(); z <= max.z(); z++) {
                 BlockPos p = new BlockPos(x, layerY, z);
-                if (p.equals(worldPosition) || !level.isInWorldBounds(p) || !level.isLoaded(p)) continue;
+                if (p.equals(worldPosition) || p.equals(secondary) || !level.isInWorldBounds(p) || !level.isLoaded(p)) continue;
                 BlockState bs = level.getBlockState(p);
                 if (bs.is(helperBlock)) {
                     foundExistingOnLayer1.add(p);
@@ -306,14 +396,79 @@ public final class CarriageAssemblyBenchBlockEntity extends BlockEntity {
                 : (current == Direction.WEST ? Direction.SOUTH : Direction.NORTH);
     }
 
-    public void setAxis(Level level, Direction.Axis targetAxis) {
-        if (level == null || targetAxis == null || !targetAxis.isHorizontal()) return;
+    private boolean canPlaceSecondaryForRotation(Level level, Direction targetFacing) {
+        BlockPos targetSecondary = CarriageAssemblyBenchBlock.secondaryPos(worldPosition, targetFacing);
+        if (!level.isInWorldBounds(targetSecondary)
+                || !level.isLoaded(targetSecondary)
+                || !level.getWorldBorder().isWithinBounds(targetSecondary)) {
+            return false;
+        }
+        if (CarriageAssemblyBenchBlock.isPrimary(getBlockState())
+                && targetSecondary.equals(CarriageAssemblyBenchBlock.secondaryPos(worldPosition, facing()))) {
+            return true;
+        }
+        return CarriageAssemblyBenchBlock.canOccupySecondary(level.getBlockState(targetSecondary));
+    }
+
+    @Nullable
+    Direction resolveFacingForAxis(Level level, Direction.Axis targetAxis) {
+        Direction current = facing();
+        if (targetAxis == null || !targetAxis.isHorizontal() || current.getAxis() == targetAxis) {
+            return current;
+        }
+        Direction preferred = facingFor(targetAxis);
+        Direction alternate = preferred.getOpposite();
+        if (CarriageAssemblyBenchBlock.isLegacy(getBlockState())) {
+            if (canPlaceSecondaryForRotation(level, preferred)) return preferred;
+            if (canPlaceSecondaryForRotation(level, alternate)) return alternate;
+            return preferred;
+        }
+        if (canPlaceSecondaryForRotation(level, preferred)) return preferred;
+        if (canPlaceSecondaryForRotation(level, alternate)) return alternate;
+        return null;
+    }
+
+    public boolean setFacing(Level level, Direction next) {
+        if (level == null || next == null || !next.getAxis().isHorizontal()) return false;
         BlockState state = getBlockState();
-        if (!state.hasProperty(CarriageAssemblyBenchBlock.FACING)) return;
-        Direction next = facingFor(targetAxis);
-        if (next == facing()) return;
+        if (!state.hasProperty(CarriageAssemblyBenchBlock.FACING)) return false;
+        Direction current = facing();
+        if (next == current) return true;
+
+        if (CarriageAssemblyBenchBlock.isLegacy(state)) {
+            snapshotVoidHelpersBeforeGeometryChange(level);
+            level.setBlock(worldPosition, state.setValue(CarriageAssemblyBenchBlock.FACING, next), Block.UPDATE_ALL);
+            return true;
+        }
+
+        if (!canPlaceSecondaryForRotation(level, next)) {
+            return false;
+        }
+        BlockPos oldSecondary = CarriageAssemblyBenchBlock.secondaryPos(worldPosition, current);
+        BlockPos newSecondary = CarriageAssemblyBenchBlock.secondaryPos(worldPosition, next);
         snapshotVoidHelpersBeforeGeometryChange(level);
-        level.setBlock(worldPosition, state.setValue(CarriageAssemblyBenchBlock.FACING, next), Block.UPDATE_ALL);
+        BlockState nextPrimary = state
+                .setValue(CarriageAssemblyBenchBlock.FACING, next)
+                .setValue(CarriageAssemblyBenchBlock.PART, CarriageAssemblyBenchBlock.BenchPart.PRIMARY);
+        BlockState nextSecondary = nextPrimary
+                .setValue(CarriageAssemblyBenchBlock.PART, CarriageAssemblyBenchBlock.BenchPart.SECONDARY);
+        CarriageAssemblyBenchBlock.runSuppressingPartnerUpdates(() -> {
+            if (level.isInWorldBounds(oldSecondary)
+                    && level.isLoaded(oldSecondary)
+                    && CarriageAssemblyBenchBlock.isMatchingSecondary(level.getBlockState(oldSecondary), current)) {
+                level.setBlock(oldSecondary, Blocks.AIR.defaultBlockState(),
+                        Block.UPDATE_ALL | Block.UPDATE_KNOWN_SHAPE | Block.UPDATE_SUPPRESS_DROPS);
+            }
+            level.setBlock(worldPosition, nextPrimary, Block.UPDATE_ALL | Block.UPDATE_KNOWN_SHAPE);
+            level.setBlock(newSecondary, nextSecondary, Block.UPDATE_ALL | Block.UPDATE_KNOWN_SHAPE);
+        });
+        return true;
+    }
+
+    public boolean setAxis(Level level, Direction.Axis targetAxis) {
+        if (level == null || targetAxis == null || !targetAxis.isHorizontal()) return false;
+        Direction next = resolveFacingForAxis(level, targetAxis);
+        return next != null && setFacing(level, next);
     }
 
     /**
@@ -472,6 +627,9 @@ public final class CarriageAssemblyBenchBlockEntity extends BlockEntity {
         if (bench.slotState() == CarriageAssemblyBench.SlotState.LOADED_EDITING) {
             return new FloppyOpResult(false, "Bench already holds an active floppy", ItemStack.EMPTY);
         }
+        if (secondaryPos().map(this::containsInCaptureBox).orElse(false)) {
+            return new FloppyOpResult(false, "Capture area cannot overlap the Assembly Bench block", ItemStack.EMPTY);
+        }
         var store = NeoForgeHexieServerState.assetStore().orElse(null);
         if (store == null) return new FloppyOpResult(false, "Asset store unavailable", ItemStack.EMPTY);
 
@@ -529,6 +687,9 @@ public final class CarriageAssemblyBenchBlockEntity extends BlockEntity {
     public FloppyOpResult extractFloppyStack(Level level, String authorName) {
         if (bench.slotState() != CarriageAssemblyBench.SlotState.LOADED_EDITING) {
             return new FloppyOpResult(false, "No active floppy inserted in Assembly Bench", ItemStack.EMPTY);
+        }
+        if (secondaryPos().map(this::containsInCaptureBox).orElse(false)) {
+            return new FloppyOpResult(false, "Capture area cannot overlap the Assembly Bench block", ItemStack.EMPTY);
         }
         Optional<ContentAssetStore> storeOpt = NeoForgeHexieServerState.assetStore();
         if (storeOpt.isEmpty()) {

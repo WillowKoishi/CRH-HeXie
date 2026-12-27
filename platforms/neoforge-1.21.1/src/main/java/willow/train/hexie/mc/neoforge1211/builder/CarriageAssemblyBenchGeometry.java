@@ -1,6 +1,11 @@
 package willow.train.hexie.mc.neoforge1211.builder;
 
+import java.util.EnumMap;
+import java.util.Map;
 import net.minecraft.core.Direction;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.phys.shapes.Shapes;
+import net.minecraft.world.phys.shapes.VoxelShape;
 
 /**
  * Exact model-space geometry for {@code hexie:carriage_assembly_bench} derived from
@@ -17,6 +22,30 @@ public final class CarriageAssemblyBenchGeometry {
     public static final double TABLETOP_MIN_Z = 0.0;
     public static final double TABLETOP_MAX_Z = 1.0;
     public static final double TABLETOP_TOP_Y = 1.0;
+
+    // -------------------------------------------------------------------------
+    // Pixel-space (0..16 per cell) collision / selection bounds from carriage_assembly_bench.obj
+    // Base orientation (facing=east): primary occupies X=[0..16], secondary occupies X=[16..32]
+    // -------------------------------------------------------------------------
+    private static final double TOP_MIN_Y_PX = 14.0;
+    private static final double TOP_MAX_Y_PX = 16.0;
+    private static final double SHELF_MIN_Y_PX = 9.0;
+    private static final double SHELF_MAX_Y_PX = 14.0;
+    private static final double SHELF_MIN_Z_PX = 1.0;
+    private static final double SHELF_MAX_Z_PX = 14.0;
+    private static final double LEG_MIN_Y_PX = 0.0;
+    private static final double LEG_MAX_Y_PX = 14.0;
+    private static final double REAR_LEG_MIN_Z_PX = 1.0;
+    private static final double REAR_LEG_MAX_Z_PX = 3.0;
+    private static final double FRONT_LEG_MIN_Z_PX = 13.0;
+    private static final double FRONT_LEG_MAX_Z_PX = 15.0;
+    private static final double PRIMARY_LEG_MIN_X_PX = 1.0;
+    private static final double PRIMARY_LEG_MAX_X_PX = 3.0;
+    private static final double SECONDARY_LEG_MIN_X_PX = 13.0;
+    private static final double SECONDARY_LEG_MAX_X_PX = 15.0;
+
+    private static final Map<Direction, VoxelShape> PRIMARY_SHAPES = buildShapes(false);
+    private static final Map<Direction, VoxelShape> SECONDARY_SHAPES = buildShapes(true);
 
     // Tabletop obstacle footprints in base unrotated model space (for non-overlap verification)
     /** Backboard &amp; posts along rear edge ({@code Z <= 0.09375}). */
@@ -112,5 +141,43 @@ public final class CarriageAssemblyBenchGeometry {
 
     public static double floppyBottomY() {
         return FLOPPY_CENTER_Y - 0.5 * renderedFloppyThickness();
+    }
+
+    /**
+     * Returns the precomputed desktop + under-desk shelf + two-leg {@link VoxelShape} for either
+     * the primary/legacy cell ({@code secondary == false}) or the right-hand secondary cell
+     * ({@code secondary == true}) rotated to match {@code blockstates/carriage_assembly_bench.json}.
+     */
+    public static VoxelShape shapeFor(Direction facing, boolean secondary) {
+        Direction resolved = (facing != null && facing.getAxis().isHorizontal()) ? facing : Direction.EAST;
+        return (secondary ? SECONDARY_SHAPES : PRIMARY_SHAPES).get(resolved);
+    }
+
+    private static Map<Direction, VoxelShape> buildShapes(boolean secondary) {
+        EnumMap<Direction, VoxelShape> map = new EnumMap<>(Direction.class);
+        for (Direction dir : Direction.Plane.HORIZONTAL) {
+            VoxelShape tabletop = rotatedBox(0.0, TOP_MIN_Y_PX, 0.0, 16.0, TOP_MAX_Y_PX, 16.0, dir);
+            VoxelShape shelf = secondary
+                    ? rotatedBox(0.0, SHELF_MIN_Y_PX, SHELF_MIN_Z_PX, SECONDARY_LEG_MIN_X_PX, SHELF_MAX_Y_PX, SHELF_MAX_Z_PX, dir)
+                    : rotatedBox(PRIMARY_LEG_MAX_X_PX, SHELF_MIN_Y_PX, SHELF_MIN_Z_PX, 16.0, SHELF_MAX_Y_PX, SHELF_MAX_Z_PX, dir);
+            double legMinX = secondary ? SECONDARY_LEG_MIN_X_PX : PRIMARY_LEG_MIN_X_PX;
+            double legMaxX = secondary ? SECONDARY_LEG_MAX_X_PX : PRIMARY_LEG_MAX_X_PX;
+            VoxelShape rearLeg = rotatedBox(legMinX, LEG_MIN_Y_PX, REAR_LEG_MIN_Z_PX, legMaxX, LEG_MAX_Y_PX, REAR_LEG_MAX_Z_PX, dir);
+            VoxelShape frontLeg = rotatedBox(legMinX, LEG_MIN_Y_PX, FRONT_LEG_MIN_Z_PX, legMaxX, LEG_MAX_Y_PX, FRONT_LEG_MAX_Z_PX, dir);
+            map.put(dir, Shapes.or(tabletop, shelf, rearLeg, frontLeg).optimize());
+        }
+        return map;
+    }
+
+    private static VoxelShape rotatedBox(
+            double minX, double minY, double minZ,
+            double maxX, double maxY, double maxZ,
+            Direction facing) {
+        return switch (facing) {
+            case SOUTH -> Block.box(16.0 - maxZ, minY, minX, 16.0 - minZ, maxY, maxX);
+            case WEST -> Block.box(16.0 - maxX, minY, 16.0 - maxZ, 16.0 - minX, maxY, 16.0 - minZ);
+            case NORTH -> Block.box(minZ, minY, 16.0 - maxX, maxZ, maxY, 16.0 - minX);
+            default -> Block.box(minX, minY, minZ, maxX, maxY, maxZ);
+        };
     }
 }
