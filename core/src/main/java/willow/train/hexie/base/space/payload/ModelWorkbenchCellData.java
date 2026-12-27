@@ -33,26 +33,14 @@ public record ModelWorkbenchCellData(
     /** Old scenes stay on the earliest version that carries all their fields. */
     public static final int CURRENT_VERSION = 1;
     public static final int LATEST_WIRE_VERSION = 5;
-    public static final int MAX_ROOTS = 128;
-    public static final int MAX_SPAWNED_COLLIDERS = 4_096;
 
     public static final ModelWorkbenchCellData EMPTY =
             new ModelWorkbenchCellData(List.of(), CURRENT_VERSION, false, List.of());
 
     public ModelWorkbenchCellData {
-        if (roots == null || roots.isEmpty()) {
-            roots = List.of();
-        } else {
-            int limit = Math.min(roots.size(), MAX_ROOTS);
-            roots = List.copyOf(roots.subList(0, limit));
-        }
+        roots = roots == null ? List.of() : List.copyOf(roots);
         version = requiredVersion(roots, 0, Math.max(CURRENT_VERSION, version));
-        if (spawnedColliderOffsets == null || spawnedColliderOffsets.isEmpty()) {
-            spawnedColliderOffsets = List.of();
-        } else {
-            int limit = Math.min(spawnedColliderOffsets.size(), MAX_SPAWNED_COLLIDERS);
-            spawnedColliderOffsets = List.copyOf(spawnedColliderOffsets.subList(0, limit));
-        }
+        spawnedColliderOffsets = spawnedColliderOffsets == null ? List.of() : List.copyOf(spawnedColliderOffsets);
     }
 
     public ModelWorkbenchCellData(List<WorkbenchNode> roots, int version) {
@@ -471,7 +459,7 @@ public record ModelWorkbenchCellData(
 
         public static String canonicalizeModelId(String raw) {
             if (raw == null) return DEFAULT_MODEL_ID;
-            String cleaned = PayloadUtil.cleanControlAndFormat(raw, 128).trim().toLowerCase(Locale.ROOT);
+            String cleaned = PayloadUtil.cleanControlAndFormat(raw, raw.length()).trim().toLowerCase(Locale.ROOT);
             if (cleaned.isEmpty()) return DEFAULT_MODEL_ID;
             return LEGACY_KNUCKLE_MODEL.equals(cleaned) ? DEFAULT_MODEL_ID : cleaned;
         }
@@ -698,9 +686,6 @@ public record ModelWorkbenchCellData(
         public static final float MAX_POS = 32.0f;
         public static final float MAX_SCALE = 32.0f;
         public static final int MAX_DEPTH = WorkbenchScene.MAX_DEPTH;
-        public static final int MAX_CHILDREN = 256;
-        public static final int MAX_KEYFRAMES = 64;
-        public static final int MAX_COLLISION_BOXES = WorkbenchBox.MAX_BOXES;
         public static final float MIN_GLASS_OPACITY = 0.05f;
         public static final float MAX_GLASS_OPACITY = 1.0f;
         public static final float DEFAULT_GLASS_OPACITY = 0.60f;

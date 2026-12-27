@@ -132,7 +132,6 @@ final class WorkbenchSplit {
     }
 
     private static SceneConfig merge(List<Node> existing, List<Node> incoming, Cell offset) {
-        if (existing.size() + incoming.size() > SceneConfig.MAX_ROOTS) return null;
         Set<String> ids = new HashSet<>();
         if (!unique(existing, ids) || !unique(incoming, ids)) return null;
         List<Node> merged = new ArrayList<>(existing);

@@ -112,10 +112,7 @@ public final class SyncServerTracker {
         public Optional<CellPatch> patch(UUID id, long baseRevision, long newRevision, List<CellChange> changes) {
             if (!tracking.contains(id)) return Optional.empty();
             if (newRevision <= baseRevision) throw new IllegalArgumentException("Content revision must advance");
-            long seq = sequences.get(id);
-            return Optional.of(ConsistSyncProtocol.fitsCellPatch(changes)
-                    ? new CellPatch(id, seq, baseRevision, newRevision, changes)
-                    : CellPatch.requestFullBody(id, seq, newRevision));
+            return Optional.of(new CellPatch(id, sequences.get(id), baseRevision, newRevision, changes));
         }
     }
 }

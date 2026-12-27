@@ -4,12 +4,8 @@ import static willow.train.hexie.base.network.PacketIO.readFiniteDouble;
 import static willow.train.hexie.base.network.PacketIO.readString;
 import static willow.train.hexie.base.network.PacketIO.readUuid;
 import static willow.train.hexie.base.network.PacketIO.requireBounded;
-import static willow.train.hexie.base.network.PacketIO.requireEncodeCount;
 import static willow.train.hexie.base.network.PacketIO.writeString;
 import static willow.train.hexie.base.network.PacketIO.writeUuid;
-import static willow.train.hexie.running.runtime.TrainSimulationWorld.MAX_POSE_SYNC_BOGEYS_PER_CARRIAGE;
-import static willow.train.hexie.running.runtime.TrainSimulationWorld.MAX_POSE_SYNC_CARRIAGES;
-import static willow.train.hexie.running.runtime.TrainSimulationWorld.MAX_POSE_SYNC_MODEL_ID_BYTES;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -36,11 +32,10 @@ final class LegacyPoseCodec {
     static byte[] encode(List<TrainPoses> trains) {
         int count = 0;
         for (TrainPoses poses : trains) {
-            count += poses.train().carriageCount();
-            requireEncodeCount(count, MAX_POSE_SYNC_CARRIAGES, "carriage count");
+            count = Math.addExact(count, poses.train().carriageCount());
         }
         // Size for one typical bogey per carriage. Multi-bogey stock can grow the buffer.
-        var bytes = new ByteArrayOutputStream(4 + 240 * count);
+        var bytes = new ByteArrayOutputStream(4 + 240 * Math.min(count, 64));
         try (var out = new DataOutputStream(bytes)) {
             out.writeInt(count);
             for (TrainPoses poses : trains) {
@@ -65,12 +60,11 @@ final class LegacyPoseCodec {
         out.writeDouble(train.speedMps());
         out.writeByte(train.derailState().status().ordinal());
         var bogeys = train.definitions().get(id).bogeys();
-        requireEncodeCount(bogeys.size(), MAX_POSE_SYNC_BOGEYS_PER_CARRIAGE, "bogey count");
         out.writeInt(bogeys.size());
         for (var def : bogeys) {
             var bogey = poses.bogey(i, body, def);
             writeUuid(out, def.id());
-            writeString(out, def.modelId(), MAX_POSE_SYNC_MODEL_ID_BYTES);
+            writeString(out, def.modelId());
             writeVector(out, bogey.position());
             writeVector(out, bogey.tangent());
             writeVector(out, bogey.up());
@@ -92,7 +86,7 @@ final class LegacyPoseCodec {
     static List<ClientCarriagePose> decode(byte[] bytes) {
         if (bytes == null || bytes.length == 0) return List.of();
         try (var in = new DataInputStream(new ByteArrayInputStream(bytes))) {
-            int count = requireBounded(in.readInt(), MAX_POSE_SYNC_CARRIAGES, "carriage count");
+            int count = requireBounded(in.readInt(), in.available() / 93, "carriage count");
             var statuses = DerailState.Status.values();
             var poses = new ArrayList<ClientCarriagePose>(Math.min(count, 64));
             var ids = new HashSet<UUID>();
@@ -104,11 +98,11 @@ final class LegacyPoseCodec {
                         in.readDouble(), in.readDouble(), in.readDouble());
                 double speed = readFiniteDouble(in, "carriage speed");
                 int status = requireBounded(in.readUnsignedByte(), statuses.length - 1, "derail status");
-                int size = requireBounded(in.readInt(), MAX_POSE_SYNC_BOGEYS_PER_CARRIAGE, "bogey count");
+                int size = requireBounded(in.readInt(), in.available() / 125, "bogey count");
                 var bogeys = new LinkedHashMap<UUID, BogeySample>(Math.min(size, 16));
                 for (int j = 0; j < size; j++) {
                     UUID id = readUuid(in);
-                    String model = readString(in, MAX_POSE_SYNC_MODEL_ID_BYTES);
+                    String model = readString(in);
                     var sample = new BogeySample(id, model, readPoint(in), readPoint(in), readPoint(in),
                             readFiniteDouble(in, "wheel RPM"), in.readBoolean(), readPoint(in));
                     if (bogeys.put(id, sample) != null) throw new IOException("Duplicate bogey pose " + id);

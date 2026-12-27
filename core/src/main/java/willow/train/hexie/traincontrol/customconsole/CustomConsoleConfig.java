@@ -46,11 +46,9 @@ public record CustomConsoleConfig(
         this(deskStyleId, consoleMode, customDesk, controls, List.of());
     }
 
-    public static final int MAX_CONTROLS = 96;
     public static final int MAX_SEATS = 4;
     public static final int MIN_NOTCHES = 2;
     public static final int MAX_NOTCHES = 17;
-    public static final int MAX_BINDINGS_PER_SLOT = 16;
     public static final int SABLE_CHANNEL_COUNT = 16;
 
     public enum ControlKind {
@@ -229,7 +227,7 @@ public record CustomConsoleConfig(
             action = action != null ? action : TrainAction.NONE;
             param = Double.isFinite(param) ? MathClamp.clamp(param, 0.0, 1.0) : 0.0;
             returnTo = Math.max(-1, returnTo);
-            bindings = trimBindings(bindings);
+            bindings = cleanBindings(bindings);
         }
 
         public NotchSpec withName(String next) {
@@ -269,7 +267,6 @@ public record CustomConsoleConfig(
                     if (h != null && !h.isBlank()) {
                         cleaned.add(h.trim().toLowerCase(Locale.ROOT));
                     }
-                    if (cleaned.size() >= 64) break;
                 }
                 textureHashes = List.copyOf(cleaned);
             }
@@ -368,7 +365,7 @@ public record CustomConsoleConfig(
             pressMode = pressMode != null ? pressMode : ButtonPressMode.MOMENTARY;
             buttonAction = buttonAction != null ? buttonAction : TrainAction.NONE;
             buttonParam = Double.isFinite(buttonParam) ? MathClamp.clamp(buttonParam, 0.0, 1.0) : 1.0;
-            buttonBindings = trimBindings(buttonBindings);
+            buttonBindings = cleanBindings(buttonBindings);
             keyCode = Math.max(0, keyCode);
             dmiSystem = clampText(dmiSystem, 32, "ctcs2_200h");
         }
@@ -586,10 +583,9 @@ public record CustomConsoleConfig(
         if (controls == null || controls.isEmpty()) {
             controls = List.of();
         } else {
-            int limit = Math.min(controls.size(), MAX_CONTROLS);
-            List<PlacedControl> copy = new ArrayList<>(limit);
+            List<PlacedControl> copy = new ArrayList<>(controls.size());
             Set<String> seen = new LinkedHashSet<>();
-            for (int i = 0; i < limit; i++) {
+            for (int i = 0; i < controls.size(); i++) {
                 PlacedControl c = controls.get(i);
                 if (c == null) continue;
                 String uid = c.uid();
@@ -842,12 +838,10 @@ public record CustomConsoleConfig(
         return 0;
     }
 
-    private static List<RedstoneBinding> trimBindings(List<RedstoneBinding> bindings) {
+    private static List<RedstoneBinding> cleanBindings(List<RedstoneBinding> bindings) {
         if (bindings == null || bindings.isEmpty()) return List.of();
-        int n = Math.min(bindings.size(), MAX_BINDINGS_PER_SLOT);
-        List<RedstoneBinding> out = new ArrayList<>(n);
-        for (int i = 0; i < n; i++) {
-            RedstoneBinding b = bindings.get(i);
+        List<RedstoneBinding> out = new ArrayList<>(bindings.size());
+        for (RedstoneBinding b : bindings) {
             if (b != null) out.add(b);
         }
         return List.copyOf(out);

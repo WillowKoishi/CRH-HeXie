@@ -3,15 +3,15 @@ package willow.train.hexie.traincontrol.cab;
 import static willow.train.hexie.base.network.PacketIO.readCell;
 import static willow.train.hexie.base.network.PacketIO.readEnum;
 import static willow.train.hexie.base.network.PacketIO.readFiniteDouble;
+import static willow.train.hexie.base.network.PacketIO.readString;
 import static willow.train.hexie.base.network.PacketIO.readUuid;
 import static willow.train.hexie.base.network.PacketIO.writeCell;
+import static willow.train.hexie.base.network.PacketIO.writeString;
 import static willow.train.hexie.base.network.PacketIO.writeUuid;
 
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
-import java.io.EOFException;
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -50,12 +50,6 @@ public final class CabInteractionProtocol {
 
     /** Verbatim {@code CabControlPacket.MAX_ID_LENGTH} and {@code ControlInputPacket} UTF limit. */
     public static final int MAX_ID_LENGTH = 256;
-    /** Verbatim {@code ControlInputPacket} held-control cap ({@code 0..64}). */
-    public static final int MAX_HELD_CONTROLS = 64;
-    /** Maximum speed targets accepted in one {@link DmiSnapshotMsg}. */
-    public static final int MAX_SPEED_TARGETS = 1024;
-    /** Maximum character length for individual text fields in {@link DmiSnapshotMsg}. */
-    public static final int MAX_DMI_STRING_LENGTH = 1024;
 
     private CabInteractionProtocol() {}
 
@@ -163,13 +157,11 @@ public final class CabInteractionProtocol {
                     Integer v = e.getValue();
                     if (k != null && !k.isEmpty() && v != null
                             && !ConsoleCellData.INPUT_SEQUENCE_KEY.equals(k)
-                            && !ConsoleCellData.INPUT_SEQUENCE_HIGH_KEY.equals(k)
-                            && copy.size() < ConsoleCellData.MAX_CONTROL_ENTRIES) {
+                            && !ConsoleCellData.INPUT_SEQUENCE_HIGH_KEY.equals(k)) {
                         copy.put(k, v);
                     }
                 }
-                if (!copy.isEmpty() && (copy.containsKey(Ctcs2Panel.AUTOMATIC_KEY)
-                        || copy.size() < ConsoleCellData.MAX_CONTROL_ENTRIES)) {
+                if (!copy.isEmpty()) {
                     copy.put(Ctcs2Panel.AUTOMATIC_KEY, automatic && !simple ? 1 : 0);
                 }
                 controlValues = copy.isEmpty() ? Map.of() : Collections.unmodifiableMap(copy);
@@ -551,7 +543,7 @@ public final class CabInteractionProtocol {
             Map<String, Integer> controls = Map.of();
             if (in.available() > 0) {
                 int count = in.readInt();
-                if (count < 0 || count > ConsoleCellData.MAX_CONTROL_ENTRIES) {
+                if (count < 0 || count > in.available() / (2 * Integer.BYTES)) {
                     throw new IllegalArgumentException("HandleStateMsg control count out of range: " + count);
                 }
                 if (count > 0) {
@@ -586,9 +578,6 @@ public final class CabInteractionProtocol {
             out.writeInt(m.input().value());
             out.writeByte(m.input().kind().ordinal());
             List<String> sortedHeld = m.input().held().stream().sorted().toList();
-            if (sortedHeld.size() > MAX_HELD_CONTROLS) {
-                throw new IOException("Too many held controls: " + sortedHeld.size());
-            }
             out.writeInt(sortedHeld.size());
             for (String h : sortedHeld) {
                 writeBoundedString(out, h, MAX_ID_LENGTH);
@@ -612,7 +601,7 @@ public final class CabInteractionProtocol {
             int val = in.readInt();
             ControlInput.Kind kind = readEnum(in, ControlInput.Kind.class, "ControlInput.Kind");
             int heldCount = in.readInt();
-            if (heldCount < 0 || heldCount > MAX_HELD_CONTROLS) {
+            if (heldCount < 0 || heldCount > in.available() / Integer.BYTES) {
                 throw new IOException("Invalid held control count: " + heldCount);
             }
             Set<String> held = new LinkedHashSet<>(heldCount);
@@ -660,28 +649,25 @@ public final class CabInteractionProtocol {
             out.writeDouble(m.serviceDecel());
             out.writeDouble(m.traction());
             out.writeDouble(m.brake());
-            writeBoundedString(out, m.stationName(), MAX_DMI_STRING_LENGTH);
-            writeBoundedString(out, m.trainNumber(), MAX_DMI_STRING_LENGTH);
-            writeBoundedString(out, m.clockTime(), MAX_DMI_STRING_LENGTH);
-            writeBoundedString(out, m.kilometerMarker(), MAX_DMI_STRING_LENGTH);
+            writeString(out, m.stationName());
+            writeString(out, m.trainNumber());
+            writeString(out, m.clockTime());
+            writeString(out, m.kilometerMarker());
             out.writeByte(m.ctcsCode().ordinal());
             out.writeBoolean(m.hasTarget());
             out.writeByte(m.targetKind().ordinal());
-            writeBoundedString(out, m.targetName(), MAX_DMI_STRING_LENGTH);
+            writeString(out, m.targetName());
             out.writeDouble(m.targetDistanceM());
             out.writeDouble(m.targetSpeedKmh());
-            if (m.speedTargets().size() > MAX_SPEED_TARGETS) {
-                throw new IOException("Too many speed targets: " + m.speedTargets().size());
-            }
             out.writeInt(m.speedTargets().size());
             for (CtcsProfile.SpeedTarget st : m.speedTargets()) {
                 out.writeDouble(st.distanceM());
                 out.writeDouble(st.speedKmh());
             }
-            writeBoundedString(out, m.originName(), MAX_DMI_STRING_LENGTH);
-            writeBoundedString(out, m.destinationName(), MAX_DMI_STRING_LENGTH);
+            writeString(out, m.originName());
+            writeString(out, m.destinationName());
             out.writeInt(m.planningRangeM());
-            writeBoundedString(out, m.compatibilityStatus(), MAX_DMI_STRING_LENGTH);
+            writeString(out, m.compatibilityStatus());
             boolean hasSr = m.speedReadings() != null;
             out.writeBoolean(hasSr);
             if (hasSr) {
@@ -703,7 +689,7 @@ public final class CabInteractionProtocol {
                 out.writeDouble(lim.resistanceC());
                 out.writeDouble(lim.brakingMultiplier());
             }
-            if (!m.selectedSignalSource().isEmpty()) writeBoundedString(out, m.selectedSignalSource(), MAX_DMI_STRING_LENGTH);
+            if (!m.selectedSignalSource().isEmpty()) writeString(out, m.selectedSignalSource());
         }
 
         @Override
@@ -715,21 +701,21 @@ public final class CabInteractionProtocol {
             double decel = readFiniteDouble(in, "serviceDecel");
             double traction = readFiniteDouble(in, "traction");
             double brake = readFiniteDouble(in, "brake");
-            String station = readBoundedString(in, MAX_DMI_STRING_LENGTH);
-            String trainNo = readBoundedString(in, MAX_DMI_STRING_LENGTH);
-            String clock = readBoundedString(in, MAX_DMI_STRING_LENGTH);
-            String km = readBoundedString(in, MAX_DMI_STRING_LENGTH);
+            String station = readString(in);
+            String trainNo = readString(in);
+            String clock = readString(in);
+            String km = readString(in);
             CtcsProfile.Code code = readEnum(in, CtcsProfile.Code.class, "CtcsProfile.Code");
             boolean hasTarget = in.readBoolean();
             DmiState.TargetKind targetKind = readEnum(in, DmiState.TargetKind.class, "DmiState.TargetKind");
-            String targetName = readBoundedString(in, MAX_DMI_STRING_LENGTH);
+            String targetName = readString(in);
             double targetDist = readFiniteDouble(in, "targetDistanceM");
             double targetSpeed = readFiniteDouble(in, "targetSpeedKmh");
             if (hasTarget && (targetDist < 0.0 || targetSpeed < 0.0)) {
                 throw new IOException("Negative DMI target metric");
             }
             int targetCount = in.readInt();
-            if (targetCount < 0 || targetCount > MAX_SPEED_TARGETS) {
+            if (targetCount < 0 || targetCount > in.available() / (2 * Double.BYTES)) {
                 throw new IOException("Invalid speed target count: " + targetCount);
             }
             List<CtcsProfile.SpeedTarget> targets = new ArrayList<>(targetCount);
@@ -738,10 +724,10 @@ public final class CabInteractionProtocol {
                         readFiniteDouble(in, "speedTarget.distanceM"),
                         readFiniteDouble(in, "speedTarget.speedKmh")));
             }
-            String origin = readBoundedString(in, MAX_DMI_STRING_LENGTH);
-            String dest = readBoundedString(in, MAX_DMI_STRING_LENGTH);
+            String origin = readString(in);
+            String dest = readString(in);
             int planningRange = in.readInt();
-            String compat = readBoundedString(in, MAX_DMI_STRING_LENGTH);
+            String compat = readString(in);
             DmiSpeedReadings sr = null;
             if (in.readBoolean()) {
                 DmiSpeedReadings.Monitor monitor =
@@ -764,7 +750,7 @@ public final class CabInteractionProtocol {
                         readFiniteDouble(in, "brakingMultiplier"));
             }
             // Snapshots from before source labels end immediately after the braking parameters.
-            String source = in.available() == 0 ? "" : readBoundedString(in, MAX_DMI_STRING_LENGTH);
+            String source = in.available() == 0 ? "" : readString(in);
             return new DmiSnapshotMsg(
                     tid, speed, mode, lineLimit, decel, traction, brake,
                     station, trainNo, clock, km, code,
@@ -778,18 +764,11 @@ public final class CabInteractionProtocol {
         if (safe.length() > maxChars) {
             throw new IOException("String exceeds max length " + maxChars + ": " + safe.length());
         }
-        byte[] b = safe.getBytes(StandardCharsets.UTF_8);
-        out.writeInt(b.length);
-        out.write(b);
+        writeString(out, safe);
     }
 
     private static String readBoundedString(DataInputStream in, int maxChars) throws IOException {
-        int byteLen = in.readInt();
-        long maxBytes = (long) maxChars * 4L;
-        if (byteLen < 0 || byteLen > maxBytes || byteLen > in.available()) {
-            throw new EOFException("Invalid bounded string byte length: " + byteLen);
-        }
-        String decoded = new String(in.readNBytes(byteLen), StandardCharsets.UTF_8);
+        String decoded = readString(in, maxChars * 4);
         if (decoded.length() > maxChars) {
             throw new IOException("String exceeds max char length " + maxChars + ": " + decoded.length());
         }

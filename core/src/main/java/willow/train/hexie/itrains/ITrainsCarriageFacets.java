@@ -1303,7 +1303,7 @@ public final class ITrainsCarriageFacets {
 
         if (running && runningBogeys != null && !runningBogeys.isEmpty()) {
             boolean[] claimed = new boolean[sorted.size()];
-            for (int defIdx = 0; defIdx < runningBogeys.size() && outOrdered.size() < BogeyData.MAX_BOGEYS; defIdx++) {
+            for (int defIdx = 0; defIdx < runningBogeys.size(); defIdx++) {
                 BogeyDefinition def = runningBogeys.get(defIdx);
                 if (def == null) continue;
                 int matchedIdx = findMatchingBogeyTarget(def, sorted, claimed);
@@ -1314,8 +1314,8 @@ public final class ITrainsCarriageFacets {
                     outOrdered.add(target);
                 }
             }
-            // Append any remaining discovered bogeys deterministically up to MAX_BOGEYS
-            for (int i = 0; i < sorted.size() && outOrdered.size() < BogeyData.MAX_BOGEYS; i++) {
+            // Append any remaining discovered bogeys deterministically.
+            for (int i = 0; i < sorted.size(); i++) {
                 if (!claimed[i]) {
                     outOrdered.add(sorted.get(i));
                 }
@@ -1323,10 +1323,7 @@ public final class ITrainsCarriageFacets {
             return;
         }
 
-        int cap = Math.min(BogeyData.MAX_BOGEYS, sorted.size());
-        for (int i = 0; i < cap; i++) {
-            outOrdered.add(sorted.get(i));
-        }
+        outOrdered.addAll(sorted);
     }
 
     /**

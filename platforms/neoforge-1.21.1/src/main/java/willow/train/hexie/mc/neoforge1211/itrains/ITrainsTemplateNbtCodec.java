@@ -626,7 +626,7 @@ public final class ITrainsTemplateNbtCodec {
                 ? tag.getInt("EmblemColor") : EndFace25gData.DEFAULT_RED;
         List<String> ends = new ArrayList<>();
         ListTag endList = tag.getList("EndNumbers", Tag.TAG_STRING);
-        for (int i = 0; i < Math.min(EndFace25gData.MAX_END_FACES, endList.size()); i++) {
+        for (int i = 0; i < endList.size(); i++) {
             ends.add(endList.getString(i));
         }
         return new EndFace25gData(
@@ -682,7 +682,7 @@ public final class ITrainsTemplateNbtCodec {
             units[i] = buf.readUtf(EndFace25gData.MAX_FIELD_LEN);
         }
         int color = buf.readInt();
-        int endCount = PacketBuffers.readCount(buf, 0, EndFace25gData.MAX_END_FACES);
+        int endCount = PacketBuffers.readCount(buf, 0, buf.readableBytes());
         List<String> ends = new ArrayList<>(endCount);
         for (int i = 0; i < endCount; i++) {
             ends.add(buf.readUtf(EndFace25gData.MAX_FIELD_LEN));
@@ -806,8 +806,7 @@ public final class ITrainsTemplateNbtCodec {
         List<BogeyEntryData> list = new ArrayList<>();
         if (tag.contains("Entries", Tag.TAG_LIST)) {
             ListTag raw = tag.getList("Entries", Tag.TAG_COMPOUND);
-            int cap = Math.min(BogeyData.MAX_BOGEYS, raw.size());
-            for (int i = 0; i < cap; i++) {
+            for (int i = 0; i < raw.size(); i++) {
                 list.add(readBogeyEntryNbt(raw.getCompound(i)));
             }
         }
@@ -827,7 +826,8 @@ public final class ITrainsTemplateNbtCodec {
     public static BogeyData readBogeyBuf(FriendlyByteBuf buf) {
         Objects.requireNonNull(buf, "buf");
         int height = buf.readVarInt();
-        int count = PacketBuffers.readCount(buf, 0, BogeyData.MAX_BOGEYS);
+        // At least a VarInt, two flags and a string length per bogey.
+        int count = PacketBuffers.readCount(buf, 0, buf.readableBytes() / 4);
         List<BogeyEntryData> list = new ArrayList<>(count);
         for (int i = 0; i < count; i++) {
             list.add(readBogeyEntryBuf(buf));

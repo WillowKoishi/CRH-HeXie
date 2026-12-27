@@ -45,12 +45,12 @@ public abstract class HexieBlockEntity extends BlockEntity {
     public CompoundTag getUpdateTag(HolderLookup.Provider registries) {
         CompoundTag tag = new CompoundTag();
         write(tag, registries, true);
-        return tag;
+        return LargeBlockEntityUpdates.publish(this, tag);
     }
 
     @Override
     public void handleUpdateTag(CompoundTag tag, HolderLookup.Provider registries) {
-        read(tag, registries, true);
+        if (!LargeBlockEntityUpdates.requestIfDeferred(this, tag)) read(tag, registries, true);
     }
 
     @Override
@@ -62,7 +62,7 @@ public abstract class HexieBlockEntity extends BlockEntity {
     public void onDataPacket(Connection connection, ClientboundBlockEntityDataPacket packet,
                              HolderLookup.Provider registries) {
         CompoundTag tag = packet.getTag();
-        if (tag != null) read(tag, registries, true);
+        if (tag != null) handleUpdateTag(tag, registries);
     }
 
     public void notifyUpdate() {

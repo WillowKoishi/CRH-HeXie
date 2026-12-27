@@ -16,7 +16,7 @@ import willow.train.hexie.custom.sticker.StickerData.StickerMode;
 
 /**
  * Free Sticker Tool ({@code window_sticker} = parametric cutout window, {@code custom_sticker} = image decal).
- * Right-clicking a bare block face directly places with configured parameters (Ctrl enables 16x16 snap);
+ * Right-clicking a bare block face directly places with configured parameters (Ctrl snaps windows only);
  * right-clicking an existing window enters Free-Camera Edit Mode; right-clicking air or sneaking opens settings.
  */
 public class CustomStickerItem extends Item {
@@ -75,7 +75,9 @@ public class CustomStickerItem extends Item {
                         ? "tooltip.hexie.sticker.window.air"
                         : "tooltip.hexie.sticker.decal.air")
                 .withStyle(ChatFormatting.GRAY));
-        tooltip.add(Component.translatable("tooltip.hexie.sticker.place_hint")
+        tooltip.add(Component.translatable(mode == StickerMode.WINDOW
+                        ? "tooltip.hexie.sticker.place_hint"
+                        : "tooltip.hexie.sticker.decal.place_hint")
                 .withStyle(ChatFormatting.GRAY));
         tooltip.add(Component.translatable(mode == StickerMode.WINDOW
                         ? "tooltip.hexie.sticker.window.edit_hint"

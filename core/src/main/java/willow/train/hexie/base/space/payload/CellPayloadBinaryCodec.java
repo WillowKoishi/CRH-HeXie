@@ -20,6 +20,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import willow.train.hexie.base.network.PacketIO;
 import willow.train.hexie.base.asset.AssetHash;
 import willow.train.hexie.base.math.Point3;
 import willow.train.hexie.base.space.payload.CouplerCellData.AdapterRecord;
@@ -69,8 +70,6 @@ import willow.train.hexie.base.spatial.model.Face;
  */
 public final class CellPayloadBinaryCodec {
     public static final int MAX_STRING_BYTES = 65_536;
-    public static final int MAX_COLLECTION_SIZE = 4_096;
-    public static final int MAX_OPAQUE_BYTES = OpaqueNbtFallback.MAX_BYTES;
 
     private CellPayloadBinaryCodec() {}
 
@@ -410,9 +409,9 @@ public final class CellPayloadBinaryCodec {
     }
 
     private static void writeAdapter(DataOutput out, AdapterRecord a) throws IOException {
-        writeUtf(out, a.itemId(), 256);
-        writeUtf(out, a.firstModel(), 256);
-        writeUtf(out, a.secondModel(), 256);
+        writeUtf(out, a.itemId());
+        writeUtf(out, a.firstModel());
+        writeUtf(out, a.secondModel());
         out.writeDouble(a.thickness());
         out.writeDouble(a.offset().x());
         out.writeDouble(a.offset().y());
@@ -425,9 +424,9 @@ public final class CellPayloadBinaryCodec {
     }
 
     private static AdapterRecord readAdapter(DataInput in, boolean isLayer) throws IOException {
-        String itemId = readUtf(in, 256);
-        String firstModel = readUtf(in, 256);
-        String secondModel = readUtf(in, 256);
+        String itemId = readUtf(in);
+        String firstModel = readUtf(in);
+        String secondModel = readUtf(in);
         double thickness = in.readDouble();
         Point3 offset = new Point3(in.readDouble(), in.readDouble(), in.readDouble());
         int layerCount = in.readInt();
@@ -484,7 +483,7 @@ public final class CellPayloadBinaryCodec {
             writeUtf(out, entry.getKey(), ConsoleCellData.MAX_CONTROL_KEY_LENGTH * 4);
             out.writeInt(entry.getValue());
         }
-        writeBytes(out, c.pendingTimetableOpaque(), ConsoleCellData.MAX_TIMETABLE_BYTES);
+        writeBytes(out, c.pendingTimetableOpaque());
     }
 
     private static ConsoleCellData readConsole(DataInput in) throws IOException {
@@ -499,14 +498,14 @@ public final class CellPayloadBinaryCodec {
         boolean emergencyHandle = in.readBoolean();
         boolean emergencyLatched = in.readBoolean();
         boolean brakeReleased = in.readBoolean();
-        int count = readCount(in, ConsoleCellData.MAX_CONTROL_ENTRIES, "ConsoleCellData controls");
-        Map<String, Integer> controls = new LinkedHashMap<>(count);
+        int count = readCount(in, "ConsoleCellData controls");
+        Map<String, Integer> controls = new LinkedHashMap<>();
         for (int i = 0; i < count; i++) {
             String key = readUtf(in, ConsoleCellData.MAX_CONTROL_KEY_LENGTH * 4);
             int val = in.readInt();
             controls.put(key, val);
         }
-        byte[] timetable = readBytes(in, ConsoleCellData.MAX_TIMETABLE_BYTES);
+        byte[] timetable = readBytes(in);
         return new ConsoleCellData(enabled, automatic, simple, power, brake, reverser,
                 serviceBrake, parking, emergencyHandle, emergencyLatched, brakeReleased,
                 controls, timetable);
@@ -518,7 +517,7 @@ public final class CellPayloadBinaryCodec {
 
     private static void writeCustomConsole(DataOutput out, CustomConsoleCellData cc) throws IOException {
         writeConsole(out, cc.cabState());
-        writeBytes(out, cc.configBytes(), CustomConsoleCellData.MAX_CONFIG_BYTES);
+        writeBytes(out, cc.configBytes());
         Set<AssetHash> assets = cc.assetHashes();
         out.writeInt(assets.size());
         for (AssetHash hash : assets) {
@@ -528,9 +527,9 @@ public final class CellPayloadBinaryCodec {
 
     private static CustomConsoleCellData readCustomConsole(DataInput in) throws IOException {
         ConsoleCellData cab = readConsole(in);
-        byte[] configBytes = readBytes(in, CustomConsoleCellData.MAX_CONFIG_BYTES);
-        int assetCount = readCount(in, CustomConsoleCellData.MAX_ASSETS, "CustomConsoleCellData assets");
-        Set<AssetHash> assets = new LinkedHashSet<>(assetCount);
+        byte[] configBytes = readBytes(in);
+        int assetCount = readCount(in, "CustomConsoleCellData assets");
+        Set<AssetHash> assets = new LinkedHashSet<>();
         for (int i = 0; i < assetCount; i++) {
             String hex = readUtf(in, 128);
             if (AssetHash.isValidHex(hex)) {
@@ -574,10 +573,10 @@ public final class CellPayloadBinaryCodec {
         } else if (s instanceof VehicleMarkingPanel vm) {
             writeUtf(out, vm.carriageNumber(), 32);
             for (int i = 0; i < VehicleMarkingPanel.EMU_FIELD_COUNT; i++) {
-                writeUtf(out, vm.fields().get(i), 512);
+                writeUtf(out, vm.fields().get(i));
             }
             for (int i = 0; i < VehicleMarkingPanel.SERIES25_FIELD_COUNT; i++) {
-                writeUtf(out, vm.series25Fields().get(i), 512);
+                writeUtf(out, vm.series25Fields().get(i));
             }
             out.writeByte(vm.markingStyle().ordinal());
             out.writeInt(vm.markingColor());
@@ -631,11 +630,11 @@ public final class CellPayloadBinaryCodec {
                 String carriageNumber = readUtf(in, 32);
                 List<String> fields = new ArrayList<>(VehicleMarkingPanel.EMU_FIELD_COUNT);
                 for (int i = 0; i < VehicleMarkingPanel.EMU_FIELD_COUNT; i++) {
-                    fields.add(readUtf(in, 512));
+                    fields.add(readUtf(in));
                 }
                 List<String> s25 = new ArrayList<>(VehicleMarkingPanel.SERIES25_FIELD_COUNT);
                 for (int i = 0; i < VehicleMarkingPanel.SERIES25_FIELD_COUNT; i++) {
-                    s25.add(readUtf(in, 512));
+                    s25.add(readUtf(in));
                 }
                 MarkingStyle style = readEnumUnchecked(in, MarkingStyle.class, "MarkingStyle");
                 int markingColor = in.readInt();
@@ -853,7 +852,7 @@ public final class CellPayloadBinaryCodec {
     // -------------------------------------------------------------------------
 
     private static void writeModelWorkbench(DataOutput out, ModelWorkbenchCellData w) throws IOException {
-        // The immutable payload already selected a lossless version and bounded both lists.
+        // The immutable payload has already selected the lossless wire version.
         out.writeInt(w.version());
         out.writeBoolean(w.doorOpen());
         out.writeInt(w.roots().size());
@@ -871,12 +870,12 @@ public final class CellPayloadBinaryCodec {
     private static ModelWorkbenchCellData readModelWorkbench(DataInput in) throws IOException {
         int version = in.readInt();
         boolean doorOpen = in.readBoolean();
-        int rootCount = readCount(in, ModelWorkbenchCellData.MAX_ROOTS, "ModelWorkbench roots");
+        int rootCount = readCount(in, "ModelWorkbench roots");
         List<WorkbenchNode> roots = rootCount == 0 ? List.of() : new ArrayList<>(Math.min(rootCount, 64));
         for (int i = 0; i < rootCount; i++) {
             roots.add(readWorkbenchNode(in, 0, version));
         }
-        int offsetCount = readCount(in, ModelWorkbenchCellData.MAX_SPAWNED_COLLIDERS, "ModelWorkbench collider offsets");
+        int offsetCount = readCount(in, "ModelWorkbench collider offsets");
         List<Cell> offsets = offsetCount == 0 ? List.of() : new ArrayList<>(Math.min(offsetCount, 256));
         for (int i = 0; i < offsetCount; i++) {
             offsets.add(new Cell(in.readInt(), in.readInt(), in.readInt()));
@@ -893,14 +892,11 @@ public final class CellPayloadBinaryCodec {
         return readWorkbenchNode(in, depth, 5);
     }
 
-    private static void writeCollisionBoxes(DataOutput out, List<CollisionBox> boxes, String label) throws IOException {
-        if (boxes.size() > WorkbenchNode.MAX_COLLISION_BOXES) {
-            throw new IOException(label + " count exceeded: " + boxes.size());
-        }
+    private static void writeCollisionBoxes(DataOutput out, List<CollisionBox> boxes) throws IOException {
         out.writeInt(boxes.size());
         for (CollisionBox box : boxes) {
-            writeUtf(out, box.id(), 192);
-            writeUtf(out, box.name(), 512);
+            writeUtf(out, box.id());
+            writeUtf(out, box.name());
             out.writeFloat(box.minX()); out.writeFloat(box.minY()); out.writeFloat(box.minZ());
             out.writeFloat(box.maxX()); out.writeFloat(box.maxY()); out.writeFloat(box.maxZ());
             out.writeBoolean(box.enabled());
@@ -908,12 +904,12 @@ public final class CellPayloadBinaryCodec {
     }
 
     private static List<CollisionBox> readCollisionBoxes(DataInput in, String label) throws IOException {
-        int count = readCount(in, WorkbenchNode.MAX_COLLISION_BOXES, label);
+        int count = readCount(in, label);
         if (count == 0) return List.of();
-        List<CollisionBox> boxes = new ArrayList<>(count);
+        List<CollisionBox> boxes = new ArrayList<>(Math.min(count, 64));
         for (int i = 0; i < count; i++) {
             boxes.add(new CollisionBox(
-                    readUtf(in, 192), readUtf(in, 512),
+                    readUtf(in), readUtf(in),
                     in.readFloat(), in.readFloat(), in.readFloat(),
                     in.readFloat(), in.readFloat(), in.readFloat(),
                     in.readBoolean()));
@@ -925,8 +921,8 @@ public final class CellPayloadBinaryCodec {
         if (depth < 0 || depth > WorkbenchNode.MAX_DEPTH) {
             throw new IOException("WorkbenchNode depth exceeded: " + depth);
         }
-        writeUtf(out, n.id(), 192);
-        writeUtf(out, n.name(), 1024);
+        writeUtf(out, n.id());
+        writeUtf(out, n.name());
         out.writeBoolean(n.group());
         out.writeBoolean(n.visible());
         out.writeBoolean(n.locked());
@@ -934,16 +930,13 @@ public final class CellPayloadBinaryCodec {
         out.writeFloat(n.rotX()); out.writeFloat(n.rotY()); out.writeFloat(n.rotZ());
         out.writeFloat(n.scaleX()); out.writeFloat(n.scaleY()); out.writeFloat(n.scaleZ());
         out.writeFloat(n.pivotX()); out.writeFloat(n.pivotY()); out.writeFloat(n.pivotZ());
-        writeUtf(out, n.meshHash(), 128);
-        writeUtf(out, n.textureHash(), 128);
-        writeUtf(out, n.sourceFormat(), 64);
+        writeUtf(out, n.meshHash());
+        writeUtf(out, n.textureHash());
+        writeUtf(out, n.sourceFormat());
         out.writeByte(n.nodeType().ordinal());
         out.writeInt(n.doorDurationTicks());
 
         List<DoorKeyframe> keyframes = n.doorKeyframes();
-        if (keyframes.size() > WorkbenchNode.MAX_KEYFRAMES) {
-            throw new IOException("WorkbenchNode doorKeyframes count exceeded: " + keyframes.size());
-        }
         out.writeInt(keyframes.size());
         for (DoorKeyframe kf : keyframes) {
             out.writeFloat(kf.time());
@@ -951,9 +944,9 @@ public final class CellPayloadBinaryCodec {
             out.writeFloat(kf.rotX()); out.writeFloat(kf.rotY()); out.writeFloat(kf.rotZ());
         }
 
-        writeCollisionBoxes(out, n.collisionBoxes(), "WorkbenchNode collisionBoxes");
+        writeCollisionBoxes(out, n.collisionBoxes());
         if (wireVersion >= 2) {
-            writeCollisionBoxes(out, n.doorInteractBoxes(), "WorkbenchNode doorInteractBoxes");
+            writeCollisionBoxes(out, n.doorInteractBoxes());
         }
 
         if (wireVersion >= 3) {
@@ -980,7 +973,7 @@ public final class CellPayloadBinaryCodec {
             CouplerSpec cs = n.nodeType() == NodeType.COUPLER ? n.couplerSpec() : null;
             if (cs != null) {
                 out.writeBoolean(true);
-                writeUtf(out, cs.couplerModelId(), 192);
+                writeUtf(out, cs.couplerModelId());
                 out.writeByte(cs.facing().ordinal());
                 out.writeFloat(cs.pivotX()); out.writeFloat(cs.pivotY()); out.writeFloat(cs.pivotZ());
                 out.writeFloat(cs.contactX()); out.writeFloat(cs.contactY()); out.writeFloat(cs.contactZ());
@@ -991,9 +984,6 @@ public final class CellPayloadBinaryCodec {
         }
 
         List<WorkbenchNode> children = n.children();
-        if (children.size() > WorkbenchNode.MAX_CHILDREN) {
-            throw new IOException("WorkbenchNode children count exceeded: " + children.size());
-        }
         if (depth >= WorkbenchNode.MAX_DEPTH && !children.isEmpty()) {
             throw new IOException("WorkbenchNode children exceed max depth " + WorkbenchNode.MAX_DEPTH);
         }
@@ -1007,8 +997,8 @@ public final class CellPayloadBinaryCodec {
         if (depth < 0 || depth > WorkbenchNode.MAX_DEPTH) {
             throw new IllegalArgumentException("WorkbenchNode depth exceeded: " + depth);
         }
-        String id = readUtf(in, 192);
-        String name = readUtf(in, 1024);
+        String id = readUtf(in);
+        String name = readUtf(in);
         boolean group = in.readBoolean();
         boolean visible = in.readBoolean();
         boolean locked = in.readBoolean();
@@ -1016,14 +1006,14 @@ public final class CellPayloadBinaryCodec {
         float rx = in.readFloat(), ry = in.readFloat(), rz = in.readFloat();
         float sx = in.readFloat(), sy = in.readFloat(), sz = in.readFloat();
         float vx = in.readFloat(), vy = in.readFloat(), vz = in.readFloat();
-        String meshHash = readUtf(in, 128);
-        String textureHash = readUtf(in, 128);
-        String sourceFormat = readUtf(in, 64);
+        String meshHash = readUtf(in);
+        String textureHash = readUtf(in);
+        String sourceFormat = readUtf(in);
         NodeType nodeType = readEnumUnchecked(in, NodeType.class, "NodeType");
         int doorDuration = in.readInt();
 
-        int kfCount = readCount(in, WorkbenchNode.MAX_KEYFRAMES, "WorkbenchNode doorKeyframes");
-        List<DoorKeyframe> kfs = kfCount == 0 ? List.of() : new ArrayList<>(kfCount);
+        int kfCount = readCount(in, "WorkbenchNode doorKeyframes");
+        List<DoorKeyframe> kfs = kfCount == 0 ? List.of() : new ArrayList<>(Math.min(kfCount, 64));
         for (int i = 0; i < kfCount; i++) {
             kfs.add(new DoorKeyframe(
                     in.readFloat(),
@@ -1057,7 +1047,7 @@ public final class CellPayloadBinaryCodec {
             float lampIntensity = in.readFloat();
             lampSpec = new LampSpec(lm, lampIntensity);
             if (in.readBoolean()) {
-                String modelId = readUtf(in, 192);
+                String modelId = readUtf(in);
                 Face facing = readEnumUnchecked(in, Face.class, "Face");
                 float cpx = in.readFloat(), cpy = in.readFloat(), cpz = in.readFloat();
                 float ccx = in.readFloat(), ccy = in.readFloat(), ccz = in.readFloat();
@@ -1068,7 +1058,7 @@ public final class CellPayloadBinaryCodec {
             }
         }
 
-        int chCount = readCount(in, WorkbenchNode.MAX_CHILDREN, "WorkbenchNode children");
+        int chCount = readCount(in, "WorkbenchNode children");
         if (depth >= WorkbenchNode.MAX_DEPTH && chCount > 0) {
             throw new IllegalArgumentException("WorkbenchNode children exceed max depth " + WorkbenchNode.MAX_DEPTH);
         }
@@ -1113,9 +1103,6 @@ public final class CellPayloadBinaryCodec {
     }
 
     private static void writeAabbList(DataOutput out, List<AABB> boxes) throws IOException {
-        if (boxes.size() > WorkbenchColliderCellData.MAX_BOXES) {
-            throw new IOException("WorkbenchCollider boxes count exceeded: " + boxes.size());
-        }
         out.writeInt(boxes.size());
         for (AABB b : boxes) {
             if (!Double.isFinite(b.minX()) || !Double.isFinite(b.minY()) || !Double.isFinite(b.minZ())
@@ -1132,7 +1119,7 @@ public final class CellPayloadBinaryCodec {
     }
 
     private static List<AABB> readAabbList(DataInput in, String label) throws IOException {
-        int count = readCount(in, WorkbenchColliderCellData.MAX_BOXES, label);
+        int count = readCount(in, label);
         List<AABB> boxes = count == 0 ? List.of() : new ArrayList<>(Math.min(count, 64));
         for (int i = 0; i < count; i++) {
             double x0 = in.readDouble(), y0 = in.readDouble(), z0 = in.readDouble();
@@ -1170,13 +1157,13 @@ public final class CellPayloadBinaryCodec {
     // -------------------------------------------------------------------------
 
     private static void writeOpaqueNbt(DataOutput out, OpaqueNbtFallback o) throws IOException {
-        writeUtf(out, o.blockEntityTypeId(), 1024);
-        writeBytes(out, o.gzippedNbt(), OpaqueNbtFallback.MAX_BYTES);
+        writeUtf(out, o.blockEntityTypeId());
+        writeBytes(out, o.gzippedNbt());
     }
 
     private static OpaqueNbtFallback readOpaqueNbt(DataInput in) throws IOException {
-        String typeId = readUtf(in, 1024);
-        byte[] bytes = readBytes(in, OpaqueNbtFallback.MAX_BYTES);
+        String typeId = readUtf(in);
+        byte[] bytes = readBytes(in);
         return new OpaqueNbtFallback(typeId, bytes);
     }
 
@@ -1257,7 +1244,7 @@ public final class CellPayloadBinaryCodec {
         out.writeLong(f.placementId().getMostSignificantBits());
         out.writeLong(f.placementId().getLeastSignificantBits());
         if (f.layer() != 0) out.writeLong(f.layer());
-        writeUtf(out, f.partKey(), 1024);
+        writeUtf(out, f.partKey());
         f.mesh().write(out);
     }
 
@@ -1272,7 +1259,7 @@ public final class CellPayloadBinaryCodec {
                 in.readFloat(), in.readFloat(), in.readFloat(), 0, 0);
         UUID placement = new UUID(in.readLong(), in.readLong());
         long layer = layered ? in.readLong() : 0;
-        var patch = new DecalFragment(placement, readUtf(in, 1024), DecalFragment.Mesh.read(in), layer);
+        var patch = new DecalFragment(placement, readUtf(in), DecalFragment.Mesh.read(in), layer);
         return new StickerAttachmentPayload(id, StickerAttachmentPayload.Kind.DECAL, facing, anchor,
                 WindowParams.DEFAULT, decal, revision, patch);
     }
@@ -1330,19 +1317,44 @@ public final class CellPayloadBinaryCodec {
     }
 
     private static void writeOpaqueAttachment(DataOutput out, OpaqueAttachmentPayload o) throws IOException {
-        writeUtf(out, o.kindId(), 512);
-        writeBytes(out, o.data(), OpaqueAttachmentPayload.MAX_BYTES);
+        writeUtf(out, o.kindId());
+        writeBytes(out, o.data());
     }
 
     private static OpaqueAttachmentPayload readOpaqueAttachment(DataInput in) throws IOException {
-        String kindId = readUtf(in, 512);
-        byte[] data = readBytes(in, OpaqueAttachmentPayload.MAX_BYTES);
+        String kindId = readUtf(in);
+        byte[] data = readBytes(in);
         return new OpaqueAttachmentPayload(kindId, data);
     }
 
     // -------------------------------------------------------------------------
     // Primitive bounded I/O helpers
     // -------------------------------------------------------------------------
+
+    private static void writeUtf(DataOutput out, String s) throws IOException {
+        PacketIO.writeString(out, s == null ? "" : s);
+    }
+
+    private static String readUtf(DataInput in) throws IOException {
+        return PacketIO.readString(in);
+    }
+
+    private static void writeBytes(DataOutput out, byte[] data) throws IOException {
+        out.writeInt(data.length);
+        out.write(data);
+    }
+
+    private static byte[] readBytes(DataInput in) throws IOException {
+        return PacketIO.readBytes(in, in.readInt());
+    }
+
+    // Callers grow their collections as records are consumed. The input may be a gzip
+    // stream, where available() does not reflect the number of remaining records.
+    private static int readCount(DataInput in, String label) throws IOException {
+        int count = in.readInt();
+        if (count < 0) throw new IOException("Negative " + label + " count: " + count);
+        return count;
+    }
 
     private static void writeUtf(DataOutput out, String s, int maxBytes) throws IOException {
         String safe = s == null ? "" : s;
@@ -1370,9 +1382,8 @@ public final class CellPayloadBinaryCodec {
     }
 
     private static void writeBytes(DataOutput out, byte[] data, int maxBytes) throws IOException {
-        int cap = Math.min(maxBytes, MAX_OPAQUE_BYTES);
-        if (data.length > cap) {
-            throw new IOException("Byte array exceeds max length " + cap + ": " + data.length);
+        if (data.length > maxBytes) {
+            throw new IOException("Byte array exceeds max length " + maxBytes + ": " + data.length);
         }
         out.writeInt(data.length);
         if (data.length > 0) {
@@ -1381,23 +1392,13 @@ public final class CellPayloadBinaryCodec {
     }
 
     private static byte[] readBytes(DataInput in, int maxBytes) throws IOException {
-        int cap = Math.min(maxBytes, MAX_OPAQUE_BYTES);
         int len = in.readInt();
-        if (len < 0 || len > cap) {
-            throw new IOException("Byte array length out of bounds (max=" + cap + "): " + len);
+        if (len < 0 || len > maxBytes) {
+            throw new IOException("Byte array length out of bounds (max=" + maxBytes + "): " + len);
         }
         if (len == 0) return new byte[0];
         byte[] bytes = new byte[len];
         in.readFully(bytes);
         return bytes;
-    }
-
-    private static int readCount(DataInput in, int max, String label) throws IOException {
-        int cap = Math.min(max, MAX_COLLECTION_SIZE);
-        int count = in.readInt();
-        if (count < 0 || count > cap) {
-            throw new IllegalArgumentException(label + " count out of bounds (max=" + cap + "): " + count);
-        }
-        return count;
     }
 }

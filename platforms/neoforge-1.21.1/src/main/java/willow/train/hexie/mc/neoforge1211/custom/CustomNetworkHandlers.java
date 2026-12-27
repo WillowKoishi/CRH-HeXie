@@ -1116,7 +1116,10 @@ public final class CustomNetworkHandlers {
     }
 
     public static boolean sendProjection(DecalPlacement placement) {
-        return ImageTransfers.projection(DecalPlacement.CODEC.encode(placement));
+        byte[] edit = DecalPlacement.CODEC.encode(placement);
+        return edit.length <= ImageTransfers.SLICED_PROJECTION_BYTES
+                ? ImageTransfers.projection(edit)
+                : sendAfterUploads(CustomNetOps.DECAL_PROJECTION_C2S, edit);
     }
 
     public static boolean eraseProjection(UUID id) {
@@ -1126,18 +1129,25 @@ public final class CustomNetworkHandlers {
 
     private static void handleProjection(ServerPlayer player, byte[] payload) {
         // Confirmation captures the tool and all bindings on the client. Delivery can span many ticks.
-        if (!canBuild(player) || payload.length > ImageTransfers.FRAME_BYTES) return;
-        var part = decodeSafe(player, "DECAL_PROJECTION_C2S", payload, CustomBinaryCodec::decodeAssetChunkDownload);
-        if (part == null) return;
+        if (!canBuild(player)) return;
+        // Legacy asset slices are at most FRAME_BYTES. Larger edits arrive whole after
+        // network reassembly. Both paths use the same ordered worker and placement checks.
+        boolean whole = payload.length > ImageTransfers.SLICED_PROJECTION_BYTES;
+        if (!whole && payload.length > ImageTransfers.FRAME_BYTES) return;
         var session = ImageTransfers.server(player);
         UUID id = player.getUUID();
         var level = player.serverLevel();
         session.accept(session.incoming.submit(null, payload.length, () -> {
-            var result = session.edits.acceptChunk(id, part.hash(), part.chunkIndex(), part.totalChunks(),
-                    part.data(), System.currentTimeMillis());
-            if (!result.accepted()) return Stream.of(Frame.action(session::reject));
-            if (!result.completed()) return Stream.empty();
-            var placement = DecalPlacement.CODEC.decode(result.assembled());
+            byte[] edit = payload;
+            if (!whole) {
+                var part = CustomBinaryCodec.decodeAssetChunkDownload(payload);
+                var result = session.edits.acceptChunk(id, part.hash(), part.chunkIndex(), part.totalChunks(),
+                        part.data(), System.currentTimeMillis());
+                if (!result.accepted()) return Stream.of(Frame.action(session::reject));
+                if (!result.completed()) return Stream.empty();
+                edit = result.assembled();
+            }
+            var placement = DecalPlacement.CODEC.decode(edit);
             return Stream.of(Frame.action(() -> {
                 if (player.serverLevel() != level || player.isRemoved()) return;
                 String hash = placement.image().imageHash();

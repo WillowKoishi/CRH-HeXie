@@ -31,6 +31,7 @@ import willow.train.hexie.mc.neoforge1211.base.HexieEffects;
 import willow.train.hexie.mc.neoforge1211.base.HexieSeatEntity;
 import willow.train.hexie.mc.neoforge1211.base.HexieSounds;
 import willow.train.hexie.mc.neoforge1211.base.HexieWrenchable;
+import willow.train.hexie.mc.neoforge1211.base.LargeBlockEntityUpdates;
 import willow.train.hexie.mc.neoforge1211.base.NeoForgeBaseRegistries;
 import willow.train.hexie.mc.neoforge1211.base.RecipeInit;
 import willow.train.hexie.mc.neoforge1211.base.RecipeSerializerInit;
@@ -100,6 +101,7 @@ public final class HexieNeoForgeMod {
         NeoForgeNetworkChannel networkChannel = new NeoForgeNetworkChannel();
         modBus.addListener(networkChannel::onRegisterPayloads);
         HexieCore.initialize(networkChannel);
+        LargeBlockEntityUpdates.register();
 
         NeoForgeConsistRuntimeBridge.registerLifecycleAndNetwork();
         NeoForgeCabBridge.registerNetwork();

@@ -836,11 +836,9 @@ public final class TrackNetwork implements ExternalTrackSink, SignalAnchorFeed, 
         return walkForward(fromEdge, maxMeters, blockedEdgeIds, profile, turnoutBackend, 0);
     }
 
-    private static final int MAX_WALK_STEPS = 4096;
-
     /**
      * Walks up to {@code maxMeters} forward from {@code fromEdge} along connected continuations,
-     * allowing closed loops to wrap cleanly up to {@code maxMeters} (guarded by {@link #MAX_WALK_STEPS}),
+     * allowing closed loops to wrap while traversal still advances toward {@code maxMeters},
      * with optional explicit {@code blockedEdgeIds}, vehicle profile, turnout backend, and manual steering.
      */
     public List<DirectedEdge> walkForward(
@@ -889,19 +887,38 @@ public final class TrackNetwork implements ExternalTrackSink, SignalAnchorFeed, 
         int steer = prepend ? -Integer.signum(manualSteer) : manualSteer;
         int planIndex = plan.indexOf(cur) + 1;
         double acc = 0.0;
-        while (acc < maxMeters && out.size() < MAX_WALK_STEPS) {
+        // Check repeated laps without keeping a visited set or imposing a segment limit on long lines.
+        DirectedEdge checkpoint = cur;
+        int checkpointSize = 0;
+        int checkpointPlan = planIndex;
+        double checkpointMeters = 0.0;
+        while (acc < maxMeters) {
             int choice = plannedExit(cur, plan, planIndex);
             DirectedEdge preferred = choice < 0 ? null : plan.get(choice);
             DirectedEdge next = nextContinuationInternal(
                     cur, profile, turnoutBackend, prepend, steer, preferred).orElse(null);
             if (next == null || (hasBlocked && blockedEdgeIds.contains(next.edgeId()))) break;
             double edgeLen = arcLength(next.edgeId()).length();
-            if (!Double.isFinite(edgeLen) || edgeLen <= 1e-9) break;
+            if (!Double.isFinite(edgeLen) || edgeLen <= 1e-9 || acc + edgeLen <= acc) break;
             if (next.equals(preferred)) planIndex = choice + 1;
             else if (planIndex < plan.size() && next.equals(plan.get(planIndex))) planIndex++;
             out.add(prepend ? next.reverse() : next);
             acc += edgeLen;
             cur = next;
+            int steps = out.size();
+            if (cur.equals(checkpoint) && planIndex == checkpointPlan && acc < maxMeters) {
+                // A near-zero loop with an extreme lookahead may need more route segments than
+                // can be materialised. Keep the complete lap in that degenerate case.
+                double remaining = (maxMeters - acc) / (acc - checkpointMeters) * (steps - checkpointSize);
+                if (remaining + steps > Integer.MAX_VALUE
+                        || (remaining + steps) * 64 > Runtime.getRuntime().maxMemory() / 8) break;
+            }
+            if ((steps & (steps - 1)) == 0) {
+                checkpoint = cur;
+                checkpointSize = steps;
+                checkpointPlan = planIndex;
+                checkpointMeters = acc;
+            }
         }
         if (prepend) Collections.reverse(out);
         return out;

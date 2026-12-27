@@ -44,6 +44,7 @@ public final class ITrainsDraftState {
 
     // Per-carriage UI sub-state (isolated across carriage switches)
     public int endFaceSubTab;
+    public int endFaceOffset;
     public int randomCodeIndex;
     public String randomMinStr = "300000";
     public String randomMaxStr = "399999";

@@ -23,9 +23,6 @@ import willow.train.hexie.base.network.PacketId;
  * (verbatim replacement for original {@code CouplerDefinitionsPacket}).
  */
 public final class CouplerDataProtocol {
-    /** Exact maximum UTF-8 JSON payload length (256 KiB), matching original {@code CouplerDefinitionsPacket}. */
-    public static final int MAX_LENGTH = 262_144;
-
     public static final PacketId SYNC_DEFINITIONS_S2C = PacketId.hexie("coupler_definitions");
 
     private CouplerDataProtocol() {}
@@ -34,11 +31,6 @@ public final class CouplerDataProtocol {
     public record SyncDefinitionsMsg(String json) {
         public SyncDefinitionsMsg {
             Objects.requireNonNull(json, "json");
-            byte[] utf8 = json.getBytes(StandardCharsets.UTF_8);
-            if (utf8.length > MAX_LENGTH) {
-                throw new IllegalArgumentException(
-                        "Coupler definitions JSON exceeds MAX_LENGTH (" + MAX_LENGTH + " bytes): " + utf8.length);
-            }
         }
     }
 
@@ -47,11 +39,7 @@ public final class CouplerDataProtocol {
         public byte[] encode(SyncDefinitionsMsg msg) {
             Objects.requireNonNull(msg, "msg");
             byte[] utf8 = msg.json().getBytes(StandardCharsets.UTF_8);
-            if (utf8.length > MAX_LENGTH) {
-                throw new IllegalArgumentException(
-                        "Coupler definitions JSON exceeds MAX_LENGTH (" + MAX_LENGTH + " bytes): " + utf8.length);
-            }
-            ByteArrayOutputStream baos = new ByteArrayOutputStream(4 + utf8.length);
+            ByteArrayOutputStream baos = new ByteArrayOutputStream(Math.addExact(Integer.BYTES, utf8.length));
             try (DataOutputStream out = new DataOutputStream(baos)) {
                 out.writeInt(utf8.length);
                 out.write(utf8);
@@ -66,10 +54,6 @@ public final class CouplerDataProtocol {
             Objects.requireNonNull(payload, "payload");
             try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(payload))) {
                 int len = in.readInt();
-                if (len < 0 || len > MAX_LENGTH) {
-                    throw new IllegalArgumentException(
-                            "Coupler definitions payload length out of bounds (0.." + MAX_LENGTH + "): " + len);
-                }
                 if (len != in.available()) {
                     throw new IllegalArgumentException(
                             "Coupler definitions payload length mismatch: declared=" + len + ", available=" + in.available());

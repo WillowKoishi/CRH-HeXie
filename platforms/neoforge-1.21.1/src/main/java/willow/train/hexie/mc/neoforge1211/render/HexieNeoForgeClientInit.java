@@ -72,6 +72,7 @@ import willow.train.hexie.signage.SignDataModels;
 import willow.train.hexie.base.spatial.model.Cell;
 import willow.train.hexie.base.spatial.model.Face;
 import willow.train.hexie.mc.neoforge1211.audio.HexieWillowAudioManager;
+import willow.train.hexie.mc.neoforge1211.base.LargeBlockEntityUpdates;
 import willow.train.hexie.mc.neoforge1211.base.NeoForgeBaseRegistries;
 import willow.train.hexie.mc.neoforge1211.builder.AssemblyBenchScreen;
 import willow.train.hexie.mc.neoforge1211.builder.McIntosh128KScreen;
@@ -116,6 +117,7 @@ public final class HexieNeoForgeClientInit {
     public static synchronized void install(IEventBus modBus) {
         if (consumer != null) return;
         HexieClient.install(modBus);
+        LargeBlockEntityUpdates.setClientLevel(() -> Minecraft.getInstance().level);
         NeoForgeSignMetricsProvider.install();
         consumer = new HexieV3NeoForgeRenderConsumer();
         consumer.attachToRenderer();

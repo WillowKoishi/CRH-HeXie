@@ -3,6 +3,7 @@ package willow.train.hexie.base.space.payload;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import willow.train.hexie.base.text.DisplayText;
 import willow.train.hexie.base.math.MathClamp;
 
 /**
@@ -277,7 +278,7 @@ public sealed interface SignageCellData extends CellPayload permits
             if (source != null) {
                 int n = Math.min(count, source.size());
                 for (int i = 0; i < n; i++) {
-                    out[i] = GroundStationSign.clean(source.get(i));
+                    out[i] = DisplayText.clean(source.get(i));
                 }
             }
             return List.of(out);

@@ -2075,7 +2075,7 @@ public final class CreateShadowTrainManager implements TrainMotionFeedbackSink, 
             CompoundTag portable = sanitizeNativeScheduleForArchive(sourceExec, server.registryAccess());
             if (portable != null) {
                 byte[] encoded = compressScheduleTag(portable);
-                if (encoded.length > 0 && encoded.length <= CrhArchive.TrainState.MAX_NATIVE_SCHEDULE_BYTES) {
+                if (encoded.length > 0) {
                     scheduleBytes = encoded;
                     scheduleFormat = NATIVE_SCHEDULE_FORMAT_V1;
                 }

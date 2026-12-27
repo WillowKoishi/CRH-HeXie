@@ -575,6 +575,10 @@ public final class StickerClientController {
         }
     }
 
+    public static String imageFilterKey(boolean enabled) {
+        return enabled ? "gui.hexie.sticker.projection_filtered" : "gui.hexie.sticker.projection_all";
+    }
+
     private static void onRenderGui(RenderGuiEvent.Post event) {
         Minecraft mc = Minecraft.getInstance();
         if (mc.screen != null || mc.player == null || mc.level == null) return;
@@ -598,6 +602,17 @@ public final class StickerClientController {
         GuiGraphics gui = event.getGuiGraphics();
         int cx = mc.getWindow().getGuiScaledWidth() / 2;
         int cy = mc.getWindow().getGuiScaledHeight() / 2;
+        if (mode == StickerMode.DECAL) {
+            Component status = Component.translatable(imageFilterKey(NeoForgeWorldRenderBridge.imageSurfaceFilterEnabled()));
+            Component header = Component.translatable("gui.hexie.sticker.projection_hud", hud.args().toArray())
+                    .append("  ").append(status);
+            Component controls = Component.translatable("gui.hexie.sticker.projection_controls");
+            int w = Math.max(mc.font.width(header), mc.font.width(controls)) + 12;
+            gui.fill(cx - w / 2, cy + 16, cx + w / 2, cy + 44, hud.backgroundArgb());
+            gui.drawCenteredString(mc.font, header, cx, cy + 20, hud.textArgb());
+            gui.drawCenteredString(mc.font, controls, cx, cy + 32, hud.textArgb());
+            return;
+        }
         String text = Component.translatable(hud.messageKey(), hud.args().toArray()).getString();
         int w = mc.font.width(text) + 12;
         gui.fill(cx - w / 2, cy + 16, cx + w / 2, cy + 32, hud.backgroundArgb());

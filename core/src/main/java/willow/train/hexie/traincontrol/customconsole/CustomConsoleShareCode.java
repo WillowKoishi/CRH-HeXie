@@ -2,11 +2,11 @@ package willow.train.hexie.traincontrol.customconsole;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.DataInputStream;
 import java.io.IOException;
 import java.util.Base64;
 import java.util.Objects;
-import java.util.zip.GZIPInputStream;
-import java.util.zip.GZIPOutputStream;
+import willow.train.hexie.base.util.GzipStreams;
 
 /**
  * Compact share-code codec ({@code HXCB1:...}) for built-in driving console configurations.
@@ -16,8 +16,6 @@ import java.util.zip.GZIPOutputStream;
  */
 public final class CustomConsoleShareCode {
     public static final String PREFIX = "HXCB1:";
-    private static final int MAX_SHARE_STRING_LEN = 64 * 1024;
-    private static final int MAX_DECOMPRESSED_BYTES = 256 * 1024;
 
     private CustomConsoleShareCode() {}
 
@@ -28,7 +26,7 @@ public final class CustomConsoleShareCode {
         }
         byte[] raw = CustomConsoleBinaryCodec.encode(config);
         ByteArrayOutputStream baos = new ByteArrayOutputStream(raw.length);
-        try (GZIPOutputStream gz = new GZIPOutputStream(baos)) {
+        try (var gz = GzipStreams.output(baos, 8192)) {
             gz.write(raw);
         }
         return PREFIX + Base64.getUrlEncoder().withoutPadding().encodeToString(baos.toByteArray());
@@ -40,37 +38,20 @@ public final class CustomConsoleShareCode {
         if (!trimmed.startsWith(PREFIX)) {
             throw new IllegalArgumentException("无效的分享码格式");
         }
-        if (trimmed.length() > MAX_SHARE_STRING_LEN) {
-            throw new IllegalArgumentException("分享码过长");
-        }
         byte[] compressed;
         try {
             compressed = Base64.getUrlDecoder().decode(trimmed.substring(PREFIX.length()));
         } catch (IllegalArgumentException e) {
             throw new IllegalArgumentException("分享码解码失败", e);
         }
-        byte[] raw = gunzipBounded(compressed, MAX_DECOMPRESSED_BYTES);
-        CustomConsoleConfig cfg = CustomConsoleBinaryCodec.decode(raw);
-        if (cfg.hasCustomModel()) {
-            throw new IllegalArgumentException("自定义模型不支持分享码");
-        }
-        return cfg;
-    }
-
-    private static byte[] gunzipBounded(byte[] compressed, int maxBytes) throws IOException {
-        try (GZIPInputStream gz = new GZIPInputStream(new ByteArrayInputStream(compressed))) {
-            ByteArrayOutputStream out = new ByteArrayOutputStream();
-            byte[] buf = new byte[4096];
-            int total = 0;
-            int n;
-            while ((n = gz.read(buf)) >= 0) {
-                total += n;
-                if (total > maxBytes) {
-                    throw new IOException("Share code exceeds maximum decompressed size");
-                }
-                out.write(buf, 0, n);
+        // Parse directly from GZIP so malformed lengths never trigger a full-buffer inflation.
+        try (var in = new DataInputStream(GzipStreams.input(new ByteArrayInputStream(compressed), 8192))) {
+            CustomConsoleConfig cfg = CustomConsoleBinaryCodec.read(in);
+            if (in.read() != -1) throw new IOException("Trailing bytes in console share code");
+            if (cfg.hasCustomModel()) {
+                throw new IllegalArgumentException("自定义模型不支持分享码");
             }
-            return out.toByteArray();
+            return cfg;
         }
     }
 }

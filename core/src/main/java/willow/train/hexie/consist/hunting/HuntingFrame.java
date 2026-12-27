@@ -16,7 +16,8 @@ import willow.train.hexie.base.math.Point3;
 public record HuntingFrame(Pose body, List<Bogey> bogeys, double referenceSpeedMps, double strength) {
     public static final HuntingFrame ZERO = new HuntingFrame(Pose.ZERO, List.of(), 0.0, 0.0);
     public static final HuntingFrame NONE = ZERO;
-    public static final int MAX_BOGEYS = 64;
+    private static final int BYTE_COUNT = 1;
+    private static final int INT_COUNT = 2;
 
     public HuntingFrame {
         Objects.requireNonNull(body, "body");
@@ -256,7 +257,9 @@ public record HuntingFrame(Pose body, List<Bogey> bogeys, double referenceSpeedM
             out.writeByte(0);
             return;
         }
-        out.writeByte(1);
+        int count = frame.bogeys().size();
+        boolean wide = count > 0xff;
+        out.writeByte(wide ? INT_COUNT : BYTE_COUNT);
         Pose p = frame.body();
         out.writeFloat((float) p.offset().x());
         out.writeFloat((float) p.offset().y());
@@ -266,10 +269,9 @@ public record HuntingFrame(Pose body, List<Bogey> bogeys, double referenceSpeedM
         out.writeFloat((float) p.roll());
         out.writeFloat((float) frame.referenceSpeedMps());
         out.writeFloat((float) frame.strength());
-        int count = Math.min(frame.bogeys().size(), MAX_BOGEYS);
-        out.writeByte(count);
-        for (int i = 0; i < count; i++) {
-            Bogey b = frame.bogeys().get(i);
+        if (wide) out.writeInt(count);
+        else out.writeByte(count);
+        for (Bogey b : frame.bogeys()) {
             out.writeFloat((float) b.lateral());
             out.writeFloat((float) b.yaw());
             out.writeFloat((float) b.lateralAmplitude());
@@ -288,7 +290,7 @@ public record HuntingFrame(Pose body, List<Bogey> bogeys, double referenceSpeedM
         if (present == 0) {
             return ZERO;
         }
-        if (present != 1) {
+        if (present != BYTE_COUNT && present != INT_COUNT) {
             throw new IOException("Invalid HuntingFrame flag byte: " + present);
         }
         float ox = readFiniteFloat(in, "huntingOffsetX");
@@ -302,11 +304,9 @@ public record HuntingFrame(Pose body, List<Bogey> bogeys, double referenceSpeedM
         if (ref < 0.0f || strength < 0.0f) {
             throw new IOException("Negative HuntingFrame speed/strength");
         }
-        int count = in.readUnsignedByte();
-        if (count > MAX_BOGEYS) {
-            throw new IOException("HuntingFrame bogey count exceeds limit: " + count);
-        }
-        List<Bogey> parts = new ArrayList<>(count);
+        int count = present == INT_COUNT ? in.readInt() : in.readUnsignedByte();
+        if (count < 0) throw new IOException("Negative HuntingFrame bogey count: " + count);
+        List<Bogey> parts = new ArrayList<>(Math.min(count, 16));
         for (int i = 0; i < count; i++) {
             parts.add(new Bogey(
                     readFiniteFloat(in, "bogeyLat"),

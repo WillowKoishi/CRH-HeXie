@@ -27,14 +27,6 @@ final class ImportedMeshes {
     }
 
     static Node group(String name, List<Node> nodes) {
-        while (nodes.size() > Node.MAX_CHILDREN) {
-            var level = new ArrayList<Node>();
-            for (int i = 0; i < nodes.size(); i += Node.MAX_CHILDREN) {
-                int end = Math.min(nodes.size(), i + Node.MAX_CHILDREN);
-                level.add(Node.createGroup(name + "_" + (level.size() + 1)).withChildren(nodes.subList(i, end)));
-            }
-            nodes = level;
-        }
         return Node.createGroup(name).withChildren(nodes);
     }
 

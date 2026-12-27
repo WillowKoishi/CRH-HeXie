@@ -161,6 +161,12 @@ final class BakedQuadCompiler {
         return a.allOpaque ? DecalOpacity.SOLID : DecalOpacity.of(a.width, a.height, a::alphaAt);
     }
 
+    static DecalOpacity decalGlassCoverage(TextureAtlasSprite sprite) {
+        var a = resolveSpriteAlpha(sprite.contents());
+        if (a == SpriteAlphaMap.UNKNOWN || a.allOpaque) return DecalOpacity.SOLID;
+        return DecalOpacity.of(a.width, a.height, (x, y) -> a.alphaAt(x, y) > ALPHA_TRANSPARENT_MAX ? 255 : 0);
+    }
+
     private static SpriteAlphaMap resolveSpriteAlpha(SpriteContents contents) {
         if (contents == null || contents.name() == null) return SpriteAlphaMap.UNKNOWN;
         SpriteAlphaMap cached = SPRITE_ALPHA_CACHE.get(contents);

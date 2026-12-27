@@ -1,5 +1,6 @@
 package willow.train.hexie.base.network;
 
+import java.io.ByteArrayOutputStream;
 import java.io.DataInput;
 import java.io.DataInputStream;
 import java.io.DataOutput;
@@ -11,7 +12,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.UUID;
 import willow.train.hexie.base.spatial.model.Cell;
 
-/** Shared primitive fields for byte-array packets. Counts and string sizes are protocol-specific. */
+/** Shared primitive fields for byte-array packets, save data and archive streams. */
 public final class PacketIO {
     private PacketIO() {}
 
@@ -62,6 +63,10 @@ public final class PacketIO {
         return new Cell(in.readInt(), in.readInt(), in.readInt());
     }
 
+    public static void writeString(DataOutput out, String text) throws IOException {
+        writeString(out, text, Integer.MAX_VALUE);
+    }
+
     public static void writeString(DataOutput out, String text, int maxBytes) throws IOException {
         byte[] bytes = text.getBytes(StandardCharsets.UTF_8);
         if (bytes.length > maxBytes) {
@@ -69,6 +74,33 @@ public final class PacketIO {
         }
         out.writeInt(bytes.length);
         out.write(bytes);
+    }
+
+    /**
+     * Read an exact byte count without allocating an array based on an unverified
+     * length. DataInput can wrap a compressed stream where available() is not
+     * the number of remaining bytes.
+     */
+    public static byte[] readBytes(DataInput in, int length) throws IOException {
+        if (length < 0) throw new IOException("Negative byte count: " + length);
+        byte[] chunk = new byte[Math.min(length, 8192)];
+        if (length == chunk.length) {
+            in.readFully(chunk);
+            return chunk;
+        }
+        var bytes = new ByteArrayOutputStream(chunk.length);
+        for (int remaining = length; remaining > 0; ) {
+            int n = Math.min(remaining, chunk.length);
+            in.readFully(chunk, 0, n);
+            bytes.write(chunk, 0, n);
+            remaining -= n;
+        }
+        return bytes.toByteArray();
+    }
+
+    /** Stream-safe UTF-8 with a four-byte length prefix. */
+    public static String readString(DataInput in) throws IOException {
+        return new String(readBytes(in, in.readInt()), StandardCharsets.UTF_8);
     }
 
     /** For protocols using a four-byte byte count and replacement of malformed UTF-8. */

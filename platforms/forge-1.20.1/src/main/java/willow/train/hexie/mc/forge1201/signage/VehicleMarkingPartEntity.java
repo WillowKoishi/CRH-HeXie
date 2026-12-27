@@ -3,6 +3,7 @@ package willow.train.hexie.mc.forge1201.signage;
 import java.util.Arrays;
 import net.minecraft.core.BlockPos;
 import net.minecraft.nbt.CompoundTag;
+import willow.train.hexie.base.text.DisplayText;
 import net.minecraft.nbt.Tag;
 import net.minecraft.network.chat.Component;
 import net.minecraft.world.MenuProvider;
@@ -219,7 +220,7 @@ public final class VehicleMarkingPartEntity extends HexieBlockEntity
     public void update(String[] values, boolean left) {
         if (values == null || values.length != fields.length) return;
         for (int i = 0; i < fields.length; i++) {
-            fields[i] = SignTypography.clean(values[i], 64);
+            fields[i] = DisplayText.clean(values[i]);
         }
         descriptionLeft = left;
         for (String f : fields) {
@@ -239,12 +240,12 @@ public final class VehicleMarkingPartEntity extends HexieBlockEntity
         if (target == PanelMarkingStyle.SERIES_25) {
             if (values == null || values.length != series25Fields.length) return;
             for (int i = 0; i < series25Fields.length; i++) {
-                series25Fields[i] = SignTypography.clean(values[i], 64);
+                series25Fields[i] = DisplayText.clean(values[i]);
             }
         } else {
             if (values == null || values.length != fields.length) return;
             for (int i = 0; i < fields.length; i++) {
-                fields[i] = SignTypography.clean(values[i], 64);
+                fields[i] = DisplayText.clean(values[i]);
             }
         }
         markingStyle = target;
@@ -311,8 +312,8 @@ public final class VehicleMarkingPartEntity extends HexieBlockEntity
 
     private void writeAppearance(CompoundTag tag) {
         if (!carriageNumber.isEmpty()) tag.putString(PassengerCarriageNumber.TAG, carriageNumber);
-        for (int i = 0; i < fields.length; i++) tag.putString("CarriageMarking" + i, fields[i]);
-        for (int i = 0; i < series25Fields.length; i++) tag.putString("CarriageMarking25_" + i, series25Fields[i]);
+        for (int i = 0; i < fields.length; i++) writeMarking(tag, "CarriageMarking" + i, fields[i]);
+        for (int i = 0; i < series25Fields.length; i++) writeMarking(tag, "CarriageMarking25_" + i, series25Fields[i]);
         tag.putString("CarriageMarkingStyle", markingStyle().serializedName());
         tag.putInt("CarriageMarkingColor", markingColor);
         tag.putBoolean("DescriptionLeft", descriptionLeft);
@@ -323,16 +324,25 @@ public final class VehicleMarkingPartEntity extends HexieBlockEntity
         }
     }
 
+    private static void writeMarking(CompoundTag tag, String key, String value) {
+        if (DisplayText.fitsModifiedUtf(value)) tag.putString(key, value);
+        else tag.putByteArray(key, value.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    }
+
+    private static String readMarking(CompoundTag tag, String key) {
+        return DisplayText.clean(tag.contains(key, Tag.TAG_BYTE_ARRAY)
+                ? new String(tag.getByteArray(key), java.nio.charset.StandardCharsets.UTF_8) : tag.getString(key));
+    }
+
     @Override
     protected void read(CompoundTag tag, boolean clientPacket) {
         super.read(tag, clientPacket);
         carriageNumber = PassengerCarriageNumber.sanitize(tag.getString(PassengerCarriageNumber.TAG));
         for (int i = 0; i < fields.length; i++) {
-            fields[i] = SignTypography.clean(tag.getString("CarriageMarking" + i), 64);
+            fields[i] = readMarking(tag, "CarriageMarking" + i);
         }
         for (int i = 0; i < series25Fields.length; i++) {
-            series25Fields[i] = tag.contains("CarriageMarking25_" + i, Tag.TAG_STRING)
-                    ? SignTypography.clean(tag.getString("CarriageMarking25_" + i), 64) : "";
+            series25Fields[i] = readMarking(tag, "CarriageMarking25_" + i);
         }
         boolean hasLegacyText = Arrays.stream(fields).anyMatch(v -> !v.isBlank());
         boolean hasSeries25Text = Arrays.stream(series25Fields).anyMatch(v -> !v.isBlank());

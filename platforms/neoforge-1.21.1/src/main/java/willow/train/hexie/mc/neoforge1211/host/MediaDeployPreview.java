@@ -1,7 +1,6 @@
 package willow.train.hexie.mc.neoforge1211.host;
 
 import java.io.ByteArrayInputStream;
-import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
 import java.io.IOException;
 import java.nio.ByteBuffer;
@@ -67,7 +66,6 @@ final class MediaDeployPreview {
     private DeploymentGhost ghost;
     private Vec3 eye, look;
     private long nextDownload, nextRefresh, lastReply, assetGeneration;
-    private final ByteArrayOutputStream response = new ByteArrayOutputStream();
     private final ArcLengthTable.Cache tables = new ArcLengthTable.Cache(2048);
     private TrackRoute route;
     private long routeKey;
@@ -185,13 +183,8 @@ final class MediaDeployPreview {
             solving = null;
             return;
         }
-        if (in.remaining() < 8) return;
-        int offset = in.getInt(), size = in.getInt();
-        if (offset == 0) response.reset();
-        if (offset != response.size() || size < 16 || size > 64 * 1024 * 1024 || in.remaining() > size - offset) return;
-        response.write(packet, in.position(), in.remaining());
-        if (response.size() != size) return;
-        try (var data = new DataInputStream(new ByteArrayInputStream(response.toByteArray()))) {
+        if (in.remaining() < Long.BYTES + Double.BYTES) return;
+        try (var data = new DataInputStream(new ByteArrayInputStream(packet, in.position(), in.remaining()))) {
             long id = data.readLong();
             double distance = data.readDouble();
             if (id != routeKey || route == null) {

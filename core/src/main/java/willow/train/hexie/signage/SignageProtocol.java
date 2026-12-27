@@ -17,6 +17,8 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
+import willow.train.hexie.base.network.PacketIO;
+import willow.train.hexie.base.text.DisplayText;
 import willow.train.hexie.base.network.NetworkChannel;
 import willow.train.hexie.base.network.PacketCodec;
 import willow.train.hexie.base.network.PacketId;
@@ -40,7 +42,6 @@ public final class SignageProtocol {
 
     // Exact code-point & wire-byte upper bounds matching legacy HeXie packets
     public static final int MAX_SIGN_TEXT_CP     = SignTypography.MAX_SIGN_TEXT;      // 384
-    public static final int MAX_MARKING_TEXT_CP  = SignTypography.MAX_MARKING_TEXT;   // 128
     public static final int MAX_PANEL_TEXT_WIRE  = 128;                               // PanelText(FriendlyByteBuf): 128
     public static final int MAX_FONT_ID_CP       = PanelTextData.MAX_FONT_LENGTH;     // 128
     public static final int MAX_HEAD_WIRE_CP     = SignTypography.MAX_HEAD_NUMBER * 2;// 64 (HeadNumberUpdatePacket)
@@ -287,7 +288,7 @@ public final class SignageProtocol {
             }
             String[] copy = new String[expected];
             for (int i = 0; i < expected; i++) {
-                copy[i] = SignTypography.clean(fields[i], MAX_MARKING_TEXT_CP);
+                copy[i] = DisplayText.clean(fields[i]);
             }
             fields = copy;
             colorRgb &= 0xFFFFFF;
@@ -634,7 +635,7 @@ public final class SignageProtocol {
             String[] fields = submit.fields();
             out.writeByte(fields.length);
             for (int i = 0; i < fields.length; i++) {
-                writeBoundedUtf8(out, fields[i], MAX_MARKING_TEXT_CP);
+                PacketIO.writeString(out, fields[i]);
             }
             out.writeInt(submit.colorRgb() & 0xFFFFFF);
             out.writeBoolean(submit.descLeft());
@@ -657,7 +658,7 @@ public final class SignageProtocol {
             }
             String[] fields = new String[count];
             for (int i = 0; i < count; i++) {
-                fields[i] = readBoundedUtf8(in, MAX_MARKING_TEXT_CP);
+                fields[i] = decodeStrictUtf8(PacketIO.readBytes(in, in.readInt()));
             }
             int colorRgb = in.readInt() & 0xFFFFFF;
             boolean descLeft = in.readBoolean();
@@ -880,16 +881,11 @@ public final class SignageProtocol {
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
-        byte[] bytes = baos.toByteArray();
-        if (bytes.length > MAX_PAYLOAD_BYTES) {
-            throw new IllegalArgumentException(
-                    "Encoded signage packet exceeds MAX_PAYLOAD_BYTES (" + MAX_PAYLOAD_BYTES + "): " + bytes.length);
-        }
-        return bytes;
+        return baos.toByteArray();
     }
 
     private static <T> T decodeFrame(byte[] payload, FrameReader<T> reader) {
-        if (payload == null || payload.length == 0 || payload.length > MAX_PAYLOAD_BYTES) {
+        if (payload == null || payload.length == 0) {
             throw new IllegalArgumentException(
                     "Invalid signage packet payload length: " + (payload == null ? -1 : payload.length));
         }

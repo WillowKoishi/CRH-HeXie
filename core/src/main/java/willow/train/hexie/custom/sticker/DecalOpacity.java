@@ -94,11 +94,17 @@ public final class DecalOpacity {
         return false;
     }
 
-    public record Surface(DecalOpacity mask, double au, double av, double bu, double bv, double cu, double cv) {
+    /** For glass, the mask describes where the pane exists, never a paintable surface. */
+    public record Surface(DecalOpacity mask, double au, double av, double bu, double bv, double cu, double cv,
+                          boolean glass) {
         public static final Surface EMPTY = new Surface(CLEAR, 0, 0, 0, 0, 0, 0);
 
+        public Surface(DecalOpacity mask, double au, double av, double bu, double bv, double cu, double cv) {
+            this(mask, au, av, bu, bv, cu, cv, false);
+        }
+
         public boolean opaque(double b, double c) {
-            return mask.opaque(au + b * (bu - au) + c * (cu - au), av + b * (bv - av) + c * (cv - av));
+            return !glass && mask.opaque(au + b * (bu - au) + c * (cu - au), av + b * (bv - av) + c * (cv - av));
         }
     }
 }

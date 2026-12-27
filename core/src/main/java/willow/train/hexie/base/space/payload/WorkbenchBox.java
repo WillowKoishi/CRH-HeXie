@@ -10,7 +10,6 @@ public interface WorkbenchBox<B> {
     float MIN_COORD = -12f;
     float MAX_COORD = 13f;
     float MIN_SIZE = 0.03125f;
-    int MAX_BOXES = 64;
 
     String id();
     boolean enabled();
@@ -86,13 +85,11 @@ public interface WorkbenchBox<B> {
         List<B> merged = new ArrayList<>();
         if (boxes != null) {
             for (B box : boxes) {
-                if (merged.size() == MAX_BOXES) break;
                 if (box != null) merged.add(box);
             }
         }
         if (legacy != null) {
             for (B box : legacy) {
-                if (merged.size() == MAX_BOXES) break;
                 if (box != null && !contains(merged, box)) merged.add(box);
             }
         }

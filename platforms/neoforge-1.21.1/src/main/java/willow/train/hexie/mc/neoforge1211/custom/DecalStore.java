@@ -24,8 +24,6 @@ import willow.train.hexie.base.space.AttachmentData;
 import willow.train.hexie.base.space.payload.DecalFragment;
 import willow.train.hexie.base.space.payload.StickerAttachmentPayload;
 import willow.train.hexie.consist.sync.CarriageBlockSpace;
-import willow.train.hexie.consist.sync.CarriageInteractionProtocol;
-import willow.train.hexie.custom.protocol.CustomNetOps;
 import willow.train.hexie.custom.protocol.DecalPlacement;
 import willow.train.hexie.custom.sticker.StickerData.StickerEntry;
 import willow.train.hexie.mc.neoforge1211.consist.NeoForgeConsistRuntimeBridge;
@@ -54,14 +52,14 @@ public final class DecalStore {
     // Resolve storage for the whole click first. Never force chunks into memory for an edit.
     static boolean place(ServerLevel level, DecalPlacement placement) {
         var sim = NeoForgeHexieServerState.simulationWorld();
-        Map<LevelChunk, Integer> counts = new HashMap<>();
+        Set<LevelChunk> chunks = new HashSet<>();
         Map<CarriageBlockSpace, List<DecalPlacement.Piece>> trains = new LinkedHashMap<>();
         for (var piece : placement.pieces()) {
             if (piece.carriage() == null) {
                 BlockPos pos = NeoForgeLevelBlockSpace.toBlockPos(piece.owner());
                 var chunk = level.getChunkSource().getChunkNow(pos.getX() >> 4, pos.getZ() >> 4);
                 if (chunk == null || chunk.getBlockState(pos).isAir()) return false;
-                counts.merge(chunk, 1, Integer::sum);
+                chunks.add(chunk);
             } else {
                 var space = sim == null ? null : sim.consists().blockSpace(piece.carriage()).orElse(null);
                 if (space == null || !DecalFragment.CARRIAGE_BODY.equals(piece.part())
@@ -71,17 +69,13 @@ public final class DecalStore {
         }
         // The same click may cross chunks, moving parts, and imported vehicles.
         long highest = 0;
-        for (var e : counts.entrySet()) {
-            var chunk = e.getKey();
+        for (var chunk : chunks) {
             if (!chunk.hasData(StickerAttachments.CHUNK_STICKERS.get())) continue;
             var index = chunk.getData(StickerAttachments.CHUNK_STICKERS.get()).index();
-            if (index.size() + e.getValue() > CustomNetOps.MAX_STICKERS_PER_CHUNK) return false;
             highest = Math.max(highest, index.highestDecalLayer());
         }
-        for (var e : trains.entrySet()) {
-            if (e.getKey().allAttachments().size() + e.getValue().size()
-                    > CarriageInteractionProtocol.MAX_ATTACHMENTS) return false;
-            highest = Math.max(highest, e.getKey().highestDecalLayer());
+        for (var space : trains.keySet()) {
+            highest = Math.max(highest, space.highestDecalLayer());
         }
         long layer = LayerSequence.next(level, highest);
         if (layer == 0) return false;

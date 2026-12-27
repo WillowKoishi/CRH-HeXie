@@ -192,9 +192,7 @@ public final class DecalProjection {
         if (!hasArea(poly)) return;
         if (faces.size() >= MAX_FACES) throw new IllegalArgumentException("Projection too complex");
         Face face = new Face(owner, layer, poly, depth, faces.size());
-        if (layer == Layer.EXCLUSION) {
-            face.mask = DecalOpacity.CLEAR;
-        } else if (texture != null && texture.mask() != DecalOpacity.SOLID) {
+        if (texture != null && texture.mask() != DecalOpacity.SOLID) {
             face.mask = texture.mask();
             // Offset measured along the projector, including grazing incidence.
             if (layer == Layer.BLOCK_ATLAS) face.tintDepth = TINT_LAYER_OFFSET * normal.length() / facing;
@@ -228,7 +226,7 @@ public final class DecalProjection {
         int comparisons = 0;
         for (Face face : faces) {
             // Clear faces still occlude physically separate surfaces behind them.
-            if (face.mask == DecalOpacity.CLEAR) continue;
+            if (face.layer == Layer.EXCLUSION || face.mask == DecalOpacity.CLEAR) continue;
             List<List<Point>> visible = List.of(face.polygon);
             // A lifted, masked layer can be covered by the solid base slightly behind it.
             double minDepth = face.minZ - face.tintDepth - PLANE_EPS;
@@ -242,7 +240,13 @@ public final class DecalProjection {
                         other.visited = face.index;
                         if (other.maxZ < minDepth || !other.overlaps(face)) continue;
                         if (face.separates(other) || other.separates(face)) continue;
-                        if ((face.mask != null || other.mask != null) && sameSurface(face, other)) {
+                        if (other.layer == Layer.EXCLUSION) {
+                            // Only the matching skin may show through empty texels of its glass overlay.
+                            // A separate surface behind the door is still occluded by the entire pane.
+                            visible = other.u != null && sameSurface(face, other)
+                                    ? subtractOpaqueLayer(visible, face, other)
+                                    : subtract(visible, face, other);
+                        } else if ((face.mask != null || other.mask != null) && sameSurface(face, other)) {
                             if (other.mask == DecalOpacity.CLEAR) continue;
                             // At grazing angles the common projector bias can fall below the tint.
                             // Lift to the actual rendered plane without stretching the bias along the ray.
@@ -293,7 +297,6 @@ public final class DecalProjection {
     }
 
     private boolean sameSurface(Face a, Face b) {
-        if (a.layer == Layer.EXCLUSION || b.layer == Layer.EXCLUSION) return false;
         if (Math.abs(a.depth.a - b.depth.a) > PLANE_EPS * plane.width
                 || Math.abs(a.depth.b - b.depth.b) > PLANE_EPS * plane.height) return false;
         double distance = Math.abs(a.depth.c - b.depth.c);

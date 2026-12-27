@@ -107,6 +107,7 @@
   "tooltip.hexie.sticker.place_hint": "右擊以貼附方塊之面；按 Ctrl 啟 16×16 細分吸附；滾輪調廣狹",
   "tooltip.hexie.sticker.window.edit_hint": "右擊已置車窗：改其廣狹與位",
   "tooltip.hexie.sticker.decal.controls_hint": "滾輪縮放，按 Ctrl 併滾輪旋之",
+  "tooltip.hexie.sticker.decal.place_hint": "左鍵切換僅貼不透明區域或所有表面，右鍵確認",
   "message.hexie.sticker.removed": "已拭去此處之貼畫或車窗",
   "item.hexie.loco_logos": "曳車徽記集",
   "item.hexie.logo_a25t": "25T 車式徽記",

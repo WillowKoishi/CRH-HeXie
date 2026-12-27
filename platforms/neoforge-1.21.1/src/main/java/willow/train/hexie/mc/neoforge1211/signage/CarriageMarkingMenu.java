@@ -142,8 +142,8 @@ public final class CarriageMarkingMenu extends BlockEntityEditMenu<VehicleMarkin
             return new Parsed(st, null, new String[]{"", "", ""}, new String[]{"", "", "", "", ""},
                     PanelMarkingStyle.EMU_3, SignTypography.EMU_DARK, false);
         }
-        byte[] emuBytes = buf.readByteArray(SignageProtocol.MAX_PAYLOAD_BYTES);
-        byte[] s25Bytes = buf.readByteArray(SignageProtocol.MAX_PAYLOAD_BYTES);
+        byte[] emuBytes = buf.readByteArray(buf.readableBytes());
+        byte[] s25Bytes = buf.readByteArray(buf.readableBytes());
         int styleOrd = buf.readUnsignedByte();
         SignageProtocol.CarriageMarkingSubmit emu = SignageProtocol.decodeCarriageMarking(emuBytes);
         SignageProtocol.CarriageMarkingSubmit s25 = SignageProtocol.decodeCarriageMarking(s25Bytes);

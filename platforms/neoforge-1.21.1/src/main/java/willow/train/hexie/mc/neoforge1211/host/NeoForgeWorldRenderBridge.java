@@ -321,6 +321,7 @@ public final class NeoForgeWorldRenderBridge {
         NeoForge.EVENT_BUS.addListener(this::onClientChunkUnload);
         NeoForge.EVENT_BUS.addListener(this::onClientLevelUnload);
         NeoForge.EVENT_BUS.addListener(this::onClientAttackInput);
+        NeoForge.EVENT_BUS.addListener(imageTool::onMouseButton);
         NeoForge.EVENT_BUS.addListener(net.neoforged.bus.api.EventPriority.HIGHEST, imageTool::onUse);
         NeoForge.EVENT_BUS.addListener(DiscHandMotion::beforeFrame);
         NeoForge.EVENT_BUS.addListener((ClientPlayerNetworkEvent.LoggingOut ev) -> clearState());
@@ -1972,6 +1973,11 @@ public final class NeoForgeWorldRenderBridge {
     public static boolean hasImagePreview() {
         var bridge = activeInstance;
         return bridge != null && bridge.imageTool.visible();
+    }
+
+    public static boolean imageSurfaceFilterEnabled() {
+        var bridge = activeInstance;
+        return bridge == null || bridge.imageTool.filterSurfaces();
     }
 
     private void emitStickerPlacementPreview(ClientLevel level) {

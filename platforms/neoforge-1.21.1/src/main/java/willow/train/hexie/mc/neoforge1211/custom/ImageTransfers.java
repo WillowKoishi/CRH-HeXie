@@ -31,6 +31,8 @@ final class ImageTransfers {
     static final int FRAME_BYTES = 24 * 1024;
     static final int TICK_BYTES = 4 * FRAME_BYTES;
     private static final int DATA_BYTES = FRAME_BYTES - 128;
+    // Larger projection edits use the network channel's ordinary fragmented upload.
+    static final int SLICED_PROJECTION_BYTES = DATA_BYTES * CustomNetOps.MAX_CHUNKS;
     private static final Executor WORKERS = Executors.newFixedThreadPool(2, r -> {
         Thread t = new Thread(r, "hexie-image-transfer");
         t.setDaemon(true);
@@ -229,7 +231,7 @@ final class ImageTransfers {
 
     static boolean projection(byte[] edit) {
         Session session = client();
-        if (session == null || edit.length > DATA_BYTES * CustomNetOps.MAX_CHUNKS) return false;
+        if (session == null) return false;
         Supplier<Stream<Frame>> prepare = () -> {
             String hash = AssetHash.ofBytes(edit).hex();
             return slices(edit, (i, n, part) -> toServer(CustomNetOps.DECAL_PROJECTION_C2S,

@@ -13,7 +13,6 @@ import willow.train.hexie.base.asset.AssetKind;
 import willow.train.hexie.base.network.PacketDirection;
 import willow.train.hexie.base.network.PacketId;
 import willow.train.hexie.base.space.payload.ModelWorkbenchCellData;
-import willow.train.hexie.base.space.payload.WorkbenchColliderCellData;
 import willow.train.hexie.base.spatial.model.Cell;
 import willow.train.hexie.base.spatial.model.Face;
 import willow.train.hexie.custom.freeplace.FreePlaceConfig;
@@ -184,8 +183,6 @@ public final class CustomNetOps {
     public static final int MAX_STICKER_WIRE_BYTES = 2 * 1024 * 1024;
     /** Exact FreeSticker max source dimension ({@code StickerToolState.MAX_DIMENSION = 1024}). */
     public static final int MAX_STICKER_DIMENSION = 1024;
-    /** The chunk snapshot includes each individual owner of a projected image. */
-    public static final int MAX_STICKERS_PER_CHUNK = 65_536;
 
     /** Exact ModelWorkbench chunk slice size ({@code ModelWorkbenchAssetChunkC2SPacket.CHUNK_SIZE = 64 KiB}). */
     public static final int MAX_CHUNK_BYTES = 64 * 1024;
@@ -215,14 +212,8 @@ public final class CustomNetOps {
     public static final int MAX_DIMENSION_ID_LENGTH = 128;
     public static final int MAX_MODEL_ID_LENGTH = 64;
 
-    /** Exact workbench tree &amp; collider caps matching original {@code WorkbenchNode} / {@code ModelWorkbenchConfig}. */
-    public static final int MAX_WORKBENCH_ROOTS = ModelWorkbenchCellData.MAX_ROOTS;
+    /** Stack guard shared by recursive workbench readers. */
     public static final int MAX_WORKBENCH_DEPTH = ModelWorkbenchCellData.WorkbenchNode.MAX_DEPTH;
-    public static final int MAX_WORKBENCH_CHILDREN = ModelWorkbenchCellData.WorkbenchNode.MAX_CHILDREN;
-    public static final int MAX_WORKBENCH_KEYFRAMES = ModelWorkbenchCellData.WorkbenchNode.MAX_KEYFRAMES;
-    public static final int MAX_WORKBENCH_COLLISION_BOXES = ModelWorkbenchCellData.WorkbenchNode.MAX_COLLISION_BOXES;
-    public static final int MAX_WORKBENCH_SPAWNED_COLLIDERS = ModelWorkbenchCellData.MAX_SPAWNED_COLLIDERS;
-    public static final int MAX_WORKBENCH_COLLIDER_BOXES = WorkbenchColliderCellData.MAX_BOXES;
 
     /** Exact original fallback preset names when client submits a blank preset name. */
     public static final String DEFAULT_PANEL_PRESET_NAME = "Custom Livery";

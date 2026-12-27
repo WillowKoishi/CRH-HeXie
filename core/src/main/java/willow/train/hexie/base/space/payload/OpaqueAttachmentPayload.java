@@ -8,19 +8,9 @@ import java.util.Objects;
  */
 public record OpaqueAttachmentPayload(String kindId, byte[] data) implements AttachmentPayload {
 
-    public static final int MAX_KIND_ID_LENGTH = 128;
-    public static final int MAX_BYTES = 2 * 1024 * 1024;
-
     public OpaqueAttachmentPayload {
         kindId = kindId == null ? "" : kindId.trim();
-        if (kindId.length() > MAX_KIND_ID_LENGTH) {
-            kindId = kindId.substring(0, MAX_KIND_ID_LENGTH);
-        }
         Objects.requireNonNull(data, "data");
-        if (data.length > MAX_BYTES) {
-            throw new IllegalArgumentException(
-                    "OpaqueAttachmentPayload exceeds max bytes " + MAX_BYTES + ": " + data.length);
-        }
         data = data.clone();
     }
 

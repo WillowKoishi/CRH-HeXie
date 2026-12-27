@@ -11,6 +11,7 @@ import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.inventory.AbstractContainerMenu;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.state.BlockState;
+import willow.train.hexie.base.text.DisplayText;
 import willow.train.hexie.mc.neoforge1211.base.HexieBlockEntity;
 import willow.train.hexie.mc.neoforge1211.codec.SignageNbtCodec;
 import willow.train.hexie.signage.PanelMarkingStyle;
@@ -219,7 +220,7 @@ public final class VehicleMarkingPartEntity extends HexieBlockEntity
         String[] cleaned = new String[SignDataModels.VehicleMarkingData.EMU_FIELD_COUNT];
         boolean anyNonBlank = false;
         for (int i = 0; i < cleaned.length; i++) {
-            cleaned[i] = SignTypography.clean(values[i], SignageNbtCodec.MAX_MARKING_FIELD_LENGTH);
+            cleaned[i] = DisplayText.clean(values[i]);
             if (!cleaned[i].isBlank()) anyNonBlank = true;
         }
         PanelMarkingStyle nextStyle = anyNonBlank ? PanelMarkingStyle.EMU_3 : data.markingStyle();
@@ -236,7 +237,7 @@ public final class VehicleMarkingPartEntity extends HexieBlockEntity
         if (values == null || values.length != target.fieldCount()) return;
         String[] cleaned = new String[values.length];
         for (int i = 0; i < cleaned.length; i++) {
-            cleaned[i] = SignTypography.clean(values[i], SignageNbtCodec.MAX_MARKING_FIELD_LENGTH);
+            cleaned[i] = DisplayText.clean(values[i]);
         }
         data = data.updateFull(target, cleaned, color, left, null);
         publishMarkings();

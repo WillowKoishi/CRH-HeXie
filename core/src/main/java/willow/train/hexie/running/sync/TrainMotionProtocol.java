@@ -5,7 +5,6 @@ import static willow.train.hexie.base.network.PacketIO.readFiniteFloat;
 import static willow.train.hexie.base.network.PacketIO.readString;
 import static willow.train.hexie.base.network.PacketIO.readUuid;
 import static willow.train.hexie.base.network.PacketIO.requireBounded;
-import static willow.train.hexie.base.network.PacketIO.requireEncodeCount;
 import static willow.train.hexie.base.network.PacketIO.writeString;
 import static willow.train.hexie.base.network.PacketIO.writeUuid;
 
@@ -33,18 +32,13 @@ public final class TrainMotionProtocol {
     public static final int FORMAT_V1 = 1;
     public static final int FORMAT_V2 = 2;
     public static final int FORMAT_V3 = 3;
+    public static final int FORMAT_V4 = 4;
 
     // V3 reuses the carriage reversal byte. Only articulated entries have a suffix.
     private static final int META_REVERSED = 1;
     private static final int META_ARTICULATED = 2;
+    // ArticulatedCarriageSolver can suspend a rigid body from one or two seats.
     private static final int MAX_PLATE_LINKS = 2;
-
-    public static final int MAX_TRAINS_PER_BATCH = 4_096;
-    public static final int MAX_CARRIAGES_PER_TRAIN = 256;
-    public static final int MAX_BOGEYS_PER_CARRIAGE = 64;
-    public static final int MAX_BOGEYS_PER_TRAIN = 2_048;
-    public static final int MAX_ROUTE_EDGES = 4_096;
-    public static final int MAX_ID_BYTES = 512;
 
     private static final int FLAG_ON_TRACK = 1 << 0;
     private static final int FLAG_STOPPED = 1 << 1;
@@ -111,8 +105,7 @@ public final class TrainMotionProtocol {
     /** A plate mount on this carriage and its driving seat in the other carriage's local frame. */
     public record PlateLink(int mountIndex, int seatCarIndex, float seatX, float seatY, float seatZ) {
         public PlateLink {
-            if (mountIndex < 0 || mountIndex >= MAX_BOGEYS_PER_CARRIAGE
-                    || seatCarIndex < 0 || seatCarIndex >= MAX_CARRIAGES_PER_TRAIN) {
+            if (mountIndex < 0 || seatCarIndex < 0) {
                 throw new IllegalArgumentException("Plate link index out of bounds");
             }
             if (!Float.isFinite(seatX) || !Float.isFinite(seatY) || !Float.isFinite(seatZ)) {
@@ -145,15 +138,14 @@ public final class TrainMotionProtocol {
             if (!Float.isFinite(seatSpan)) throw new IllegalArgumentException("Seat span must be finite");
             plateLinks = List.copyOf(plateLinks);
             if (plateLinks.size() > MAX_PLATE_LINKS) throw new IllegalArgumentException("Too many plate links");
-            long linked = 0;
+            int firstMount = -1;
             for (PlateLink link : plateLinks) {
                 int index = link.mountIndex();
                 if (index >= bogeys.size() || !BuiltinBogeyModel.isArticulatedPlate(bogeys.get(index).modelId())) {
                     throw new IllegalArgumentException("Missing plate at mount " + index);
                 }
-                long bit = 1L << index;
-                if ((linked & bit) != 0) throw new IllegalArgumentException("Duplicate plate mount " + index);
-                linked |= bit;
+                if (index == firstMount) throw new IllegalArgumentException("Duplicate plate mount " + index);
+                firstMount = index;
             }
         }
 
@@ -285,24 +277,71 @@ public final class TrainMotionProtocol {
         }
     }
 
+    // Keep the compact legacy encodings when they can represent every field. Metadata v4
+    // and motion v2 widen the 16-bit collection counts and 8-bit plate indexes to 32 bits.
+    private static int metadataVersion(TrainMetaMsg msg) {
+        if (msg.carriages().size() > 0xffff) return FORMAT_V4;
+        int version = FORMAT_V2;
+        for (CarriageMeta car : msg.carriages()) {
+            if (car.bogeys().size() > 0xffff) return FORMAT_V4;
+            if (!car.articulated()) continue;
+            version = FORMAT_V3;
+            for (PlateLink link : car.plateLinks()) {
+                if (link.mountIndex() > 0xff || link.seatCarIndex() > 0xff) return FORMAT_V4;
+            }
+        }
+        return version;
+    }
+
+    private static boolean needsWideCounts(TrainMotionBatchMsg msg) {
+        if (msg.updatedTrains().size() > 0xffff || msg.removedTrainIds().size() > 0xffff) return true;
+        for (TrainMotionEntry entry : msg.updatedTrains()) {
+            if (entry.bogeyOffsetsFromAnchorM().size() > 0xffff || entry.routeEdges().size() > 0xffff
+                    || entry.fallbackPoses().size() > 0xffff) return true;
+            for (FallbackCarriagePose car : entry.fallbackPoses()) {
+                if (car.bogeys().size() > 0xffff) return true;
+            }
+        }
+        return false;
+    }
+
+    private static void writeCount(DataOutputStream out, int count, boolean wide) throws IOException {
+        if (wide) out.writeInt(count);
+        else out.writeShort(count);
+    }
+
+    private static int readCount(DataInputStream in, boolean wide, int minBytes, String field) throws IOException {
+        int count = wide ? in.readInt() : in.readUnsignedShort();
+        return requireBounded(count, in.available() / minBytes, field);
+    }
+
+    private static void writePlateIndex(DataOutputStream out, int value, boolean wide) throws IOException {
+        if (wide) out.writeInt(value);
+        else out.writeByte(value);
+    }
+
+    private static int readPlateIndex(DataInputStream in, boolean wide) throws IOException {
+        return wide ? in.readInt() : in.readUnsignedByte();
+    }
+
     public static final PacketCodec<TrainMetaMsg> TRAIN_META_CODEC = new StreamPacketCodec<>("train motion sync packet") {
         @Override
         protected void write(DataOutputStream out, TrainMetaMsg msg) throws IOException {
-            requireEncodeCount(msg.carriages().size(), MAX_CARRIAGES_PER_TRAIN, "carriageCount");
-            out.writeByte(msg.carriages().stream().anyMatch(CarriageMeta::articulated) ? FORMAT_V3 : FORMAT_V2);
+            int version = metadataVersion(msg);
+            boolean wide = version == FORMAT_V4;
+            out.writeByte(version);
             writeUuid(out, msg.trainId());
             out.writeLong(msg.metaRevision());
-            writeString(out, msg.dimensionId(), MAX_ID_BYTES);
-            out.writeShort(msg.carriages().size());
+            writeString(out, msg.dimensionId());
+            writeCount(out, msg.carriages().size(), wide);
             for (CarriageMeta cm : msg.carriages()) {
-                requireEncodeCount(cm.bogeys().size(), MAX_BOGEYS_PER_CARRIAGE, "bogeyCount");
                 writeUuid(out, cm.carriageId());
                 out.writeByte((cm.reversed() ? META_REVERSED : 0) | (cm.articulated() ? META_ARTICULATED : 0));
                 out.writeFloat(cm.floorOffsetM());
-                out.writeShort(cm.bogeys().size());
+                writeCount(out, cm.bogeys().size(), wide);
                 for (BogeyMeta bm : cm.bogeys()) {
                     writeUuid(out, bm.bogeyId());
-                    writeString(out, bm.modelId(), MAX_ID_BYTES);
+                    writeString(out, bm.modelId());
                     out.writeFloat(bm.wheelRadiusM());
                     out.writeBoolean(bm.reversed());
                     out.writeFloat(bm.mountX());
@@ -316,8 +355,8 @@ public final class TrainMotionProtocol {
                     out.writeFloat(cm.seatSpan());
                     out.writeByte(cm.plateLinks().size());
                     for (PlateLink link : cm.plateLinks()) {
-                        out.writeByte(link.mountIndex());
-                        out.writeByte(link.seatCarIndex());
+                        writePlateIndex(out, link.mountIndex(), wide);
+                        writePlateIndex(out, link.seatCarIndex(), wide);
                         out.writeFloat(link.seatX());
                         out.writeFloat(link.seatY());
                         out.writeFloat(link.seatZ());
@@ -329,7 +368,7 @@ public final class TrainMotionProtocol {
         @Override
         protected TrainMetaMsg read(DataInputStream in) throws IOException {
             int version = in.readUnsignedByte();
-            if (version != FORMAT_V1 && version != FORMAT_V2 && version != FORMAT_V3) {
+            if (version < FORMAT_V1 || version > FORMAT_V4) {
                 throw new IOException("Unsupported TrainMetaMsg format version: " + version);
             }
             UUID trainId = readUuid(in);
@@ -337,8 +376,9 @@ public final class TrainMotionProtocol {
             if (metaRev < 0L) {
                 throw new IOException("Negative metaRevision: " + metaRev);
             }
-            String dimId = readString(in, MAX_ID_BYTES);
-            int carCount = requireBounded(in.readUnsignedShort(), MAX_CARRIAGES_PER_TRAIN, "carriageCount");
+            boolean wide = version == FORMAT_V4;
+            String dimId = readString(in);
+            int carCount = readCount(in, wide, 23, "carriageCount");
             List<CarriageMeta> carriages = new ArrayList<>(Math.min(carCount, 32));
             for (int i = 0; i < carCount; i++) {
                 UUID carId = readUuid(in);
@@ -348,11 +388,11 @@ public final class TrainMotionProtocol {
                 }
                 boolean carRev = version < FORMAT_V3 ? flags != 0 : (flags & META_REVERSED) != 0;
                 float floorOffset = readFiniteFloat(in, "floorOffsetM");
-                int bogeyCount = requireBounded(in.readUnsignedShort(), MAX_BOGEYS_PER_CARRIAGE, "bogeyCount");
+                int bogeyCount = readCount(in, wide, version == FORMAT_V1 ? 37 : 49, "bogeyCount");
                 List<BogeyMeta> bogeys = new ArrayList<>(Math.min(bogeyCount, 8));
                 for (int j = 0; j < bogeyCount; j++) {
                     UUID bogeyId = readUuid(in);
-                    String modelId = readString(in, MAX_ID_BYTES);
+                    String modelId = readString(in);
                     float wheelRadius = readFiniteFloat(in, "wheelRadiusM");
                     if (!validWheelRadius(modelId, wheelRadius)) {
                         throw new IOException("Invalid wheel radius for " + modelId + ": " + wheelRadius);
@@ -371,7 +411,7 @@ public final class TrainMotionProtocol {
                     int count = requireBounded(in.readUnsignedByte(), MAX_PLATE_LINKS, "plateLinkCount");
                     List<PlateLink> links = new ArrayList<>(count);
                     for (int j = 0; j < count; j++) {
-                        links.add(new PlateLink(in.readUnsignedByte(), in.readUnsignedByte(),
+                        links.add(new PlateLink(readPlateIndex(in, wide), readPlateIndex(in, wide),
                                 readFiniteFloat(in, "seatX"), readFiniteFloat(in, "seatY"), readFiniteFloat(in, "seatZ")));
                     }
                     carriages.add(new CarriageMeta(carId, carRev, floorOffset, bogeys, span, links));
@@ -386,14 +426,13 @@ public final class TrainMotionProtocol {
     public static final PacketCodec<TrainMotionBatchMsg> TRAIN_MOTION_CODEC = new StreamPacketCodec<>("train motion sync packet") {
         @Override
         protected void write(DataOutputStream out, TrainMotionBatchMsg msg) throws IOException {
-            requireEncodeCount(msg.updatedTrains().size(), MAX_TRAINS_PER_BATCH, "updatedTrainCount");
-            requireEncodeCount(msg.removedTrainIds().size(), MAX_TRAINS_PER_BATCH, "removedTrainCount");
-            out.writeByte(FORMAT_V1);
+            boolean wide = needsWideCounts(msg);
+            out.writeByte(wide ? FORMAT_V2 : FORMAT_V1);
             out.writeLong(msg.serverTick());
-            out.writeShort(msg.updatedTrains().size());
-            out.writeShort(msg.removedTrainIds().size());
+            writeCount(out, msg.updatedTrains().size(), wide);
+            writeCount(out, msg.removedTrainIds().size(), wide);
             for (TrainMotionEntry entry : msg.updatedTrains()) {
-                writeMotionEntry(out, entry);
+                writeMotionEntry(out, entry, wide);
             }
             for (UUID removed : msg.removedTrainIds()) {
                 writeUuid(out, Objects.requireNonNull(removed, "removedTrainId"));
@@ -403,15 +442,16 @@ public final class TrainMotionProtocol {
         @Override
         protected TrainMotionBatchMsg read(DataInputStream in) throws IOException {
             int version = in.readUnsignedByte();
-            if (version != FORMAT_V1) {
+            if (version != FORMAT_V1 && version != FORMAT_V2) {
                 throw new IOException("Unsupported TrainMotionBatchMsg format version: " + version);
             }
+            boolean wide = version == FORMAT_V2;
             long serverTick = in.readLong();
-            int updatedCount = requireBounded(in.readUnsignedShort(), MAX_TRAINS_PER_BATCH, "updatedTrainCount");
-            int removedCount = requireBounded(in.readUnsignedShort(), MAX_TRAINS_PER_BATCH, "removedTrainCount");
+            int updatedCount = readCount(in, wide, 34, "updatedTrainCount");
+            int removedCount = readCount(in, wide, 16, "removedTrainCount");
             List<TrainMotionEntry> updated = new ArrayList<>(Math.min(updatedCount, 32));
             for (int i = 0; i < updatedCount; i++) {
-                updated.add(readMotionEntry(in));
+                updated.add(readMotionEntry(in, wide));
             }
             List<UUID> removed = new ArrayList<>(Math.min(removedCount, 32));
             for (int i = 0; i < removedCount; i++) {
@@ -421,7 +461,7 @@ public final class TrainMotionProtocol {
         }
     };
 
-    private static void writeMotionEntry(DataOutputStream out, TrainMotionEntry e) throws IOException {
+    private static void writeMotionEntry(DataOutputStream out, TrainMotionEntry e, boolean wide) throws IOException {
         Objects.requireNonNull(e, "entry");
         boolean hasRouteEdges = !e.routeEdges().isEmpty();
         boolean hasFallbackPoses = !e.fallbackPoses().isEmpty();
@@ -442,23 +482,20 @@ public final class TrainMotionProtocol {
             out.writeLong(e.anchorEdgeId());
             out.writeDouble(e.anchorEdgeDistM());
             out.writeInt(e.routeRevision());
-            requireEncodeCount(e.bogeyOffsetsFromAnchorM().size(), MAX_BOGEYS_PER_TRAIN, "bogeyOffsetCount");
-            out.writeShort(e.bogeyOffsetsFromAnchorM().size());
+            writeCount(out, e.bogeyOffsetsFromAnchorM().size(), wide);
             for (float offset : e.bogeyOffsetsFromAnchorM()) {
                 out.writeFloat(offset);
             }
         }
         if (hasRouteEdges) {
-            requireEncodeCount(e.routeEdges().size(), MAX_ROUTE_EDGES, "routeEdgeCount");
-            out.writeShort(e.routeEdges().size());
+            writeCount(out, e.routeEdges().size(), wide);
             for (RouteEdgeRef ref : e.routeEdges()) {
                 out.writeLong(ref.edgeId());
                 out.writeBoolean(ref.forward());
             }
         }
         if (hasFallbackPoses) {
-            requireEncodeCount(e.fallbackPoses().size(), MAX_CARRIAGES_PER_TRAIN, "fallbackCarriageCount");
-            out.writeShort(e.fallbackPoses().size());
+            writeCount(out, e.fallbackPoses().size(), wide);
             for (FallbackCarriagePose car : e.fallbackPoses()) {
                 writeUuid(out, car.carriageId());
                 out.writeDouble(car.posX());
@@ -467,8 +504,7 @@ public final class TrainMotionProtocol {
                 out.writeFloat(car.yaw());
                 out.writeFloat(car.pitch());
                 out.writeFloat(car.roll());
-                requireEncodeCount(car.bogeys().size(), MAX_BOGEYS_PER_CARRIAGE, "fallbackBogeyCount");
-                out.writeShort(car.bogeys().size());
+                writeCount(out, car.bogeys().size(), wide);
                 for (FallbackBogeyPose b : car.bogeys()) {
                     writeUuid(out, b.bogeyId());
                     out.writeDouble(b.posX());
@@ -486,7 +522,7 @@ public final class TrainMotionProtocol {
         }
     }
 
-    private static TrainMotionEntry readMotionEntry(DataInputStream in) throws IOException {
+    private static TrainMotionEntry readMotionEntry(DataInputStream in, boolean wide) throws IOException {
         UUID trainId = readUuid(in);
         long metaRev = in.readLong();
         if (metaRev < 0L) {
@@ -519,7 +555,7 @@ public final class TrainMotionProtocol {
             anchorEdgeId = in.readLong();
             anchorEdgeDistM = readFiniteDouble(in, "anchorEdgeDistM");
             routeRevision = in.readInt();
-            int offsetCount = requireBounded(in.readUnsignedShort(), MAX_BOGEYS_PER_TRAIN, "bogeyOffsetCount");
+            int offsetCount = readCount(in, wide, Float.BYTES, "bogeyOffsetCount");
             List<Float> offsets = new ArrayList<>(Math.min(offsetCount, 32));
             for (int i = 0; i < offsetCount; i++) {
                 offsets.add(readFiniteFloat(in, "bogeyOffset"));
@@ -529,7 +565,7 @@ public final class TrainMotionProtocol {
 
         List<RouteEdgeRef> routeEdges = List.of();
         if (hasRouteEdges) {
-            int edgeCount = requireBounded(in.readUnsignedShort(), MAX_ROUTE_EDGES, "routeEdgeCount");
+            int edgeCount = readCount(in, wide, 9, "routeEdgeCount");
             List<RouteEdgeRef> edges = new ArrayList<>(Math.min(edgeCount, 64));
             for (int i = 0; i < edgeCount; i++) {
                 edges.add(new RouteEdgeRef(in.readLong(), in.readBoolean()));
@@ -539,7 +575,7 @@ public final class TrainMotionProtocol {
 
         List<FallbackCarriagePose> fallbackPoses = List.of();
         if (hasFallbackPoses) {
-            int carCount = requireBounded(in.readUnsignedShort(), MAX_CARRIAGES_PER_TRAIN, "fallbackCarriageCount");
+            int carCount = readCount(in, wide, 54, "fallbackCarriageCount");
             List<FallbackCarriagePose> cars = new ArrayList<>(Math.min(carCount, 16));
             for (int i = 0; i < carCount; i++) {
                 UUID carId = readUuid(in);
@@ -549,7 +585,7 @@ public final class TrainMotionProtocol {
                 float yaw = readFiniteFloat(in, "yaw");
                 float pitch = readFiniteFloat(in, "pitch");
                 float roll = readFiniteFloat(in, "roll");
-                int bogeyCount = requireBounded(in.readUnsignedShort(), MAX_BOGEYS_PER_CARRIAGE, "fallbackBogeyCount");
+                int bogeyCount = readCount(in, wide, 68, "fallbackBogeyCount");
                 List<FallbackBogeyPose> bogeys = new ArrayList<>(Math.min(bogeyCount, 8));
                 for (int j = 0; j < bogeyCount; j++) {
                     UUID bogeyId = readUuid(in);

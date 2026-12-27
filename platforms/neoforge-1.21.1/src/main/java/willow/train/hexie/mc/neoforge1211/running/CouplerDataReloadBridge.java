@@ -2,7 +2,6 @@ package willow.train.hexie.mc.neoforge1211.running;
 
 import com.google.gson.Gson;
 import com.google.gson.JsonElement;
-import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import net.minecraft.core.Direction;
@@ -24,7 +23,6 @@ import net.neoforged.fml.event.lifecycle.FMLCommonSetupEvent;
 import net.neoforged.neoforge.client.event.ClientPlayerNetworkEvent;
 import net.neoforged.neoforge.event.AddReloadListenerEvent;
 import net.neoforged.neoforge.event.OnDatapackSyncEvent;
-import net.neoforged.neoforge.network.PacketDistributor;
 import willow.train.hexie.HexieCore;
 import willow.train.hexie.base.network.NetworkChannel;
 import willow.train.hexie.base.network.PacketDirection;
@@ -68,22 +66,14 @@ public final class CouplerDataReloadBridge {
     @SubscribeEvent
     public static void sync(OnDatapackSyncEvent event) {
         CouplerCatalog catalog = CouplerCatalog.instance();
-        String syncedJson = catalog.synchronizedJson();
-        if (syncedJson.getBytes(StandardCharsets.UTF_8).length > CouplerDataProtocol.MAX_LENGTH) {
-            throw new IllegalArgumentException(
-                    "Coupler definitions JSON exceeds MAX_LENGTH (" + CouplerDataProtocol.MAX_LENGTH + " bytes)");
-        }
         ServerPlayer player = event.getPlayer();
         if (player != null) {
             if (player.getServer() != null
                     && player.getServer().getPlayerList().getPlayer(player.getUUID()) != null) {
                 CouplerDataProtocol.sendToPlayer(HexieCore.network(), player.getUUID(), catalog);
             } else if (player.connection != null) {
-                byte[] payload = CouplerDataProtocol.encodeSyncPayload(catalog);
-                PacketDistributor.sendToPlayer(
-                        player,
-                        new NeoForgeNetworkChannel.RawEnvelope(
-                                CouplerDataProtocol.SYNC_DEFINITIONS_S2C.toString(), payload));
+                NeoForgeNetworkChannel.sendToConnectedPlayer(player, CouplerDataProtocol.SYNC_DEFINITIONS_S2C,
+                        CouplerDataProtocol.encodeSyncPayload(catalog));
             }
         } else {
             CouplerDataProtocol.sendToAll(HexieCore.network(), catalog);

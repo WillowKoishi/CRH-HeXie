@@ -44,9 +44,12 @@ public final class DeploymentRoute {
 
     public static TrackRoute read(DataInputStream in, ArcLengthTable.Cache tables) throws IOException {
         int count = in.readInt();
-        if (count < 1 || count > ConsistSyncProtocol.MAX_REGION_EDGES) throw new IOException("Invalid route size");
+        // A directed segment needs at least the direction and an index, even for a repeated edge.
+        if (count < 1 || count > in.available() / (1 + Integer.BYTES)) {
+            throw new IOException("Invalid route size: " + count);
+        }
         var unique = new ArrayList<GraphTrackGeometry>();
-        var segments = new ArrayList<TrackRoute.DirectedSegment>(count);
+        var segments = new ArrayList<TrackRoute.DirectedSegment>(Math.min(count, 64));
         for (int i = 0; i < count; i++) {
             boolean reverse = in.readBoolean();
             int index = in.readInt();

@@ -1,5 +1,9 @@
 package willow.train.hexie.builder.archive;
 
+import static willow.train.hexie.base.network.PacketIO.readBytes;
+import static willow.train.hexie.base.network.PacketIO.readString;
+import static willow.train.hexie.base.network.PacketIO.writeString;
+
 import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
 import java.io.ByteArrayInputStream;
@@ -31,8 +35,6 @@ import java.util.Set;
 import java.util.TreeMap;
 import java.util.UUID;
 import java.util.zip.CRC32;
-import java.util.zip.GZIPInputStream;
-import java.util.zip.GZIPOutputStream;
 import willow.train.hexie.base.archive.ArchiveParticipant;
 import willow.train.hexie.base.asset.AssetHash;
 import willow.train.hexie.base.asset.AssetKind;
@@ -48,6 +50,7 @@ import willow.train.hexie.base.space.payload.CellPayloadBinaryCodec;
 import willow.train.hexie.base.space.payload.OpaqueAttachmentPayload;
 import willow.train.hexie.base.space.payload.OpaqueNbtFallback;
 import willow.train.hexie.base.spatial.model.Cell;
+import willow.train.hexie.base.util.GzipStreams;
 import willow.train.hexie.consist.ConsistStateCodec;
 import willow.train.hexie.consist.model.CouplingFacing;
 import willow.train.hexie.consist.model.CouplingKind;
@@ -110,21 +113,9 @@ public final class CrhArchiveCodec {
     private static final int FRAME_BYTES = 10;
     private static final int METADATA_BUFFER_BYTES = 8192;
 
+    // Editing defaults used by the media UI. The archive carries length-prefixed UTF-8.
     public static final int MAX_TITLE_BYTES = 256;
     public static final int MAX_AUTHOR_BYTES = 128;
-    private static final int MAX_MOD_VERSION_BYTES = 64;
-    private static final int MAX_BLOCK_ID_BYTES = 256;
-    private static final int MAX_PROP_KEY_BYTES = 128;
-    private static final int MAX_PROP_VALUE_BYTES = 256;
-    private static final int MAX_MODEL_ID_BYTES = 256;
-    private static final int MAX_ENUM_BYTES = 64;
-    private static final int MAX_FACING_BYTES = 32;
-    private static final int MAX_PROFILE_ID_BYTES = 256;
-    private static final int MAX_SECTION_ID_BYTES = 128;
-    private static final int MAX_HASH_BYTES = 64;
-
-    private static final int MAX_LEGACY_BE_BYTES = 16 * 1024 * 1024;
-    private static final int MAX_LEGACY_SECTION_BYTES = OpaqueAttachmentPayload.MAX_BYTES;
 
     private static final int INITIAL_COLLECTION_CAP = 256;
     private static final int INITIAL_SMALL_CAP = 16;
@@ -215,7 +206,7 @@ public final class CrhArchiveCodec {
                 | (archive.trainName().isEmpty() ? 0 : FLAG_TRAIN_NAME)
                 | (archive.trainState().isEmpty() ? 0 : FLAG_TRAIN_STATE);
         ArchiveOutput frame = new ArchiveOutput();
-        try (GZIPOutputStream gz = new GZIPOutputStream(frame, STREAM_BUFFER_BYTES);
+        try (var gz = GzipStreams.output(frame, STREAM_BUFFER_BYTES);
              DataOutputStream out = new DataOutputStream(new BufferedOutputStream(gz, STREAM_BUFFER_BYTES))) {
             writeArchiveBodyV31(out, archive, exact);
         }
@@ -242,11 +233,11 @@ public final class CrhArchiveCodec {
 
     private static void writeArchiveBodyV31(DataOutputStream out, CrhArchive archive, boolean exact) throws IOException {
         out.writeByte(archive.kind().wireId());
-        writeUtf(out, archive.title(), MAX_TITLE_BYTES);
-        writeUtf(out, archive.author(), MAX_AUTHOR_BYTES);
-        if (!archive.trainName().isEmpty()) writeUtf(out, archive.trainName(), TrainName.MAX_UTF8_BYTES);
+        writeString(out, archive.title());
+        writeString(out, archive.author());
+        if (!archive.trainName().isEmpty()) writeString(out, archive.trainName());
         out.writeLong(archive.createdAtMs());
-        writeUtf(out, archive.modVersion(), MAX_MOD_VERSION_BYTES);
+        writeString(out, archive.modVersion());
         out.writeInt(archive.floorHeight());
 
         // Carriages
@@ -260,7 +251,7 @@ public final class CrhArchiveCodec {
         for (CrhArchive.CouplingSpec c : archive.couplings()) {
             out.writeInt(c.frontCarriageIndex());
             out.writeInt(c.rearCarriageIndex());
-            writeUtf(out, c.kind().name(), MAX_ENUM_BYTES);
+            writeString(out, c.kind().name());
             if (exact) {
                 out.writeInt(c.frontEndpoint());
                 out.writeInt(c.rearEndpoint());
@@ -272,8 +263,8 @@ public final class CrhArchiveCodec {
         for (Map.Entry<AssetHash, CrhArchive.EmbeddedAsset> entry : archive.embeddedAssets().entrySet()) {
             CrhArchive.EmbeddedAsset asset = entry.getValue();
             checkAssetLength(asset.kind(), asset.byteLength());
-            writeUtf(out, entry.getKey().hex(), MAX_HASH_BYTES);
-            writeUtf(out, asset.kind().name(), MAX_ENUM_BYTES);
+            writeString(out, entry.getKey().hex());
+            writeString(out, asset.kind().name());
             out.writeInt(asset.byteLength());
             asset.writeTo(out);
         }
@@ -294,12 +285,12 @@ public final class CrhArchiveCodec {
             out.writeLong(state.ownerId().getLeastSignificantBits());
         }
         if (!state.ownerName().isEmpty()) {
-            writeUtf(out, state.ownerName(), CrhArchive.TrainState.MAX_OWNER_NAME_BYTES);
+            writeString(out, state.ownerName());
         }
         if (state.hasNativeSchedule()) {
-            writeUtf(out, state.nativeScheduleFormat(), CrhArchive.TrainState.MAX_SCHEDULE_FORMAT_BYTES);
+            writeString(out, state.nativeScheduleFormat());
             int len = state.nativeScheduleByteLength();
-            if (len <= 0 || len > CrhArchive.TrainState.MAX_NATIVE_SCHEDULE_BYTES) {
+            if (len <= 0) {
                 throw new IOException("Invalid native schedule payload length: " + len);
             }
             out.writeInt(len);
@@ -316,16 +307,16 @@ public final class CrhArchiveCodec {
                 ? new UUID(in.readLong(), in.readLong())
                 : null;
         String ownerName = (subFlags & TRAIN_STATE_OWNER_NAME) != 0
-                ? TrainName.normalize(readUtf(in, CrhArchive.TrainState.MAX_OWNER_NAME_BYTES))
+                ? TrainName.normalize(readString(in))
                 : "";
         String format = "";
         byte[] scheduleData = new byte[0];
         if ((subFlags & TRAIN_STATE_NATIVE_SCHEDULE) != 0) {
-            format = readUtf(in, CrhArchive.TrainState.MAX_SCHEDULE_FORMAT_BYTES).trim();
+            format = readString(in).trim();
             if (format.isEmpty()) {
                 throw new IOException("Missing native schedule format in train state");
             }
-            scheduleData = readBytes(in, CrhArchive.TrainState.MAX_NATIVE_SCHEDULE_BYTES, "native schedule payload");
+            scheduleData = readBytes(in, in.readInt());
             if (scheduleData.length == 0) {
                 throw new IOException("Empty native schedule payload in train state");
             }
@@ -367,11 +358,11 @@ public final class CrhArchiveCodec {
 
     private static Metadata readMetadata(DataInputStream in, int flags) throws IOException {
         CrhArchive.Kind kind = CrhArchive.Kind.fromWireId(in.readUnsignedByte());
-        String title = readUtf(in, MAX_TITLE_BYTES);
-        String author = readUtf(in, MAX_AUTHOR_BYTES);
+        String title = readString(in);
+        String author = readString(in);
         String trainName = readTrainName(in, flags);
         long createdAt = in.readLong();
-        String modVersion = readUtf(in, MAX_MOD_VERSION_BYTES);
+        String modVersion = readString(in);
         int headerFloorHeight = in.readInt();
         if ((flags & FLAG_TYPED_V31) != 0 && !BogeyTuning.validHeight(headerFloorHeight)) {
             throw new IOException("Header floorHeight out of range [10, 30]: " + headerFloorHeight);
@@ -449,7 +440,7 @@ public final class CrhArchiveCodec {
 
         DataInputStream body(InputStream payload, int bufferSize) throws IOException {
             InputStream limited = new BoundedInputStream(payload, payloadLen);
-            InputStream body = (flags & FLAG_GZIP) != 0 ? new GZIPInputStream(limited, bufferSize) : limited;
+            InputStream body = (flags & FLAG_GZIP) != 0 ? GzipStreams.input(limited, bufferSize) : limited;
             return new DataInputStream(new BufferedInputStream(body, bufferSize));
         }
     }
@@ -533,7 +524,7 @@ public final class CrhArchiveCodec {
     }
 
     private static String readTrainName(DataInputStream in, int flags) throws IOException {
-        return (flags & FLAG_TRAIN_NAME) == 0 ? "" : TrainName.normalize(readUtf(in, TrainName.MAX_UTF8_BYTES));
+        return (flags & FLAG_TRAIN_NAME) == 0 ? "" : TrainName.normalize(readString(in));
     }
 
     /** A null name preserves the existing value, while an empty one explicitly clears it. */
@@ -552,8 +543,8 @@ public final class CrhArchiveCodec {
             try (DataInputStream in = frame.body(Channels.newInputStream(channel), STREAM_BUFFER_BYTES);
                  DataOutputStream header = new DataOutputStream(Files.newOutputStream(temporary))) {
                 int kind = in.readUnsignedByte();
-                readUtf(in, MAX_TITLE_BYTES);
-                readUtf(in, MAX_AUTHOR_BYTES);
+                readString(in);
+                readString(in);
                 String originalName = readTrainName(in, frame.flags());
                 String name = trainName == null ? originalName : TrainName.normalize(trainName);
                 int flags = (frame.flags() & ~FLAG_TRAIN_NAME) | (name.isEmpty() ? 0 : FLAG_TRAIN_NAME);
@@ -561,11 +552,11 @@ public final class CrhArchiveCodec {
                 header.writeByte(FORMAT_VERSION);
                 header.writeByte(flags | FLAG_GZIP | FLAG_CRC32);
                 header.writeInt(0); // Backfill the compressed length once the gzip footer is complete.
-                try (DataOutputStream body = new DataOutputStream(new GZIPOutputStream(header, STREAM_BUFFER_BYTES))) {
+                try (DataOutputStream body = new DataOutputStream(GzipStreams.output(header, STREAM_BUFFER_BYTES))) {
                     body.writeByte(kind);
-                    writeUtf(body, title, MAX_TITLE_BYTES);
-                    writeUtf(body, author, MAX_AUTHOR_BYTES);
-                    if (!name.isEmpty()) writeUtf(body, name, TrainName.MAX_UTF8_BYTES);
+                    writeString(body, Objects.requireNonNullElse(title, ""));
+                    writeString(body, Objects.requireNonNullElse(author, ""));
+                    if (!name.isEmpty()) writeString(body, name);
                     in.transferTo(body);
                 }
             }
@@ -621,7 +612,7 @@ public final class CrhArchiveCodec {
             for (int i = 0; i < couplingCount; i++) {
                 int front = in.readInt();
                 int rear = in.readInt();
-                CouplingKind ck = CouplingKind.valueOf(readUtf(in, MAX_ENUM_BYTES));
+                CouplingKind ck = CouplingKind.valueOf(readString(in));
                 couplings.add(exact ? new CrhArchive.CouplingSpec(front, rear, ck, in.readInt(), in.readInt())
                         : new CrhArchive.CouplingSpec(front, rear, ck));
             }
@@ -631,22 +622,14 @@ public final class CrhArchiveCodec {
                     ? Map.of()
                     : new LinkedHashMap<>(Math.min(assetCount, INITIAL_COLLECTION_CAP));
             for (int i = 0; i < assetCount; i++) {
-                AssetHash expectedHash = new AssetHash(readUtf(in, MAX_HASH_BYTES));
+                AssetHash expectedHash = new AssetHash(readString(in));
                 if (assets.containsKey(expectedHash)) {
                     throw new IOException("Duplicate embedded asset hash: " + expectedHash);
                 }
-                AssetKind assetKind = AssetKind.valueOf(readUtf(in, MAX_ENUM_BYTES));
+                AssetKind assetKind = AssetKind.valueOf(readString(in));
                 int len = in.readInt();
-            checkAssetLength(assetKind, len);
-            // A nested archive has no small per-asset limit. Never allocate from its declared size alone.
-            byte[] blob;
-            if (assetKind == AssetKind.CRH_ARCHIVE) {
-                blob = in.readNBytes(len);
-                if (blob.length != len) throw new IOException("Truncated embedded archive");
-            } else {
-                blob = new byte[len];
-                in.readFully(blob);
-            }
+                checkAssetLength(assetKind, len);
+                byte[] blob = readBytes(in, len);
                 AssetHash actual = AssetHash.ofBytes(blob);
                 if (!actual.equals(expectedHash)) {
                     throw new IOException("Embedded asset SHA-256 mismatch: expected " + expectedHash + ", got " + actual);
@@ -690,7 +673,7 @@ public final class CrhArchiveCodec {
 
         out.writeInt(car.participantSections().size());
         for (Map.Entry<String, ArchiveParticipant.SectionData> sec : car.participantSections().entrySet()) {
-            writeUtf(out, sec.getKey(), MAX_SECTION_ID_BYTES);
+            writeString(out, sec.getKey());
             writeSectionData(out, sec.getValue());
         }
     }
@@ -731,7 +714,7 @@ public final class CrhArchiveCodec {
                 ? Set.of()
                 : new LinkedHashSet<>(Math.min(secCount, INITIAL_SMALL_CAP));
         for (int i = 0; i < secCount; i++) {
-            String sectionId = readUtf(in, MAX_SECTION_ID_BYTES);
+            String sectionId = readString(in);
             if (sectionId.isBlank() || !sectionId.equals(sectionId.trim())) {
                 throw new IOException("Invalid participant sectionId in .crh archive: '" + sectionId + "'");
             }
@@ -742,7 +725,7 @@ public final class CrhArchiveCodec {
             if (isTypedV31) {
                 sectionData = readSectionData(in, migrationCapabilities, missingBlockCounter);
             } else {
-                byte[] legacyBlob = readBytes(in, MAX_LEGACY_SECTION_BYTES, "legacy section payload");
+                byte[] legacyBlob = readBytes(in, in.readInt());
                 if (legacyBlob.length == 0) {
                     sectionData = ArchiveParticipant.SectionData.EMPTY;
                 } else {
@@ -789,9 +772,9 @@ public final class CrhArchiveCodec {
                                          List<CrhArchive.CouplerSnapshot> couplers, boolean exact) throws IOException {
         out.writeInt(bogeys.size());
         for (CrhArchive.BogeySnapshot b : bogeys) {
-            writeUtf(out, b.modelId(), MAX_MODEL_ID_BYTES);
+            writeString(out, b.modelId());
             out.writeDouble(b.longitudinal());
-            writeUtf(out, b.mountType().name(), MAX_ENUM_BYTES);
+            writeString(out, b.mountType().name());
             out.writeDouble(b.localPosition().x());
             out.writeDouble(b.localPosition().y());
             out.writeDouble(b.localPosition().z());
@@ -801,15 +784,15 @@ public final class CrhArchiveCodec {
 
         out.writeInt(couplers.size());
         for (CrhArchive.CouplerSnapshot c : couplers) {
-            writeUtf(out, c.facing().name(), MAX_FACING_BYTES);
+            writeString(out, c.facing().name());
             out.writeDouble(c.pivotLocal().x());
             out.writeDouble(c.pivotLocal().y());
             out.writeDouble(c.pivotLocal().z());
             out.writeDouble(c.axisX());
             out.writeDouble(c.axisZ());
-            writeUtf(out, c.couplingKind().name(), MAX_ENUM_BYTES);
+            writeString(out, c.couplingKind().name());
             out.writeDouble(c.reachMeters());
-            writeUtf(out, c.profileId(), MAX_PROFILE_ID_BYTES);
+            writeString(out, c.profileId());
             if (exact) {
                 out.writeBoolean(c.start() != null);
                 if (c.start() != null) {
@@ -829,9 +812,9 @@ public final class CrhArchiveCodec {
         int bogeyCount = readNonNegativeCount(in, "bogeys");
         List<CrhArchive.BogeySnapshot> bogeys = new ArrayList<>(Math.min(bogeyCount, INITIAL_SMALL_CAP));
         for (int i = 0; i < bogeyCount; i++) {
-            String modelId = readUtf(in, MAX_MODEL_ID_BYTES);
+            String modelId = readString(in);
             double longitudinal = in.readDouble();
-            MountType mountType = MountType.valueOf(readUtf(in, MAX_ENUM_BYTES));
+            MountType mountType = MountType.valueOf(readString(in));
             Point3 localPos = new Point3(in.readDouble(), in.readDouble(), in.readDouble());
             double lateralLimit = in.readDouble();
             boolean rev = readBooleanStrict(in, "bogey.reversed");
@@ -841,13 +824,13 @@ public final class CrhArchiveCodec {
         int couplerCount = readNonNegativeCount(in, "couplers");
         List<CrhArchive.CouplerSnapshot> couplers = new ArrayList<>(Math.min(couplerCount, INITIAL_SMALL_CAP));
         for (int i = 0; i < couplerCount; i++) {
-            CouplingFacing facing = CouplingFacing.valueOf(readUtf(in, MAX_FACING_BYTES));
+            CouplingFacing facing = CouplingFacing.valueOf(readString(in));
             Point3 pivot = new Point3(in.readDouble(), in.readDouble(), in.readDouble());
             double axisX = in.readDouble();
             double axisZ = in.readDouble();
-            CouplingKind ck = CouplingKind.valueOf(readUtf(in, MAX_ENUM_BYTES));
+            CouplingKind ck = CouplingKind.valueOf(readString(in));
             double reach = in.readDouble();
-            String profileId = readUtf(in, MAX_PROFILE_ID_BYTES);
+            String profileId = readString(in);
             if (exact && in.readBoolean()) {
                 var start = new Point3(in.readDouble(), in.readDouble(), in.readDouble());
                 var complete = new Point3(in.readDouble(), in.readDouble(), in.readDouble());
@@ -874,15 +857,15 @@ public final class CrhArchiveCodec {
 
         out.writeInt(palette.size());
         for (BlockStateData s : palette) {
-            writeUtf(out, s.blockId().toString(), MAX_BLOCK_ID_BYTES);
+            writeString(out, s.blockId().toString());
             // Immutable block-state maps can iterate in a different order on every JVM start.
             // Sort each palette entry once so identical prefabs retain the same content hash.
             Map<String, String> props = s.properties();
             if (props.size() > 1) props = new TreeMap<>(props);
             out.writeInt(props.size());
             for (Map.Entry<String, String> prop : props.entrySet()) {
-                writeUtf(out, prop.getKey(), MAX_PROP_KEY_BYTES);
-                writeUtf(out, prop.getValue(), MAX_PROP_VALUE_BYTES);
+                writeString(out, prop.getKey());
+                writeString(out, prop.getValue());
             }
             CellPayloadBinaryCodec.writeOptional(out, s.payload());
         }
@@ -908,14 +891,14 @@ public final class CrhArchiveCodec {
         BitSet missingPalette = (migrationCapabilities == null || missingBlockCounter == null) ? null : new BitSet();
 
         for (int i = 0; i < paletteSize; i++) {
-            String rawBlockId = readUtf(in, MAX_BLOCK_ID_BYTES);
+            String rawBlockId = readString(in);
             int propCount = readNonNegativeCount(in, "blockstate properties");
             Map<String, String> props = propCount == 0
                     ? Map.of()
                     : new LinkedHashMap<>(Math.min(propCount, INITIAL_SMALL_CAP));
             for (int p = 0; p < propCount; p++) {
-                String propKey = readUtf(in, MAX_PROP_KEY_BYTES);
-                String propVal = readUtf(in, MAX_PROP_VALUE_BYTES);
+                String propKey = readString(in);
+                String propVal = readString(in);
                 if (props.put(propKey, propVal) != null) {
                     throw new IOException("Duplicate blockstate property key: " + propKey);
                 }
@@ -925,7 +908,7 @@ public final class CrhArchiveCodec {
             if (isTypedV31) {
                 payload = readOptionalCellPayloadStrict(in);
             } else {
-                byte[] legacyBeBytes = readBytes(in, MAX_LEGACY_BE_BYTES, "legacy block entity payload");
+                byte[] legacyBeBytes = readBytes(in, in.readInt());
                 payload = legacyBeBytes.length == 0
                         ? Optional.empty()
                         : Optional.of(new OpaqueNbtFallback(LEGACY_V30_BE_MARKER, legacyBeBytes));
@@ -1013,7 +996,7 @@ public final class CrhArchiveCodec {
             for (AttachmentData att : list) {
                 out.writeLong(att.attachmentId().getMostSignificantBits());
                 out.writeLong(att.attachmentId().getLeastSignificantBits());
-                writeUtf(out, att.kind().toString(), MAX_BLOCK_ID_BYTES);
+                writeString(out, att.kind().toString());
                 CellPayloadBinaryCodec.writeAttachment(out, att.payload());
             }
         }
@@ -1021,7 +1004,7 @@ public final class CrhArchiveCodec {
         Set<AssetHash> refs = section.referencedAssets();
         out.writeInt(refs.size());
         for (AssetHash hash : refs) {
-            writeUtf(out, hash.hex(), MAX_HASH_BYTES);
+            writeString(out, hash.hex());
         }
     }
 
@@ -1047,7 +1030,7 @@ public final class CrhArchiveCodec {
             List<AttachmentData> list = new ArrayList<>(Math.min(attCount, INITIAL_SMALL_CAP));
             for (int j = 0; j < attCount; j++) {
                 UUID attId = new UUID(in.readLong(), in.readLong());
-                BlockId kind = BlockId.parse(readUtf(in, MAX_BLOCK_ID_BYTES));
+                BlockId kind = BlockId.parse(readString(in));
                 AttachmentPayload payload = CellPayloadBinaryCodec.readAttachment(in);
                 list.add(new AttachmentData(attId, kind, payload));
             }
@@ -1061,7 +1044,7 @@ public final class CrhArchiveCodec {
                 ? Set.of()
                 : new LinkedHashSet<>(Math.min(refCount, INITIAL_COLLECTION_CAP));
         for (int i = 0; i < refCount; i++) {
-            AssetHash hash = new AssetHash(readUtf(in, MAX_HASH_BYTES));
+            AssetHash hash = new AssetHash(readString(in));
             if (!refs.add(hash)) {
                 throw new IOException("Duplicate section referenced asset hash: " + hash);
             }
@@ -1119,42 +1102,5 @@ public final class CrhArchiveCodec {
             throw new IOException("Invalid " + label + " count: " + count);
         }
         return count;
-    }
-
-    private static void writeUtf(DataOutputStream out, String s, int maxBytes) throws IOException {
-        byte[] bytes = (s == null ? "" : s).getBytes(StandardCharsets.UTF_8);
-        if (bytes.length > maxBytes) {
-            throw new IOException("UTF-8 string exceeds max length " + maxBytes + ": " + bytes.length);
-        }
-        out.writeInt(bytes.length);
-        if (bytes.length > 0) {
-            out.write(bytes);
-        }
-    }
-
-    private static String readUtf(DataInputStream in, int maxBytes) throws IOException {
-        int len = in.readInt();
-        if (len < 0 || len > maxBytes) {
-            throw new IOException("String byte length out of range: " + len + " (max=" + maxBytes + ")");
-        }
-        if (len == 0) {
-            return "";
-        }
-        byte[] bytes = new byte[len];
-        in.readFully(bytes);
-        return new String(bytes, StandardCharsets.UTF_8);
-    }
-
-    private static byte[] readBytes(DataInputStream in, int maxBytes, String label) throws IOException {
-        int len = in.readInt();
-        if (len < 0 || len > maxBytes) {
-            throw new IOException("Invalid " + label + " length: " + len + " (max=" + maxBytes + ")");
-        }
-        if (len == 0) {
-            return new byte[0];
-        }
-        byte[] bytes = new byte[len];
-        in.readFully(bytes);
-        return bytes;
     }
 }

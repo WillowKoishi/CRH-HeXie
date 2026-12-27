@@ -3,6 +3,7 @@ package willow.train.hexie.signage;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
+import willow.train.hexie.base.text.DisplayText;
 import willow.train.hexie.base.space.payload.CouplerCellData.EndFace25gMarkingsData;
 import willow.train.hexie.traincontrol.cab.CabDisplayState;
 
@@ -347,7 +348,7 @@ public final class SignDataModels {
             if (raw != null) {
                 int len = Math.min(count, raw.size());
                 for (int i = 0; i < len; i++) {
-                    out[i] = SignTypography.clean(raw.get(i), SignTypography.MAX_MARKING_TEXT);
+                    out[i] = DisplayText.clean(raw.get(i));
                 }
             }
             return List.of(out);

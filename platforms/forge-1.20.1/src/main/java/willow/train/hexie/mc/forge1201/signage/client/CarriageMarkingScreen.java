@@ -133,13 +133,13 @@ public final class CarriageMarkingScreen extends TextInputScreen<CarriageMarking
 
         for (int i = 0; i < emuBoxes.length; i++) {
             emuBoxes[i] = new EditBox(font, xPos, 45 - OFFSET_Y + i * 35, EDIT_BOX_WIDTH, EDIT_BOX_HEIGHT, EMU_LABELS[i]);
-            emuBoxes[i].setMaxLength(64);
+            emuBoxes[i].setMaxLength(Integer.MAX_VALUE);
             emuBoxes[i].setValue(emuDraft[i]);
         }
         for (int i = 0; i < series25Boxes.length; i++) {
             int boxWidth = i == 4 ? EDIT_BOX_WIDTH - 30 : EDIT_BOX_WIDTH;
             series25Boxes[i] = new EditBox(font, xPos, 45 - OFFSET_Y + i * 35, boxWidth, EDIT_BOX_HEIGHT, SERIES25_LABELS[i]);
-            series25Boxes[i].setMaxLength(64);
+            series25Boxes[i].setMaxLength(Integer.MAX_VALUE);
             series25Boxes[i].setValue(series25Draft[i]);
         }
 

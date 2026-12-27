@@ -45,7 +45,6 @@ import willow.train.hexie.base.asset.AssetHash;
 import willow.train.hexie.base.asset.AssetKind;
 import willow.train.hexie.base.asset.ContentAssetStore;
 import willow.train.hexie.base.asset.HxmbHeader;
-import willow.train.hexie.base.network.NetworkChannel;
 import willow.train.hexie.base.network.PacketDirection;
 import willow.train.hexie.base.network.PacketId;
 import willow.train.hexie.base.spatial.model.Face;
@@ -360,17 +359,12 @@ public final class BuilderNetworkHandlers {
             long key = DeploymentRoute.signature(network, path);
             var bytes = new ByteArrayOutputStream();
             try (var out = new DataOutputStream(bytes)) {
+                out.writeLong(session);
                 out.writeLong(key);
                 out.writeDouble(path.anchorRouteDistanceM());
                 if (known != key) DeploymentRoute.write(out, network, path);
             }
-            byte[] data = bytes.toByteArray();
-            for (int offset = 0; offset < data.length; offset += STREAM_CHUNK_BYTES) {
-                int size = Math.min(STREAM_CHUNK_BYTES, data.length - offset);
-                byte[] packet = ByteBuffer.allocate(16 + size).putLong(session).putInt(offset)
-                        .putInt(data.length).put(data, offset, size).array();
-                HexieCore.network().sendToPlayer(player.getUUID(), DEPLOY_ROUTE, packet);
-            }
+            HexieCore.network().sendToPlayer(player.getUUID(), DEPLOY_ROUTE, bytes.toByteArray());
         } catch (IOException | RuntimeException e) {
             LOGGER.debug("Cannot resolve deployment route", e);
             sendRouteMiss(player, session);
@@ -1327,7 +1321,6 @@ public final class BuilderNetworkHandlers {
         try (var out = new DataOutputStream(bytes)) {
             writer.write(out);
         }
-        if (bytes.size() > NetworkChannel.MAX_PAYLOAD_BYTES) throw new IOException("Builder packet too large");
         return bytes.toByteArray();
     }
 

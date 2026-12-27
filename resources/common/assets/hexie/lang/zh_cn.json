@@ -111,6 +111,7 @@
   "tooltip.hexie.sticker.place_hint": "右键直接贴附到方块表面；按住 Ctrl 启用 16×16 细分吸附；滚轮调尺寸",
   "tooltip.hexie.sticker.window.edit_hint": "右键已放置车窗：编辑尺寸与位置",
   "tooltip.hexie.sticker.decal.controls_hint": "滚轮缩放，Ctrl + 滚轮旋转",
+  "tooltip.hexie.sticker.decal.place_hint": "左键切换仅贴不透明区域或所有表面，右键确认",
   "message.hexie.sticker.removed": "已清除该处的贴纸 / 车窗",
   "item.hexie.loco_logos": "机车标志集",
   "item.hexie.logo_a25t": "25T 车型标志",

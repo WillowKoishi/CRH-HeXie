@@ -5,11 +5,11 @@ import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import net.minecraft.client.Minecraft;
-import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
 import net.minecraft.world.InteractionHand;
 import net.neoforged.neoforge.client.event.InputEvent;
+import org.lwjgl.glfw.GLFW;
 import willow.train.hexie.HexieCore;
 import willow.train.hexie.animation.emitter.DecalBatch;
 import willow.train.hexie.base.asset.AssetKind;
@@ -31,7 +31,6 @@ import willow.train.hexie.mc.neoforge1211.render.ProjectionTextures;
 import willow.train.hexie.mc.neoforge1211.signage.PanelAttachmentRemoval;
 import willow.train.hexie.render.ActionGroupFrame;
 import willow.train.hexie.render.GizmoOverlaySubmission;
-import willow.train.hexie.render.GizmoOverlaySubmission.GizmoPrimitive;
 import willow.train.hexie.render.InstanceParams;
 import willow.train.hexie.render.ModelPartRef;
 import willow.train.hexie.render.ProceduralMeshSpec;
@@ -46,13 +45,14 @@ final class DecalTool {
     private final long group;
     private final String grid;
     private long revision;
-    private record Preview(DecalScene.Exposure exposure, boolean snap, String texture, long textureRevision) {}
+    private boolean filterSurfaces = true;
+    private record Preview(DecalScene.Exposure exposure, String texture, long textureRevision) {}
     private Preview displayed;
     private final ProjectionIndex index = new ProjectionIndex();
     private long lastSample;
     private long retryDelay;
     private Request last;
-    private record Request(SurfaceRay ray, DecalParams image, boolean snap, long assets, long windows) {}
+    private record Request(SurfaceRay ray, DecalParams image, boolean filterSurfaces, long assets, long windows) {}
 
     DecalTool(HexieV3NeoForgeRenderConsumer renderer, long group, String grid) {
         this.renderer = renderer;
@@ -63,6 +63,7 @@ final class DecalTool {
 
     void clear() {
         dismiss();
+        filterSurfaces = true;
         textures.clear();
         index.clear();
     }
@@ -79,6 +80,23 @@ final class DecalTool {
     }
 
     boolean visible() { return displayed != null; }
+
+    boolean filterSurfaces() { return filterSurfaces; }
+
+    // Consume the press before vanilla queues an attack. Releases still reach the input handlers.
+    void onMouseButton(InputEvent.MouseButton.Pre event) {
+        if (event.getButton() != GLFW.GLFW_MOUSE_BUTTON_LEFT || event.getAction() != GLFW.GLFW_PRESS
+                || event.isCanceled()) return;
+        Minecraft mc = Minecraft.getInstance();
+        if (!NeoForgeRayPickClientHooks.isGameplayActive(mc) || NeoForgeRayPickClientHooks.isInputBlocked(mc)
+                || !mc.mouseHandler.isMouseGrabbed() || !mc.player.mayBuild()
+                || StickerClientController.heldMode(mc.player) != StickerMode.DECAL
+                || StickerClientController.isFreeCamActive() || NeoForgeRayPickClientHooks.captureSession().isCapturing()) return;
+        event.setCanceled(true);
+        filterSurfaces = !filterSurfaces;
+        last = null; // Bypass the sampling delay, but allow reuse of identical preview geometry.
+        mc.player.displayClientMessage(Component.translatable(StickerClientController.imageFilterKey(filterSurfaces)), true);
+    }
 
     void onUse(InputEvent.InteractionKeyMappingTriggered event) {
         if (!event.isUseItem() || event.isCanceled()) return;
@@ -114,11 +132,11 @@ final class DecalTool {
         return NeoForgeRayPickBridge.toSurfaceRay(ClientRayPicker.eye(mc, pt), mc.player.getViewVector(pt));
     }
 
-    private DecalScene aim(Minecraft mc, SurfaceRay ray, float pt, DecalParams image, boolean snap) {
+    private DecalScene aim(Minecraft mc, SurfaceRay ray, float pt, DecalParams image) {
         if (ray == null) return null;
         double radius = Math.hypot(.5 * Math.hypot(image.width(), image.height()), DecalProjection.MAX_DEPTH);
         var scene = new DecalScene(mc.level, renderer, textures, index, ray, pt, radius);
-        return scene.aim(image, snap) != null ? scene : null;
+        return scene.aim(image, filterSurfaces) != null ? scene : null;
     }
 
     boolean confirm(Minecraft mc) {
@@ -128,7 +146,7 @@ final class DecalTool {
         float pt = ClientRayPicker.partialTick(mc);
         try {
             var scene = mc.player.isShiftKeyDown() ? null :
-                    aim(mc, ray(mc, pt), pt, image == null ? DecalParams.DEFAULT : image, Screen.hasControlDown());
+                    aim(mc, ray(mc, pt), pt, image == null ? DecalParams.DEFAULT : image);
             if (scene == null) {
                 StickerClientController.openSettingsScreen(StickerMode.DECAL);
                 return false;
@@ -139,7 +157,8 @@ final class DecalTool {
             }
             var exposure = scene.expose();
             if (exposure.pieces().isEmpty()) {
-                mc.player.displayClientMessage(Component.translatable("gui.hexie.sticker.no_opaque_surface"), true);
+                mc.player.displayClientMessage(Component.translatable(filterSurfaces
+                        ? "gui.hexie.sticker.no_opaque_surface" : "gui.hexie.sticker.no_surface"), true);
                 return false;
             }
             var edit = new DecalPlacement(UUID.randomUUID(), image,
@@ -164,7 +183,7 @@ final class DecalTool {
             return false;
         }
         float pt = ClientRayPicker.partialTick(mc);
-        var request = new Request(ray(mc, pt), image, Screen.hasControlDown(),
+        var request = new Request(ray(mc, pt), image, filterSurfaces,
                 CustomClientAssetCache.generation(), StickerClientController.cutoutEpoch());
         long now = System.nanoTime();
         if (request.ray() == null) {
@@ -182,7 +201,7 @@ final class DecalTool {
         if (spec == null) return false;
         DecalScene.Exposure exposure;
         try {
-            var scene = aim(mc, request.ray(), pt, image, request.snap());
+            var scene = aim(mc, request.ray(), pt, image);
             if (scene == null) return false;
             exposure = scene.expose();
             if (!scene.animated()) retryDelay = 500_000_000L;
@@ -191,7 +210,7 @@ final class DecalTool {
             return false;
         }
         if (exposure.pieces().isEmpty()) return false;
-        var next = new Preview(exposure, request.snap(), texture, spec.revision());
+        var next = new Preview(exposure, texture, spec.revision());
         if (next.equals(previous)) {
             displayed = previous;
             return true;
@@ -213,26 +232,10 @@ final class DecalTool {
                 InstanceParams.DEFAULT.withTint(0xCCFFFFFF));
         pb.addGroup(new ActionGroupFrame(group, ActionGroupFrame.ROOT_PARENT, ActionGroupFrame.GroupKind.STATIC_WORLD,
                 revision, RenderPose.translated(at.x(), at.y(), at.z()), Optional.empty(), List.of(ghost), InstanceParams.DEFAULT));
-        pb.addGizmoOverlay(new GizmoOverlaySubmission(grid, ActionGroupFrame.ROOT_PARENT, RenderPose.IDENTITY,
-                request.snap() ? precisionGrid(plane, image.rotationDegrees()) : List.of()));
+        // Clear any grid left behind by the window or free placement tool.
+        pb.addGizmoOverlay(new GizmoOverlaySubmission(grid, ActionGroupFrame.ROOT_PARENT, RenderPose.IDENTITY, List.of()));
         HexieCore.renderer().submit(pb.build());
         displayed = next;
         return true;
-    }
-
-    private static List<GizmoPrimitive> precisionGrid(Plane plane, double angle) {
-        double c = Math.cos(Math.toRadians(angle)), s = Math.sin(Math.toRadians(angle));
-        var x = plane.right().scale(c).subtract(plane.up().scale(s));
-        var y = plane.right().scale(s).add(plane.up().scale(c));
-        var center = plane.center().add(plane.normal().scale(.009));
-        var lines = new ArrayList<GizmoPrimitive>(34);
-        for (int i = -8; i <= 8; i++) {
-            int color = i % 8 == 0 ? 0xCC66D9FF : 0x55FFFFFF;
-            var a = center.add(x.scale(i / 16.0));
-            var b = center.add(y.scale(i / 16.0));
-            lines.add(GizmoPrimitive.line(a.subtract(y.scale(.5)), a.add(y.scale(.5)), color, 1.5f, true));
-            lines.add(GizmoPrimitive.line(b.subtract(x.scale(.5)), b.add(x.scale(.5)), color, 1.5f, true));
-        }
-        return lines;
     }
 }

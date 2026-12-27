@@ -4,7 +4,6 @@ import static willow.train.hexie.base.network.PacketIO.readCell;
 import static willow.train.hexie.base.network.PacketIO.readString;
 import static willow.train.hexie.base.network.PacketIO.readUuid;
 import static willow.train.hexie.base.network.PacketIO.requireBounded;
-import static willow.train.hexie.base.network.PacketIO.requireEncodeCount;
 import static willow.train.hexie.base.network.PacketIO.writeCell;
 import static willow.train.hexie.base.network.PacketIO.writeString;
 import static willow.train.hexie.base.network.PacketIO.writeUuid;
@@ -56,19 +55,6 @@ import willow.train.hexie.track.spi.StationDirectoryFeed;
  */
 public final class ConsistSyncProtocol {
     public static final int FORMAT_V2 = 2;
-
-    public static final int MAX_TRAINS = 4_096;
-    public static final int MAX_CARRIAGES_PER_TRAIN = 256;
-    public static final int MAX_REMOVED_TRAINS = 4_096;
-    public static final int MAX_BODY_BYTES = 16 * 1024 * 1024;
-    public static final int MAX_PATCH_CHANGES = 65_536;
-    public static final int MAX_PROPERTIES = BodyCells.MAX_PROPERTIES_PER_CELL;
-    public static final int MAX_ID_BYTES = 256;
-    public static final int MAX_PROPERTY_BYTES = 256;
-    private static final BodyCells.BlockStateLimits PATCH_LIMITS =
-            new BodyCells.BlockStateLimits(MAX_ID_BYTES, MAX_PROPERTY_BYTES);
-    public static final int MAX_REGION_EDGES = 65_536;
-    public static final int MAX_REGION_BOUNDARY_PORTS = 65_536;
 
     private ConsistSyncProtocol() {}
 
@@ -207,14 +193,11 @@ public final class ConsistSyncProtocol {
     public static final PacketCodec<Composition> COMPOSITION_CODEC = new StreamPacketCodec<>("consist sync packet") {
         @Override
         protected void write(DataOutputStream out, Composition msg) throws IOException {
-            requireEncodeCount(msg.changed().size(), MAX_TRAINS, "changedCount");
-            requireEncodeCount(msg.removed().size(), MAX_REMOVED_TRAINS, "removedCount");
             out.writeLong(msg.compositionRevision());
             out.writeInt(msg.changed().size());
             for (TrainComposition tc : msg.changed()) {
                 writeUuid(out, tc.trainId());
                 int n = tc.orderedCarriages().size();
-                requireEncodeCount(n, MAX_CARRIAGES_PER_TRAIN, "carriageCount");
                 out.writeInt(n);
                 for (int i = 0; i < n; i++) {
                     writeUuid(out, tc.orderedCarriages().get(i));
@@ -229,11 +212,11 @@ public final class ConsistSyncProtocol {
         @Override
         protected Composition read(DataInputStream in) throws IOException {
             long rev = in.readLong();
-            int changedCount = requireBounded(in.readInt(), MAX_TRAINS, "changedCount");
+            int changedCount = requireBounded(in.readInt(), in.available() / 20, "changedCount");
             List<TrainComposition> changed = new ArrayList<>(Math.min(changedCount, 64));
             for (int i = 0; i < changedCount; i++) {
                 UUID trainId = readUuid(in);
-                int n = requireBounded(in.readInt(), MAX_CARRIAGES_PER_TRAIN, "carriageCount");
+                int n = requireBounded(in.readInt(), in.available() / 25, "carriageCount");
                 List<UUID> cars = new ArrayList<>(Math.min(n, 32));
                 List<Boolean> reversed = new ArrayList<>(Math.min(n, 32));
                 List<Long> revs = new ArrayList<>(Math.min(n, 32));
@@ -244,7 +227,7 @@ public final class ConsistSyncProtocol {
                 }
                 changed.add(new TrainComposition(trainId, cars, reversed, revs));
             }
-            int removedCount = requireBounded(in.readInt(), MAX_REMOVED_TRAINS, "removedCount");
+            int removedCount = requireBounded(in.readInt(), in.available() / 16, "removedCount");
             List<UUID> removed = new ArrayList<>(Math.min(removedCount, 64));
             for (int i = 0; i < removedCount; i++) removed.add(readUuid(in));
             return new Composition(rev, changed, removed);
@@ -269,7 +252,6 @@ public final class ConsistSyncProtocol {
         @Override
         protected void write(DataOutputStream out, Body msg) throws IOException {
             byte[] cells = msg.cells();
-            requireEncodeCount(cells.length, MAX_BODY_BYTES, "bodyCellBytes");
             writeUuid(out, msg.carriageId());
             out.writeLong(msg.interestSeq());
             out.writeLong(msg.contentRevision());
@@ -283,7 +265,7 @@ public final class ConsistSyncProtocol {
             long seq = in.readLong();
             long rev = in.readLong();
             int len = in.readInt();
-            if (len < 0 || len > MAX_BODY_BYTES || len > in.available()) {
+            if (len < 0 || len > in.available()) {
                 throw new EOFException("Invalid cell byte length: " + len);
             }
             byte[] cellBytes = new byte[len];
@@ -292,18 +274,9 @@ public final class ConsistSyncProtocol {
         }
     };
 
-    static boolean fitsCellPatch(List<CellChange> changes) {
-        if (changes.size() > MAX_PATCH_CHANGES) return false;
-        for (CellChange change : changes) {
-            if (change.block().isPresent() && !PATCH_LIMITS.fits(change.block().get())) return false;
-        }
-        return true;
-    }
-
     public static final PacketCodec<CellPatch> CELL_PATCH_CODEC = new StreamPacketCodec<>("consist sync packet") {
         @Override
         protected void write(DataOutputStream out, CellPatch msg) throws IOException {
-            requireEncodeCount(msg.changes().size(), MAX_PATCH_CHANGES, "changeCount");
             out.writeByte(FORMAT_V2);
             writeUuid(out, msg.carriageId());
             out.writeLong(msg.interestSeq());
@@ -314,7 +287,7 @@ public final class ConsistSyncProtocol {
                 writeCell(out, c.cell());
                 out.writeBoolean(c.block().isPresent());
                 if (c.block().isPresent()) {
-                    BodyCells.writeBlockState(out, c.block().get(), PATCH_LIMITS);
+                    BodyCells.writeBlockState(out, c.block().get());
                 }
             }
         }
@@ -332,12 +305,12 @@ public final class ConsistSyncProtocol {
             if (next <= base) {
                 throw new IOException("CellPatch content revision must advance: " + base + " -> " + next);
             }
-            int count = requireBounded(in.readInt(), MAX_PATCH_CHANGES, "changeCount");
+            int count = requireBounded(in.readInt(), in.available() / 13, "changeCount");
             List<CellChange> changes = new ArrayList<>(Math.min(count, 64));
             for (int i = 0; i < count; i++) {
                 Cell cell = readCell(in);
                 Optional<BlockStateData> block = in.readBoolean()
-                        ? Optional.of(BodyCells.readBlockState(in, PATCH_LIMITS))
+                        ? Optional.of(BodyCells.readBlockState(in))
                         : Optional.empty();
                 changes.add(new CellChange(cell, block));
             }
@@ -367,7 +340,6 @@ public final class ConsistSyncProtocol {
                 out.writeBoolean(s.subscribe());
                 writeRegionKey(out, page.key());
                 out.writeLong(page.regionRevision());
-                requireEncodeCount(page.edgeIds().size(), MAX_REGION_EDGES, "edgeIdCount");
                 out.writeInt(page.edgeIds().size());
                 for (long edgeId : page.edgeIds()) out.writeLong(edgeId);
                 writeBoundaryPortList(out, page.boundary());
@@ -380,7 +352,6 @@ public final class ConsistSyncProtocol {
                 out.writeLong(p.baseRevision());
                 out.writeLong(p.newRevision());
                 writeEdgeMap(out, p.changed());
-                requireEncodeCount(p.removed().size(), MAX_REGION_EDGES, "removedEdgeCount");
                 out.writeInt(p.removed().size());
                 for (long removedId : p.removed()) out.writeLong(removedId);
                 out.writeBoolean(p.boundary().isPresent());
@@ -414,14 +385,14 @@ public final class ConsistSyncProtocol {
                     boolean subscribe = in.readBoolean();
                     RegionKey key = readRegionKey(in);
                     long regionRev = in.readLong();
-                    int edgeIdCount = requireBounded(in.readInt(), MAX_REGION_EDGES, "edgeIdCount");
+                    int edgeIdCount = requireBounded(in.readInt(), in.available() / 8, "edgeIdCount");
                     List<Long> edgeIds = new ArrayList<>(Math.min(edgeIdCount, 64));
                     for (int i = 0; i < edgeIdCount; i++) edgeIds.add(in.readLong());
                     List<BoundaryPort> boundary = readBoundaryPortList(in);
                     Map<Long, EdgeGeometry> edges = readEdgeMap(in);
                     RegionPage page = new RegionPage(key, regionRev, edgeIds, boundary);
                     yield new RegionMsg.Snapshot(new RegionSnapshot(page, edges), subscribe,
-                            tag == 3 ? readReferences(in, edges.size()) : Map.of());
+                            tag == 3 ? readReferences(in) : Map.of());
                 }
                 case 1, 4 -> {
                     RegionKey key = readRegionKey(in);
@@ -431,14 +402,14 @@ public final class ConsistSyncProtocol {
                         throw new IOException("RegionPatch revision must advance: " + baseRev + " -> " + newRev);
                     }
                     Map<Long, EdgeGeometry> changed = readEdgeMap(in);
-                    int removedCount = requireBounded(in.readInt(), MAX_REGION_EDGES, "removedEdgeCount");
+                    int removedCount = requireBounded(in.readInt(), in.available() / 8, "removedEdgeCount");
                     Set<Long> removed = new LinkedHashSet<>(Math.min(removedCount, 64));
                     for (int i = 0; i < removedCount; i++) removed.add(in.readLong());
                     Optional<List<BoundaryPort>> boundary = in.readBoolean()
                             ? Optional.of(readBoundaryPortList(in))
                             : Optional.empty();
                     yield new RegionMsg.Delta(new RegionPatch(key, baseRev, newRev, changed, removed, boundary),
-                            tag == 4 ? readReferences(in, changed.size()) : Map.of());
+                            tag == 4 ? readReferences(in) : Map.of());
                 }
                 case 2 -> new RegionMsg.Leave(readRegionKey(in));
                 case 5 -> new RegionMsg.Fragment(readRegionKey(in), in.readInt(), in.readBoolean(), in.readAllBytes());
@@ -453,7 +424,7 @@ public final class ConsistSyncProtocol {
             out.writeByte(FORMAT_V2);
             // The low bit stays compatible with the original boolean subscription.
             out.writeByte(msg.subscribe() ? 1 | (msg.trainUpdates() ? 2 : 0) | (msg.framed() ? 4 : 0) : 0);
-            writeString(out, msg.dimensionId(), MAX_ID_BYTES);
+            writeString(out, msg.dimensionId());
         }
 
         @Override
@@ -463,7 +434,7 @@ public final class ConsistSyncProtocol {
                 throw new IOException("Unsupported L1MapSubscribeMsg format version: " + version);
             }
             int flags = in.readUnsignedByte();
-            String dimensionId = readString(in, MAX_ID_BYTES);
+            String dimensionId = readString(in);
             return new L1MapSubscribeMsg((flags & 1) != 0, dimensionId, (flags & 2) != 0, (flags & 4) != 0);
         }
     };
@@ -472,7 +443,7 @@ public final class ConsistSyncProtocol {
         @Override
         protected void write(DataOutputStream out, L1MapSnapshotMsg msg) throws IOException {
             out.writeByte(FORMAT_V2);
-            writeString(out, msg.dimensionId(), MAX_ID_BYTES);
+            writeString(out, msg.dimensionId());
             out.writeLong(msg.topologyRevision());
 
             out.writeInt(msg.edges().size());
@@ -494,7 +465,7 @@ public final class ConsistSyncProtocol {
             if (version != FORMAT_V2) {
                 throw new IOException("Unsupported L1MapSnapshotMsg format version: " + version);
             }
-            String dimensionId = readString(in, MAX_ID_BYTES);
+            String dimensionId = readString(in);
             long topologyRev = in.readLong();
 
             int edgeCount = requireBounded(in.readInt(), in.available(), "l1EdgeCount");
@@ -517,7 +488,7 @@ public final class ConsistSyncProtocol {
         @Override
         protected void write(DataOutputStream out, L1MapTrainsMsg msg) throws IOException {
             out.writeByte(FORMAT_V2);
-            writeString(out, msg.dimensionId(), MAX_ID_BYTES);
+            writeString(out, msg.dimensionId());
             out.writeLong(msg.topologyRevision());
             writeL1Trains(out, msg.trains());
         }
@@ -525,7 +496,7 @@ public final class ConsistSyncProtocol {
         @Override
         protected L1MapTrainsMsg read(DataInputStream in) throws IOException {
             if (in.readUnsignedByte() != FORMAT_V2) throw new IOException("Unsupported L1 train marker format");
-            return new L1MapTrainsMsg(readString(in, MAX_ID_BYTES), in.readLong(), readL1Trains(in));
+            return new L1MapTrainsMsg(readString(in), in.readLong(), readL1Trains(in));
         }
     };
 
@@ -558,20 +529,19 @@ public final class ConsistSyncProtocol {
     private static void writeRegionKey(DataOutputStream out, RegionKey key) throws IOException {
         Objects.requireNonNull(key, "key");
         Id dim = Objects.requireNonNull(key.dimensionId(), "dimensionId");
-        writeString(out, dim.namespace(), MAX_ID_BYTES);
-        writeString(out, dim.path(), MAX_ID_BYTES);
+        writeString(out, dim.namespace());
+        writeString(out, dim.path());
         out.writeLong(key.networkId());
         out.writeInt(key.regionX());
         out.writeInt(key.regionZ());
     }
 
     private static RegionKey readRegionKey(DataInputStream in) throws IOException {
-        Id dim = new Id(readString(in, MAX_ID_BYTES), readString(in, MAX_ID_BYTES));
+        Id dim = new Id(readString(in), readString(in));
         return new RegionKey(dim, in.readLong(), in.readInt(), in.readInt());
     }
 
     private static void writeBoundaryPortList(DataOutputStream out, List<BoundaryPort> ports) throws IOException {
-        requireEncodeCount(ports.size(), MAX_REGION_BOUNDARY_PORTS, "boundaryPortCount");
         out.writeInt(ports.size());
         for (BoundaryPort port : ports) {
             Objects.requireNonNull(port, "port");
@@ -581,7 +551,7 @@ public final class ConsistSyncProtocol {
     }
 
     private static List<BoundaryPort> readBoundaryPortList(DataInputStream in) throws IOException {
-        int count = requireBounded(in.readInt(), MAX_REGION_BOUNDARY_PORTS, "boundaryPortCount");
+        int count = requireBounded(in.readInt(), in.available() / 32, "boundaryPortCount");
         List<BoundaryPort> ports = new ArrayList<>(Math.min(count, 64));
         for (int i = 0; i < count; i++) {
             ports.add(new BoundaryPort(in.readLong(), readRegionKey(in)));
@@ -590,7 +560,6 @@ public final class ConsistSyncProtocol {
     }
 
     private static void writeReferences(DataOutputStream out, Map<Long, Long> refs) throws IOException {
-        requireEncodeCount(refs.size(), MAX_REGION_EDGES, "referenceCount");
         out.writeInt(refs.size());
         for (var entry : refs.entrySet()) {
             out.writeLong(entry.getKey());
@@ -598,15 +567,14 @@ public final class ConsistSyncProtocol {
         }
     }
 
-    private static Map<Long, Long> readReferences(DataInputStream in, int inline) throws IOException {
-        int count = requireBounded(in.readInt(), MAX_REGION_EDGES - inline, "referenceCount");
+    private static Map<Long, Long> readReferences(DataInputStream in) throws IOException {
+        int count = requireBounded(in.readInt(), in.available() / 16, "referenceCount");
         Map<Long, Long> refs = new LinkedHashMap<>();
         for (int i = 0; i < count; i++) refs.put(in.readLong(), in.readLong());
         return refs;
     }
 
     private static void writeEdgeMap(DataOutputStream out, Map<Long, EdgeGeometry> edges) throws IOException {
-        requireEncodeCount(edges.size(), MAX_REGION_EDGES, "regionEdgeCount");
         out.writeInt(edges.size());
         for (var entry : edges.entrySet()) {
             out.writeLong(Objects.requireNonNull(entry.getKey(), "edgeId"));
@@ -615,7 +583,7 @@ public final class ConsistSyncProtocol {
     }
 
     private static Map<Long, EdgeGeometry> readEdgeMap(DataInputStream in) throws IOException {
-        int count = requireBounded(in.readInt(), MAX_REGION_EDGES, "regionEdgeCount");
+        int count = requireBounded(in.readInt(), in.available() / 96, "regionEdgeCount");
         Map<Long, EdgeGeometry> edges = new LinkedHashMap<>(Math.min(count, 64));
         for (int i = 0; i < count; i++) {
             long id = in.readLong();
@@ -718,14 +686,14 @@ public final class ConsistSyncProtocol {
         out.writeByte(attrs.electrification().ordinal());
         out.writeDouble(attrs.overheadWireHeightM());
         out.writeInt(attrs.gaugeMm());
-        writeString(out, attrs.lineId(), Integer.MAX_VALUE);
+        writeString(out, attrs.lineId());
         out.writeInt(attrs.conflictGroupIds().size());
         for (long groupId : attrs.conflictGroupIds()) {
             out.writeLong(groupId);
         }
         out.writeInt(attrs.tags().size());
         for (String tag : attrs.tags()) {
-            writeString(out, tag, Integer.MAX_VALUE);
+            writeString(out, tag);
         }
     }
 
@@ -752,7 +720,7 @@ public final class ConsistSyncProtocol {
         if (gaugeMm <= 0) {
             throw new IOException("Invalid EdgeAttributes gaugeMm: " + gaugeMm);
         }
-        String lineId = readString(in, in.available());
+        String lineId = readString(in);
         int conflictCount = requireBounded(in.readInt(), in.available(), "conflictGroupCount");
         Set<Long> conflictGroups = new LinkedHashSet<>(Math.min(conflictCount, 16));
         for (int i = 0; i < conflictCount; i++) {
@@ -761,7 +729,7 @@ public final class ConsistSyncProtocol {
         int tagCount = requireBounded(in.readInt(), in.available(), "edgeTagCount");
         Set<String> tags = new LinkedHashSet<>(Math.min(tagCount, 16));
         for (int i = 0; i < tagCount; i++) {
-            tags.add(readString(in, in.available()));
+            tags.add(readString(in));
         }
         return new EdgeAttributes(maxSpeedMps, rules[ruleOrd], elecs[elecOrd], wireHeightM,
                 gaugeMm, lineId, conflictGroups, tags);
@@ -770,12 +738,12 @@ public final class ConsistSyncProtocol {
     static void writeStationAnchor(DataOutputStream out, StationDirectoryFeed.StationAnchor s)
             throws IOException {
         Objects.requireNonNull(s, "stationAnchor");
-        writeString(out, s.stationId(), Integer.MAX_VALUE);
-        writeString(out, s.displayName(), Integer.MAX_VALUE);
-        writeString(out, s.platformId(), Integer.MAX_VALUE);
+        writeString(out, s.stationId());
+        writeString(out, s.displayName());
+        writeString(out, s.platformId());
         out.writeInt(s.lineIds().size());
         for (String lineId : s.lineIds()) {
-            writeString(out, lineId, Integer.MAX_VALUE);
+            writeString(out, lineId);
         }
         out.writeLong(s.edgeId());
         out.writeDouble(s.startS());
@@ -786,13 +754,13 @@ public final class ConsistSyncProtocol {
     }
 
     static StationDirectoryFeed.StationAnchor readStationAnchor(DataInputStream in) throws IOException {
-        String stationId = readString(in, in.available());
-        String displayName = readString(in, in.available());
-        String platformId = readString(in, in.available());
+        String stationId = readString(in);
+        String displayName = readString(in);
+        String platformId = readString(in);
         int lineCount = requireBounded(in.readInt(), in.available(), "stationLineIdCount");
         Set<String> lineIds = new LinkedHashSet<>(Math.min(lineCount, 16));
         for (int i = 0; i < lineCount; i++) {
-            lineIds.add(readString(in, in.available()));
+            lineIds.add(readString(in));
         }
         long edgeId = in.readLong();
         double startS = in.readDouble();

@@ -383,9 +383,6 @@ public record CrhArchive(
             String nativeScheduleFormat,
             byte[] nativeScheduleData
     ) {
-        public static final int MAX_OWNER_NAME_BYTES = TrainName.MAX_UTF8_BYTES;
-        public static final int MAX_SCHEDULE_FORMAT_BYTES = 128;
-        public static final int MAX_NATIVE_SCHEDULE_BYTES = 2 * 1024 * 1024;
         public static final TrainState EMPTY = new TrainState(null, "", "", new byte[0]);
 
         public TrainState {
@@ -397,9 +394,6 @@ public record CrhArchive(
             } else {
                 if (nativeScheduleFormat.isEmpty()) {
                     throw new IllegalArgumentException("nativeScheduleFormat must be non-blank when nativeScheduleData is non-empty");
-                }
-                if (nativeScheduleData.length > MAX_NATIVE_SCHEDULE_BYTES) {
-                    throw new IllegalArgumentException("nativeScheduleData exceeds max bytes: " + nativeScheduleData.length);
                 }
                 nativeScheduleData = nativeScheduleData.clone();
             }

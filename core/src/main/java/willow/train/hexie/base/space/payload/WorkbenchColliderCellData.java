@@ -20,8 +20,6 @@ public record WorkbenchColliderCellData(
         List<AABB> doorBoxes
 ) implements CellPayload {
 
-    public static final int MAX_BOXES = 256;
-
     public static final WorkbenchColliderCellData EMPTY =
             new WorkbenchColliderCellData(Optional.empty(), List.of(), List.of());
 
@@ -42,17 +40,14 @@ public record WorkbenchColliderCellData(
 
     private static List<AABB> copyBoxes(List<AABB> boxes) {
         if (boxes == null || boxes.isEmpty()) return List.of();
-        int limit = Math.min(boxes.size(), MAX_BOXES);
-        List<AABB> out = new ArrayList<>(limit);
-        for (int i = 0; i < limit; i++) {
-            AABB b = Objects.requireNonNull(boxes.get(i), "box");
+        var copy = List.copyOf(boxes);
+        for (AABB b : copy) {
             if (!Double.isFinite(b.minX()) || !Double.isFinite(b.minY()) || !Double.isFinite(b.minZ())
                     || !Double.isFinite(b.maxX()) || !Double.isFinite(b.maxY()) || !Double.isFinite(b.maxZ())) {
                 throw new IllegalArgumentException("Non-finite AABB coordinate");
             }
-            out.add(b);
         }
-        return List.copyOf(out);
+        return copy;
     }
 
     public boolean hasAnchor() {

@@ -64,6 +64,7 @@ final class DecalScene {
     private Vec normal;
     private DecalProjection projection;
     private Plane plane;
+    private boolean filterSurfaces = true;
     private final ProjectionIndex index;
     private boolean animated;
 
@@ -99,7 +100,8 @@ final class DecalScene {
         }
     }
 
-    Plane aim(DecalParams image, boolean snap) {
+    Plane aim(DecalParams image, boolean filterSurfaces) {
+        this.filterSurfaces = filterSurfaces;
         scanRay();
         if (aimed == null) return null;
         Vec point = ray.origin().add(ray.direction().scale(closest));
@@ -107,7 +109,7 @@ final class DecalScene {
         Vec up = matrix.transformNormal(UP);
         Vec north = matrix.transformNormal(NORTH);
         if (normal.dot(up) < -.99) north = north.scale(-1);
-        plane = Plane.at(point, normal, up, north, snap ? matrix.extractTranslation() : null,
+        plane = Plane.at(point, normal, up, north, null,
                 image.width(), image.height(), image.rotationDegrees());
         return plane;
     }
@@ -455,8 +457,7 @@ final class DecalScene {
                 if (projection == null) {
                     var hit = ray.hit(a, b, c, closest);
                     if (hit == null) continue;
-                    var surface = textures.surface(tri, flip);
-                    if (surface != null && !surface.opaque(hit.b(), hit.c())) continue;
+                    if (filterSurfaces && !textures.opaqueAt(tri, flip, hit.b(), hit.c())) continue;
                     Vec n = b.subtract(a).cross(c.subtract(a));
                     if (n.lengthSquared() < 1e-20) continue;
                     normal = n.scale(1 / n.length());
@@ -486,8 +487,12 @@ final class DecalScene {
                         if (owner == null) owner = createOwner(cell, key, anchor);
                         target = owner;
                     }
-                    var surface = textures.surface(tri, flip);
-                    projection.add(target, a, b, c, surface, ProjectionTextures.layer(tri, surface));
+                    if (filterSurfaces) {
+                        var surface = textures.surface(tri, flip);
+                        projection.add(target, a, b, c, surface, ProjectionTextures.layer(tri, surface));
+                    } else {
+                        projection.add(target, a, b, c);
+                    }
                 }
             }
         }

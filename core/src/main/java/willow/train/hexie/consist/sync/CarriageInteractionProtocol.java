@@ -1,10 +1,8 @@
 package willow.train.hexie.consist.sync;
 
 import static willow.train.hexie.base.network.PacketIO.readCell;
-import static willow.train.hexie.base.network.PacketIO.readString;
 import static willow.train.hexie.base.network.PacketIO.readUuid;
 import static willow.train.hexie.base.network.PacketIO.writeCell;
-import static willow.train.hexie.base.network.PacketIO.writeString;
 import static willow.train.hexie.base.network.PacketIO.writeUuid;
 
 import java.io.DataInputStream;
@@ -19,7 +17,6 @@ import willow.train.hexie.base.network.PacketId;
 import willow.train.hexie.base.network.StreamPacketCodec;
 import willow.train.hexie.base.picking.PickSubPart;
 import willow.train.hexie.base.space.AttachmentData;
-import willow.train.hexie.base.space.BlockId;
 import willow.train.hexie.base.space.payload.AttachmentPayload;
 import willow.train.hexie.base.space.payload.CellPayloadBinaryCodec;
 import willow.train.hexie.base.spatial.model.Cell;
@@ -36,8 +33,6 @@ import willow.train.hexie.base.spatial.model.Vec;
  */
 public final class CarriageInteractionProtocol {
     public static final int FORMAT_V2 = 2;
-    public static final int MAX_ATTACHMENTS = 65_536;
-    public static final int MAX_ID_BYTES = 256;
 
     private CarriageInteractionProtocol() {}
 
@@ -152,20 +147,13 @@ public final class CarriageInteractionProtocol {
     public static final PacketCodec<CarriageAttachmentsMsg> ATTACHMENTS_CODEC = new StreamPacketCodec<>("CarriageAttachmentsMsg payload") {
         @Override
         protected void write(DataOutputStream out, CarriageAttachmentsMsg msg) throws IOException {
-            if (msg.attachments().size() > MAX_ATTACHMENTS) {
-                throw new IllegalArgumentException("Attachment count exceeds max " + MAX_ATTACHMENTS + ": " + msg.attachments().size());
-            }
             out.writeByte(FORMAT_V2);
             writeUuid(out, msg.carriageId());
             out.writeLong(msg.revision());
             out.writeInt(msg.attachments().size());
             for (var entry : msg.attachments()) {
                 writeCell(out, entry.anchorCell());
-                AttachmentData d = entry.data();
-                writeUuid(out, d.attachmentId());
-                writeString(out, d.kind().namespace(), MAX_ID_BYTES);
-                writeString(out, d.kind().path(), MAX_ID_BYTES);
-                CellPayloadBinaryCodec.writeAttachment(out, d.payload());
+                BodyCells.writeAttachment(out, entry.data());
             }
         }
 
@@ -177,18 +165,15 @@ public final class CarriageInteractionProtocol {
             }
             UUID carriageId = readUuid(in);
             long rev = in.readLong();
+            // Each attachment starts with a cell, UUID and two length-prefixed ID parts.
             int count = in.readInt();
-            if (count < 0 || count > MAX_ATTACHMENTS) {
+            if (count < 0 || count > in.available() / 36) {
                 throw new IOException("Attachment count out of bounds: " + count);
             }
             List<CarriageAttachmentsMsg.AttachmentEntry> list = new ArrayList<>(Math.min(count, 256));
             for (int i = 0; i < count; i++) {
                 Cell cell = readCell(in);
-                UUID attId = readUuid(in);
-                BlockId kind = new BlockId(readString(in, MAX_ID_BYTES), readString(in, MAX_ID_BYTES));
-                AttachmentPayload payload = CellPayloadBinaryCodec.readAttachment(in);
-                list.add(new CarriageAttachmentsMsg.AttachmentEntry(
-                        cell, new AttachmentData(attId, kind, payload)));
+                list.add(new CarriageAttachmentsMsg.AttachmentEntry(cell, BodyCells.readAttachment(in)));
             }
             return new CarriageAttachmentsMsg(carriageId, rev, list);
         }

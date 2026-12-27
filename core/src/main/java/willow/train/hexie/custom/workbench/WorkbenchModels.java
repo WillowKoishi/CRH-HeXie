@@ -965,9 +965,6 @@ public final class WorkbenchModels {
         public static final float MAX_POS = ModelWorkbenchCellData.WorkbenchNode.MAX_POS;
         public static final float MAX_SCALE = ModelWorkbenchCellData.WorkbenchNode.MAX_SCALE;
         public static final int MAX_DEPTH = ModelWorkbenchCellData.WorkbenchNode.MAX_DEPTH;
-        public static final int MAX_CHILDREN = ModelWorkbenchCellData.WorkbenchNode.MAX_CHILDREN;
-        public static final int MAX_KEYFRAMES = ModelWorkbenchCellData.WorkbenchNode.MAX_KEYFRAMES;
-        public static final int MAX_COLLISION_BOXES = ModelWorkbenchCellData.WorkbenchNode.MAX_COLLISION_BOXES;
         public static final float MIN_GLASS_OPACITY = ModelWorkbenchCellData.WorkbenchNode.MIN_GLASS_OPACITY;
         public static final float MAX_GLASS_OPACITY = ModelWorkbenchCellData.WorkbenchNode.MAX_GLASS_OPACITY;
         public static final float DEFAULT_GLASS_OPACITY = ModelWorkbenchCellData.WorkbenchNode.DEFAULT_GLASS_OPACITY;
@@ -1671,16 +1668,10 @@ public final class WorkbenchModels {
 
     public record SceneConfig(List<Node> roots, int version) implements WorkbenchScene<CollisionBox> {
         public static final int CURRENT_VERSION = 1;
-        public static final int MAX_ROOTS = ModelWorkbenchCellData.MAX_ROOTS;
         public static final SceneConfig EMPTY = new SceneConfig(List.of(), CURRENT_VERSION);
 
         public SceneConfig {
-            if (roots == null || roots.isEmpty()) {
-                roots = List.of();
-            } else {
-                int limit = Math.min(roots.size(), MAX_ROOTS);
-                roots = List.copyOf(roots.subList(0, limit));
-            }
+            roots = roots == null ? List.of() : List.copyOf(roots);
             version = version <= 0 ? CURRENT_VERSION : version;
         }
 
@@ -1867,7 +1858,7 @@ public final class WorkbenchModels {
     public static ModelWorkbenchCellData toCellData(SceneConfig scene, boolean doorOpen, List<Cell> spawnedColliderOffsets) {
         SceneConfig safe = scene == null ? SceneConfig.EMPTY : scene;
         return new ModelWorkbenchCellData(
-                mapLimited(safe.roots(), SceneConfig.MAX_ROOTS, WorkbenchModels::toCellNode),
+                map(safe.roots(), WorkbenchModels::toCellNode),
                 safe.version(), doorOpen, spawnedColliderOffsets);
     }
 
@@ -1888,15 +1879,14 @@ public final class WorkbenchModels {
         if (cellData == null) return SceneConfig.EMPTY;
         int version = cellData.version() <= ModelWorkbenchCellData.LATEST_WIRE_VERSION
                 ? SceneConfig.CURRENT_VERSION : cellData.version();
-        return new SceneConfig(mapLimited(cellData.roots(), SceneConfig.MAX_ROOTS,
+        return new SceneConfig(map(cellData.roots(),
                 node -> fromCellNode(node, 0, strictDepth)), version);
     }
 
-    private static <T, R> List<R> mapLimited(List<T> source, int limit, Function<T, R> mapper) {
+    private static <T, R> List<R> map(List<T> source, Function<T, R> mapper) {
         if (source.isEmpty()) return List.of();
-        int count = Math.min(source.size(), limit);
-        List<R> result = new ArrayList<>(count);
-        for (int i = 0; i < count; i++) result.add(mapper.apply(source.get(i)));
+        List<R> result = new ArrayList<>(source.size());
+        for (T item : source) result.add(mapper.apply(item));
         return result;
     }
 
@@ -1910,8 +1900,7 @@ public final class WorkbenchModels {
         if (depth < 0 || depth > Node.MAX_DEPTH) {
             throw new IllegalArgumentException("Workbench tree exceeds max depth " + Node.MAX_DEPTH);
         }
-        List<ModelWorkbenchCellData.WorkbenchNode> children = depth == Node.MAX_DEPTH ? List.of()
-                : mapLimited(n.children(), Node.MAX_CHILDREN, child -> toCellNode(child, depth + 1));
+        List<ModelWorkbenchCellData.WorkbenchNode> children = map(n.children(), child -> toCellNode(child, depth + 1));
         ModelWorkbenchCellData.DoorPreset cellPreset = (n.nodeType() == NodeType.DOOR && n.doorPreset() != null)
                 ? toCellDoorPreset(n.doorPreset())
                 : null;
@@ -1926,9 +1915,9 @@ public final class WorkbenchModels {
                 n.pivotX(), n.pivotY(), n.pivotZ(),
                 n.meshHash(), n.textureHash(), n.sourceFormat(),
                 children, toCellNodeType(n.nodeType()), n.doorDurationTicks(),
-                mapLimited(n.doorKeyframes(), Node.MAX_KEYFRAMES, WorkbenchModels::toCellKeyframe),
-                mapLimited(n.collisionBoxes(), Node.MAX_COLLISION_BOXES, WorkbenchModels::toCellCollisionBox),
-                mapLimited(n.doorInteractBoxes(), Node.MAX_COLLISION_BOXES, WorkbenchModels::toCellCollisionBox),
+                map(n.doorKeyframes(), WorkbenchModels::toCellKeyframe),
+                map(n.collisionBoxes(), WorkbenchModels::toCellCollisionBox),
+                map(n.doorInteractBoxes(), WorkbenchModels::toCellCollisionBox),
                 cellPreset,
                 toCellRenderLayer(n.renderLayer()), cellCoupler, toCellLampSpec(n.lampSpec()), n.glassOpacity());
     }
@@ -1946,7 +1935,7 @@ public final class WorkbenchModels {
             throw new IllegalArgumentException("Workbench tree exceeds max depth " + Node.MAX_DEPTH);
         }
         List<Node> children = depth == Node.MAX_DEPTH ? List.of()
-                : mapLimited(n.children(), Node.MAX_CHILDREN, child -> fromCellNode(child, depth + 1, strictDepth));
+                : map(n.children(), child -> fromCellNode(child, depth + 1, strictDepth));
         DoorPreset preset = (n.nodeType() == ModelWorkbenchCellData.NodeType.DOOR && n.doorPreset() != null)
                 ? fromCellDoorPreset(n.doorPreset())
                 : null;
@@ -1961,9 +1950,9 @@ public final class WorkbenchModels {
                 n.pivotX(), n.pivotY(), n.pivotZ(),
                 n.meshHash(), n.textureHash(), n.sourceFormat(),
                 children, fromCellNodeType(n.nodeType()), n.doorDurationTicks(),
-                mapLimited(n.doorKeyframes(), Node.MAX_KEYFRAMES, WorkbenchModels::fromCellKeyframe),
-                mapLimited(n.collisionBoxes(), Node.MAX_COLLISION_BOXES, WorkbenchModels::fromCellCollisionBox),
-                mapLimited(n.doorInteractBoxes(), Node.MAX_COLLISION_BOXES, WorkbenchModels::fromCellCollisionBox),
+                map(n.doorKeyframes(), WorkbenchModels::fromCellKeyframe),
+                map(n.collisionBoxes(), WorkbenchModels::fromCellCollisionBox),
+                map(n.doorInteractBoxes(), WorkbenchModels::fromCellCollisionBox),
                 AnchorTag.NONE, preset,
                 fromCellRenderLayer(n.renderLayer()), coupler, fromCellLampSpec(n.lampSpec()), n.glassOpacity());
     }

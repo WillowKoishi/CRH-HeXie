@@ -41,7 +41,8 @@ public final class BogeyAttachmentStore {
     public static final PacketId BOGEY_CHUNK_SYNC_S2C = PacketId.hexie("running_bogey_chunk_sync");
     public static final PacketId BOGEY_SELECT_APPLY_C2S = PacketId.hexie("running_bogey_select_apply");
 
-    private static final int MAX_ENTRIES_PER_CHUNK = 1_024;
+    // UUID, three coordinates, axis, string length, two settings and reversal flag.
+    private static final int MIN_ENTRY_BYTES = 2 * Long.BYTES + 5 * Integer.BYTES + Short.BYTES + 2;
     private static final Map<Long, List<BogeyAttachmentPayload>> CLIENT_CHUNKS = new ConcurrentHashMap<>();
     private static final java.util.concurrent.atomic.AtomicLong CLIENT_REVISION = new java.util.concurrent.atomic.AtomicLong(0L);
     private static volatile boolean eventsRegistered;
@@ -271,14 +272,12 @@ public final class BogeyAttachmentStore {
     // ---- Binary Codecs ----
 
     private static byte[] encodeChunkSync(int cx, int cz, List<BogeyAttachmentPayload> entries) {
-        ByteArrayOutputStream baos = new ByteArrayOutputStream(64 + entries.size() * 48);
+        ByteArrayOutputStream baos = new ByteArrayOutputStream();
         try (DataOutputStream out = new DataOutputStream(baos)) {
             out.writeInt(cx);
             out.writeInt(cz);
-            int n = Math.min(entries.size(), MAX_ENTRIES_PER_CHUNK);
-            out.writeInt(n);
-            for (int i = 0; i < n; i++) {
-                BogeyAttachmentPayload bp = entries.get(i);
+            out.writeInt(entries.size());
+            for (BogeyAttachmentPayload bp : entries) {
                 out.writeLong(bp.id().getMostSignificantBits());
                 out.writeLong(bp.id().getLeastSignificantBits());
                 out.writeInt(bp.anchorCell().x());
@@ -305,9 +304,10 @@ public final class BogeyAttachmentStore {
             int cx = in.readInt();
             int cz = in.readInt();
             int n = in.readInt();
-            if (n < 0 || n > MAX_ENTRIES_PER_CHUNK) return;
+            if (n < 0 || n > in.available() / MIN_ENTRY_BYTES) return;
             long key = ChunkPos.asLong(cx, cz);
             if (n == 0) {
+                if (in.available() != 0) return;
                 unloadClientChunk(key);
                 return;
             }
@@ -327,6 +327,7 @@ public final class BogeyAttachmentStore {
                 BogeyCellData bd = new BogeyCellData(typeId, floorHeight, longitudinal, reversed, false, false);
                 list.add(new BogeyAttachmentPayload(id, anchor, bd, xAxis));
             }
+            if (in.available() != 0) return;
             List<BogeyAttachmentPayload> previous = CLIENT_CHUNKS.put(key, List.copyOf(list));
             if (!list.equals(previous)) CLIENT_REVISION.incrementAndGet();
         } catch (IOException ignored) {

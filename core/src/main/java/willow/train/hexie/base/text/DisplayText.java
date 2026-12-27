@@ -4,6 +4,22 @@ package willow.train.hexie.base.text;
 public final class DisplayText {
     private DisplayText() {}
 
+    public static String clean(String value) {
+        return value == null ? "" : clean(value, value.length());
+    }
+
+    /** NBT strings and DataOutput.writeUTF use a two-byte modified UTF-8 byte count. */
+    public static boolean fitsModifiedUtf(String value) {
+        if (value.length() <= 65535 / 3) return true;
+        int bytes = 0;
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            bytes += c >= 1 && c <= 127 ? 1 : c <= 2047 ? 2 : 3;
+            if (bytes > 65535) return false;
+        }
+        return true;
+    }
+
     /**
      * Count visible code points, ignoring controls, formatting and unpaired surrogates.
      * Reuse already clean strings when passing them between model layers.

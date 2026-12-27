@@ -10,6 +10,7 @@ import java.util.concurrent.ConcurrentMap;
 public final class NetworkRegistry {
     private final ConcurrentMap<PacketId, PacketHandler> c2s = new ConcurrentHashMap<>();
     private final ConcurrentMap<PacketId, PacketHandler> s2c = new ConcurrentHashMap<>();
+    private final PacketFrames.Inbox fragments = new PacketFrames.Inbox();
 
     public void register(PacketDirection direction, PacketId id, PacketHandler handler) {
         Objects.requireNonNull(direction, "direction");
@@ -38,6 +39,16 @@ public final class NetworkRegistry {
             return false;
         }
         handler.handle(context, payload);
+        return true;
+    }
+
+    /** Only deliver complete messages to handlers. Unknown ids never allocate a receive buffer. */
+    public boolean dispatchFragment(Object connection, PacketContext context, PacketId id, byte[] frame) {
+        Objects.requireNonNull(connection, "connection");
+        PacketHandler handler = tableFor(context.direction()).get(id);
+        if (handler == null) return false;
+        byte[] payload = fragments.accept(connection, id, frame);
+        if (payload != null) handler.handle(context, payload);
         return true;
     }
 

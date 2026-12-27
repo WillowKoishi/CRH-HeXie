@@ -75,9 +75,6 @@ import willow.train.hexie.track.graph.TrackRoute;
 public final class TrainSimulationWorld {
     private static final Logger LOG = Logger.getLogger(TrainSimulationWorld.class.getName());
     public static final PacketId POSE_SYNC_S2C = PacketId.hexie("running_consist_poses");
-    public static final int MAX_POSE_SYNC_CARRIAGES = 10_000;
-    public static final int MAX_POSE_SYNC_BOGEYS_PER_CARRIAGE = 128;
-    public static final int MAX_POSE_SYNC_MODEL_ID_BYTES = 512;
 
     public static final class ConsistState {
         private final UUID trainId;
@@ -1838,7 +1835,7 @@ public final class TrainSimulationWorld {
         List<ConsistStateCodec.OccupiedEdge> occupiedEdges = List.of();
         int anchorEdgeIndex = -1;
         int spanCount = maxIdx - minIdx;
-        if (spanCount > 0 && spanCount <= ConsistStateCodec.MAX_OCCUPIED_EDGES) {
+        if (spanCount > 0) {
             List<DirectedEdge> bindingEdges = state.routeBinding.edges();
             List<ConsistStateCodec.OccupiedEdge> saved = new ArrayList<>(spanCount);
             for (int i = minIdx; i < maxIdx; i++) {

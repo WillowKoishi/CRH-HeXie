@@ -1305,9 +1305,9 @@ public final class BlockEntityPayloadCodec {
                 layers.add(decodeCouplerAdapterTag((CompoundTag) layer));
             }
         }
-        String item = tag.getString("Item");
-        String firstModel = CouplerCellData.canonicalizeCouplerModel(tag.getString("FirstModel"));
-        String secondModel = CouplerCellData.canonicalizeCouplerModel(tag.getString("SecondModel"));
+        String item = NbtStrings.read(tag, "Item");
+        String firstModel = CouplerCellData.canonicalizeCouplerModel(NbtStrings.read(tag, "FirstModel"));
+        String secondModel = CouplerCellData.canonicalizeCouplerModel(NbtStrings.read(tag, "SecondModel"));
         double thickness = tag.getDouble("Thickness");
         if (!tag.contains("Offset")) {
             return new CouplerCellData.AdapterRecord(item, firstModel, secondModel, thickness, layers);
@@ -1327,9 +1327,9 @@ public final class BlockEntityPayloadCodec {
 
     private static CompoundTag encodeCouplerAdapterTag(CouplerCellData.AdapterRecord adapter) {
         CompoundTag tag = new CompoundTag();
-        tag.putString("Item", adapter.itemId());
-        tag.putString("FirstModel", adapter.firstModel());
-        tag.putString("SecondModel", adapter.secondModel());
+        NbtStrings.write(tag, "Item", adapter.itemId());
+        NbtStrings.write(tag, "FirstModel", adapter.firstModel());
+        NbtStrings.write(tag, "SecondModel", adapter.secondModel());
         tag.putDouble("Thickness", adapter.thickness());
         if (adapter.offset().x() != 0.0 || adapter.offset().y() != 0.0) {
             CompoundTag offset = new CompoundTag();

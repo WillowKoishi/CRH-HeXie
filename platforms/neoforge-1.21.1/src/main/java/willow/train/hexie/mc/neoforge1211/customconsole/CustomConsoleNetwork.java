@@ -57,9 +57,14 @@ public final class CustomConsoleNetwork {
         HexieCore.network().register(PacketDirection.C2S, SAVE_CONFIG_C2S, (ctx, payload) -> {
             ServerPlayer player = resolveSender(ctx);
             if (player == null) return;
-            var msg = PacketBuffers.decode(payload, buf -> new SaveMsg(
-                    buf.readBlockPos(),
-                    buf.readByteArray(CustomConsoleBinaryCodec.MAX_ENCODED_BYTES)));
+            var msg = PacketBuffers.decode(payload, buf -> {
+                BlockPos pos = buf.readBlockPos();
+                int length = buf.readVarInt();
+                if (length != buf.readableBytes()) throw new IllegalArgumentException("Invalid console payload length");
+                byte[] config = new byte[length];
+                buf.readBytes(config);
+                return new SaveMsg(pos, config);
+            });
             player.server.execute(() -> handleSave(player, msg));
         });
 

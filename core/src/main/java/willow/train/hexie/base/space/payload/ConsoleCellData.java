@@ -28,9 +28,7 @@ public record ConsoleCellData(
         byte[] pendingTimetableOpaque
 ) implements CellPayload {
 
-    public static final int MAX_CONTROL_ENTRIES = 256;
     public static final int MAX_CONTROL_KEY_LENGTH = 256;
-    public static final int MAX_TIMETABLE_BYTES = 2 * 1024 * 1024;
     /** Reserved persisted cab arbitration sequence key stored inside {@link #controlValues()}. */
     public static final String INPUT_SEQUENCE_KEY = "hexie:cab_input_sequence";
     public static final String INPUT_SEQUENCE_HIGH_KEY = "hexie:cab_input_sequence_high";
@@ -56,9 +54,6 @@ public record ConsoleCellData(
         if (controlValues == null || controlValues.isEmpty()) {
             controlValues = Map.of();
         } else {
-            if (controlValues.size() > MAX_CONTROL_ENTRIES) {
-                throw new IllegalArgumentException("Too many console control entries: " + controlValues.size());
-            }
             Map<String, Integer> copy = new LinkedHashMap<>(controlValues.size());
             for (Map.Entry<String, Integer> entry : controlValues.entrySet()) {
                 String k = Objects.requireNonNull(entry.getKey(), "control key");
@@ -73,10 +68,6 @@ public record ConsoleCellData(
         if (pendingTimetableOpaque == null) {
             pendingTimetableOpaque = new byte[0];
         } else {
-            if (pendingTimetableOpaque.length > MAX_TIMETABLE_BYTES) {
-                throw new IllegalArgumentException(
-                        "Pending timetable payload exceeds max bytes: " + pendingTimetableOpaque.length);
-            }
             pendingTimetableOpaque = pendingTimetableOpaque.clone();
         }
     }

@@ -19,9 +19,6 @@ public record CustomConsoleCellData(
         Set<AssetHash> assetHashes
 ) implements CellPayload {
 
-    public static final int MAX_CONFIG_BYTES = 256 * 1024;
-    public static final int MAX_ASSETS = 128;
-
     public static final CustomConsoleCellData EMPTY = new CustomConsoleCellData(
             ConsoleCellData.NEUTRAL, new byte[0], Set.of());
 
@@ -30,17 +27,11 @@ public record CustomConsoleCellData(
         if (configBytes == null) {
             configBytes = new byte[0];
         } else {
-            if (configBytes.length > MAX_CONFIG_BYTES) {
-                throw new IllegalArgumentException("CustomConsole config exceeds max bytes: " + configBytes.length);
-            }
             configBytes = configBytes.clone();
         }
         if (assetHashes == null || assetHashes.isEmpty()) {
             assetHashes = Set.of();
         } else {
-            if (assetHashes.size() > MAX_ASSETS) {
-                throw new IllegalArgumentException("Too many CustomConsole asset hashes: " + assetHashes.size());
-            }
             Set<AssetHash> copy = new LinkedHashSet<>(assetHashes.size());
             for (AssetHash h : assetHashes) {
                 if (h != null) copy.add(h);

@@ -19,11 +19,9 @@ import willow.train.hexie.traincontrol.customconsole.CustomConsoleConfig.*;
  * network packets, NBT persistence, and {@link CustomConsoleShareCode}.
  */
 public final class CustomConsoleBinaryCodec {
-    public static final int FORMAT_VERSION = 4;
-    private static final int LEGACY_VERSION_3 = 3;
-    private static final int LEGACY_VERSION_2 = 2;
+    public static final int FORMAT_VERSION = 5;
+    private static final int LEGACY_VERSION_4 = 4;
     private static final int LEGACY_VERSION_1 = 1;
-    public static final int MAX_ENCODED_BYTES = 256 * 1024;
     private static final int BINDING_CREATE = 1;
     private static final int BINDING_SABLE = 2;
 
@@ -35,34 +33,49 @@ public final class CustomConsoleBinaryCodec {
         try (DataOutputStream out = new DataOutputStream(baos)) {
             write(out, config);
         }
-        byte[] bytes = baos.toByteArray();
-        if (bytes.length > MAX_ENCODED_BYTES) {
-            throw new IOException("CustomConsoleConfig exceeds max bytes: " + bytes.length);
-        }
-        return bytes;
+        return baos.toByteArray();
     }
 
     public static CustomConsoleConfig decode(byte[] bytes) throws IOException {
         if (bytes == null || bytes.length == 0) {
             return CustomConsoleConfig.DEFAULT;
         }
-        if (bytes.length > MAX_ENCODED_BYTES) {
-            throw new IOException("CustomConsoleConfig payload too large: " + bytes.length);
-        }
         try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(bytes))) {
-            return read(in);
+            CustomConsoleConfig config = read(in);
+            if (in.read() != -1) throw new IOException("Trailing bytes in console configuration");
+            return config;
         }
     }
 
+    // Keep the byte-for-byte v4 layout whenever the legacy unsigned fields can hold the counts.
+    private static boolean needsWideCounts(CustomConsoleConfig cfg) {
+        if (cfg.controls().size() > 0xffff
+                || (cfg.customDesk() != null && cfg.customDesk().textureHashes().size() > 0xffff)) return true;
+        for (PlacedControl c : cfg.controls()) {
+            if (c.buttonBindings().size() > 0xff) return true;
+            for (NotchSpec n : c.notches()) if (n.bindings().size() > 0xff) return true;
+        }
+        return false;
+    }
+
+    private static int readWideCount(DataInput in) throws IOException {
+        int count = in.readInt();
+        if (count < 0) throw new IOException("Negative console list length: " + count);
+        // A DataInput can be a GZIP stream. Grow lists only after each complete record is read.
+        return count;
+    }
+
     public static void write(DataOutput out, CustomConsoleConfig cfg) throws IOException {
-        out.writeByte(FORMAT_VERSION);
+        boolean wide = needsWideCounts(cfg);
+        out.writeByte(wide ? FORMAT_VERSION : LEGACY_VERSION_4);
         writeStr(out, cfg.deskStyleId());
         out.writeByte(cfg.consoleMode().ordinal());
         CustomDeskMeshRef ref = cfg.customDesk();
         out.writeBoolean(ref != null);
         if (ref != null) {
             writeStr(out, ref.meshHash());
-            out.writeShort(ref.textureHashes().size());
+            if (wide) out.writeInt(ref.textureHashes().size());
+            else out.writeShort(ref.textureHashes().size());
             for (String th : ref.textureHashes()) writeStr(out, th);
             out.writeFloat((float) ref.scale());
             out.writeFloat((float) ref.offsetX());
@@ -71,9 +84,10 @@ public final class CustomConsoleBinaryCodec {
             out.writeFloat((float) ref.yawDeg());
         }
         List<PlacedControl> ctrls = cfg.controls();
-        out.writeShort(ctrls.size());
+        if (wide) out.writeInt(ctrls.size());
+        else out.writeShort(ctrls.size());
         for (PlacedControl c : ctrls) {
-            writeControl(out, c);
+            writeControl(out, c, wide);
         }
         List<PlacedSeat> seats = cfg.seats();
         out.writeByte(seats.size());
@@ -90,7 +104,7 @@ public final class CustomConsoleBinaryCodec {
 
     public static CustomConsoleConfig read(DataInput in) throws IOException {
         int ver = in.readUnsignedByte();
-        if (ver != FORMAT_VERSION && ver != LEGACY_VERSION_3 && ver != LEGACY_VERSION_2 && ver != LEGACY_VERSION_1) {
+        if (ver < LEGACY_VERSION_1 || ver > FORMAT_VERSION) {
             throw new IOException("Unsupported CustomConsoleConfig version: " + ver);
         }
         String deskStyleId = readStr(in, 64);
@@ -100,9 +114,8 @@ public final class CustomConsoleBinaryCodec {
         CustomDeskMeshRef ref = null;
         if (in.readBoolean()) {
             String meshHash = readStr(in, 128);
-            int texCount = in.readUnsignedShort();
-            if (texCount > 64) throw new IOException("Too many custom desk textures: " + texCount);
-            List<String> texHashes = new ArrayList<>(texCount);
+            int texCount = ver >= 5 ? readWideCount(in) : in.readUnsignedShort();
+            List<String> texHashes = new ArrayList<>();
             for (int i = 0; i < texCount; i++) texHashes.add(readStr(in, 128));
             double scale = in.readFloat();
             double ox = in.readFloat();
@@ -111,11 +124,8 @@ public final class CustomConsoleBinaryCodec {
             double yaw = in.readFloat();
             ref = new CustomDeskMeshRef(meshHash, texHashes, scale, ox, oy, oz, yaw);
         }
-        int ctrlCount = in.readUnsignedShort();
-        if (ctrlCount > CustomConsoleConfig.MAX_CONTROLS) {
-            throw new IOException("Too many placed controls: " + ctrlCount);
-        }
-        List<PlacedControl> ctrls = new ArrayList<>(ctrlCount);
+        int ctrlCount = ver >= 5 ? readWideCount(in) : in.readUnsignedShort();
+        List<PlacedControl> ctrls = new ArrayList<>();
         for (int i = 0; i < ctrlCount; i++) {
             ctrls.add(repairPresetMount(deskStyleId, readControl(in, ver)));
         }
@@ -182,7 +192,7 @@ public final class CustomConsoleBinaryCodec {
         return c;
     }
 
-    private static void writeControl(DataOutput out, PlacedControl c) throws IOException {
+    private static void writeControl(DataOutput out, PlacedControl c, boolean wide) throws IOException {
         writeStr(out, c.uid());
         writeStr(out, c.partId());
         out.writeByte(c.kind().ordinal());
@@ -208,7 +218,7 @@ public final class CustomConsoleBinaryCodec {
                     out.writeByte(n.action().ordinal());
                     out.writeFloat((float) n.param());
                     out.writeByte(n.returnTo());
-                    writeBindings(out, n.bindings());
+                    writeBindings(out, n.bindings(), wide);
                 }
             }
             case BUTTON -> {
@@ -217,7 +227,7 @@ public final class CustomConsoleBinaryCodec {
                 out.writeByte(c.buttonAction().ordinal());
                 out.writeFloat((float) c.buttonParam());
                 out.writeInt(c.keyCode());
-                writeBindings(out, c.buttonBindings());
+                writeBindings(out, c.buttonBindings(), wide);
             }
             case DMI -> {
                 out.writeBoolean(c.darkShell());
@@ -264,7 +274,7 @@ public final class CustomConsoleBinaryCodec {
                     TrainAction act = readEnum(TrainAction.values(), in.readUnsignedByte(), TrainAction.NONE);
                     double param = in.readFloat();
                     int ret = in.readByte();
-                    List<RedstoneBinding> binds = readBindings(in);
+                    List<RedstoneBinding> binds = readBindings(in, ver);
                     list.add(new NotchSpec(nName, act, param, ret, binds));
                 }
                 notches = list;
@@ -275,7 +285,7 @@ public final class CustomConsoleBinaryCodec {
                 btnAction = readEnum(TrainAction.values(), in.readUnsignedByte(), TrainAction.NONE);
                 btnParam = ver >= 4 ? in.readFloat() : 1.0;
                 keyCode = in.readInt();
-                btnBindings = readBindings(in);
+                btnBindings = readBindings(in, ver);
             }
             case DMI -> {
                 darkShell = in.readBoolean();
@@ -287,8 +297,9 @@ public final class CustomConsoleBinaryCodec {
                 keyCode, darkShell, dmiSystem);
     }
 
-    private static void writeBindings(DataOutput out, List<RedstoneBinding> bindings) throws IOException {
-        out.writeByte(bindings.size());
+    private static void writeBindings(DataOutput out, List<RedstoneBinding> bindings, boolean wide) throws IOException {
+        if (wide) out.writeInt(bindings.size());
+        else out.writeByte(bindings.size());
         for (RedstoneBinding b : bindings) {
             if (b instanceof CreateLinkBinding cl) {
                 out.writeByte(BINDING_CREATE);
@@ -303,13 +314,10 @@ public final class CustomConsoleBinaryCodec {
         }
     }
 
-    private static List<RedstoneBinding> readBindings(DataInput in) throws IOException {
-        int count = in.readUnsignedByte();
-        if (count > CustomConsoleConfig.MAX_BINDINGS_PER_SLOT) {
-            throw new IOException("Too many redstone bindings: " + count);
-        }
+    private static List<RedstoneBinding> readBindings(DataInput in, int ver) throws IOException {
+        int count = ver >= 5 ? readWideCount(in) : in.readUnsignedByte();
         if (count == 0) return List.of();
-        List<RedstoneBinding> out = new ArrayList<>(count);
+        List<RedstoneBinding> out = new ArrayList<>();
         for (int i = 0; i < count; i++) {
             int tag = in.readUnsignedByte();
             if (tag == BINDING_CREATE) {

@@ -1633,9 +1633,7 @@ public final class ModelWorkbenchScreen extends Screen {
         if (editingCouplerRootId != null) {
             if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9')
                     || ch == '_' || ch == '-' || ch == ':' || ch == '/' || ch == '.') {
-                if (couplerIdText.length() < 48) {
-                    couplerIdText += Character.toLowerCase(ch);
-                }
+                couplerIdText += Character.toLowerCase(ch);
             }
             return true;
         }

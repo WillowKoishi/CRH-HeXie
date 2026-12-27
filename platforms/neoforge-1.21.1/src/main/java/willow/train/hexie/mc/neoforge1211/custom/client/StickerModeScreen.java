@@ -217,7 +217,7 @@ public final class StickerModeScreen extends Screen {
                     ? Component.translatable("gui.hexie.sticker.image_loaded", state.localImageName()).getString()
                     : Component.translatable("gui.hexie.sticker.no_image").getString();
             gui.drawString(font, loaded, left + 14, top + 122, 0xA8E0B4);
-            gui.drawString(font, Component.translatable("gui.hexie.sticker.decal_controls"),
+            gui.drawString(font, Component.translatable("gui.hexie.sticker.projection_controls"),
                     left + 14, top + 140, 0x9BB4D0);
             if (!statusMessage.isEmpty()) {
                 gui.drawString(font, statusMessage, left + 14, top + 160, 0xFFD27F);

@@ -24,8 +24,6 @@ import willow.train.hexie.mc.neoforge1211.network.PacketBuffers;
 
 /** Wire data for one iTrains session. Each message starts with the same VarInt session ID. */
 record ITrainsPacket<T>(int sessionId, T body) {
-    private static final int MAX_EXTRA_FACETS = 32;
-    private static final int MAX_EXTRA_FACET_ENTRIES = 64;
     private static final int MAX_CONSIST_MSG_ARGS = 8;
 
     static byte[] encode(int sessionId, Consumer<FriendlyByteBuf> writer) {
@@ -285,11 +283,8 @@ record ITrainsPacket<T>(int sessionId, T body) {
         writeTargetCountsBuf(buf, c.counts());
         ITrainsTemplateNbtCodec.writeBuf(buf, c.data());
         List<ITrainsSnapshot.ExtraFacetSnapshot> extras = c.extraFacets();
-        int count = Math.min(MAX_EXTRA_FACETS, extras.size());
-        buf.writeVarInt(count);
-        for (int i = 0; i < count; i++) {
-            writeExtraFacetSnapshotBuf(buf, extras.get(i));
-        }
+        buf.writeVarInt(extras.size());
+        for (var extra : extras) writeExtraFacetSnapshotBuf(buf, extra);
     }
 
     private static ITrainsSnapshot.CarriageSnapshot readCarriageSnapshotBuf(FriendlyByteBuf buf) {
@@ -304,7 +299,8 @@ record ITrainsPacket<T>(int sessionId, T body) {
         ITrainsCouplerEnd rightEnd = readCouplerEndBuf(buf);
         ITrainsSnapshot.TargetCounts counts = readTargetCountsBuf(buf);
         ITrainsTemplateModel data = ITrainsTemplateNbtCodec.readBuf(buf);
-        int extraCount = PacketBuffers.readCount(buf, 0, MAX_EXTRA_FACETS);
+        // Two string lengths, a hit count and a map length per facet.
+        int extraCount = PacketBuffers.readCount(buf, 0, buf.readableBytes() / 4);
         List<ITrainsSnapshot.ExtraFacetSnapshot> extras = new ArrayList<>(extraCount);
         for (int i = 0; i < extraCount; i++) {
             extras.add(readExtraFacetSnapshotBuf(buf));
@@ -415,35 +411,35 @@ record ITrainsPacket<T>(int sessionId, T body) {
 
     private static void writeExtraFacetMapBuf(
             FriendlyByteBuf buf, Map<String, Map<String, String>> facets) {
-        writeMap(buf, facets, MAX_EXTRA_FACETS, ITrainsPacket::writeStringMapBuf);
+        writeMap(buf, facets, ITrainsPacket::writeStringMapBuf);
     }
 
     private static Map<String, Map<String, String>> readExtraFacetMapBuf(FriendlyByteBuf buf) {
-        return readMap(buf, MAX_EXTRA_FACETS, ITrainsPacket::readStringMapBuf);
+        return readMap(buf, ITrainsPacket::readStringMapBuf);
     }
 
     private static void writeStringMapBuf(FriendlyByteBuf buf, @Nullable Map<String, String> values) {
-        writeMap(buf, values, MAX_EXTRA_FACET_ENTRIES, ITrainsText.SIGN::writeClean);
+        writeMap(buf, values, ITrainsText.SIGN::writeClean);
     }
 
     private static Map<String, String> readStringMapBuf(FriendlyByteBuf buf) {
-        return readMap(buf, MAX_EXTRA_FACET_ENTRIES, ITrainsText.SIGN::readClean);
+        return readMap(buf, ITrainsText.SIGN::readClean);
     }
 
     private static <T> void writeMap(
-            FriendlyByteBuf buf, @Nullable Map<String, T> values, int limit, BiConsumer<FriendlyByteBuf, T> writer) {
-        int count = values == null ? 0 : Math.min(limit, values.size());
+            FriendlyByteBuf buf, @Nullable Map<String, T> values, BiConsumer<FriendlyByteBuf, T> writer) {
+        int count = values == null ? 0 : values.size();
         buf.writeVarInt(count);
         if (count == 0) return;
         for (Map.Entry<String, T> entry : values.entrySet()) {
             ITrainsText.FACET_KEY.writeClean(buf, entry.getKey());
             writer.accept(buf, entry.getValue());
-            if (--count == 0) break;
         }
     }
 
-    private static <T> Map<String, T> readMap(FriendlyByteBuf buf, int limit, Function<FriendlyByteBuf, T> reader) {
-        int count = PacketBuffers.readCount(buf, 0, limit);
+    private static <T> Map<String, T> readMap(FriendlyByteBuf buf, Function<FriendlyByteBuf, T> reader) {
+        // Both a nested map and a string have at least a one-byte length, as does the key.
+        int count = PacketBuffers.readCount(buf, 0, buf.readableBytes() / 2);
         if (count == 0) return Map.of();
         Map<String, T> out = new LinkedHashMap<>(count);
         for (int i = 0; i < count; i++) {

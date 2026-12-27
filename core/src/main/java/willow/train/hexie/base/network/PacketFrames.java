@@ -10,24 +10,87 @@ import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.WeakHashMap;
+import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
 
-/** One ordered S2C byte stream. Only individual network frames have a size limit. */
+/** Ordered, length-independent messages transported in bounded network frames. */
 public final class PacketFrames {
     private static final int HEADER = Integer.BYTES;
+    private static final int STRIDE = NetworkChannel.MAX_PAYLOAD_BYTES - 1024;
 
     private PacketFrames() {}
 
     /** Split an already encoded snapshot, leaving room for the platform's envelope. */
     public static List<byte[]> split(byte[] snapshot) {
-        int stride = NetworkChannel.MAX_PAYLOAD_BYTES - 1024;
         var parts = new ArrayList<byte[]>();
-        for (int start = 0; start < snapshot.length; start += stride) {
-            int length = Math.min(stride, snapshot.length - start);
-            var frame = ByteBuffer.allocate(HEADER + length);
-            frame.putInt(start + length == snapshot.length ? ~parts.size() : parts.size());
-            parts.add(frame.put(snapshot, start, length).array());
-        }
+        split(snapshot, parts::add);
         return parts;
+    }
+
+    /** Emit each frame immediately. Even the final increment must fit in a signed int. */
+    public static void split(byte[] snapshot, Consumer<byte[]> sink) {
+        int index = 0;
+        for (int start = 0; start < snapshot.length; index++) {
+            int length = Math.min(STRIDE, snapshot.length - start);
+            var frame = ByteBuffer.allocate(HEADER + length);
+            frame.putInt(start + length == snapshot.length ? ~index : index);
+            sink.accept(frame.put(snapshot, start, length).array());
+            start += length;
+        }
+    }
+
+    /**
+     * Transport-level reassembly. The sender emits one uninterrupted sequence per connection.
+     * Only bytes already delivered by the transport are retained. An unfinished upload cannot
+     * reserve its claimed size, hold other players' buffers indefinitely, or cross a reconnect.
+     */
+    static final class Inbox {
+        private static final long IDLE_NANOS = TimeUnit.SECONDS.toNanos(60);
+        private final WeakHashMap<Object, Pending> pending = new WeakHashMap<>();
+        // Leave room for the joined arrays, decoded objects and the rest of the game.
+        private final long budget = Runtime.getRuntime().maxMemory() / 8;
+
+        private static final class Pending {
+            final PacketId id;
+            final Receiver receiver = new Receiver();
+            long touched;
+            int size;
+
+            Pending(PacketId id) { this.id = id; }
+        }
+
+        synchronized byte[] accept(Object connection, PacketId id, byte[] frame) {
+            long now = System.nanoTime();
+            Pending current = pending.remove(connection);
+            pending.values().removeIf(p -> now - p.touched > IDLE_NANOS);
+            int count = frame.length - HEADER;
+            if (count <= 0 || count > STRIDE) throw new IllegalArgumentException("Invalid fragment size");
+            int index = ByteBuffer.wrap(frame).getInt();
+            if (index == 0) current = new Pending(id);
+            if (index == ~0 || current == null || !current.id.equals(id) || (index != 0 && now - current.touched > IDLE_NANOS)
+                    || (index >= 0 && count != STRIDE)) {
+                throw new IllegalArgumentException("Missing or mismatched fragment for " + id);
+            }
+            long total = (long) current.size + count;
+            for (Pending other : pending.values()) total += other.size;
+            if (total > budget || current.size > Integer.MAX_VALUE - count) {
+                throw new IllegalArgumentException("Insufficient memory for pending packet fragments");
+            }
+            current.size += count;
+            current.touched = now;
+            try (DataInputStream stream = current.receiver.accept(frame)) {
+                if (stream == null) {
+                    pending.put(connection, current);
+                    return null;
+                }
+                byte[] joined = new byte[current.size];
+                stream.readFully(joined);
+                return joined;
+            } catch (IOException ex) {
+                throw new UncheckedIOException(ex);
+            }
+        }
     }
 
     @FunctionalInterface

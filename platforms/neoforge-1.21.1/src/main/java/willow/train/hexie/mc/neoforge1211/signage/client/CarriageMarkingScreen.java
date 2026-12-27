@@ -13,7 +13,6 @@ import willow.train.hexie.HexieCore;
 import willow.train.hexie.mc.neoforge1211.base.GuiText;
 import willow.train.hexie.mc.neoforge1211.base.HexieGuiButton;
 import willow.train.hexie.mc.neoforge1211.base.TextInputScreen;
-import willow.train.hexie.mc.neoforge1211.codec.SignageNbtCodec;
 import willow.train.hexie.mc.neoforge1211.signage.CarriageMarkingMenu;
 import willow.train.hexie.signage.PanelMarkingStyle;
 import willow.train.hexie.signage.SignTypography;
@@ -153,12 +152,14 @@ public final class CarriageMarkingScreen extends TextInputScreen<CarriageMarking
 
         for (int i = 0; i < emuBoxes.length; i++) {
             emuBoxes[i] = new EditBox(font, xPos, 45 - OFFSET_Y + i * 35, EDIT_BOX_WIDTH, EDIT_BOX_HEIGHT, EMU_LABELS[i]);
-            setCodePointLimitedText(emuBoxes[i], emuDraft[i], SignageNbtCodec.MAX_MARKING_FIELD_LENGTH);
+            emuBoxes[i].setMaxLength(Integer.MAX_VALUE);
+            emuBoxes[i].setValue(emuDraft[i]);
         }
         for (int i = 0; i < series25Boxes.length; i++) {
             int boxWidth = i == 4 ? EDIT_BOX_WIDTH - 30 : EDIT_BOX_WIDTH;
             series25Boxes[i] = new EditBox(font, xPos, 45 - OFFSET_Y + i * 35, boxWidth, EDIT_BOX_HEIGHT, SERIES25_LABELS[i]);
-            setCodePointLimitedText(series25Boxes[i], series25Draft[i], SignageNbtCodec.MAX_MARKING_FIELD_LENGTH);
+            series25Boxes[i].setMaxLength(Integer.MAX_VALUE);
+            series25Boxes[i].setValue(series25Draft[i]);
         }
 
         diceButton = new ImageButton(dice, xPos + EDIT_BOX_WIDTH - 25, 185 - OFFSET_Y, 20, 20, button -> {

@@ -11,6 +11,7 @@ import net.minecraft.nbt.Tag;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.Property;
 import org.jetbrains.annotations.Nullable;
+import willow.train.hexie.base.text.DisplayText;
 import willow.train.hexie.base.space.payload.CouplerCellData;
 import willow.train.hexie.base.space.payload.HeadCellData;
 import willow.train.hexie.base.space.payload.SignageCellData;
@@ -99,9 +100,6 @@ public final class SignageNbtCodec {
     public static final String KEY_ENDFACE_REPAIR_DATES = "RepairDates";
     public static final String KEY_ENDFACE_REPAIR_UNITS = "RepairUnits";
     public static final String KEY_ENDFACE_EMBLEM_COLOR = "EmblemColor";
-
-    /** Legacy marking text limit matching {@code GroundStationSignEntity.clean} / {@code CRH2PartEntity}. */
-    public static final int MAX_MARKING_FIELD_LENGTH = SignageCellData.GroundStationSign.MAX_TEXT;
 
     private SignageNbtCodec() {}
 
@@ -433,7 +431,7 @@ public final class SignageNbtCodec {
         String[] emuFields = new String[SignageCellData.VehicleMarkingPanel.EMU_FIELD_COUNT];
         boolean hasLegacyText = false;
         for (int i = 0; i < emuFields.length; i++) {
-            emuFields[i] = SignTypography.clean(tag.getString(KEY_MARKING_EMU_PREFIX + i), MAX_MARKING_FIELD_LENGTH);
+            emuFields[i] = DisplayText.clean(NbtStrings.read(tag, KEY_MARKING_EMU_PREFIX + i));
             if (!emuFields[i].isBlank()) hasLegacyText = true;
         }
 
@@ -441,9 +439,7 @@ public final class SignageNbtCodec {
         boolean hasSeries25Text = false;
         for (int i = 0; i < series25Fields.length; i++) {
             String key = KEY_MARKING_S25_PREFIX + i;
-            series25Fields[i] = tag.contains(key, Tag.TAG_STRING)
-                    ? SignTypography.clean(tag.getString(key), MAX_MARKING_FIELD_LENGTH)
-                    : "";
+            series25Fields[i] = DisplayText.clean(NbtStrings.read(tag, key));
             if (!series25Fields[i].isBlank()) hasSeries25Text = true;
         }
 
@@ -496,10 +492,10 @@ public final class SignageNbtCodec {
                 data != null ? data : SignageCellData.VehicleMarkingPanel.DEFAULT;
         writePassengerCarriageNumber(target, d.carriageNumber());
         for (int i = 0; i < SignageCellData.VehicleMarkingPanel.EMU_FIELD_COUNT; i++) {
-            target.putString(KEY_MARKING_EMU_PREFIX + i, d.fields().get(i));
+            NbtStrings.write(target, KEY_MARKING_EMU_PREFIX + i, d.fields().get(i));
         }
         for (int i = 0; i < SignageCellData.VehicleMarkingPanel.SERIES25_FIELD_COUNT; i++) {
-            target.putString(KEY_MARKING_S25_PREFIX + i, d.series25Fields().get(i));
+            NbtStrings.write(target, KEY_MARKING_S25_PREFIX + i, d.series25Fields().get(i));
         }
         target.putString(KEY_MARKING_STYLE, d.markingStyle().serializedName());
         target.putInt(KEY_MARKING_COLOR, d.markingColor() & 0xFFFFFF);

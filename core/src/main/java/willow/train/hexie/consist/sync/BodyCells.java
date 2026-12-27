@@ -1,5 +1,8 @@
 package willow.train.hexie.consist.sync;
 
+import static willow.train.hexie.base.network.PacketIO.readString;
+import static willow.train.hexie.base.network.PacketIO.writeString;
+
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.DataInput;
@@ -8,7 +11,6 @@ import java.io.DataOutput;
 import java.io.DataOutputStream;
 import java.io.IOException;
 import java.io.UncheckedIOException;
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
@@ -44,34 +46,8 @@ public final class BodyCells {
     /** Palette-compressed v3 binary format version deduplicating repeated {@link BlockStateData} entries. */
     public static final int FORMAT_V3 = 3;
 
-    public static final int MAX_CELLS = 65_536;
-    public static final int MAX_PROPERTIES_PER_CELL = 256;
-    public static final int MAX_ATTACHMENTS = 65_536;
-    public static final int MAX_ID_BYTES = 512;
-    public static final int MAX_PROPERTY_STRING_BYTES = 1_024;
-
     private static final int INITIAL_MAP_CAP = 256;
     private static final int INITIAL_PROP_CAP = 16;
-    private static final BlockStateLimits BODY_LIMITS = new BlockStateLimits(MAX_ID_BYTES, MAX_PROPERTY_STRING_BYTES);
-
-    /** The patch and full-body layouts are identical, but old peers enforce different UTF-8 limits. */
-    record BlockStateLimits(int idBytes, int propertyBytes) {
-        boolean fits(BlockStateData state) {
-            if (!fitsUtf(state.blockId().namespace(), idBytes) || !fitsUtf(state.blockId().path(), idBytes)
-                    || state.properties().size() > MAX_PROPERTIES_PER_CELL) return false;
-            for (var entry : state.properties().entrySet()) {
-                if (!fitsUtf(entry.getKey(), propertyBytes) || !fitsUtf(entry.getValue(), propertyBytes)) return false;
-            }
-            return true;
-        }
-
-        private static boolean fitsUtf(String value, int limit) {
-            // Each UTF-16 code unit takes at most three UTF-8 bytes. Ordinary properties need no encoding here.
-            return value.length() <= limit / 3
-                    || (value.length() <= limit && value.getBytes(StandardCharsets.UTF_8).length <= limit);
-        }
-    }
-
     /** Immutable pairing of a carriage-local anchor cell and its strong-typed {@link AttachmentData}. */
     public record AnchoredAttachment(Cell anchorCell, AttachmentData attachment) {
         public AnchoredAttachment {
@@ -89,9 +65,6 @@ public final class BodyCells {
     /** Encodes a carriage cell map into a palette-compressed {@link #FORMAT_V3} binary envelope. */
     public static byte[] encode(Map<Cell, BlockStateData> cells) {
         Objects.requireNonNull(cells, "cells");
-        if (cells.size() > MAX_CELLS) {
-            throw new IllegalArgumentException("Cell count exceeds maximum " + MAX_CELLS + ": " + cells.size());
-        }
         var bytes = new ByteArrayOutputStream(Math.min(cells.size(), INITIAL_MAP_CAP) * 16 + 64);
         try (var out = new DataOutputStream(bytes)) {
             out.writeInt(MAGIC);
@@ -134,10 +107,6 @@ public final class BodyCells {
     /** Encodes anchored carriage attachments into a self-describing {@link #FORMAT_V2} binary envelope. */
     public static byte[] encodeAttachments(Collection<AnchoredAttachment> attachments) {
         Objects.requireNonNull(attachments, "attachments");
-        if (attachments.size() > MAX_ATTACHMENTS) {
-            throw new IllegalArgumentException(
-                    "Attachment count exceeds maximum " + MAX_ATTACHMENTS + ": " + attachments.size());
-        }
         var bytes = new ByteArrayOutputStream(Math.min(attachments.size(), INITIAL_MAP_CAP) * 48 + 16);
         try (var out = new DataOutputStream(bytes)) {
             out.writeInt(MAGIC_ATTACHMENTS);
@@ -179,55 +148,40 @@ public final class BodyCells {
 
     /** Writes a single strong-typed {@link BlockStateData} (with optional {@link CellPayload}) to {@code out}. */
     public static void writeBlockState(DataOutput out, BlockStateData state) throws IOException {
-        writeBlockState(out, state, BODY_LIMITS);
-    }
-
-    static void writeBlockState(DataOutput out, BlockStateData state, BlockStateLimits limits) throws IOException {
         Objects.requireNonNull(out, "out");
         Objects.requireNonNull(state, "state");
-        writeUtf(out, state.blockId().namespace(), limits.idBytes());
-        writeUtf(out, state.blockId().path(), limits.idBytes());
+        writeString(out, state.blockId().namespace());
+        writeString(out, state.blockId().path());
         Map<String, String> properties = state.properties();
-        if (properties.size() > MAX_PROPERTIES_PER_CELL) {
-            throw new IOException(
-                    "Property count exceeds max " + MAX_PROPERTIES_PER_CELL + ": " + properties.size());
-        }
         out.writeInt(properties.size());
         for (Map.Entry<String, String> property : properties.entrySet()) {
-            writeUtf(out, property.getKey(), limits.propertyBytes());
-            writeUtf(out, property.getValue(), limits.propertyBytes());
+            writeString(out, property.getKey());
+            writeString(out, property.getValue());
         }
         CellPayloadBinaryCodec.writeOptional(out, state.payload());
     }
 
     /** Reads a single strong-typed {@link BlockStateData} (with optional {@link CellPayload}) from {@code in}. */
     public static BlockStateData readBlockState(DataInput in) throws IOException {
-        return readBlockState(in, BODY_LIMITS);
-    }
-
-    static BlockStateData readBlockState(DataInput in, BlockStateLimits limits) throws IOException {
         Objects.requireNonNull(in, "in");
-        BlockId id = readBlockId(in, limits.idBytes());
-        int propCount = readBoundedCount(in, MAX_PROPERTIES_PER_CELL, "property count");
+        BlockId id = readBlockId(in);
+        int propCount = readCount(in, "property count");
         Map<String, String> properties = propCount == 0
                 ? Map.of()
                 : new LinkedHashMap<>(Math.min(propCount, INITIAL_PROP_CAP));
         for (int j = 0; j < propCount; j++) {
-            String key = readUtf(in, limits.propertyBytes());
-            String value = readUtf(in, limits.propertyBytes());
+            String key = readString(in);
+            String value = readString(in);
             properties.put(key, value);
         }
         Optional<CellPayload> payload = CellPayloadBinaryCodec.readOptional(in);
         return new BlockStateData(id, properties, payload);
     }
 
-    /** Writes a bounded cell map into an already-versioned binary stream. */
+    /** Writes a cell map into an already-versioned binary stream. */
     public static void writeCells(DataOutput out, Map<Cell, BlockStateData> cells) throws IOException {
         Objects.requireNonNull(out, "out");
         Objects.requireNonNull(cells, "cells");
-        if (cells.size() > MAX_CELLS) {
-            throw new IOException("Cell count exceeds max " + MAX_CELLS + ": " + cells.size());
-        }
         out.writeInt(cells.size());
         for (Map.Entry<Cell, BlockStateData> entry : cells.entrySet()) {
             Cell cell = Objects.requireNonNull(entry.getKey(), "cell");
@@ -239,10 +193,10 @@ public final class BodyCells {
         }
     }
 
-    /** Reads a bounded cell map from an already-versioned binary stream. */
+    /** Reads a cell map from an already-versioned binary stream. */
     public static Map<Cell, BlockStateData> readCells(DataInput in) throws IOException {
         Objects.requireNonNull(in, "in");
-        int count = readBoundedCount(in, MAX_CELLS, "cell count");
+        int count = readCount(in, "cell count");
         if (count == 0) {
             return Map.of();
         }
@@ -255,13 +209,10 @@ public final class BodyCells {
         return Collections.unmodifiableMap(cells);
     }
 
-    /** Writes a bounded palette-compressed ({@link #FORMAT_V3}) cell map into an already-versioned stream. */
+    /** Writes a palette-compressed ({@link #FORMAT_V3}) cell map into an already-versioned stream. */
     public static void writeCellsPalette(DataOutput out, Map<Cell, BlockStateData> cells) throws IOException {
         Objects.requireNonNull(out, "out");
         Objects.requireNonNull(cells, "cells");
-        if (cells.size() > MAX_CELLS) {
-            throw new IOException("Cell count exceeds max " + MAX_CELLS + ": " + cells.size());
-        }
         Map<BlockStateData, Integer> paletteIndex = new LinkedHashMap<>();
         List<BlockStateData> palette = new ArrayList<>();
         for (Map.Entry<Cell, BlockStateData> entry : cells.entrySet()) {
@@ -286,15 +237,15 @@ public final class BodyCells {
         }
     }
 
-    /** Reads a bounded palette-compressed ({@link #FORMAT_V3}) cell map from an already-versioned stream. */
+    /** Reads a palette-compressed ({@link #FORMAT_V3}) cell map from an already-versioned stream. */
     public static Map<Cell, BlockStateData> readCellsPalette(DataInput in) throws IOException {
         Objects.requireNonNull(in, "in");
-        int paletteSize = readBoundedCount(in, MAX_CELLS, "palette size");
+        int paletteSize = readCount(in, "palette size");
         List<BlockStateData> palette = new ArrayList<>(Math.min(paletteSize, INITIAL_MAP_CAP));
         for (int i = 0; i < paletteSize; i++) {
             palette.add(readBlockState(in));
         }
-        int count = readBoundedCount(in, MAX_CELLS, "cell count");
+        int count = readCount(in, "cell count");
         if (count == 0) {
             return Map.of();
         }
@@ -323,8 +274,8 @@ public final class BodyCells {
         Objects.requireNonNull(attachment, "attachment");
         out.writeLong(attachment.attachmentId().getMostSignificantBits());
         out.writeLong(attachment.attachmentId().getLeastSignificantBits());
-        writeUtf(out, attachment.kind().namespace(), MAX_ID_BYTES);
-        writeUtf(out, attachment.kind().path(), MAX_ID_BYTES);
+        writeString(out, attachment.kind().namespace());
+        writeString(out, attachment.kind().path());
         CellPayloadBinaryCodec.writeAttachment(out, attachment.payload());
     }
 
@@ -332,19 +283,16 @@ public final class BodyCells {
     public static AttachmentData readAttachment(DataInput in) throws IOException {
         Objects.requireNonNull(in, "in");
         UUID attachmentId = new UUID(in.readLong(), in.readLong());
-        BlockId kind = readBlockId(in, MAX_ID_BYTES);
+        BlockId kind = readBlockId(in);
         AttachmentPayload payload = CellPayloadBinaryCodec.readAttachment(in);
         return new AttachmentData(attachmentId, kind, payload);
     }
 
-    /** Writes a bounded collection of cell-anchored {@link AttachmentData} entries into a binary stream. */
+    /** Writes a collection of cell-anchored {@link AttachmentData} entries into a binary stream. */
     public static void writeAnchoredAttachments(DataOutput out, Collection<AnchoredAttachment> attachments)
             throws IOException {
         Objects.requireNonNull(out, "out");
         Objects.requireNonNull(attachments, "attachments");
-        if (attachments.size() > MAX_ATTACHMENTS) {
-            throw new IOException("Attachment count exceeds max " + MAX_ATTACHMENTS + ": " + attachments.size());
-        }
         out.writeInt(attachments.size());
         for (AnchoredAttachment entry : attachments) {
             Objects.requireNonNull(entry, "entry");
@@ -356,10 +304,10 @@ public final class BodyCells {
         }
     }
 
-    /** Reads a bounded list of cell-anchored {@link AttachmentData} entries from a binary stream. */
+    /** Reads a list of cell-anchored {@link AttachmentData} entries from a binary stream. */
     public static List<AnchoredAttachment> readAnchoredAttachments(DataInput in) throws IOException {
         Objects.requireNonNull(in, "in");
-        int count = readBoundedCount(in, MAX_ATTACHMENTS, "attachment count");
+        int count = readCount(in, "attachment count");
         if (count == 0) {
             return List.of();
         }
@@ -376,9 +324,9 @@ public final class BodyCells {
     // Internal bounded I/O helpers
     // -------------------------------------------------------------------------
 
-    private static BlockId readBlockId(DataInput in, int maxBytes) throws IOException {
-        String namespace = readUtf(in, maxBytes);
-        String path = readUtf(in, maxBytes);
+    private static BlockId readBlockId(DataInput in) throws IOException {
+        String namespace = readString(in);
+        String path = readString(in);
         try {
             return new BlockId(namespace, path);
         } catch (IllegalArgumentException e) {
@@ -386,35 +334,11 @@ public final class BodyCells {
         }
     }
 
-    private static void writeUtf(DataOutput out, String text, int maxBytes) throws IOException {
-        String safe = Objects.requireNonNull(text, "text");
-        byte[] bytes = safe.getBytes(StandardCharsets.UTF_8);
-        if (bytes.length > maxBytes) {
-            throw new IOException("UTF-8 string exceeds max length " + maxBytes + ": " + bytes.length);
-        }
-        out.writeInt(bytes.length);
-        if (bytes.length > 0) {
-            out.write(bytes);
-        }
-    }
-
-    private static String readUtf(DataInput in, int maxBytes) throws IOException {
-        int size = in.readInt();
-        if (size < 0 || size > maxBytes) {
-            throw new IOException("UTF-8 string length out of bounds (max=" + maxBytes + "): " + size);
-        }
-        if (size == 0) {
-            return "";
-        }
-        byte[] bytes = new byte[size];
-        in.readFully(bytes);
-        return new String(bytes, StandardCharsets.UTF_8);
-    }
-
-    private static int readBoundedCount(DataInput in, int max, String label) throws IOException {
+    // DataInput may be streamed. Grow collections only as entries arrive, with a small initial capacity.
+    private static int readCount(DataInput in, String label) throws IOException {
         int count = in.readInt();
-        if (count < 0 || count > max) {
-            throw new IOException("Invalid " + label + " (max=" + max + "): " + count);
+        if (count < 0) {
+            throw new IOException("Invalid " + label + ": " + count);
         }
         return count;
     }

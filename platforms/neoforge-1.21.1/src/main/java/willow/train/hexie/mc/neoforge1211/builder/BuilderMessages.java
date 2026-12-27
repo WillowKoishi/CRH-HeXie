@@ -8,6 +8,8 @@ import java.util.List;
 import javax.annotation.Nullable;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
+import willow.train.hexie.base.network.PacketIO;
+import willow.train.hexie.base.text.DisplayText;
 import willow.train.hexie.builder.archive.CrhArchive;
 import willow.train.hexie.builder.archive.CrhArchiveCodec;
 import willow.train.hexie.builder.bench.CarriageAssemblyBench;
@@ -17,8 +19,8 @@ import willow.train.hexie.mc.neoforge1211.builder.BuilderNetworkHandlers.ClientS
 
 /** Builder menu wire formats. Optional fields were appended to older packets in the order below. */
 final class BuilderMessages {
-    private static final int MAX_FILES = 2048;
     private static final int MAX_ARGS = 8;
+    private static final int LONG_LIST_TEXT = Integer.MIN_VALUE;
 
     private BuilderMessages() {}
 
@@ -146,40 +148,51 @@ final class BuilderMessages {
     }
 
     static void writeList(DataOutputStream out, List<BlueprintEntry> files) throws IOException {
-        int count = Math.min(files.size(), MAX_FILES);
+        int count = files.size();
+        // A .crh may contain a title or author longer than DataOutput.writeUTF can represent.
+        boolean wide = files.stream().anyMatch(f -> !DisplayText.fitsModifiedUtf(f.fileName())
+                || f.title() != null && !DisplayText.fitsModifiedUtf(f.title())
+                || f.author() != null && !DisplayText.fitsModifiedUtf(f.author()));
+        if (wide) out.writeInt(LONG_LIST_TEXT);
         out.writeInt(count);
         for (int i = 0; i < count; i++) {
             var file = files.get(i);
-            out.writeUTF(file.fileName());
+            writeListText(out, file.fileName(), wide);
             out.writeByte(file.kind().ordinal());
-            out.writeUTF(file.title() == null ? "" : file.title());
+            writeListText(out, file.title(), wide);
             out.writeInt(file.carriageCount());
             out.writeLong(file.fileSizeBytes());
         }
-        for (int i = 0; i < count; i++) out.writeUTF(files.get(i).author());
+        for (var file : files) writeListText(out, file.author(), wide);
+    }
+
+    private static void writeListText(DataOutputStream out, String text, boolean wide) throws IOException {
+        if (text == null) text = "";
+        if (wide) PacketIO.writeString(out, text);
+        else out.writeUTF(text);
     }
 
     static void readList(ClientSink sink, DataInputStream in) throws IOException {
         int total = in.readInt();
+        boolean wide = total == LONG_LIST_TEXT;
+        if (wide) total = in.readInt();
         // Each entry requires at least two UTF lengths, a kind, an int and a long.
-        if (total < 0 || total > in.available() / 17) throw new IOException("Invalid blueprint count");
-        int count = Math.min(total, MAX_FILES);
-        List<BlueprintEntry> files = new ArrayList<>(count);
+        if (total < 0 || total > in.available() / (wide ? 21 : 17)) throw new IOException("Invalid blueprint count");
+        List<BlueprintEntry> files = new ArrayList<>(total);
         var kinds = CrhArchive.Kind.values();
         for (int i = 0; i < total; i++) {
-            String name = in.readUTF();
+            String name = wide ? PacketIO.readString(in) : in.readUTF();
             int ordinal = in.readUnsignedByte();
             var kind = ordinal < kinds.length ? kinds[ordinal] : CrhArchive.Kind.CARRIAGE;
-            String title = in.readUTF();
+            String title = wide ? PacketIO.readString(in) : in.readUTF();
             int cars = in.readInt();
             long size = in.readLong();
-            if (i < count) files.add(new BlueprintEntry(name, kind, title, "", cars, size));
+            files.add(new BlueprintEntry(name, kind, title, "", cars, size));
         }
         // The optional author table starts after ALL entries, even on older servers with long lists.
-        if (in.available() > 0) {
+        if (wide || in.available() > 0) {
             for (int i = 0; i < total; i++) {
-                String author = in.readUTF();
-                if (i >= count) continue;
+                String author = wide ? PacketIO.readString(in) : in.readUTF();
                 var e = files.get(i);
                 files.set(i, new BlueprintEntry(e.fileName(), e.kind(), e.title(), author, e.carriageCount(), e.fileSizeBytes()));
             }

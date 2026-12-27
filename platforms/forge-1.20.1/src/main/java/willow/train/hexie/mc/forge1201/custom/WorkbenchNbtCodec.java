@@ -33,7 +33,7 @@ public final class WorkbenchNbtCodec {
         tag.remove(KEY_GZIP);
         tag.putInt("wb_ver", c.version());
         ListTag list = new ListTag();
-        int limit = Math.min(c.roots().size(), SceneConfig.MAX_ROOTS);
+        int limit = c.roots().size();
         for (int i = 0; i < limit; i++) list.add(writeNode(c.roots().get(i), 0));
         tag.put("wb_roots", list);
     }
@@ -62,7 +62,7 @@ public final class WorkbenchNbtCodec {
         int ver = tag.contains("wb_ver") ? tag.getInt("wb_ver") : SceneConfig.CURRENT_VERSION;
         ListTag list = tag.getList("wb_roots", Tag.TAG_COMPOUND);
         List<Node> roots = new ArrayList<>(list.size());
-        for (int i = 0; i < list.size() && i < SceneConfig.MAX_ROOTS; i++) {
+        for (int i = 0; i < list.size(); i++) {
             roots.add(readNode(list.getCompound(i), 0));
         }
         return new SceneConfig(roots, ver);
@@ -111,25 +111,25 @@ public final class WorkbenchNbtCodec {
         if (n.doorDurationTicks() != 20) tag.putInt("dur", n.doorDurationTicks());
         if (!n.doorKeyframes().isEmpty()) {
             ListTag kfList = new ListTag();
-            int kfLimit = Math.min(n.doorKeyframes().size(), Node.MAX_KEYFRAMES);
+            int kfLimit = n.doorKeyframes().size();
             for (int i = 0; i < kfLimit; i++) kfList.add(writeKeyframe(n.doorKeyframes().get(i)));
             tag.put("kfs", kfList);
         }
         if (!n.collisionBoxes().isEmpty()) {
             ListTag cbList = new ListTag();
-            int cbLimit = Math.min(n.collisionBoxes().size(), Node.MAX_COLLISION_BOXES);
+            int cbLimit = n.collisionBoxes().size();
             for (int i = 0; i < cbLimit; i++) cbList.add(writeBox(n.collisionBoxes().get(i)));
             tag.put("cbs", cbList);
         }
         if (!n.doorInteractBoxes().isEmpty()) {
             ListTag dibList = new ListTag();
-            int dibLimit = Math.min(n.doorInteractBoxes().size(), Node.MAX_COLLISION_BOXES);
+            int dibLimit = n.doorInteractBoxes().size();
             for (int i = 0; i < dibLimit; i++) dibList.add(writeBox(n.doorInteractBoxes().get(i)));
             tag.put("dibs", dibList);
         }
         if (!n.children().isEmpty() && depth < Node.MAX_DEPTH) {
             ListTag chList = new ListTag();
-            int limit = Math.min(n.children().size(), Node.MAX_CHILDREN);
+            int limit = n.children().size();
             for (int i = 0; i < limit; i++) chList.add(writeNode(n.children().get(i), depth + 1));
             tag.put("ch", chList);
         }
@@ -150,17 +150,17 @@ public final class WorkbenchNbtCodec {
         List<Keyframe> kfs = new ArrayList<>();
         if (tag.contains("kfs", Tag.TAG_LIST)) {
             ListTag list = tag.getList("kfs", Tag.TAG_COMPOUND);
-            for (int i = 0; i < list.size() && i < Node.MAX_KEYFRAMES; i++) kfs.add(readKeyframe(list.getCompound(i)));
+            for (int i = 0; i < list.size(); i++) kfs.add(readKeyframe(list.getCompound(i)));
         }
         List<CollisionBox> cbs = new ArrayList<>();
         if (tag.contains("cbs", Tag.TAG_LIST)) {
             ListTag list = tag.getList("cbs", Tag.TAG_COMPOUND);
-            for (int i = 0; i < list.size() && i < Node.MAX_COLLISION_BOXES; i++) cbs.add(readBox(list.getCompound(i)));
+            for (int i = 0; i < list.size(); i++) cbs.add(readBox(list.getCompound(i)));
         }
         List<CollisionBox> dibs = new ArrayList<>();
         if (tag.contains("dibs", Tag.TAG_LIST)) {
             ListTag list = tag.getList("dibs", Tag.TAG_COMPOUND);
-            for (int i = 0; i < list.size() && i < Node.MAX_COLLISION_BOXES; i++) dibs.add(readBox(list.getCompound(i)));
+            for (int i = 0; i < list.size(); i++) dibs.add(readBox(list.getCompound(i)));
         }
         List<Node> ch = new ArrayList<>();
         if (tag.contains("ch", Tag.TAG_LIST)) {
@@ -169,7 +169,7 @@ public final class WorkbenchNbtCodec {
                 if (depth >= Node.MAX_DEPTH) {
                     throw new IllegalArgumentException("Workbench tree exceeds max depth " + Node.MAX_DEPTH);
                 }
-                for (int i = 0; i < list.size() && i < Node.MAX_CHILDREN; i++) {
+                for (int i = 0; i < list.size(); i++) {
                     ch.add(readNode(list.getCompound(i), depth + 1));
                 }
             }
@@ -283,6 +283,15 @@ public final class WorkbenchNbtCodec {
         return Face.NORTH;
     }
 
+    // Keep the original FriendlyByteBuf VarInt + UTF-8 layout without fixed character limits.
+    private static void writeString(FriendlyByteBuf buf, String text) {
+        buf.writeByteArray(text.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    }
+
+    private static String readString(FriendlyByteBuf buf) {
+        return new String(buf.readByteArray(buf.readableBytes()), java.nio.charset.StandardCharsets.UTF_8);
+    }
+
     public static void writeSceneBuf(FriendlyByteBuf buf, SceneConfig cfg) {
         SceneConfig c = cfg != null ? cfg : SceneConfig.EMPTY;
         int wireVer = c.version();
@@ -296,7 +305,7 @@ public final class WorkbenchNbtCodec {
             wireVer = Math.max(4, wireVer);
         }
         buf.writeVarInt(wireVer);
-        int limit = Math.min(c.roots().size(), SceneConfig.MAX_ROOTS);
+        int limit = c.roots().size();
         buf.writeVarInt(limit);
         for (int i = 0; i < limit; i++) writeNodeBuf(buf, c.roots().get(i), 0, wireVer);
     }
@@ -304,10 +313,10 @@ public final class WorkbenchNbtCodec {
     public static SceneConfig readSceneBuf(FriendlyByteBuf buf) {
         int wireVer = buf.readVarInt();
         int count = buf.readVarInt();
-        if (count < 0 || count > SceneConfig.MAX_ROOTS) {
+        if (count < 0 || count > buf.readableBytes() / 48) {
             throw new IllegalArgumentException("Invalid workbench root count: " + count);
         }
-        List<Node> roots = count == 0 ? List.of() : new ArrayList<>(count);
+        List<Node> roots = count == 0 ? List.of() : new ArrayList<>(Math.min(count, 64));
         for (int i = 0; i < count; i++) roots.add(readNodeBuf(buf, 0, wireVer));
         return new SceneConfig(roots, wireVer <= 4 ? SceneConfig.CURRENT_VERSION : wireVer);
     }
@@ -354,8 +363,8 @@ public final class WorkbenchNbtCodec {
         if (depth < 0 || depth > Node.MAX_DEPTH) {
             throw new IllegalArgumentException("Workbench tree exceeds max depth " + Node.MAX_DEPTH);
         }
-        buf.writeUtf(n.id(), 48);
-        buf.writeUtf(n.name(), 128);
+        writeString(buf, n.id());
+        writeString(buf, n.name());
         buf.writeBoolean(n.group());
         buf.writeBoolean(n.visible());
         buf.writeBoolean(n.locked());
@@ -363,12 +372,12 @@ public final class WorkbenchNbtCodec {
         buf.writeFloat(n.rotX()); buf.writeFloat(n.rotY()); buf.writeFloat(n.rotZ());
         buf.writeFloat(n.scaleX()); buf.writeFloat(n.scaleY()); buf.writeFloat(n.scaleZ());
         buf.writeFloat(n.pivotX()); buf.writeFloat(n.pivotY()); buf.writeFloat(n.pivotZ());
-        buf.writeUtf(n.meshHash(), 80);
-        buf.writeUtf(n.textureHash(), 80);
-        buf.writeUtf(n.sourceFormat(), 24);
-        buf.writeUtf(n.nodeType().id(), 24);
+        writeString(buf, n.meshHash());
+        writeString(buf, n.textureHash());
+        writeString(buf, n.sourceFormat());
+        writeString(buf, n.nodeType().id());
         buf.writeVarInt(n.doorDurationTicks());
-        int kfLim = Math.min(n.doorKeyframes().size(), Node.MAX_KEYFRAMES);
+        int kfLim = n.doorKeyframes().size();
         buf.writeVarInt(kfLim);
         for (int i = 0; i < kfLim; i++) {
             Keyframe kf = n.doorKeyframes().get(i);
@@ -376,23 +385,23 @@ public final class WorkbenchNbtCodec {
             buf.writeFloat(kf.posX()); buf.writeFloat(kf.posY()); buf.writeFloat(kf.posZ());
             buf.writeFloat(kf.rotX()); buf.writeFloat(kf.rotY()); buf.writeFloat(kf.rotZ());
         }
-        int cbLim = Math.min(n.collisionBoxes().size(), Node.MAX_COLLISION_BOXES);
+        int cbLim = n.collisionBoxes().size();
         buf.writeVarInt(cbLim);
         for (int i = 0; i < cbLim; i++) {
             CollisionBox cb = n.collisionBoxes().get(i);
-            buf.writeUtf(cb.id(), 48);
-            buf.writeUtf(cb.name(), 96);
+            writeString(buf, cb.id());
+            writeString(buf, cb.name());
             buf.writeFloat(cb.minX()); buf.writeFloat(cb.minY()); buf.writeFloat(cb.minZ());
             buf.writeFloat(cb.maxX()); buf.writeFloat(cb.maxY()); buf.writeFloat(cb.maxZ());
             buf.writeBoolean(cb.enabled());
         }
         if (wireVer >= 2) {
-            int dibLim = Math.min(n.doorInteractBoxes().size(), Node.MAX_COLLISION_BOXES);
+            int dibLim = n.doorInteractBoxes().size();
             buf.writeVarInt(dibLim);
             for (int i = 0; i < dibLim; i++) {
                 CollisionBox cb = n.doorInteractBoxes().get(i);
-                buf.writeUtf(cb.id(), 48);
-                buf.writeUtf(cb.name(), 96);
+                writeString(buf, cb.id());
+                writeString(buf, cb.name());
                 buf.writeFloat(cb.minX()); buf.writeFloat(cb.minY()); buf.writeFloat(cb.minZ());
                 buf.writeFloat(cb.maxX()); buf.writeFloat(cb.maxY()); buf.writeFloat(cb.maxZ());
                 buf.writeBoolean(cb.enabled());
@@ -418,7 +427,7 @@ public final class WorkbenchNbtCodec {
             WorkbenchModels.CouplerSpec cs = n.nodeType() == NodeType.COUPLER ? n.couplerSpec() : null;
             if (cs != null) {
                 buf.writeBoolean(true);
-                buf.writeUtf(cs.couplerModelId(), 128);
+                writeString(buf, cs.couplerModelId());
                 buf.writeByte(cs.facing().ordinal());
                 buf.writeFloat(cs.pivotX()); buf.writeFloat(cs.pivotY()); buf.writeFloat(cs.pivotZ());
                 buf.writeFloat(cs.contactX()); buf.writeFloat(cs.contactY()); buf.writeFloat(cs.contactZ());
@@ -427,7 +436,7 @@ public final class WorkbenchNbtCodec {
                 buf.writeBoolean(false);
             }
         }
-        int chCount = depth < Node.MAX_DEPTH ? Math.min(n.children().size(), Node.MAX_CHILDREN) : 0;
+        int chCount = depth < Node.MAX_DEPTH ? n.children().size() : 0;
         buf.writeVarInt(chCount);
         for (int i = 0; i < chCount; i++) writeNodeBuf(buf, n.children().get(i), depth + 1, wireVer);
     }
@@ -436,8 +445,8 @@ public final class WorkbenchNbtCodec {
         if (depth < 0 || depth > Node.MAX_DEPTH) {
             throw new IllegalArgumentException("Workbench tree exceeds max depth " + Node.MAX_DEPTH);
         }
-        String id = buf.readUtf(48);
-        String name = buf.readUtf(128);
+        String id = readString(buf);
+        String name = readString(buf);
         boolean grp = buf.readBoolean();
         boolean vis = buf.readBoolean();
         boolean lck = buf.readBoolean();
@@ -445,28 +454,28 @@ public final class WorkbenchNbtCodec {
         float rx = buf.readFloat(), ry = buf.readFloat(), rz = buf.readFloat();
         float sx = buf.readFloat(), sy = buf.readFloat(), sz = buf.readFloat();
         float vx = buf.readFloat(), vy = buf.readFloat(), vz = buf.readFloat();
-        String mh = buf.readUtf(80);
-        String th = buf.readUtf(80);
-        String fmt = buf.readUtf(24);
-        NodeType type = NodeType.fromId(buf.readUtf(24));
+        String mh = readString(buf);
+        String th = readString(buf);
+        String fmt = readString(buf);
+        NodeType type = NodeType.fromId(readString(buf));
         int dur = buf.readVarInt();
         int kfCount = buf.readVarInt();
-        if (kfCount < 0 || kfCount > Node.MAX_KEYFRAMES) {
+        if (kfCount < 0 || kfCount > buf.readableBytes() / 28) {
             throw new IllegalArgumentException("Invalid workbench keyframe count: " + kfCount);
         }
-        List<Keyframe> kfs = kfCount == 0 ? List.of() : new ArrayList<>(kfCount);
+        List<Keyframe> kfs = kfCount == 0 ? List.of() : new ArrayList<>(Math.min(kfCount, 64));
         for (int i = 0; i < kfCount; i++) {
             kfs.add(new Keyframe(buf.readFloat(),
                     buf.readFloat(), buf.readFloat(), buf.readFloat(),
                     buf.readFloat(), buf.readFloat(), buf.readFloat()));
         }
         int cbCount = buf.readVarInt();
-        if (cbCount < 0 || cbCount > Node.MAX_COLLISION_BOXES) {
+        if (cbCount < 0 || cbCount > buf.readableBytes() / 27) {
             throw new IllegalArgumentException("Invalid workbench collision box count: " + cbCount);
         }
-        List<CollisionBox> cbs = cbCount == 0 ? List.of() : new ArrayList<>(cbCount);
+        List<CollisionBox> cbs = cbCount == 0 ? List.of() : new ArrayList<>(Math.min(cbCount, 64));
         for (int i = 0; i < cbCount; i++) {
-            cbs.add(new CollisionBox(buf.readUtf(48), buf.readUtf(96),
+            cbs.add(new CollisionBox(readString(buf), readString(buf),
                     buf.readFloat(), buf.readFloat(), buf.readFloat(),
                     buf.readFloat(), buf.readFloat(), buf.readFloat(),
                     buf.readBoolean()));
@@ -475,12 +484,12 @@ public final class WorkbenchNbtCodec {
         WorkbenchModels.DoorPreset doorPreset = null;
         if (wireVer >= 2) {
             int dibCount = buf.readVarInt();
-            if (dibCount < 0 || dibCount > Node.MAX_COLLISION_BOXES) {
+            if (dibCount < 0 || dibCount > buf.readableBytes() / 27) {
                 throw new IllegalArgumentException("Invalid workbench door interact box count: " + dibCount);
             }
-            dibs = dibCount == 0 ? List.of() : new ArrayList<>(dibCount);
+            dibs = dibCount == 0 ? List.of() : new ArrayList<>(Math.min(dibCount, 64));
             for (int i = 0; i < dibCount; i++) {
-                dibs.add(new CollisionBox(buf.readUtf(48), buf.readUtf(96),
+                dibs.add(new CollisionBox(readString(buf), readString(buf),
                         buf.readFloat(), buf.readFloat(), buf.readFloat(),
                         buf.readFloat(), buf.readFloat(), buf.readFloat(),
                         buf.readBoolean()));
@@ -510,7 +519,7 @@ public final class WorkbenchNbtCodec {
             float lampIntensity = buf.readFloat();
             lampSpec = new WorkbenchModels.LampSpec(lm, lampIntensity);
             if (buf.readBoolean()) {
-                String modelId = buf.readUtf(128);
+                String modelId = readString(buf);
                 Face facing = readEnumBuf(buf, Face.values(), "Face");
                 float cpx = buf.readFloat(), cpy = buf.readFloat(), cpz = buf.readFloat();
                 float ccx = buf.readFloat(), ccy = buf.readFloat(), ccz = buf.readFloat();
@@ -521,13 +530,13 @@ public final class WorkbenchNbtCodec {
             }
         }
         int chCount = buf.readVarInt();
-        if (chCount < 0 || chCount > Node.MAX_CHILDREN) {
+        if (chCount < 0 || chCount > buf.readableBytes() / 48) {
             throw new IllegalArgumentException("Invalid workbench child count: " + chCount);
         }
         if (depth >= Node.MAX_DEPTH && chCount > 0) {
             throw new IllegalArgumentException("Workbench tree exceeds max depth " + Node.MAX_DEPTH);
         }
-        List<Node> ch = chCount == 0 ? List.of() : new ArrayList<>(chCount);
+        List<Node> ch = chCount == 0 ? List.of() : new ArrayList<>(Math.min(chCount, 64));
         for (int i = 0; i < chCount; i++) {
             ch.add(readNodeBuf(buf, depth + 1, wireVer));
         }

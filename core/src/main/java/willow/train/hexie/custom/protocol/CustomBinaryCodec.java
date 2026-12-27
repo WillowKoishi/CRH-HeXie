@@ -4,6 +4,7 @@ import static willow.train.hexie.base.network.PacketIO.readEnumUnchecked;
 import static willow.train.hexie.base.network.PacketIO.readUuid;
 import static willow.train.hexie.base.network.PacketIO.writeUuid;
 
+import java.io.BufferedInputStream;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.DataInput;
@@ -23,8 +24,6 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.BiConsumer;
-import java.util.zip.GZIPInputStream;
-import java.util.zip.GZIPOutputStream;
 import willow.train.hexie.base.asset.AssetHash;
 import willow.train.hexie.base.asset.AssetKind;
 import willow.train.hexie.base.network.PacketId;
@@ -40,6 +39,8 @@ import willow.train.hexie.base.space.payload.StickerAttachmentPayload;
 import willow.train.hexie.base.space.payload.WorkbenchColliderCellData;
 import willow.train.hexie.base.spatial.model.Cell;
 import willow.train.hexie.base.spatial.model.Face;
+import willow.train.hexie.base.text.DisplayText;
+import willow.train.hexie.base.util.GzipStreams;
 import willow.train.hexie.custom.freeplace.FreePlaceConfig;
 import willow.train.hexie.custom.paint.FreePaintConfigs.OmniConfig;
 import willow.train.hexie.custom.paint.FreePaintConfigs.PaintPresetEntry;
@@ -562,15 +563,7 @@ public final class CustomBinaryCodec {
         return CellPayloadBinaryCodec.readExpectedSticker(in);
     }
 
-    /** Safety cap on uncompressed binary workbench size when decoding GZIP-packed NBT payloads (16 MiB). */
-    public static final int MAX_WORKBENCH_GZIP_UNCOMPRESSED_BYTES = 16 * 1024 * 1024;
-
-    /**
-     * Weighted node + box + keyframe threshold above which platform NBT codecs automatically
-     * switch from verbose {@code wb_roots} NBT to GZIP-compressed binary {@code wb_gz} so no
-     * BlockEntity chunk update tag or copied-item stack can ever approach Minecraft's 2 MiB
-     * {@code NbtAccounter} limit.
-     */
+    /** Switch large workbench scenes from verbose NBT to a compact binary stream. */
     public static final int COMPACT_WORKBENCH_NBT_THRESHOLD = 64;
 
     public static byte[] encodeWorkbench(SceneConfig cfg) {
@@ -586,40 +579,27 @@ public final class CustomBinaryCodec {
      * Shrinks multi-thousand-node workbench scenes by ~50x-100x compared to nested NBT compounds.
      */
     public static byte[] encodeWorkbenchGzip(SceneConfig cfg) {
-        byte[] raw = encodeWorkbench(cfg);
-        ByteArrayOutputStream baos = new ByteArrayOutputStream(Math.min(raw.length, 4096));
-        try (GZIPOutputStream gz = new GZIPOutputStream(baos)) {
-            gz.write(raw);
+        var bytes = new ByteArrayOutputStream();
+        try (var out = new DataOutputStream(GzipStreams.output(bytes, 8192))) {
+            writeWorkbench(out, cfg);
         } catch (IOException e) {
             throw new UncheckedIOException("Failed to GZIP-encode workbench scene", e);
         }
-        return baos.toByteArray();
+        return bytes.toByteArray();
     }
 
-    /**
-     * Decodes a GZIP-compressed binary {@link SceneConfig} produced by {@link #encodeWorkbenchGzip},
-     * enforcing both {@link #MAX_WORKBENCH_GZIP_UNCOMPRESSED_BYTES} and strict tree depth/count bounds.
-     */
+    /** Parse one scene as it inflates. Never materialize or drain arbitrary trailing output. */
     public static SceneConfig decodeWorkbenchGzip(byte[] compressed) {
         requireNonEmpty(compressed, "compressed");
-        ByteArrayOutputStream out = new ByteArrayOutputStream(Math.min(Math.max(compressed.length * 4, 256), 65536));
-        try (GZIPInputStream gz = new GZIPInputStream(new ByteArrayInputStream(compressed))) {
-            byte[] buf = new byte[8192];
-            int total = 0;
-            int n;
-            while ((n = gz.read(buf)) >= 0) {
-                total += n;
-                if (total > MAX_WORKBENCH_GZIP_UNCOMPRESSED_BYTES) {
-                    throw new IllegalArgumentException(
-                            "GZIP workbench payload exceeds max uncompressed size "
-                                    + MAX_WORKBENCH_GZIP_UNCOMPRESSED_BYTES);
-                }
-                out.write(buf, 0, n);
-            }
+        try (var gzip = GzipStreams.input(new ByteArrayInputStream(compressed), 8192);
+             var in = new DataInputStream(new BufferedInputStream(gzip))) {
+            SceneConfig scene = readWorkbench(in);
+            // Reaching EOF verifies the gzip CRC and detects truncated streams.
+            if (in.read() != -1) throw new IOException("Trailing workbench data");
+            return scene;
         } catch (IOException e) {
             throw new IllegalArgumentException("Malformed GZIP workbench payload: " + e.getMessage(), e);
         }
-        return decodeWorkbench(out.toByteArray());
     }
 
     /**
@@ -636,11 +616,31 @@ public final class CustomBinaryCodec {
     private static void accumulateNbtComplexity(List<Node> nodes, int depth, int[] score, int cap) {
         if (nodes == null || nodes.isEmpty() || depth > Node.MAX_DEPTH || score[0] >= cap) return;
         for (Node n : nodes) {
-            score[0] += 1 + n.collisionBoxes().size() + n.doorInteractBoxes().size() + n.doorKeyframes().size();
-            if (score[0] >= cap) return;
+            long weight = 1L + n.collisionBoxes().size() + n.doorInteractBoxes().size() + n.doorKeyframes().size();
+            // Classic NBT strings are limited to 65,535 bytes of modified UTF-8. Prefer
+            // the binary format whenever any field could exceed that representation.
+            if (weight >= cap - score[0] || needsBinaryStrings(n)) {
+                score[0] = cap;
+                return;
+            }
+            score[0] += (int) weight;
             accumulateNbtComplexity(n.children(), depth + 1, score, cap);
             if (score[0] >= cap) return;
         }
+    }
+
+    private static boolean needsBinaryStrings(Node n) {
+        if (!DisplayText.fitsModifiedUtf(n.id()) || !DisplayText.fitsModifiedUtf(n.name())
+                || !DisplayText.fitsModifiedUtf(n.sourceFormat())
+                || !DisplayText.fitsModifiedUtf(n.meshHash()) || !DisplayText.fitsModifiedUtf(n.textureHash())
+                || n.couplerSpec() != null && !DisplayText.fitsModifiedUtf(n.couplerSpec().couplerModelId())) return true;
+        for (var box : n.collisionBoxes()) {
+            if (!DisplayText.fitsModifiedUtf(box.id()) || !DisplayText.fitsModifiedUtf(box.name())) return true;
+        }
+        for (var box : n.doorInteractBoxes()) {
+            if (!DisplayText.fitsModifiedUtf(box.id()) || !DisplayText.fitsModifiedUtf(box.name())) return true;
+        }
+        return false;
     }
 
     public static void writeWorkbench(DataOutput out, SceneConfig cfg) throws IOException {
@@ -673,7 +673,7 @@ public final class CustomBinaryCodec {
 
     /**
      * Writes a single {@link Node} tree using the exact Z0 {@link CellPayloadBinaryCodec} layout,
-     * stopping child emission at {@code depth == Node.MAX_DEPTH}.
+     * rejecting subtrees that exceed the stack guard.
      */
     public static void writeNode(DataOutput out, Node node, int depth) throws IOException {
         Objects.requireNonNull(out, "out");
@@ -1036,7 +1036,7 @@ public final class CustomBinaryCodec {
             out.writeInt(msg.chunkX());
             out.writeInt(msg.chunkZ());
             out.writeLong(msg.revision());
-            int count = Math.min(msg.entries().size(), CustomNetOps.MAX_STICKERS_PER_CHUNK);
+            int count = msg.entries().size();
             out.writeInt(count);
             for (int i = 0; i < count; i++) {
                 writeSticker(out, msg.entries().get(i));
@@ -1050,7 +1050,8 @@ public final class CustomBinaryCodec {
             int cx = in.readInt();
             int cz = in.readInt();
             long revision = in.readLong();
-            int count = readCount(in, CustomNetOps.MAX_STICKERS_PER_CHUNK, "StickerChunkSync entries");
+            int count = in.readInt();
+            if (count < 0) throw new IOException("Negative sticker chunk count: " + count);
             List<StickerEntry> entries = count == 0 ? List.of() : new ArrayList<>(Math.min(count, MAX_PREALLOC_SMALL));
             for (int i = 0; i < count; i++) {
                 entries.add(readSticker(in));

@@ -425,7 +425,6 @@ public record ITrainsTemplateModel(
         public static final int DEFAULT_RED = CouplerCellData.EndFace25gMarkingsData.DEFAULT_RED;
         public static final int REPAIR_ROWS = CouplerCellData.EndFace25gMarkingsData.REPAIR_ROWS;
         public static final int MAX_FIELD_LEN = CouplerCellData.EndFace25gMarkingsData.MAX_FIELD_LENGTH;
-        public static final int MAX_END_FACES = 8;
 
         public static final EndFace25gData DEFAULT = new EndFace25gData(
                 "", "", "", "", "", "",
@@ -467,11 +466,8 @@ public record ITrainsTemplateModel(
 
         private static List<String> normalizeEndNumbers(List<String> nums) {
             if (nums == null || nums.isEmpty()) return List.of();
-            int cap = Math.min(MAX_END_FACES, nums.size());
-            List<String> copy = new ArrayList<>(cap);
-            for (int i = 0; i < cap; i++) {
-                copy.add(cleanField(nums.get(i)));
-            }
+            List<String> copy = new ArrayList<>(nums.size());
+            for (String num : nums) copy.add(cleanField(num));
             return List.copyOf(copy);
         }
 
@@ -526,10 +522,8 @@ public record ITrainsTemplateModel(
         public static EndFace25gData fromMarkingsData(List<CouplerCellData.EndFace25gMarkingsData> markingsList) {
             if (markingsList == null || markingsList.isEmpty()) return DEFAULT;
             CouplerCellData.EndFace25gMarkingsData primary = null;
-            int cap = Math.min(MAX_END_FACES, markingsList.size());
-            List<String> ends = new ArrayList<>(cap);
-            for (int i = 0; i < cap; i++) {
-                CouplerCellData.EndFace25gMarkingsData m = markingsList.get(i);
+            List<String> ends = new ArrayList<>(markingsList.size());
+            for (CouplerCellData.EndFace25gMarkingsData m : markingsList) {
                 if (primary == null && m != null) {
                     primary = m;
                 }
@@ -635,7 +629,6 @@ public record ITrainsTemplateModel(
         public static final int DEFAULT_HEIGHT = BogeyCellData.DEFAULT_HEIGHT;
         public static final int ORIGINAL_HEIGHT = BogeyCellData.ORIGINAL_HEIGHT;
         public static final int MAX_HEIGHT = BogeyCellData.MAX_HEIGHT;
-        public static final int MAX_BOGEYS = 16;
 
         public static final BogeyData DEFAULT = new BogeyData(DEFAULT_HEIGHT, List.of());
 
@@ -644,10 +637,8 @@ public record ITrainsTemplateModel(
             if (entries == null || entries.isEmpty()) {
                 entries = List.of();
             } else {
-                int cap = Math.min(MAX_BOGEYS, entries.size());
-                List<BogeyEntryData> copy = new ArrayList<>(cap);
-                for (int i = 0; i < cap; i++) {
-                    BogeyEntryData entry = entries.get(i);
+                List<BogeyEntryData> copy = new ArrayList<>(entries.size());
+                for (BogeyEntryData entry : entries) {
                     copy.add(entry == null ? BogeyEntryData.DEFAULT : entry.sanitized());
                 }
                 entries = List.copyOf(copy);

@@ -6,6 +6,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.HolderLookup;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.Tag;
+import net.minecraft.network.Connection;
 import net.minecraft.network.protocol.game.ClientboundBlockEntityDataPacket;
 import net.minecraft.util.Mth;
 import net.minecraft.world.level.block.Block;
@@ -15,6 +16,7 @@ import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 import org.jetbrains.annotations.Nullable;
 import willow.train.hexie.base.space.payload.CouplerCellData;
 import willow.train.hexie.carbody.CouplerAdapterRules;
+import willow.train.hexie.mc.neoforge1211.base.LargeBlockEntityUpdates;
 import willow.train.hexie.mc.neoforge1211.codec.BlockEntityPayloadCodec;
 
 /**
@@ -497,7 +499,18 @@ public class UniversalCouplerBlockEntity extends BlockEntity {
 
     @Override
     public CompoundTag getUpdateTag(HolderLookup.Provider registries) {
-        return saveWithoutMetadata(registries);
+        return LargeBlockEntityUpdates.publish(this, saveWithoutMetadata(registries));
+    }
+
+    @Override
+    public void handleUpdateTag(CompoundTag tag, HolderLookup.Provider registries) {
+        if (!LargeBlockEntityUpdates.requestIfDeferred(this, tag)) super.handleUpdateTag(tag, registries);
+    }
+
+    @Override
+    public void onDataPacket(Connection connection, ClientboundBlockEntityDataPacket packet,
+                             HolderLookup.Provider registries) {
+        if (!packet.getTag().isEmpty()) handleUpdateTag(packet.getTag(), registries);
     }
 
     @Override

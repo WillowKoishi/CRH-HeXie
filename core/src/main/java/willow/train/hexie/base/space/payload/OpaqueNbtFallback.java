@@ -9,19 +9,9 @@ import java.util.Objects;
  */
 public record OpaqueNbtFallback(String blockEntityTypeId, byte[] gzippedNbt) implements CellPayload {
 
-    public static final int MAX_TYPE_ID_LENGTH = 256;
-    public static final int MAX_BYTES = 2 * 1024 * 1024;
-
     public OpaqueNbtFallback {
         blockEntityTypeId = blockEntityTypeId == null ? "" : blockEntityTypeId.trim();
-        if (blockEntityTypeId.length() > MAX_TYPE_ID_LENGTH) {
-            blockEntityTypeId = blockEntityTypeId.substring(0, MAX_TYPE_ID_LENGTH);
-        }
         Objects.requireNonNull(gzippedNbt, "gzippedNbt");
-        if (gzippedNbt.length > MAX_BYTES) {
-            throw new IllegalArgumentException(
-                    "OpaqueNbtFallback exceeds max byte length " + MAX_BYTES + ": " + gzippedNbt.length);
-        }
         gzippedNbt = gzippedNbt.clone();
     }
 

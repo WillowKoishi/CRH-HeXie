@@ -3,6 +3,8 @@ package willow.train.hexie.mc.forge1201.signage;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
+import willow.train.hexie.base.network.PacketIO;
+import willow.train.hexie.base.text.DisplayText;
 import java.io.DataOutputStream;
 import java.io.IOException;
 import java.util.UUID;
@@ -147,9 +149,16 @@ public final class SignageNetworkHandlers {
             out.writeInt(containerId);
             writePos(out, pos);
             out.writeUTF(safeStyle.serializedName());
-            out.writeInt(expected);
+            boolean longFields = false;
+            for (int i = 0; fields != null && i < expected && i < fields.length; i++) {
+                if (fields[i] != null && !DisplayText.fitsModifiedUtf(fields[i])) longFields = true;
+            }
+            // A negative field count selects a four-byte UTF-8 length for long markings.
+            out.writeInt(longFields ? -expected : expected);
             for (int i = 0; i < expected; i++) {
-                out.writeUTF(fields != null && i < fields.length && fields[i] != null ? fields[i] : "");
+                String value = fields != null && i < fields.length && fields[i] != null ? fields[i] : "";
+                if (longFields) PacketIO.writeString(out, value);
+                else out.writeUTF(value);
             }
             out.writeInt(color & 0xFFFFFF);
             out.writeBoolean(left);
@@ -278,9 +287,9 @@ public final class SignageNetworkHandlers {
             PanelMarkingStyle style = PanelMarkingStyle.fromName(in.readUTF(), PanelMarkingStyle.EMU_3);
             int expected = style == PanelMarkingStyle.SERIES_25 ? 5 : 3;
             int count = in.readInt();
-            if (count != expected) return;
-            String[] fields = new String[count];
-            for (int i = 0; i < count; i++) fields[i] = in.readUTF();
+            if (count != expected && count != -expected) return;
+            String[] fields = new String[expected];
+            for (int i = 0; i < expected; i++) fields[i] = count < 0 ? PacketIO.readString(in) : in.readUTF();
             int color = in.readInt();
             boolean left = in.readBoolean();
             if (!(player.containerMenu instanceof CarriageMarkingMenu menu)

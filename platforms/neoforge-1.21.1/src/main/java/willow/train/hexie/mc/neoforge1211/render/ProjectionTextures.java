@@ -26,6 +26,7 @@ public final class ProjectionTextures {
     private static final int GRID = 128;
     private final Map<Integer, List<TextureAtlasSprite>> atlas = new HashMap<>();
     private final Map<TextureAtlasSprite, DecalOpacity> masks = new IdentityHashMap<>();
+    private final Map<TextureAtlasSprite, DecalOpacity> glassCoverage = new IdentityHashMap<>();
     private final Map<String, DecalOpacity> materials = new HashMap<>();
     private final HexieV3NeoForgeRenderConsumer renderer;
     private long assets = Long.MIN_VALUE;
@@ -37,6 +38,7 @@ public final class ProjectionTextures {
     public void clear() {
         atlas.clear();
         masks.clear();
+        glassCoverage.clear();
         materials.clear();
     }
 
@@ -81,13 +83,24 @@ public final class ProjectionTextures {
 
     /** A window or translucent pane must never turn into a paintable overlay on a solid face. */
     public static Layer layer(Tri tri, Surface surface) {
+        if (surface != null && surface.glass()) return Layer.EXCLUSION;
         if (surface == Surface.EMPTY && (tri.translucent() || (tri.argb() >>> 24) < 250
                 || tri.materialId().startsWith("hexie:window_"))) return Layer.EXCLUSION;
         return !tri.translucent() && tri.materialId().startsWith("atlas:blocks") ? Layer.BLOCK_ATLAS : Layer.MODEL;
     }
 
+    public boolean opaqueAt(Tri tri, boolean flip, double b, double c) {
+        // Picking and erasing never need the shape of an unpaintable glass overlay.
+        var surface = surface(tri, flip, false);
+        return surface == null || surface.opaque(b, c);
+    }
+
     /** Null denotes a fully opaque surface and avoids allocating a UV mapping on most blocks. */
     public Surface surface(Tri tri, boolean flip) {
+        return surface(tri, flip, true);
+    }
+
+    private Surface surface(Tri tri, boolean flip, boolean needCoverage) {
         if ((tri.argb() >>> 24) < 250) return Surface.EMPTY;
         Vertex a = tri.a(), b = flip ? tri.c() : tri.b(), c = flip ? tri.b() : tri.c();
         String material = tri.materialId();
@@ -96,11 +109,17 @@ public final class ProjectionTextures {
             if (sprite == null) return tri.translucent() ? Surface.EMPTY : null;
             var mask = masks.computeIfAbsent(sprite, BakedQuadCompiler::decalOpacity);
             if (mask == DecalOpacity.SOLID) return null;
-            if (mask == DecalOpacity.CLEAR) return Surface.EMPTY;
+            boolean glass = mask == DecalOpacity.CLEAR;
+            if (glass) {
+                if (!needCoverage || !tri.translucent()) return Surface.EMPTY;
+                // Glass and empty texels can share the same quad over an opaque door skin.
+                mask = glassCoverage.computeIfAbsent(sprite, BakedQuadCompiler::decalGlassCoverage);
+                if (mask == DecalOpacity.SOLID || mask == DecalOpacity.CLEAR) return Surface.EMPTY;
+            }
             double u = sprite.getU0(), v = sprite.getV0();
             double w = sprite.getU1() - u, h = sprite.getV1() - v;
             return new Surface(mask, (a.u() - u) / w, (a.v() - v) / h, (b.u() - u) / w,
-                    (b.v() - v) / h, (c.u() - u) / w, (c.v() - v) / h);
+                    (b.v() - v) / h, (c.u() - u) / w, (c.v() - v) / h, glass);
         }
         if (material.startsWith("decal:") || material.startsWith("hexie:window_")) return Surface.EMPTY;
         if (!material.startsWith("paint:") && !material.startsWith("tex:")) return tri.translucent() ? Surface.EMPTY : null;

@@ -26,7 +26,6 @@ import net.neoforged.neoforge.event.tick.ServerTickEvent;
 import net.neoforged.neoforge.server.ServerLifecycleHooks;
 import willow.train.hexie.HexieCore;
 import willow.train.hexie.base.math.Point3;
-import willow.train.hexie.base.network.NetworkChannel;
 import willow.train.hexie.base.network.PacketDirection;
 import willow.train.hexie.base.space.AttachmentData;
 import willow.train.hexie.base.space.BlockStateData;
@@ -215,10 +214,6 @@ public final class NeoForgeConsistRuntimeBridge {
                 SYNC_SCHEDULER.subscribeFramedMap(playerId, dim, net);
             } else {
                 byte[] snapshot = encodeL1Map(net, frame);
-                if (!legacyMapFits(player, snapshot)) {
-                    SYNC_SCHEDULER.setL1MapSubscription(playerId, false, "");
-                    return;
-                }
                 ctx.reply(ConsistSyncProtocol.L1_MAP_SNAPSHOT_S2C, snapshot);
                 SYNC_SCHEDULER.setL1MapSubscription(playerId, true, dim, msg.trainUpdates());
             }
@@ -561,7 +556,6 @@ public final class NeoForgeConsistRuntimeBridge {
     private static void syncL1MapSubscribers(MinecraftServer server, TrainSimulationWorld sim,
             Collection<ConsistTopology> consists) {
         if (SYNC_SCHEDULER.l1MapDimensions().isEmpty()) return;
-        List<UUID> incompatible = null;
         for (String dim : SYNC_SCHEDULER.l1MapDimensions()) {
             if (!isKnownServerDimension(server, dim)) continue;
             TrackNetwork net = NeoForgeHexieServerState.trackNetwork(dim);
@@ -585,20 +579,10 @@ public final class NeoForgeConsistRuntimeBridge {
                     }
                     case TRAINS -> {
                         if (markers == null) markers = ConsistSyncProtocol.L1_MAP_TRAINS_CODEC.encode(frame);
-                        if (!legacyMapFits(server.getPlayerList().getPlayer(playerId), markers)) {
-                            if (incompatible == null) incompatible = new ArrayList<>();
-                            incompatible.add(playerId);
-                            continue;
-                        }
                         HexieCore.network().sendToPlayer(playerId, ConsistSyncProtocol.L1_MAP_TRAINS_S2C, markers);
                     }
                     case FULL -> {
                         if (full == null) full = encodeL1Map(net, frame);
-                        if (!legacyMapFits(server.getPlayerList().getPlayer(playerId), full)) {
-                            if (incompatible == null) incompatible = new ArrayList<>();
-                            incompatible.add(playerId);
-                            continue;
-                        }
                         HexieCore.network().sendToPlayer(playerId, ConsistSyncProtocol.L1_MAP_SNAPSHOT_S2C, full);
                     }
                 }
@@ -606,24 +590,12 @@ public final class NeoForgeConsistRuntimeBridge {
             }
             if (staticUpdate != null) net.watchL1Map().clear();
         }
-        if (incompatible != null) {
-            for (UUID id : incompatible) SYNC_SCHEDULER.setL1MapSubscription(id, false, "");
-        }
     }
 
     private static void sendMapFrames(UUID playerId, List<byte[]> frames) {
         for (byte[] part : frames) {
             HexieCore.network().sendToPlayer(playerId, ConsistSyncProtocol.L1_MAP_FRAME_S2C, part);
         }
-    }
-
-    private static boolean legacyMapFits(ServerPlayer player, byte[] payload) {
-        if (payload.length <= NetworkChannel.MAX_PAYLOAD_BYTES) return true;
-        if (player != null) {
-            player.sendSystemMessage(net.minecraft.network.chat.Component.literal(
-                    "HeXie 线路图需要分片传输。请更新客户端后重新打开线路图。"));
-        }
-        return false;
     }
 
     private static byte[] encodeL1Map(TrackNetwork net, ConsistSyncProtocol.L1MapTrainsMsg frame) {

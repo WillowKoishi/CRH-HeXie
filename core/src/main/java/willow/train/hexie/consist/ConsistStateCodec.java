@@ -1,14 +1,14 @@
 package willow.train.hexie.consist;
 
 import static willow.train.hexie.base.network.PacketIO.readEnum;
-import static willow.train.hexie.base.network.PacketIO.requireBounded;
+import static willow.train.hexie.base.network.PacketIO.readString;
+import static willow.train.hexie.base.network.PacketIO.writeString;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -38,7 +38,6 @@ import willow.train.hexie.consist.model.CouplingFacing;
 import willow.train.hexie.consist.model.CouplingKind;
 import willow.train.hexie.consist.model.DerailState;
 import willow.train.hexie.consist.model.MountType;
-import willow.train.hexie.consist.model.TrainName;
 import willow.train.hexie.consist.model.VehicleKind;
 import willow.train.hexie.consist.sync.BodyCells;
 import willow.train.hexie.consist.sync.CarriageBlockSpace;
@@ -63,21 +62,6 @@ public final class ConsistStateCodec {
     public static final int MAGIC = 0x48584353;
     /** Binary format version 6 (v5 + occupied directed track edges in TrackAnchor for exact turnout restoration). */
     public static final int FORMAT_VERSION = 6;
-
-    public static final int MAX_CONSISTS = 4_096;
-    public static final int MAX_CARRIAGES_PER_CONSIST = 256;
-    public static final int MAX_TOTAL_CARRIAGES = 8_192;
-    public static final int MAX_BOGEYS_PER_CARRIAGE = 128;
-    public static final int MAX_AXLES_PER_BOGEY = 64;
-    public static final int MAX_COUPLERS_PER_CARRIAGE = 128;
-    public static final int MAX_RENDER_STATE_PROPS = 256;
-    public static final int MAX_CONNECTIONS_PER_CONSIST = 1_024;
-    public static final int MAX_OCCUPIED_EDGES = 1_024;
-    public static final int MAX_ID_BYTES = 512;
-    public static final int MAX_PROP_STRING_BYTES = 1_024;
-    public static final int MAX_DETAIL_BYTES = 4_096;
-    public static final int MAX_TOTAL_CELLS = 2_097_152;
-    public static final int MAX_TOTAL_ATTACHMENTS = 524_288;
 
     private static final int MIN_CONSIST_BYTES = 32;
     private static final int MIN_CARRIAGE_BYTES = 64;
@@ -129,31 +113,9 @@ public final class ConsistStateCodec {
         }
     }
 
-    /** A successful save must fit the same world-wide limits as a restore. */
-    private static final class Totals {
-        private int carriages;
-        private int cells;
-        private int attachments;
-
-        void addCarriages(int count) throws IOException {
-            carriages = add(carriages, count, MAX_TOTAL_CARRIAGES, "carriage");
-        }
-
-        void addBody(int cellCount, int attachmentCount) throws IOException {
-            cells = add(cells, cellCount, MAX_TOTAL_CELLS, "cell");
-            attachments = add(attachments, attachmentCount, MAX_TOTAL_ATTACHMENTS, "attachment");
-        }
-
-        private static int add(int current, int count, int limit, String label) throws IOException {
-            if (count > limit - current) throw new IOException("Total " + label + " count exceeds limit " + limit);
-            return current + count;
-        }
-    }
-
-    private static final class DecodeBudget {
+    private static final class DecodedIds {
         final Set<UUID> seenTrainIds = new HashSet<>();
         final Set<UUID> seenCarriageIds = new HashSet<>();
-        final Totals totals = new Totals();
     }
 
     private ConsistStateCodec() {}
@@ -166,10 +128,6 @@ public final class ConsistStateCodec {
                                    Function<UUID, TrackAnchor> anchorLookup) throws IOException {
         Objects.requireNonNull(manager, "manager");
         var consists = manager.allConsists();
-        Totals totals = new Totals();
-        if (consists.size() > MAX_CONSISTS) {
-            throw new IOException("Consist count exceeds limit " + MAX_CONSISTS + ": " + consists.size());
-        }
         ByteArrayOutputStream baos = new ByteArrayOutputStream(Math.min(consists.size(), 32) * 256 + 16);
         try (DataOutputStream out = new DataOutputStream(baos)) {
             out.writeInt(MAGIC);
@@ -177,7 +135,7 @@ public final class ConsistStateCodec {
             out.writeInt(consists.size());
             for (ConsistTopology topo : consists) {
                 TrackAnchor anchor = anchorLookup == null ? null : anchorLookup.apply(topo.trainId());
-                writeConsist(out, topo, manager, anchor, totals);
+                writeConsist(out, topo, manager, anchor);
             }
         }
         return baos.toByteArray();
@@ -210,11 +168,11 @@ public final class ConsistStateCodec {
                 throw new IOException("Unsupported ConsistStateCodec version: " + version
                         + " (expected 4, 5, or " + FORMAT_VERSION + ")");
             }
-            int count = readBoundedCount(in, 0, MAX_CONSISTS, MIN_CONSIST_BYTES, "consistCount");
-            DecodeBudget budget = new DecodeBudget();
+            int count = readBoundedCount(in, 0, MIN_CONSIST_BYTES, "consistCount");
+            DecodedIds ids = new DecodedIds();
             decoded = new ArrayList<>(Math.min(count, 64));
             for (int i = 0; i < count; i++) {
-                decoded.add(readConsist(in, budget, version, legacyName));
+                decoded.add(readConsist(in, ids, version, legacyName));
             }
             if (in.read() != -1) {
                 throw new IOException("Trailing bytes after ConsistStateCodec payload");
@@ -232,21 +190,20 @@ public final class ConsistStateCodec {
     // -------------------------------------------------------------------------
 
     private static void writeConsist(DataOutputStream out, ConsistTopology topo, ConsistManager mgr,
-                                     TrackAnchor anchor, Totals totals) throws IOException {
+                                     TrackAnchor anchor) throws IOException {
         checkDerailedCarriages(topo.trainId(), topo.derailState(), topo.definitions());
         writeUuid(out, topo.trainId());
-        writeString(out, topo.dimensionId(), MAX_ID_BYTES, "dimensionId");
-        writeString(out, topo.trainName(), TrainName.MAX_UTF8_BYTES, "trainName");
+        writeString(out, topo.dimensionId());
+        writeString(out, topo.trainName());
         out.writeByte(topo.kind().ordinal());
         writeFiniteDouble(out, topo.speedMps(), "speedMps");
         writeFiniteDouble(out, topo.readings().brakingMultiplier(), "brakingMultiplier");
         writeDerailState(out, topo.derailState());
 
         int carCount = topo.orderedCarriages().size();
-        if (carCount < 1 || carCount > MAX_CARRIAGES_PER_CONSIST) {
+        if (carCount < 1) {
             throw new IOException("Consist carriage count out of bounds: " + carCount);
         }
-        totals.addCarriages(carCount);
         out.writeInt(carCount);
         for (int i = 0; i < carCount; i++) {
             UUID carId = topo.orderedCarriages().get(i);
@@ -260,17 +217,12 @@ public final class ConsistStateCodec {
                     .orElseThrow(() -> new IOException("Missing block space for carriage " + carId));
             var cells = space.cells();
             var attachments = space.anchoredAttachments();
-            totals.addBody(cells.size(), attachments.size());
             writePose(out, space.worldPose());
             BodyCells.writeCells(out, cells);
             BodyCells.writeAnchoredAttachments(out, attachments);
         }
 
         List<CouplingConnection> connections = topo.connections();
-        if (connections.size() > MAX_CONNECTIONS_PER_CONSIST) {
-            throw new IOException("Consist connection count exceeds limit "
-                    + MAX_CONNECTIONS_PER_CONSIST + ": " + connections.size());
-        }
         out.writeInt(connections.size());
         for (CouplingConnection conn : connections) {
             writeUuid(out, conn.first());
@@ -279,15 +231,11 @@ public final class ConsistStateCodec {
 
         out.writeBoolean(anchor != null);
         if (anchor != null) {
-            writeString(out, anchor.dimensionId(), MAX_ID_BYTES, "anchor.dimensionId");
+            writeString(out, anchor.dimensionId());
             out.writeLong(anchor.edgeId());
             out.writeBoolean(anchor.backward());
             writeFiniteDouble(out, anchor.arcOffsetMeters(), "anchor.arcOffsetMeters");
             List<OccupiedEdge> occupied = anchor.occupiedEdges();
-            if (occupied.size() > MAX_OCCUPIED_EDGES) {
-                throw new IOException("TrackAnchor occupied edge count exceeds limit "
-                        + MAX_OCCUPIED_EDGES + ": " + occupied.size());
-            }
             out.writeInt(occupied.size());
             if (!occupied.isEmpty()) {
                 out.writeInt(anchor.anchorEdgeIndex());
@@ -299,35 +247,34 @@ public final class ConsistStateCodec {
         }
     }
 
-    private static DecodedConsist readConsist(DataInputStream in, DecodeBudget budget, int version,
+    private static DecodedConsist readConsist(DataInputStream in, DecodedIds ids, int version,
                                                Function<UUID, String> legacyName) throws IOException {
         UUID trainId = readUuid(in);
-        if (!budget.seenTrainIds.add(trainId)) {
+        if (!ids.seenTrainIds.add(trainId)) {
             throw new IOException("Duplicate trainId in stream: " + trainId);
         }
-        String dimensionId = readNonBlankString(in, MAX_ID_BYTES, "dimensionId");
-        String trainName = version == 4 ? legacyName.apply(trainId) : readString(in, TrainName.MAX_UTF8_BYTES, "trainName");
+        String dimensionId = readNonBlankString(in, "dimensionId");
+        String trainName = version == 4 ? legacyName.apply(trainId) : readString(in);
         VehicleKind kind = readEnum(in, VehicleKind.class, "VehicleKind");
         double speedMps = readFiniteDouble(in, "speedMps");
         double brakingMultiplier = readPositiveFiniteDouble(in, "brakingMultiplier");
         DerailState derailState = readDerailState(in);
 
-        int carCount = readBoundedCount(in, 1, MAX_CARRIAGES_PER_CONSIST, MIN_CARRIAGE_BYTES, "carriageCount");
-        budget.totals.addCarriages(carCount);
+        int carCount = readBoundedCount(in, 1, MIN_CARRIAGE_BYTES, "carriageCount");
 
         List<UUID> orderedCarriages = new ArrayList<>(Math.min(carCount, 64));
         List<Boolean> reversed = new ArrayList<>(Math.min(carCount, 64));
-        Map<UUID, CarriageDefinition> definitions = new LinkedHashMap<>(Math.min(carCount * 2, 128));
-        Map<UUID, CarriageBlockSpace> spaces = new LinkedHashMap<>(Math.min(carCount * 2, 128));
+        Map<UUID, CarriageDefinition> definitions = new LinkedHashMap<>(Math.min(carCount, 64) * 2);
+        Map<UUID, CarriageBlockSpace> spaces = new LinkedHashMap<>(Math.min(carCount, 64) * 2);
 
         for (int i = 0; i < carCount; i++) {
             boolean rev = in.readBoolean();
             CarriageDefinition def = readCarriageDef(in);
             UUID carId = def.id();
-            if (!budget.seenCarriageIds.add(carId)) {
+            if (!ids.seenCarriageIds.add(carId)) {
                 throw new IOException("Duplicate carriageId in stream: " + carId);
             }
-            spaces.put(carId, readBody(in, carId, budget.totals));
+            spaces.put(carId, readBody(in, carId));
             orderedCarriages.add(carId);
             reversed.add(rev);
             definitions.put(carId, def);
@@ -335,7 +282,7 @@ public final class ConsistStateCodec {
 
         checkDerailedCarriages(trainId, derailState, definitions);
 
-        int connCount = readBoundedCount(in, 0, MAX_CONNECTIONS_PER_CONSIST, MIN_CONNECTION_BYTES, "connectionCount");
+        int connCount = readBoundedCount(in, 0, MIN_CONNECTION_BYTES, "connectionCount");
         List<CouplingConnection> connections = new ArrayList<>(Math.min(connCount, 64));
         for (int i = 0; i < connCount; i++) {
             connections.add(new CouplingConnection(readUuid(in), readUuid(in)));
@@ -343,14 +290,14 @@ public final class ConsistStateCodec {
 
         TrackAnchor anchor = null;
         if (in.readBoolean()) {
-            String anchorDim = readNonBlankString(in, MAX_ID_BYTES, "anchor.dimensionId");
+            String anchorDim = readNonBlankString(in, "anchor.dimensionId");
             long anchorEdgeId = in.readLong();
             boolean anchorBackward = in.readBoolean();
             double anchorArcOffset = readFiniteDouble(in, "anchor.arcOffsetMeters");
             List<OccupiedEdge> occupied = List.of();
             int anchorEdgeIndex = -1;
             if (version >= 6) {
-                int occupiedCount = readBoundedCount(in, 0, MAX_OCCUPIED_EDGES, MIN_OCCUPIED_EDGE_BYTES,
+                int occupiedCount = readBoundedCount(in, 0, MIN_OCCUPIED_EDGE_BYTES,
                         "anchor.occupiedEdges");
                 if (occupiedCount > 0) {
                     anchorEdgeIndex = in.readInt();
@@ -374,11 +321,10 @@ public final class ConsistStateCodec {
         return new DecodedConsist(registration, speedMps, brakingMultiplier, derailState, anchor);
     }
 
-    private static CarriageBlockSpace readBody(DataInputStream in, UUID carId, Totals totals) throws IOException {
+    private static CarriageBlockSpace readBody(DataInputStream in, UUID carId) throws IOException {
         Pose pose = readPose(in);
         Map<Cell, BlockStateData> cells = BodyCells.readCells(in);
         List<BodyCells.AnchoredAttachment> attachments = BodyCells.readAnchoredAttachments(in);
-        totals.addBody(cells.size(), attachments.size());
         CarriageBlockSpace space = new CarriageBlockSpace(carId, 1L, cells);
         space.updateWorldPose(pose);
         for (var entry : attachments) {
@@ -412,17 +358,17 @@ public final class ConsistStateCodec {
         out.writeInt(def.floorHeight());
 
         List<BogeyDefinition> baseBogeys = def.baseBogeys();
-        if (baseBogeys.isEmpty() || baseBogeys.size() > MAX_BOGEYS_PER_CARRIAGE) {
+        if (baseBogeys.isEmpty()) {
             throw new IOException("Carriage bogey count out of bounds: " + baseBogeys.size());
         }
         out.writeInt(baseBogeys.size());
         for (BogeyDefinition b : baseBogeys) {
             writeUuid(out, b.id());
-            writeString(out, b.modelId(), MAX_ID_BYTES, "bogey.modelId");
+            writeString(out, b.modelId());
             writeFiniteDouble(out, b.offset(), "bogey.offset");
             writeFiniteDouble(out, b.geometry().wheelRadius(), "bogey.wheelRadius");
             List<Double> axles = b.geometry().axlePositions();
-            if (axles.size() > MAX_AXLES_PER_BOGEY || (axles.isEmpty() && !BuiltinBogeyModel.isArticulatedPlate(b.modelId()))) {
+            if (axles.isEmpty() && !BuiltinBogeyModel.isArticulatedPlate(b.modelId())) {
                 throw new IOException("Bogey axle count out of bounds: " + axles.size());
             }
             out.writeInt(axles.size());
@@ -447,9 +393,6 @@ public final class ConsistStateCodec {
         }
 
         List<CouplingEndpoint> baseCouplings = def.baseCouplings();
-        if (baseCouplings.size() > MAX_COUPLERS_PER_CARRIAGE) {
-            throw new IOException("Carriage coupler count out of bounds: " + baseCouplings.size());
-        }
         out.writeInt(baseCouplings.size());
         for (CouplingEndpoint ep : baseCouplings) {
             writeUuid(out, ep.id());
@@ -461,7 +404,7 @@ public final class ConsistStateCodec {
             writePoint3(out, ep.complete());
             out.writeByte(ep.kind().ordinal());
             writeFiniteDouble(out, ep.maxExtension(), "coupler.maxExtension");
-            writeString(out, ep.model(), MAX_ID_BYTES, "coupler.model");
+            writeString(out, ep.model());
             writeCouplerAdapter(out, ep.adapter());
             writeCouplerVisual(out, ep.visual());
         }
@@ -478,15 +421,15 @@ public final class ConsistStateCodec {
                     + "): " + floorHeight);
         }
 
-        int bCount = readBoundedCount(in, 1, MAX_BOGEYS_PER_CARRIAGE, MIN_BOGEY_BYTES, "bogeyCount");
+        int bCount = readBoundedCount(in, 1, MIN_BOGEY_BYTES, "bogeyCount");
         List<BogeyDefinition> baseBogeys = new ArrayList<>(Math.min(bCount, 16));
         for (int i = 0; i < bCount; i++) {
             UUID bid = readUuid(in);
-            String modelId = readNonBlankString(in, MAX_ID_BYTES, "bogey.modelId");
+            String modelId = readNonBlankString(in, "bogey.modelId");
             double offset = readFiniteDouble(in, "bogey.offset");
             boolean plate = BuiltinBogeyModel.isArticulatedPlate(modelId);
             double wheelRad = plate ? readFiniteDouble(in, "bogey.wheelRadius") : readPositiveFiniteDouble(in, "bogey.wheelRadius");
-            int axleCount = readBoundedCount(in, plate ? 0 : 1, MAX_AXLES_PER_BOGEY, MIN_AXLE_BYTES, "axleCount");
+            int axleCount = readBoundedCount(in, plate ? 0 : 1, MIN_AXLE_BYTES, "axleCount");
             List<Double> axles = new ArrayList<>(Math.min(axleCount, 16));
             for (int j = 0; j < axleCount; j++) {
                 axles.add(readFiniteDouble(in, "bogey.axlePosition"));
@@ -511,7 +454,7 @@ public final class ConsistStateCodec {
             baseBogeys.add(new BogeyDefinition(bid, modelId, offset, geom, params, mount, bogeyRev));
         }
 
-        int cCount = readBoundedCount(in, 0, MAX_COUPLERS_PER_CARRIAGE, MIN_COUPLER_BYTES, "couplerCount");
+        int cCount = readBoundedCount(in, 0, MIN_COUPLER_BYTES, "couplerCount");
         List<CouplingEndpoint> baseCouplings = new ArrayList<>(Math.min(cCount, 16));
         for (int i = 0; i < cCount; i++) {
             UUID eid = readUuid(in);
@@ -524,7 +467,7 @@ public final class ConsistStateCodec {
             Point3 complete = readPoint3(in);
             CouplingKind kind = readEnum(in, CouplingKind.class, "CouplingKind");
             double maxExt = readFiniteDouble(in, "coupler.maxExtension");
-            String model = readNonBlankString(in, MAX_ID_BYTES, "coupler.model");
+            String model = readNonBlankString(in, "coupler.model");
             CouplerAdapter adapter = readCouplerAdapter(in);
             CouplingEndpoint.Visual visual = readCouplerVisual(in);
             baseCouplings.add(new CouplingEndpoint(
@@ -543,17 +486,17 @@ public final class ConsistStateCodec {
         if (adapter == null) {
             return;
         }
-        writeString(out, adapter.itemId(), MAX_ID_BYTES, "adapter.itemId");
-        writeString(out, adapter.firstModel(), MAX_ID_BYTES, "adapter.firstModel");
-        writeString(out, adapter.secondModel(), MAX_ID_BYTES, "adapter.secondModel");
+        writeString(out, adapter.itemId());
+        writeString(out, adapter.firstModel());
+        writeString(out, adapter.secondModel());
         writeFiniteDouble(out, adapter.thickness(), "adapter.thickness");
         writePoint3(out, adapter.offset());
         List<CouplerAdapter> layers = adapter.layers();
         out.writeInt(layers.size());
         for (CouplerAdapter layer : layers) {
-            writeString(out, layer.itemId(), MAX_ID_BYTES, "adapter.layer.itemId");
-            writeString(out, layer.firstModel(), MAX_ID_BYTES, "adapter.layer.firstModel");
-            writeString(out, layer.secondModel(), MAX_ID_BYTES, "adapter.layer.secondModel");
+            writeString(out, layer.itemId());
+            writeString(out, layer.firstModel());
+            writeString(out, layer.secondModel());
             writeFiniteDouble(out, layer.thickness(), "adapter.layer.thickness");
             writePoint3(out, layer.offset());
         }
@@ -563,9 +506,9 @@ public final class ConsistStateCodec {
         if (!in.readBoolean()) {
             return null;
         }
-        String itemId = readNonBlankString(in, MAX_ID_BYTES, "adapter.itemId");
-        String first = readNonBlankString(in, MAX_ID_BYTES, "adapter.firstModel");
-        String second = readNonBlankString(in, MAX_ID_BYTES, "adapter.secondModel");
+        String itemId = readNonBlankString(in, "adapter.itemId");
+        String first = readNonBlankString(in, "adapter.firstModel");
+        String second = readNonBlankString(in, "adapter.secondModel");
         double thickness = readPositiveFiniteDouble(in, "adapter.thickness");
         Point3 offset = readPoint3(in);
         // A .crh stream may be gzip-compressed. available() only reports buffered bytes there.
@@ -577,9 +520,9 @@ public final class ConsistStateCodec {
         }
         List<CouplerAdapter> layers = new ArrayList<>(Math.min(layerCount, 8));
         for (int i = 0; i < layerCount; i++) {
-            String layerItemId = readNonBlankString(in, MAX_ID_BYTES, "adapter.layer.itemId");
-            String layerFirst = readNonBlankString(in, MAX_ID_BYTES, "adapter.layer.firstModel");
-            String layerSecond = readNonBlankString(in, MAX_ID_BYTES, "adapter.layer.secondModel");
+            String layerItemId = readNonBlankString(in, "adapter.layer.itemId");
+            String layerFirst = readNonBlankString(in, "adapter.layer.firstModel");
+            String layerSecond = readNonBlankString(in, "adapter.layer.secondModel");
             double layerThickness = readPositiveFiniteDouble(in, "adapter.layer.thickness");
             Point3 layerOffset = readPoint3(in);
             layers.add(new CouplerAdapter(layerItemId, layerFirst, layerSecond, layerThickness, layerOffset));
@@ -592,16 +535,12 @@ public final class ConsistStateCodec {
         if (state == null) {
             return;
         }
-        writeString(out, state.block(), MAX_ID_BYTES, "renderState.block");
+        writeString(out, state.block());
         Map<String, String> sorted = new TreeMap<>(state.properties());
-        if (sorted.size() > MAX_RENDER_STATE_PROPS) {
-            throw new IOException("RenderState property count exceeds limit "
-                    + MAX_RENDER_STATE_PROPS + ": " + sorted.size());
-        }
         out.writeInt(sorted.size());
         for (Map.Entry<String, String> e : sorted.entrySet()) {
-            writeString(out, e.getKey(), MAX_PROP_STRING_BYTES, "renderState.propKey");
-            writeString(out, e.getValue(), MAX_PROP_STRING_BYTES, "renderState.propValue");
+            writeString(out, e.getKey());
+            writeString(out, e.getValue());
         }
     }
 
@@ -609,13 +548,14 @@ public final class ConsistStateCodec {
         if (!in.readBoolean()) {
             return null;
         }
-        String block = readNonBlankString(in, MAX_ID_BYTES, "renderState.block");
-        int count = requireBounded(in.readInt(), MAX_RENDER_STATE_PROPS, "renderStateProps");
+        String block = readNonBlankString(in, "renderState.block");
+        int count = in.readInt();
+        if (count < 0) throw new IOException("Negative render state property count: " + count);
         Map<String, String> props = new LinkedHashMap<>(Math.min(count, 32));
         for (int i = 0; i < count; i++) {
             props.put(
-                    readString(in, MAX_PROP_STRING_BYTES, "renderState.propKey"),
-                    readString(in, MAX_PROP_STRING_BYTES, "renderState.propValue"));
+                    readString(in),
+                    readString(in));
         }
         return new CouplingEndpoint.RenderState(block, props);
     }
@@ -656,12 +596,8 @@ public final class ConsistStateCodec {
     private static void writeDerailState(DataOutputStream out, DerailState d) throws IOException {
         out.writeByte(d.status().ordinal());
         out.writeByte(d.reason().ordinal());
-        writeString(out, d.detail(), MAX_DETAIL_BYTES, "derail.detail");
+        writeString(out, d.detail());
         Map<UUID, DerailState.DerailedPose> sorted = new TreeMap<>(d.derailedCarriages());
-        if (sorted.size() > MAX_CARRIAGES_PER_CONSIST) {
-            throw new IOException("Derailed carriage count exceeds limit "
-                    + MAX_CARRIAGES_PER_CONSIST + ": " + sorted.size());
-        }
         out.writeInt(sorted.size());
         for (Map.Entry<UUID, DerailState.DerailedPose> e : sorted.entrySet()) {
             writeUuid(out, e.getKey());
@@ -677,8 +613,8 @@ public final class ConsistStateCodec {
     private static DerailState readDerailState(DataInputStream in) throws IOException {
         DerailState.Status status = readEnum(in, DerailState.Status.class, "DerailStatus");
         DerailState.Reason reason = readEnum(in, DerailState.Reason.class, "DerailReason");
-        String detail = readString(in, MAX_DETAIL_BYTES, "derail.detail");
-        int n = readBoundedCount(in, 0, MAX_CARRIAGES_PER_CONSIST, MIN_DERAILED_POSE_BYTES, "derailedCarriages");
+        String detail = readString(in);
+        int n = readBoundedCount(in, 0, MIN_DERAILED_POSE_BYTES, "derailedCarriages");
         Map<UUID, DerailState.DerailedPose> map = new LinkedHashMap<>(Math.min(n, 64));
         for (int i = 0; i < n; i++) {
             UUID cid = readUuid(in);
@@ -734,11 +670,11 @@ public final class ConsistStateCodec {
     // Primitive bounded I/O helpers
     // -------------------------------------------------------------------------
 
-    private static int readBoundedCount(DataInputStream in, int min, int max,
+    private static int readBoundedCount(DataInputStream in, int min,
                                         int minBytesPerElement, String label) throws IOException {
         int n = in.readInt();
-        if (n < min || n > max) {
-            throw new IOException("Invalid " + label + " (expected " + min + ".." + max + "): " + n);
+        if (n < min) {
+            throw new IOException("Invalid " + label + " (expected " + min + " or more): " + n);
         }
         if ((long) n * minBytesPerElement > in.available()) {
             throw new IOException("Truncated " + label + ": declared " + n
@@ -798,32 +734,8 @@ public final class ConsistStateCodec {
         return new UUID(in.readLong(), in.readLong());
     }
 
-    private static void writeString(DataOutputStream out, String text, int maxBytes, String label) throws IOException {
-        byte[] b = (text == null ? "" : text).getBytes(StandardCharsets.UTF_8);
-        if (b.length > maxBytes) {
-            throw new IOException(label + " UTF-8 length exceeds limit " + maxBytes + ": " + b.length);
-        }
-        out.writeInt(b.length);
-        if (b.length > 0) {
-            out.write(b);
-        }
-    }
-
-    private static String readString(DataInputStream in, int maxBytes, String label) throws IOException {
-        int len = in.readInt();
-        if (len < 0 || len > maxBytes) {
-            throw new IOException("Invalid " + label + " length (max=" + maxBytes + "): " + len);
-        }
-        if (len == 0) {
-            return "";
-        }
-        byte[] buf = new byte[len];
-        in.readFully(buf);
-        return new String(buf, StandardCharsets.UTF_8);
-    }
-
-    private static String readNonBlankString(DataInputStream in, int maxBytes, String label) throws IOException {
-        String value = readString(in, maxBytes, label).trim();
+    private static String readNonBlankString(DataInputStream in, String label) throws IOException {
+        String value = readString(in).trim();
         if (value.isEmpty()) {
             throw new IOException("Blank " + label);
         }

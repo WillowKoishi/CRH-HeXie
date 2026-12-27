@@ -111,6 +111,7 @@
   "tooltip.hexie.sticker.place_hint": "Right-click to place on a surface; Hold Ctrl for 16×16 grid snap; Scroll to resize",
   "tooltip.hexie.sticker.window.edit_hint": "Right-click a placed window: edit size and position",
   "tooltip.hexie.sticker.decal.controls_hint": "Scroll to scale; Ctrl + scroll to rotate",
+  "tooltip.hexie.sticker.decal.place_hint": "Left-click to toggle opaque areas or all surfaces. Right-click to place.",
   "message.hexie.sticker.removed": "Removed sticker / window opening",
   "item.hexie.loco_logos": "Locomotive Logos",
   "item.hexie.logo_a25t": "25T Type Logo",

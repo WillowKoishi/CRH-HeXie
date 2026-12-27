@@ -39,7 +39,7 @@ import willow.train.hexie.custom.workbench.WorkbenchModels.SceneConfig;
  * <ul>
  *   <li>Recursive outliner model with collapse arrows, visibility &amp; lock toggles, and all 7 outliner actions
  *       (add group with Shift nesting, add cube, add collision box, auto-fit collision box, reparent, duplicate, delete).</li>
- *   <li>Double-click inline rename ({@value #DOUBLE_CLICK_RENAME_MS} ms window, max {@value #MAX_RENAME_LENGTH} chars).</li>
+ *   <li>Double-click inline rename ({@value #DOUBLE_CLICK_RENAME_MS} ms window).</li>
  *   <li>{@value #MAX_UNDO_STEPS}-step undo/redo history stack.</li>
  *   <li>Top-level {@link NodeType#STATIC} / {@link NodeType#DOOR} toggle, door duration ticks ({@code 2..200}),
  *       keyframe add/delete/select/edit, timeline scrub slider, and ping-pong open/close door preview playback.</li>
@@ -222,7 +222,6 @@ public final class ModelWorkbenchEditorState {
     // ---- Verbatim constants from original ModelWorkbenchScreen.java ----
     public static final int MAX_UNDO_STEPS = 64;
     public static final long DOUBLE_CLICK_RENAME_MS = 350L;
-    public static final int MAX_RENAME_LENGTH = 48;
     public static final int MAX_FIELD_TEXT_LENGTH = 16;
     public static final long TOAST_DURATION_MS = 4000L;
 
@@ -1678,13 +1677,6 @@ public final class ModelWorkbenchEditorState {
         return selected != null && selected.group() ? selected : null;
     }
 
-    private boolean hasRoom(Node parent, int extra, boolean warn) {
-        boolean full = parent == null ? draft.roots().size() + extra > SceneConfig.MAX_ROOTS
-                : parent.children().size() + extra > Node.MAX_CHILDREN;
-        if (full && warn) showToast(parent == null ? "顶层部件已满，请移入组后重试" : "该组没有足够的空位");
-        return !full;
-    }
-
     private boolean fitsAtDepth(Node node, int depth, boolean warn) {
         if (depth + node.subtreeDepth() <= Node.MAX_DEPTH) return true;
         if (warn) showToast("层级过深，请选择更上层的目录");
@@ -1692,7 +1684,7 @@ public final class ModelWorkbenchEditorState {
     }
 
     private boolean canInsert(Node node, Node parent) {
-        return node != null && hasRoom(parent, 1, true)
+        return node != null
                 && fitsAtDepth(node, parent == null ? 0 : nodeDepth(parent.id()) + 1, true);
     }
 
@@ -1726,10 +1718,6 @@ public final class ModelWorkbenchEditorState {
             return null;
         }
         Node owner = collisionOwner(target, multiTargets);
-        if (owner.collisionBoxes().size() >= Node.MAX_COLLISION_BOXES) {
-            showToast("当前组碰撞箱数量已达上限");
-            return null;
-        }
         pushUndoSnapshot(draft);
         CollisionBox box;
         List<Node> fitList = multiTargets.size() > 1 ? multiTargets : List.of(target);
@@ -1861,7 +1849,7 @@ public final class ModelWorkbenchEditorState {
         String owner = hover.isCollisionBox() || hover.isVirtualHandle() ? hover.ownerRootId() : hover.id();
         if (owner.equals(dragged.ownerRootId())) return null;
         Node node = findNode(owner);
-        if (node == null || node.collisionBoxes().size() >= Node.MAX_COLLISION_BOXES) return null;
+        if (node == null) return null;
         return new OutlinerDropTarget(OutlinerDropPlacement.INTO_GROUP, owner, owner,
                 ownerRow(rows, row, owner), -1, hover.depth(), true);
     }
@@ -1921,13 +1909,11 @@ public final class ModelWorkbenchEditorState {
         Node parent = findNode(parentId);
         if (parentId != null && (parent == null || !parent.group())) return false;
         int depth = parent == null ? 0 : nodeDepth(parentId) + 1;
-        int extra = 0;
         for (Node node : targets) {
             if (parent != null && (parentId.equals(node.id()) || isDescendantOf(parentId, node.id()))) return false;
             if (!fitsAtDepth(node, depth, warn)) return false;
-            if (!Objects.equals(parentId, findParentId(node.id()))) extra++;
         }
-        return hasRoom(parent, extra, warn);
+        return true;
     }
 
     /** Moves multiple selected nodes together into {@code targetParentId} in a single undo step, preserving each node's world transform. */
@@ -1976,7 +1962,7 @@ public final class ModelWorkbenchEditorState {
         Node dst = findNode(toOwnerId);
         if (src == null || dst == null) return false;
         CollisionBox cb = findCollisionBox(fromOwnerId, boxId);
-        if (cb == null || dst.collisionBoxes().size() >= Node.MAX_COLLISION_BOXES) return false;
+        if (cb == null) return false;
 
         pushUndoSnapshot(draft);
         List<CollisionBox> nextSrc = new ArrayList<>(src.collisionBoxes());
@@ -2012,10 +1998,6 @@ public final class ModelWorkbenchEditorState {
             Node owner = findNode(selectedCollisionOwnerRootId);
             CollisionBox cb = findCollisionBox(selectedCollisionOwnerRootId, selectedCollisionBoxId);
             if (owner != null && cb != null) {
-                if (owner.collisionBoxes().size() >= Node.MAX_COLLISION_BOXES) {
-                    showToast("当前组碰撞箱数量已达上限");
-                    return false;
-                }
                 pushUndoSnapshot(draft);
                 CollisionBox dup = cb.duplicate();
                 List<CollisionBox> list = new ArrayList<>(owner.collisionBoxes());
@@ -2028,12 +2010,6 @@ public final class ModelWorkbenchEditorState {
         }
         var targets = effectiveSelectedTopNodes();
         if (targets.isEmpty()) return false;
-        var additions = new HashMap<String, Integer>();
-        for (Node node : targets) {
-            String parent = findParentId(node.id());
-            int extra = additions.merge(parent, 1, Integer::sum);
-            if (!hasRoom(findNode(parent), extra, true)) return false;
-        }
         var copies = new HashMap<String, Node>();
         var ids = new LinkedHashSet<String>();
         for (Node node : targets) {
@@ -2342,10 +2318,6 @@ public final class ModelWorkbenchEditorState {
             showToast("请先将顶层分组设为运动车门");
             return null;
         }
-        if (top.collisionBoxes().size() >= Node.MAX_COLLISION_BOXES) {
-            showToast("碰撞箱数量已达上限");
-            return null;
-        }
         pushUndoSnapshot(draft);
         CollisionBox box = CollisionBox.createDefault("碰撞箱_" + (top.collisionBoxes().size() + 1));
         List<CollisionBox> next = new ArrayList<>(top.collisionBoxes());
@@ -2596,10 +2568,6 @@ public final class ModelWorkbenchEditorState {
     public void addDoorKeyframe(String rootId) {
         Node r = findNode(rootId);
         if (r == null || r.nodeType() != NodeType.DOOR) return;
-        if (r.doorKeyframes().size() >= Node.MAX_KEYFRAMES) {
-            showToast("每扇车门最多可设 " + Node.MAX_KEYFRAMES + " 个关键帧");
-            return;
-        }
         pushUndoSnapshot(draft);
         List<Keyframe> list = new ArrayList<>(r.doorKeyframes());
         float t = doorPreviewProgress();
@@ -2871,7 +2839,7 @@ public final class ModelWorkbenchEditorState {
 
     public boolean appendRenameChar(char ch) {
         if (renamingId == null) return false;
-        if (ch >= 32 && renameText.length() < MAX_RENAME_LENGTH) {
+        if (ch >= 32) {
             renameText += ch;
         }
         return true;

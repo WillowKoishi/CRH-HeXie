@@ -997,10 +997,6 @@ public final class CustomConsoleEditorScreen extends Screen {
     }
 
     private PlacedControl spawnControlAtHit(String partId, MeshHit hit) {
-        if (draft.controls().size() >= CustomConsoleConfig.MAX_CONTROLS) {
-            toast("控件数量已达上限");
-            return null;
-        }
         Vec pos = hit != null ? hit.pos() : deskBounds.center();
         Vec norm = hit != null ? hit.normal() : new Vec(0, 1, 0);
         String uid = "ctrl_" + UUID.randomUUID().toString().substring(0, 8);
@@ -2741,10 +2737,6 @@ public final class CustomConsoleEditorScreen extends Screen {
     }
 
     private void duplicateControl(PlacedControl ctrl) {
-        if (draft.controls().size() >= CustomConsoleConfig.MAX_CONTROLS) {
-            toast("控件数量已达上限");
-            return;
-        }
         SurfaceFrame f = CustomConsoleMeshRaycaster.frameFromNormal(ctrl.pos(), ctrl.normal(), 0.0);
         Vec shifted = ctrl.pos().add(f.tangent().scale(0.14));
         List<DeskTriangle> tris = CustomConsoleMeshLibrary.resolveDeskTriangles(draft, CustomClientAssetCache::meshForHash);

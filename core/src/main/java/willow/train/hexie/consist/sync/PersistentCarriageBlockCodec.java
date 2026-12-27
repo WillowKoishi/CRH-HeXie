@@ -32,8 +32,6 @@ public final class PersistentCarriageBlockCodec {
     public static final int MAGIC = 0x48585043; // "HXPC"
     public static final int FORMAT_VERSION = 2;
     public static final int FORMAT_V2 = FORMAT_VERSION;
-    public static final int MAX_CELL_BYTES = 16 * 1024 * 1024;
-    public static final int MAX_ATTACHMENT_BYTES = 16 * 1024 * 1024;
 
     private static final int MIN_HEADER_BYTES = 37; // magic(4) + ver(4) + uuid(16) + rev(8) + cellLen(4) + hasAtt(1)
 
@@ -73,17 +71,14 @@ public final class PersistentCarriageBlockCodec {
     public static byte[] encode(Record record) {
         Objects.requireNonNull(record, "record");
         byte[] cellBytes = BodyCells.encode(record.cells());
-        if (cellBytes.length > MAX_CELL_BYTES) {
-            throw new IllegalArgumentException("Encoded carriage cells exceed max size: " + cellBytes.length);
-        }
         byte[] attBytes = record.attachments()
                 .map(CarriageInteractionProtocol.ATTACHMENTS_CODEC::encode)
                 .orElse(null);
-        if (attBytes != null && attBytes.length > MAX_ATTACHMENT_BYTES) {
-            throw new IllegalArgumentException("Encoded carriage attachments exceed max size: " + attBytes.length);
-        }
 
-        var baos = new ByteArrayOutputStream(cellBytes.length + (attBytes != null ? attBytes.length : 0) + 64);
+        long length = MIN_HEADER_BYTES + (long) cellBytes.length
+                + (attBytes == null ? 0L : Integer.BYTES + (long) attBytes.length);
+        if (length > Integer.MAX_VALUE) throw new IllegalArgumentException("Carriage snapshot exceeds array size");
+        var baos = new ByteArrayOutputStream((int) length);
         try (var out = new DataOutputStream(baos)) {
             out.writeInt(MAGIC);
             out.writeInt(FORMAT_VERSION);
@@ -114,7 +109,7 @@ public final class PersistentCarriageBlockCodec {
             long contentRevision = in.readLong();
             if (contentRevision < 0L) return Optional.empty();
             int cellLen = in.readInt();
-            if (cellLen < 0 || cellLen > MAX_CELL_BYTES || cellLen > in.available()) {
+            if (cellLen < 0 || cellLen > in.available()) {
                 throw new EOFException("Invalid cell byte length: " + cellLen);
             }
             byte[] cellBytes = new byte[cellLen];
@@ -124,7 +119,7 @@ public final class PersistentCarriageBlockCodec {
             Optional<CarriageAttachmentsMsg> attachments = Optional.empty();
             if (in.readBoolean()) {
                 int attLen = in.readInt();
-                if (attLen < 0 || attLen > MAX_ATTACHMENT_BYTES || attLen > in.available()) {
+                if (attLen < 0 || attLen > in.available()) {
                     throw new EOFException("Invalid attachment byte length: " + attLen);
                 }
                 byte[] attBytes = new byte[attLen];

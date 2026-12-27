@@ -32,6 +32,7 @@ public final class EndFace25gPane implements ITrainsCategoryPane {
     private static final String[] REPAIR_ROWS = { "A1", "A2", "A3", "A4", "A5" };
 
     private EditBox efDepot, efCapacity, efTare, efLoad, efTotalLen, efConvLen, efColor;
+    private int firstVisibleEnd;
     private final List<EditBox> efEndNumbers = new ArrayList<>();
     private final EditBox[] efRepairDates = new EditBox[EndFace25gData.REPAIR_ROWS];
     private final EditBox[] efRepairUnits = new EditBox[EndFace25gData.REPAIR_ROWS];
@@ -44,8 +45,14 @@ public final class EndFace25gPane implements ITrainsCategoryPane {
         Arrays.fill(efRepairUnits, null);
     }
 
-    private static int visibleEndFaceCount(ITrainsDraftState draft) {
-        return Math.max(1, Math.min(4, Math.max(draft.counts.endFace25g(), draft.endFace25g.endNumbers().size())));
+    private static int endFaceCount(ITrainsDraftState draft) {
+        return Math.max(1, Math.max(draft.counts.endFace25g(), draft.endFace25g.endNumbers().size()));
+    }
+
+    private static void turnPage(ITrainsPaneContext ctx, int offset) {
+        ctx.flushActive();
+        ctx.draft().endFaceOffset = offset;
+        ctx.requestRebuild();
     }
 
     @Override
@@ -92,12 +99,27 @@ public final class EndFace25gPane implements ITrainsCategoryPane {
             efTotalLen = ctx.addHintBox(x, row1 + stride * 2, half, boxH, ef.totalLength(), EndFace25gData.MAX_FIELD_LEN, "xxx");
             efConvLen = ctx.addHintBox(x + half + 6, row1 + stride * 2, half, boxH, ef.conversionLength(), EndFace25gData.MAX_FIELD_LEN, "xxx");
 
-            int endCount = visibleEndFaceCount(draft);
+            int endCount = endFaceCount(draft);
+            boolean paged = endCount > 4;
+            int inset = paged ? 22 : 0;
+            int columns = paged ? Math.max(1, (w - inset * 2) / 68) : endCount;
+            int start = Math.clamp(draft.endFaceOffset, 0, endCount - 1) / columns * columns;
+            draft.endFaceOffset = start;
+            firstVisibleEnd = start;
             int gap = 6;
-            int endBoxW = endCount == 1 ? half : Math.max(36, (w - gap * (endCount - 1)) / endCount);
-            for (int i = 0; i < endCount; i++) {
-                efEndNumbers.add(ctx.addHintBox(x + i * (endBoxW + gap), row1 + stride * 3, endBoxW, boxH,
-                        ef.endNumberFor(i), EndFace25gData.MAX_FIELD_LEN, "xxx"));
+            int endBoxW = endCount == 1 ? half : (w - inset * 2 - gap * (columns - 1)) / columns;
+            int endY = row1 + stride * 3;
+            if (start > 0) {
+                ctx.addWidget(AquaButton.toolbar(x, endY, 18, boxH, Component.literal("<"),
+                        b -> turnPage(ctx, start - columns)));
+            }
+            if (endCount - start > columns) {
+                ctx.addWidget(AquaButton.toolbar(x + w - 18, endY, 18, boxH, Component.literal(">"),
+                        b -> turnPage(ctx, start + columns)));
+            }
+            for (int i = 0; i < Math.min(columns, endCount - start); i++) {
+                efEndNumbers.add(ctx.addHintBox(x + inset + i * (endBoxW + gap), endY, endBoxW, boxH,
+                        ef.endNumberFor(start + i), EndFace25gData.MAX_FIELD_LEN, "xxx"));
             }
 
             efColor = ctx.addBox(x, colRowY, 54, swatchH, ITrainsPresets.formatHexColor(ef.emblemColor()), 12);
@@ -152,12 +174,10 @@ public final class EndFace25gPane implements ITrainsCategoryPane {
     public void flush(ITrainsDraftState draft) {
         EndFace25gData cur = draft.endFace25g;
         if (draft.endFaceSubTab == 0 && efDepot != null) {
-            int totalSlots = Math.max(efEndNumbers.size(), cur.endNumbers().size());
-            List<String> updatedEnds = new ArrayList<>(totalSlots);
-            for (int i = 0; i < totalSlots; i++) {
-                updatedEnds.add(i < efEndNumbers.size()
-                        ? efEndNumbers.get(i).getValue()
-                        : cur.endNumberFor(i));
+            List<String> updatedEnds = new ArrayList<>(cur.endNumbers());
+            while (updatedEnds.size() < firstVisibleEnd + efEndNumbers.size()) updatedEnds.add("");
+            for (int i = 0; i < efEndNumbers.size(); i++) {
+                updatedEnds.set(firstVisibleEnd + i, efEndNumbers.get(i).getValue());
             }
             int col = efColor != null
                     ? ITrainsPresets.parseColor(efColor.getValue(), cur.emblemColor())
@@ -244,14 +264,12 @@ public final class EndFace25gPane implements ITrainsCategoryPane {
             AquaTheme.drawText(gui, ctx.font(), Component.translatable("gui.hexie.carriage25g_endface.total_length"), cx, lbl1 + stride * 2, labelCol);
             AquaTheme.drawText(gui, ctx.font(), Component.translatable("gui.hexie.carriage25g_endface.conv_length"), cx + half + 6, lbl1 + stride * 2, labelCol);
 
-            int endCount = visibleEndFaceCount(draft);
-            int gap = 6;
-            int endBoxW = endCount == 1 ? half : Math.max(36, (cw - gap * (endCount - 1)) / endCount);
-            for (int i = 0; i < endCount; i++) {
+            int endCount = endFaceCount(draft);
+            for (int i = 0; i < efEndNumbers.size(); i++) {
                 Component endLabel = endCount == 1
                         ? Component.translatable("gui.hexie.carriage25g_endface.end_number")
-                        : Component.translatable("gui.hexie.itrains.endface_25g_end_n", i + 1);
-                AquaTheme.drawText(gui, ctx.font(), endLabel, cx + i * (endBoxW + gap), lbl1 + stride * 3, labelCol);
+                        : Component.translatable("gui.hexie.itrains.endface_25g_end_n", firstVisibleEnd + i + 1);
+                AquaTheme.drawText(gui, ctx.font(), endLabel, efEndNumbers.get(i).getX(), lbl1 + stride * 3, labelCol);
             }
             AquaTheme.drawText(gui, ctx.font(), Component.translatable("gui.hexie.carriage25g_endface.emblem_color"),
                     cx, lbl1 + stride * 4 + (compact ? 1 : 2), labelCol);
