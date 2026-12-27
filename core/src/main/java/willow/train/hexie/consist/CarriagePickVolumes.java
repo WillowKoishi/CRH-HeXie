@@ -402,7 +402,7 @@ public final class CarriagePickVolumes {
 
     private static boolean appendEquipment(List<CarriagePickVolume> out, Cell cell, BlockStateData state, Face facing) {
         String path = state.blockId().path();
-        if ("driving_console".equals(path) || path.endsWith("_driving_console")) {
+        if (willow.train.hexie.traincontrol.cab.DrivingConsoleVisualEmitter.isConsoleBlockPath(path)) {
             AABB consoleBox = switch (path) {
                 case "crh1a_driving_console" -> CONSOLE_CRH1A_NORTH;
                 case "crh2a_driving_console", "crh2a_nonstandard_driving_console" -> CONSOLE_CRH2A_NORTH;

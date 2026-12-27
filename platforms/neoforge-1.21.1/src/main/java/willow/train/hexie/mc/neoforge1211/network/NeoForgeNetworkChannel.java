@@ -32,7 +32,7 @@ import willow.train.hexie.base.network.PacketFrames;
 import willow.train.hexie.base.network.PacketHandler;
 import willow.train.hexie.base.network.PacketId;
 import willow.train.hexie.custom.protocol.CustomNetOps;
-import willow.train.hexie.mc.neoforge1211.customconsole.CustomConsoleNetwork;
+import willow.train.hexie.mc.neoforge1211.omniconsole.OmniConsoleNetwork;
 import willow.train.hexie.mc.neoforge1211.itrains.NeoForgeITrainsBridge;
 import willow.train.hexie.signage.SignageProtocol;
 import willow.train.hexie.traincontrol.cab.CabInteractionProtocol;
@@ -194,7 +194,7 @@ public final class NeoForgeNetworkChannel implements NetworkChannel {
         return id.equals(CustomNetOps.WORKBENCH_APPLY_C2S)
                 || id.equals(CustomNetOps.DECAL_PROJECTION_C2S)
                 || id.equals(CustomNetOps.CARRIAGE_WORKBENCH_APPLY_C2S)
-                || id.equals(CustomConsoleNetwork.SAVE_CONFIG_C2S)
+                || id.equals(OmniConsoleNetwork.SAVE_CONFIG_C2S)
                 || id.equals(NeoForgeITrainsBridge.APPLY_C2S)
                 || id.equals(CabInteractionProtocol.CAPTURE_ACTION_C2S)
                 || id.equals(SignageProtocol.CARRIAGE_MARKING_UPDATE);

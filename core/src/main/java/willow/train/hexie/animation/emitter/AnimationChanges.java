@@ -47,7 +47,7 @@ final class AnimationChanges {
         }
         var path = old.blockId().path();
         boolean sameProps = old.properties().equals(next.properties());
-        if (path.endsWith("_driving_console")) {
+        if (willow.train.hexie.traincontrol.cab.DrivingConsoleVisualEmitter.isConsoleBlockPath(path)) {
             return sameProps && console(old) && console(next) ? ANIMATION : STRUCTURE;
         }
 

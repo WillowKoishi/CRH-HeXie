@@ -5,17 +5,17 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.neoforged.fml.ModList;
 import willow.train.hexie.compat.aeronautics.HexieAeronauticsMod;
-import willow.train.hexie.mc.neoforge1211.compat.CustomConsoleCompatHooks;
+import willow.train.hexie.mc.neoforge1211.compat.OmniConsoleCompatHooks;
 
 /**
  * SableWire ({@code Drive-By-Wire-with-Sable}, modId {@code drivebywire}) 16-channel bridge for
- * {@code hexie:custom_driving_console}.
+ * {@code hexie:omni_console}.
  *
  * <p>Propagates the console's 16 built-in cable channels ({@code CH 1..16}, analog {@code 0..15})
  * into Drive-By-Wire's controller network when {@code drivebywire} is present on the runtime
  * classpath, while remaining safely zero-crash when only Sable is loaded.</p>
  */
-public final class SableWireConsoleBridge implements CustomConsoleCompatHooks.SableWireBridge {
+public final class SableWireConsoleBridge implements OmniConsoleCompatHooks.SableWireBridge {
     private static final SableWireConsoleBridge INSTANCE = new SableWireConsoleBridge();
     private static volatile boolean reflectionInitialized;
     private static volatile Method driveByWireSetChannel;
@@ -23,7 +23,7 @@ public final class SableWireConsoleBridge implements CustomConsoleCompatHooks.Sa
     private SableWireConsoleBridge() {}
 
     public static void register() {
-        CustomConsoleCompatHooks.setSableWireBridge(INSTANCE);
+        OmniConsoleCompatHooks.setSableWireBridge(INSTANCE);
         if (ModList.get().isLoaded("drivebywire")) {
             initReflection();
         }

@@ -23,7 +23,7 @@ import willow.train.hexie.base.picking.ControlState;
 import willow.train.hexie.base.space.BlockId;
 import willow.train.hexie.base.space.BlockStateData;
 import willow.train.hexie.base.space.payload.ConsoleCellData;
-import willow.train.hexie.base.space.payload.CustomConsoleCellData;
+import willow.train.hexie.base.space.payload.OmniConsoleCellData;
 import willow.train.hexie.base.spatial.model.Cell;
 import willow.train.hexie.base.spatial.model.Face;
 import willow.train.hexie.base.spatial.model.Vec;
@@ -36,7 +36,7 @@ import willow.train.hexie.traincontrol.cab.CabInteractionProtocol.CaptureResultM
 import willow.train.hexie.traincontrol.cab.CabInteractionProtocol.HandleStateMsg;
 import willow.train.hexie.traincontrol.cab.CabInteractionProtocol.KeyboardStateMsg;
 import willow.train.hexie.traincontrol.cab.DrivingConsoleVisualEmitter.ConsoleKind;
-import willow.train.hexie.traincontrol.customconsole.CustomConsoleCabHost;
+import willow.train.hexie.traincontrol.omniconsole.OmniConsoleCabHost;
 import willow.train.hexie.traincontrol.spi.CabTerminalModule;
 import willow.train.hexie.traincontrol.spi.TrainControlInput;
 
@@ -512,7 +512,8 @@ public final class CabServerSessionManager {
 
     /** Returns {@code true} iff {@code state} is a Hexie driving console block. */
     public static boolean isDrivingConsoleBlock(BlockStateData state) {
-        return state != null && !state.isAir() && state.blockId().path().endsWith("_driving_console");
+        return state != null && !state.isAir()
+                && DrivingConsoleVisualEmitter.isConsoleBlockPath(state.blockId().path());
     }
 
     /** Returns the default initialized {@link CabState} for {@code kind} (matching {@code CabControlHost.createCabModule}). */
@@ -530,18 +531,18 @@ public final class CabServerSessionManager {
                 false, normalized.deskEnabled(), false, normalized.surface(desk).positions());
     }
 
-    /** Extracts {@link ConsoleCellData} from either a standard console or a {@link CustomConsoleCellData} block. */
+    /** Extracts {@link ConsoleCellData} from either a standard console or a {@link OmniConsoleCellData} block. */
     public static Optional<ConsoleCellData> extractConsoleCellData(BlockStateData state) {
         if (state == null) return Optional.empty();
-        var cc = state.payloadAs(CustomConsoleCellData.class);
+        var cc = state.payloadAs(OmniConsoleCellData.class);
         if (cc.isPresent()) return Optional.of(cc.get().cabState());
         return state.payloadAs(ConsoleCellData.class);
     }
 
-    /** Updates a console block's cab state while preserving any {@link CustomConsoleCellData} config &amp; asset hashes. */
+    /** Updates a console block's cab state while preserving any {@link OmniConsoleCellData} config &amp; asset hashes. */
     public static BlockStateData mergeConsolePayload(BlockStateData existing, ConsoleCellData cabData) {
         if (existing == null || cabData == null) return existing;
-        var cc = existing.payloadAs(CustomConsoleCellData.class);
+        var cc = existing.payloadAs(OmniConsoleCellData.class);
         if (cc.isPresent()) {
             return existing.withPayload(cc.get().withCabState(cabData));
         }
@@ -557,8 +558,8 @@ public final class CabServerSessionManager {
     public static CabState fromConsoleCellData(ConsoleCellData data, ConsoleKind kind, BlockStateData blockState) {
         ConsoleKind effective = kind == null ? ConsoleKind.CRH2A_STANDARD : kind;
         if (data == null) {
-            if (effective == ConsoleKind.CUSTOM && blockState != null) {
-                CabTrainControl desk = CustomConsoleCabHost.INSTANCE.trainControl(blockState);
+            if (effective == ConsoleKind.OMNI && blockState != null) {
+                CabTrainControl desk = OmniConsoleCabHost.INSTANCE.trainControl(blockState);
                 CabState base = hostFor(effective).createCabModule().state();
                 CabState normalized = CabDeskControls.normalize(desk, base);
                 return new CabState(normalized.input(), normalized.mode(), normalized.brakes(),
@@ -566,8 +567,8 @@ public final class CabServerSessionManager {
             }
             return defaultCabState(effective);
         }
-        CabTrainControl desk = (effective == ConsoleKind.CUSTOM && blockState != null)
-                ? CustomConsoleCabHost.INSTANCE.trainControl(blockState)
+        CabTrainControl desk = (effective == ConsoleKind.OMNI && blockState != null)
+                ? OmniConsoleCabHost.INSTANCE.trainControl(blockState)
                 : CabControlLayouts.trainControlFor(effective);
         boolean simple = (effective == ConsoleKind.CRH2A_STANDARD) || data.simple();
         Map<String, Integer> rawControls = data.controlValues();
@@ -1628,9 +1629,9 @@ public final class CabServerSessionManager {
     }
 
     private static ControlInputLayout layoutFor(ConsoleTarget target, boolean simple) {
-        if (target.kind() == ConsoleKind.CUSTOM) {
+        if (target.kind() == ConsoleKind.OMNI) {
             ControlInputLayout custom = CabControlLayouts.createInputLayout(
-                    CustomConsoleCabHost.INSTANCE, target.blockState(), simple);
+                    OmniConsoleCabHost.INSTANCE, target.blockState(), simple);
             if (custom != ControlInputLayout.EMPTY) {
                 return custom;
             }
@@ -1729,8 +1730,8 @@ public final class CabServerSessionManager {
     private static Map<ConsoleKind, CabControlHost> buildHosts() {
         EnumMap<ConsoleKind, CabControlHost> map = new EnumMap<>(ConsoleKind.class);
         for (ConsoleKind kind : ConsoleKind.values()) {
-            if (kind == ConsoleKind.CUSTOM) {
-                map.put(kind, CustomConsoleCabHost.INSTANCE);
+            if (kind == ConsoleKind.OMNI) {
+                map.put(kind, OmniConsoleCabHost.INSTANCE);
             } else {
                 map.put(kind, CabControlLayouts.hostFor(kind, () -> CabConsoleGeometry.surface(kind)));
             }
