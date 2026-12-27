@@ -302,6 +302,7 @@ public final class NeoForgeStationRegistries {
     }
 
     public static void register(IEventBus modBus) {
+        DiningItems.register();
         BLOCKS.register(modBus);
         ITEMS.register(modBus);
         BLOCK_ENTITIES.register(modBus);

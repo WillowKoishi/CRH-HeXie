@@ -1,0 +1,41 @@
+{
+  "multipart": [
+    {
+      "apply": {
+        "model": "hexie:block/steamer"
+      }
+    },
+    {
+      "when": {
+        "contents": "dough"
+      },
+      "apply": {
+        "model": "hexie:block/steamer_dough"
+      }
+    },
+    {
+      "when": {
+        "contents": "mantou"
+      },
+      "apply": {
+        "model": "hexie:block/steamer_mantou"
+      }
+    },
+    {
+      "when": {
+        "contents": "raw_baozi"
+      },
+      "apply": {
+        "model": "hexie:block/steamer_raw_baozi"
+      }
+    },
+    {
+      "when": {
+        "contents": "baozi"
+      },
+      "apply": {
+        "model": "hexie:block/steamer_baozi"
+      }
+    }
+  ]
+}

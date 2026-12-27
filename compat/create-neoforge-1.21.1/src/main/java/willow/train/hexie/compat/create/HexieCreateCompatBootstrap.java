@@ -19,6 +19,7 @@ import willow.train.hexie.compat.create.blocks.TrackBallastPacket;
 import willow.train.hexie.compat.create.builder.CreateSchematicConverter;
 import willow.train.hexie.compat.create.client.CreateCompatClientInit;
 import willow.train.hexie.compat.create.console.CreateCustomConsoleWirelessBridge;
+import willow.train.hexie.compat.create.dining.BasinCooking;
 import willow.train.hexie.compat.create.shadow.CreateConsoleTimetableBridge;
 import willow.train.hexie.compat.create.shadow.CreateShadowTrainManager;
 import willow.train.hexie.compat.create.shadow.ShadowCarriageEntityInit;
@@ -53,6 +54,7 @@ public final class HexieCreateCompatBootstrap {
         CreateTrackRegistries.register(modBus);
         SemaphoreBlockInit.register();
         SemaphoreEntityInit.register();
+        BasinCooking.register();
         ShadowCarriageEntityInit.register();
 
         modBus.addListener(HexieCreateCompatBootstrap::onRegisterPayloads);

@@ -1,0 +1,135 @@
+{
+  "default_category": "hexie:dining",
+  "entries": [
+    {
+      "item": "hexie:breakfast_box_a",
+      "order": 20,
+      "when_mod_loaded": "neoforge"
+    },
+    {
+      "item": "hexie:breakfast_box_b",
+      "order": 30,
+      "when_mod_loaded": "neoforge"
+    },
+    {
+      "item": "hexie:fried_instant_noodles",
+      "order": 40,
+      "when_mod_loaded": "neoforge"
+    },
+    {
+      "item": "hexie:braised_beef_noodles",
+      "order": 50,
+      "when_mod_loaded": "neoforge"
+    },
+    {
+      "item": "hexie:spicy_beef_noodles",
+      "order": 60,
+      "when_mod_loaded": "neoforge"
+    },
+    {
+      "item": "hexie:mushroom_chicken_noodles",
+      "order": 70,
+      "when_mod_loaded": "neoforge"
+    },
+    {
+      "item": "hexie:seven_treasure_porridge",
+      "order": 80,
+      "when_mod_loaded": "neoforge"
+    },
+    {
+      "item": "hexie:century_egg_congee",
+      "order": 90,
+      "when_mod_loaded": "neoforge"
+    },
+    {
+      "item": "hexie:mantou",
+      "order": 100,
+      "when_mod_loaded": "neoforge"
+    },
+    {
+      "item": "hexie:baozi",
+      "order": 110,
+      "when_mod_loaded": "neoforge"
+    },
+    {
+      "item": "hexie:boiled_egg",
+      "order": 120,
+      "when_mod_loaded": "neoforge"
+    },
+    {
+      "item": "hexie:six_spice_egg",
+      "order": 130,
+      "when_mod_loaded": "neoforge"
+    },
+    {
+      "item": "hexie:century_egg",
+      "order": 140,
+      "when_mod_loaded": "neoforge"
+    },
+    {
+      "item": "hexie:dried_radish",
+      "order": 150,
+      "when_mod_loaded": "neoforge"
+    },
+    {
+      "item": "hexie:yuzhongyu_sausage",
+      "order": 160,
+      "when_mod_loaded": "neoforge"
+    },
+    {
+      "item": "hexie:raw_baozi",
+      "order": 170,
+      "when_mod_loaded": "neoforge"
+    },
+    {
+      "item": "hexie:minced_pork",
+      "order": 180,
+      "when_mod_loaded": "neoforge"
+    },
+    {
+      "item": "hexie:uncooked_seven_treasure_porridge",
+      "order": 190,
+      "when_mod_loaded": "neoforge"
+    },
+    {
+      "item": "hexie:uncooked_century_egg_congee",
+      "order": 200,
+      "when_mod_loaded": "neoforge"
+    },
+    {
+      "item": "hexie:salt",
+      "order": 210,
+      "when_mod_loaded": "neoforge"
+    },
+    {
+      "item": "hexie:msg",
+      "order": 220,
+      "when_mod_loaded": "neoforge"
+    },
+    {
+      "item": "hexie:meal_box",
+      "order": 230,
+      "when_mod_loaded": "neoforge"
+    },
+    {
+      "item": "hexie:round_meal_box",
+      "order": 240,
+      "when_mod_loaded": "neoforge"
+    },
+    {
+      "item": "hexie:white_can",
+      "order": 250,
+      "when_mod_loaded": "neoforge"
+    },
+    {
+      "item": "hexie:plastic_sheet",
+      "order": 260,
+      "when_mod_loaded": "neoforge"
+    },
+    {
+      "item": "hexie:steamer",
+      "order": 270,
+      "when_mod_loaded": "create"
+    }
+  ]
+}
