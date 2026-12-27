@@ -252,8 +252,10 @@ public final class NeoForgeConsistClientBridge {
         listen(ConsistSyncProtocol.COMPOSITION, ConsistSyncProtocol.COMPOSITION_CODEC,
                 NeoForgeConsistClientBridge::onComposition);
         listen(ConsistSyncProtocol.INTEREST, ConsistSyncProtocol.INTEREST_CODEC, NeoForgeConsistClientBridge::onInterest);
-        listen(ConsistSyncProtocol.BODY, ConsistSyncProtocol.BODY_CODEC, NeoForgeConsistClientBridge::onBody);
-        listen(ConsistSyncProtocol.CELL_PATCH, ConsistSyncProtocol.CELL_PATCH_CODEC, NeoForgeConsistClientBridge::onPatch);
+        AttachmentSnapshots.listen(ConsistSyncProtocol.BODY,
+                bytes -> onBody(ConsistSyncProtocol.BODY_CODEC.decode(bytes)));
+        AttachmentSnapshots.listen(ConsistSyncProtocol.CELL_PATCH,
+                bytes -> onPatch(ConsistSyncProtocol.CELL_PATCH_CODEC.decode(bytes)));
         AttachmentSnapshots.listen(CarriageInteractionProtocol.ATTACHMENTS_S2C,
                 bytes -> onAttachments(CarriageInteractionProtocol.ATTACHMENTS_CODEC.decode(bytes)));
 

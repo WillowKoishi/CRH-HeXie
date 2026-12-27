@@ -1,6 +1,7 @@
 package willow.train.hexie.consist;
 
 import static willow.train.hexie.base.network.PacketIO.readEnum;
+import static willow.train.hexie.base.network.PacketIO.requireBounded;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -69,7 +70,6 @@ public final class ConsistStateCodec {
     public static final int MAX_BOGEYS_PER_CARRIAGE = 128;
     public static final int MAX_AXLES_PER_BOGEY = 64;
     public static final int MAX_COUPLERS_PER_CARRIAGE = 128;
-    public static final int MAX_ADAPTER_LAYERS = 32;
     public static final int MAX_RENDER_STATE_PROPS = 256;
     public static final int MAX_CONNECTIONS_PER_CONSIST = 1_024;
     public static final int MAX_OCCUPIED_EDGES = 1_024;
@@ -84,8 +84,6 @@ public final class ConsistStateCodec {
     private static final int MIN_BOGEY_BYTES = 64;
     private static final int MIN_AXLE_BYTES = Double.BYTES;
     private static final int MIN_COUPLER_BYTES = 64;
-    private static final int MIN_ADAPTER_ITEM_BYTES = 32;
-    private static final int MIN_PROP_ENTRY_BYTES = Integer.BYTES * 2;
     private static final int MIN_DERAILED_POSE_BYTES = 72;
     private static final int MIN_CONNECTION_BYTES = Long.BYTES * 4;
     private static final int MIN_OCCUPIED_EDGE_BYTES = Long.BYTES + 1;
@@ -551,9 +549,6 @@ public final class ConsistStateCodec {
         writeFiniteDouble(out, adapter.thickness(), "adapter.thickness");
         writePoint3(out, adapter.offset());
         List<CouplerAdapter> layers = adapter.layers();
-        if (layers.size() > MAX_ADAPTER_LAYERS) {
-            throw new IOException("CouplerAdapter layer count out of bounds: " + layers.size());
-        }
         out.writeInt(layers.size());
         for (CouplerAdapter layer : layers) {
             writeString(out, layer.itemId(), MAX_ID_BYTES, "adapter.layer.itemId");
@@ -573,7 +568,10 @@ public final class ConsistStateCodec {
         String second = readNonBlankString(in, MAX_ID_BYTES, "adapter.secondModel");
         double thickness = readPositiveFiniteDouble(in, "adapter.thickness");
         Point3 offset = readPoint3(in);
-        int layerCount = readBoundedCount(in, 0, MAX_ADAPTER_LAYERS, MIN_ADAPTER_ITEM_BYTES, "adapterLayerCount");
+        // A .crh stream may be gzip-compressed. available() only reports buffered bytes there.
+        // Grow the list as layers are read, never preallocate the declared count.
+        int layerCount = in.readInt();
+        if (layerCount < 0) throw new IOException("Negative adapter layer count: " + layerCount);
         if (layerCount == 0) {
             return new CouplerAdapter(itemId, first, second, thickness, offset);
         }
@@ -612,7 +610,7 @@ public final class ConsistStateCodec {
             return null;
         }
         String block = readNonBlankString(in, MAX_ID_BYTES, "renderState.block");
-        int count = readBoundedCount(in, 0, MAX_RENDER_STATE_PROPS, MIN_PROP_ENTRY_BYTES, "renderStateProps");
+        int count = requireBounded(in.readInt(), MAX_RENDER_STATE_PROPS, "renderStateProps");
         Map<String, String> props = new LinkedHashMap<>(Math.min(count, 32));
         for (int i = 0; i < count; i++) {
             props.put(
@@ -813,7 +811,7 @@ public final class ConsistStateCodec {
 
     private static String readString(DataInputStream in, int maxBytes, String label) throws IOException {
         int len = in.readInt();
-        if (len < 0 || len > maxBytes || len > in.available()) {
+        if (len < 0 || len > maxBytes) {
             throw new IOException("Invalid " + label + " length (max=" + maxBytes + "): " + len);
         }
         if (len == 0) {

@@ -131,7 +131,7 @@ public final class NeoForgeConsistRuntimeBridge {
             SyncPeer peer = activePeer(player, sim.consists().syncTracker());
             if (peer == null) return;
             peer.client.receive(req).ifPresent(body -> {
-                ctx.reply(ConsistSyncProtocol.BODY, ConsistSyncProtocol.BODY_CODEC.encode(body));
+                AttachmentSnapshots.send(ConsistSyncProtocol.BODY, ConsistSyncProtocol.BODY_CODEC.encode(body), ctx::reply);
                 sim.consists().blockSpace(body.carriageId()).ifPresent(space ->
                         AttachmentSnapshots.send(player.getUUID(), CarriageInteractionProtocol.ATTACHMENTS_S2C,
                                 CarriageInteractionProtocol.ATTACHMENTS_CODEC.encode(encodeAttachments(space))));
@@ -341,7 +341,7 @@ public final class NeoForgeConsistRuntimeBridge {
         for (var entry : SYNC_CLIENTS.entrySet()) {
             UUID playerId = entry.getKey();
             entry.getValue().client.patch(carriageId, baseRevision, newRevision, changes).ifPresent(patch ->
-                    HexieCore.network().sendToPlayer(playerId, ConsistSyncProtocol.CELL_PATCH,
+                    AttachmentSnapshots.send(playerId, ConsistSyncProtocol.CELL_PATCH,
                             ConsistSyncProtocol.CELL_PATCH_CODEC.encode(patch)));
         }
     }

@@ -71,8 +71,6 @@ public final class CellPayloadBinaryCodec {
     public static final int MAX_STRING_BYTES = 65_536;
     public static final int MAX_COLLECTION_SIZE = 4_096;
     public static final int MAX_OPAQUE_BYTES = OpaqueNbtFallback.MAX_BYTES;
-    public static final int MAX_ADAPTER_DEPTH = 16;
-    public static final int MAX_ADAPTER_LAYERS = 16;
 
     private CellPayloadBinaryCodec() {}
 
@@ -341,7 +339,7 @@ public final class CellPayloadBinaryCodec {
         if (c.endFace25g().isPresent()) mask |= 0x04;
         out.writeByte(mask);
         if (c.adapter().isPresent()) {
-            writeAdapter(out, c.adapter().get(), 0);
+            writeAdapter(out, c.adapter().get());
         }
         if (c.rescueKnuckle().isPresent()) {
             RescueKnuckleState r = c.rescueKnuckle().get();
@@ -379,7 +377,7 @@ public final class CellPayloadBinaryCodec {
         }
         Optional<AdapterRecord> adapter = Optional.empty();
         if ((mask & 0x01) != 0) {
-            adapter = Optional.of(readAdapter(in, 0));
+            adapter = Optional.of(readAdapter(in, false));
         }
         Optional<RescueKnuckleState> rescue = Optional.empty();
         if ((mask & 0x02) != 0) {
@@ -411,10 +409,7 @@ public final class CellPayloadBinaryCodec {
         return new CouplerCellData(adapter, rescue, markings);
     }
 
-    private static void writeAdapter(DataOutput out, AdapterRecord a, int depth) throws IOException {
-        if (depth > MAX_ADAPTER_DEPTH) {
-            throw new IOException("AdapterRecord recursion depth exceeded: " + depth);
-        }
+    private static void writeAdapter(DataOutput out, AdapterRecord a) throws IOException {
         writeUtf(out, a.itemId(), 256);
         writeUtf(out, a.firstModel(), 256);
         writeUtf(out, a.secondModel(), 256);
@@ -423,31 +418,30 @@ public final class CellPayloadBinaryCodec {
         out.writeDouble(a.offset().y());
         out.writeDouble(a.offset().z());
         List<AdapterRecord> layers = a.layers();
-        if (layers.size() > MAX_ADAPTER_LAYERS) {
-            throw new IOException("AdapterRecord layer count exceeded: " + layers.size());
-        }
         out.writeInt(layers.size());
         for (AdapterRecord layer : layers) {
-            writeAdapter(out, layer, depth + 1);
+            writeAdapter(out, layer);
         }
     }
 
-    private static AdapterRecord readAdapter(DataInput in, int depth) throws IOException {
-        if (depth > MAX_ADAPTER_DEPTH) {
-            throw new IOException("AdapterRecord recursion depth exceeded: " + depth);
-        }
+    private static AdapterRecord readAdapter(DataInput in, boolean isLayer) throws IOException {
         String itemId = readUtf(in, 256);
         String firstModel = readUtf(in, 256);
         String secondModel = readUtf(in, 256);
         double thickness = in.readDouble();
         Point3 offset = new Point3(in.readDouble(), in.readDouble(), in.readDouble());
-        int layerCount = readCount(in, MAX_ADAPTER_LAYERS, "AdapterRecord layers");
-        if (depth >= MAX_ADAPTER_DEPTH && layerCount > 0) {
-            throw new IOException("AdapterRecord nesting exceeds max depth " + MAX_ADAPTER_DEPTH);
+        int layerCount = in.readInt();
+        if (layerCount < 0) {
+            throw new IllegalArgumentException("Negative adapter layer count: " + layerCount);
         }
-        List<AdapterRecord> layers = new ArrayList<>(layerCount);
+        if (layerCount == 0) return new AdapterRecord(itemId, firstModel, secondModel, thickness, offset);
+        // AdapterRecord stacks are flat. Grow only as complete items arrive from the stream.
+        if (isLayer) {
+            throw new IllegalArgumentException("Nested adapter stack");
+        }
+        List<AdapterRecord> layers = new ArrayList<>();
         for (int i = 0; i < layerCount; i++) {
-            layers.add(readAdapter(in, depth + 1));
+            layers.add(readAdapter(in, true));
         }
         return new AdapterRecord(itemId, firstModel, secondModel, thickness, offset, layers);
     }
