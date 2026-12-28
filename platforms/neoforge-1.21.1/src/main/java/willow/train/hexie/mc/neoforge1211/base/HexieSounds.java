@@ -19,9 +19,6 @@ public final class HexieSounds {
     public static final DeferredHolder<SoundEvent, SoundEvent> BEEP_TURNSTILE =
             registerSoundEvent("beep_turnstile");
 
-    public static final DeferredHolder<SoundEvent, SoundEvent> CHUFF =
-            registerSoundEvent("chuff");
-
     private HexieSounds() {}
 
     private static DeferredHolder<SoundEvent, SoundEvent> registerSoundEvent(String name) {

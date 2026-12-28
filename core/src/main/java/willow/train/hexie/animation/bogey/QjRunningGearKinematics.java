@@ -40,7 +40,7 @@ public final class QjRunningGearKinematics {
     }
 
     /** Count quarter turns in either direction, excluding the starting angle and including the end. */
-    public static int countChuffCrossings(double prevUnwrappedDeg, double nextUnwrappedDeg) {
+    public static int countQuarterTurns(double prevUnwrappedDeg, double nextUnwrappedDeg) {
         if (!Double.isFinite(prevUnwrappedDeg) || !Double.isFinite(nextUnwrappedDeg)) return 0;
         double step = nextUnwrappedDeg >= prevUnwrappedDeg ? 90.0 : -90.0;
         double crossed = Math.floor(nextUnwrappedDeg / step) - Math.floor(prevUnwrappedDeg / step);

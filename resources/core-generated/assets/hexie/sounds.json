@@ -8,9 +8,6 @@
   "beep_turnstile": {
     "sounds": ["hexie:beep_turnstile"]
   },
-  "chuff": {
-    "sounds": ["hexie:chuff"]
-  },
   "builder.mcintosh_floppy_insert": {
     "subtitle": "subtitles.hexie.builder.mcintosh_floppy_insert",
     "sounds": [

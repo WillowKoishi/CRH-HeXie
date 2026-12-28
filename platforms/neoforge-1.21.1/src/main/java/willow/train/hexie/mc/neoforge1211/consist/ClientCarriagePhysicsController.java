@@ -434,27 +434,63 @@ public final class ClientCarriagePhysicsController {
         Vec move = toVec(desired);
         double lx = dot(move, car.currFrame.x());
         double lz = dot(move, car.currFrame.z());
-        double width = local.getBbWidth();
-        if (hasFloorAt(start.add(move), width)) return desired;
+        if (hasSneakSupport(local, car, start.add(new Vec(move.x(), 0, move.z())))) return desired;
 
         int iters = 0;
         while (lx != 0.0 && iters++ < MAX_CROUCH_BACKOFF_ITERS
-                && !hasFloorAt(start.add(car.currFrame.x().scale(lx)), width)) {
+                && !hasSneakSupport(local, car, start.add(car.currFrame.x().scale(lx)))) {
             lx = shrinkStep(lx);
         }
         iters = 0;
         while (lz != 0.0 && iters++ < MAX_CROUCH_BACKOFF_ITERS
-                && !hasFloorAt(start.add(car.currFrame.z().scale(lz)), width)) {
+                && !hasSneakSupport(local, car, start.add(car.currFrame.z().scale(lz)))) {
             lz = shrinkStep(lz);
         }
         iters = 0;
         while (lx != 0.0 && lz != 0.0 && iters++ < MAX_CROUCH_BACKOFF_ITERS
-                && !hasFloorAt(start.add(car.currFrame.x().scale(lx)).add(car.currFrame.z().scale(lz)), width)) {
+                && !hasSneakSupport(local, car, start.add(car.currFrame.x().scale(lx)).add(car.currFrame.z().scale(lz)))) {
             lx = shrinkStep(lx);
             lz = shrinkStep(lz);
         }
         Vec clamped = car.currFrame.x().scale(lx).add(car.currFrame.z().scale(lz)).add(new Vec(0.0, move.y(), 0.0));
         return toVec3(clamped);
+    }
+
+    private static boolean hasSneakSupport(LocalPlayer player, ActiveCarriage car, Vec feet) {
+        // Match the footprint used by each collider. Beyond the immediate floor, allow
+        // one step down to a platform or from a seat to the aisle.
+        double depth = player.maxUpStep() + PlayerCarrySolver.WORLD_TOUCH_INFLATE;
+        return hasFloorAt(feet, effectivePlayerCarriageWidth(player.getBbWidth()))
+                || hasWorldFloor(player, feet.x() - player.getX(), feet.z() - player.getZ(), depth)
+                || probeCarriageFloor(player, car, feet, depth).landedOnFloor();
+    }
+
+    /** Sweep straight down, without stepping up or snapping to a floor beyond the requested drop. */
+    private static CarriageEntityCollision.Resolution probeCarriageFloor(
+            LocalPlayer player, ActiveCarriage car, Vec feet, double depth) {
+        AABB body = boundsFromFeet(feet, effectivePlayerCarriageWidth(player.getBbWidth()),
+                effectivePlayerCarriageHeight(player.getBbHeight()));
+        return CarriageEntityCollision.resolveAgainstVolume(body, new Vec(0, -depth, 0),
+                car.currFrame, car.currFrame, car.volume, true, false, 0, SCRATCH);
+    }
+
+    private static Vec3 retrySupportedWalk(LocalPlayer player, ActiveCarriage car, Vec start,
+                                           Vec3 requested, Vec3 allowed) {
+        // Vanilla resolves gravity before X/Z. Even a tiny gap above a flush platform can
+        // turn its side into a wall because vanilla only tries non-negative step heights.
+        if (requested.y >= 0 || allowed.y >= 0 || (requested.x == allowed.x && requested.z == allowed.z)) return allowed;
+        var floor = probeCarriageFloor(player, car, start, -allowed.y);
+        double dy = Math.min(0, floor.resolvedWorldMovement().y());
+        if (!floor.landedOnFloor() || dy <= allowed.y + AabbCollisionSolver.EPSILON) return allowed;
+
+        // Retry at the supported height against blocks, entities and the world border.
+        // The normal carriage pass below still checks the full walk against doors and walls.
+        Vec3 walk = new Vec3(requested.x, dy, requested.z);
+        var box = player.getBoundingBox();
+        var level = player.level();
+        Vec3 retry = Entity.collideBoundingBox(player, walk, box, level,
+                level.getEntityCollisions(player, box.expandTowards(walk)));
+        return retry.horizontalDistanceSqr() > allowed.horizontalDistanceSqr() ? retry : allowed;
     }
 
     public static Vec3 resolveInEntityMove(Entity entity, Vec3 rawMove, Vec3 worldAllowed) {
@@ -472,6 +508,9 @@ public final class ClientCarriagePhysicsController {
         }
 
         Vec start = toVec(entity.position());
+        if (owned != null) {
+            worldAllowed = retrySupportedWalk((LocalPlayer) entity, owned, start, rawMove, worldAllowed);
+        }
         Vec target = start.add(toVec(worldAllowed));
         Vec preMoveVel = toVec(entity.getDeltaMovement());
         boolean staticWorldBlockedX = !Mth.equal(rawMove.x, worldAllowed.x);
@@ -1363,9 +1402,13 @@ public final class ClientCarriagePhysicsController {
     }
 
     private static boolean hasWorldFloor(Player player) {
+        return hasWorldFloor(player, 0, 0, WORLD_FLOOR_DEPTH);
+    }
+
+    private static boolean hasWorldFloor(Player player, double dx, double dz, double depth) {
         var box = player.getBoundingBox();
         var feet = new net.minecraft.world.phys.AABB(
-                box.minX, box.minY - WORLD_FLOOR_DEPTH, box.minZ, box.maxX, box.minY, box.maxZ);
+                box.minX + dx, box.minY - depth, box.minZ + dz, box.maxX + dx, box.minY, box.maxZ + dz);
         return player.level().findSupportingBlock(player, feet).isPresent();
     }
 

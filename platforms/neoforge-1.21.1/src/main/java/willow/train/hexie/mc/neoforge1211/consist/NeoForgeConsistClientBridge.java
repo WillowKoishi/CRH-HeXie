@@ -25,7 +25,6 @@ import java.util.function.Consumer;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.core.particles.ParticleTypes;
-import net.minecraft.sounds.SoundSource;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.ItemStack;
@@ -83,7 +82,6 @@ import willow.train.hexie.custom.paint.FreePaintConfigs.OmniConfig;
 import willow.train.hexie.custom.paint.FreePaintConfigs.PanelConfig;
 import willow.train.hexie.custom.paint.FreePaintConfigs.RoofConfig;
 import willow.train.hexie.interaction.CarriageInteractionEngine;
-import willow.train.hexie.mc.neoforge1211.base.HexieSounds;
 import willow.train.hexie.mc.neoforge1211.base.VehicleConfig;
 import willow.train.hexie.mc.neoforge1211.builder.HarmonyMediaItem;
 import willow.train.hexie.mc.neoforge1211.compat.CopycatPanels;
@@ -106,7 +104,6 @@ import willow.train.hexie.mc.neoforge1211.signage.client.PassengerPanelModels;
 import willow.train.hexie.mc.neoforge1211.traincontrol.NeoForgeCabClientController;
 import willow.train.hexie.render.RenderPose;
 import willow.train.hexie.running.bogey.BogeySupportResolver;
-import willow.train.hexie.running.bogey.BogeyTuning;
 import willow.train.hexie.running.bogey.WrenchSessionController;
 import willow.train.hexie.running.kinematics.VehicleConstraintSolver;
 import willow.train.hexie.running.runtime.TrainSimulationWorld.ClientCarriagePose;
@@ -208,11 +205,10 @@ public final class NeoForgeConsistClientBridge {
     private static volatile ConsistVisualOrchestrator orchestrator;
     private static long poseTickCounter = 0L;
     private static long frameCounter = 0L;
-    private static long audioTickCounter = 0L;
+    private static long clientTickCounter = 0L;
     private static boolean hadActiveConsist = false;
     private static volatile long consistSnapshotVersion = 1L;
     private static long lastEmittedSnapshotVersion = Long.MIN_VALUE;
-    private static long lastEmittedAudioTick = Long.MIN_VALUE;
     private static long lastEmittedAssetGen = Long.MIN_VALUE;
     private static boolean lastEmittedLights = false;
     private static long lastEmittedCamChunk = Long.MIN_VALUE;
@@ -405,7 +401,7 @@ public final class NeoForgeConsistClientBridge {
         }
 
         long gen = SESSION_GENERATION.get();
-        PREFETCH_IN_FLIGHT.putIfAbsent(id, audioTickCounter);
+        PREFETCH_IN_FLIGHT.putIfAbsent(id, clientTickCounter);
         WORK.submit(new CarriageWorkQueue.Interest(id, ack.interestSeq()), true, () -> {
             try {
                 seedFromDiskIfAbsent(id, gen);
@@ -605,7 +601,6 @@ public final class NeoForgeConsistClientBridge {
         }
         hadActiveConsist = false;
         lastEmittedSnapshotVersion = Long.MIN_VALUE;
-        lastEmittedAudioTick = Long.MIN_VALUE;
         lastEmittedAssetGen = Long.MIN_VALUE;
         lastEmittedCamChunk = Long.MIN_VALUE;
         markConsistSnapshotDirty();
@@ -855,7 +850,7 @@ public final class NeoForgeConsistClientBridge {
     }
 
     private static void pumpPrefetchQueue() {
-        long now = audioTickCounter;
+        long now = clientTickCounter;
         Iterator<Map.Entry<UUID, Long>> inFlightIt = PREFETCH_IN_FLIGHT.entrySet().iterator();
         while (inFlightIt.hasNext()) {
             Map.Entry<UUID, Long> entry = inFlightIt.next();
@@ -1593,7 +1588,7 @@ public final class NeoForgeConsistClientBridge {
     }
 
     private static void sendGetBody(SyncMessage.GetBody req) {
-        PREFETCH_IN_FLIGHT.put(req.carriageId(), audioTickCounter);
+        PREFETCH_IN_FLIGHT.put(req.carriageId(), clientTickCounter);
         HexieCore.network().sendToServer(ConsistSyncProtocol.GET_BODY,
                 ConsistSyncProtocol.GET_BODY_CODEC.encode(req));
     }
@@ -1601,7 +1596,7 @@ public final class NeoForgeConsistClientBridge {
     private static void onClientTick(ClientTickEvent.Post event) {
         Minecraft mc = Minecraft.getInstance();
         if (mc != null && mc.isPaused()) return;
-        audioTickCounter++;
+        clientTickCounter++;
         ClientLevel level = mc != null ? mc.level : null;
         if (level != null) {
             pumpPrefetchQueue();
@@ -1620,27 +1615,17 @@ public final class NeoForgeConsistClientBridge {
             double cdy = cPos.y() - cam.y();
             double cdz = cPos.z() - cam.z();
             double carDistSq = cdx * cdx + cdy * cdy + cdz * cdz;
-            if (carDistSq > 112.0 * 112.0) continue;
+            if (carDistSq > 96.0 * 96.0) continue;
             boolean withinSparks = carDistSq <= 48.0 * 48.0;
-            boolean withinChuff = carDistSq <= 96.0 * 96.0;
             for (ClientCarriagePose.BogeySample b : curr.bogeys().values()) {
-                double deltaDeg = b.wheelRpm() * 6.0 * TICK_DT;
-                // QJ 2-10-2 steam exhaust chuff trigger: 4 chuffs per driver revolution (every 90 degrees)
-                if (withinChuff && b.modelId() != null && b.modelId().contains("qj") && speedAbs > 0.08) {
+                // Emit a steam particle when the QJ drivers cross a quarter turn.
+                if (b.modelId() != null && b.modelId().contains("qj")) {
+                    double deltaDeg = b.wheelRpm() * 6.0 * TICK_DT;
                     double prevUnwrapped = QJ_UNWRAPPED_DEG.getOrDefault(b.bogeyId(), 0.0);
                     double nextUnwrapped = prevUnwrapped + Math.abs(deltaDeg);
                     QJ_UNWRAPPED_DEG.put(b.bogeyId(), nextUnwrapped);
-                    int chuffs = QjRunningGearKinematics.countChuffCrossings(prevUnwrapped, nextUnwrapped);
-                    if (chuffs > 0) {
+                    if (QjRunningGearKinematics.countQuarterTurns(prevUnwrapped, nextUnwrapped) > 0) {
                         float speedRatio = (float) Math.min(1.0, speedAbs / 20.0);
-                        float volume = 0.55f + 0.45f * speedRatio;
-                        float pitch = 0.85f + 0.45f * speedRatio;
-                        double cy = b.position().y() + BogeyTuning.RAIL_SURFACE_HEIGHT + 0.5;
-                        for (int ci = 0; ci < Math.min(chuffs, 3); ci++) {
-                            level.playLocalSound(
-                                    b.position().x(), cy, b.position().z(),
-                                    HexieSounds.CHUFF.get(), SoundSource.NEUTRAL, volume, pitch + ci * 0.04f, false);
-                        }
                         level.addParticle(ParticleTypes.POOF,
                                 b.position().x(), b.position().y() + 3.4, b.position().z(),
                                 (level.random.nextDouble() - 0.5) * 0.08,
@@ -1648,7 +1633,7 @@ public final class NeoForgeConsistClientBridge {
                                 (level.random.nextDouble() - 0.5) * 0.08);
                     }
                 }
-                if (withinSparks && speedAbs > 12.0 && (audioTickCounter & 7L) == 0L && level.random.nextFloat() < 0.25f) {
+                if (withinSparks && speedAbs > 12.0 && (clientTickCounter & 7L) == 0L && level.random.nextFloat() < 0.25f) {
                     level.addParticle(ParticleTypes.CRIT,
                             b.position().x(), b.position().y() + 0.15, b.position().z(),
                             (level.random.nextDouble() - 0.5) * 0.15,

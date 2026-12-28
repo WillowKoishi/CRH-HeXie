@@ -204,9 +204,13 @@ public final class HexieSeatEntity extends Entity {
 
     /** Keep the occupied slot on its block when a structure is assembled or placed back in the world. */
     public void moveBlockAnchor(BlockPos anchor) {
-        if (isCabSeat()) setConsoleBinding(false, null, false);
         FreePlaceNbtCodec.moveSeatAnchor(this, anchor);
         setSeatAnchor(anchor, eyeHeightOffset);
+    }
+
+    public void moveCabConsole(BlockPos destination) {
+        this.consolePos = destination.immutable();
+        this.entityData.set(DATA_CONSOLE_POS, this.consolePos);
     }
 
     public void setSeatAnchor(BlockPos anchorPos, double eyeHeightOffset) {

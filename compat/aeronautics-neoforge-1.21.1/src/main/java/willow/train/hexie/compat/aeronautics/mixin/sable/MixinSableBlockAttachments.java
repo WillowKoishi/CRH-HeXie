@@ -36,6 +36,10 @@ abstract class MixinSableBlockAttachments {
             var anchor = seat.seatAnchor();
             if (!volume.getOccupied(anchor.getX(), anchor.getY(), anchor.getZ())) continue;
             seat.moveBlockAnchor(transform.apply(anchor));
+            var console = seat.consolePosOptional().orElse(null);
+            if (console != null && volume.getOccupied(console.getX(), console.getY(), console.getZ())) {
+                seat.moveCabConsole(transform.apply(console));
+            }
             var point = transform.apply(seat.position());
             seat.moveTo(point.x, point.y, point.z, seat.rotate(transform.getRotation()), seat.getXRot());
         }

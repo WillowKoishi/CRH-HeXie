@@ -171,9 +171,8 @@ public final class CarriageEntityCollision {
             if (maxStepHeight > 0.0 && (onGround || chosen.landed()) && chosen.horizontalHit() && !chosen.pushed()) {
                 chosen = trySteps(solver, chosen, requested, maxStepHeight);
             }
-            // Snap only small downward gaps at crests. A jump must be free to leave the floor.
-            if (carried && onGround && (!chosen.landed() || move.y() > 0.0)
-                    && move.y() <= 0.02 && move.y() >= -0.10) {
+            // Snap only downward gaps. Even a tiny rise may be a world step onto a platform.
+            if (carried && onGround && !chosen.landed() && move.y() <= 0.0 && move.y() >= -0.10) {
                 chosen = solver.snapToFloor(body, chosen, frame);
             }
             if (!chosen.collided()) return Resolution.none(requested);

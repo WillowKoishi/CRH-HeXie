@@ -19,9 +19,6 @@ public final class HexieSounds {
     public static final RegistryObject<SoundEvent> BEEP_TURNSTILE =
             registerSoundEvent("beep_turnstile");
 
-    public static final RegistryObject<SoundEvent> CHUFF =
-            registerSoundEvent("chuff");
-
     private HexieSounds() {}
 
     private static RegistryObject<SoundEvent> registerSoundEvent(String name) {
