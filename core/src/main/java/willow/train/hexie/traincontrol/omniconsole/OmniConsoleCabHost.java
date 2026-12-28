@@ -3,6 +3,7 @@ package willow.train.hexie.traincontrol.omniconsole;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.EnumSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -19,13 +20,13 @@ import willow.train.hexie.base.picking.ControlState;
 import willow.train.hexie.base.space.BlockStateData;
 import willow.train.hexie.base.space.payload.OmniConsoleCellData;
 import willow.train.hexie.base.spatial.model.AABB;
-import willow.train.hexie.base.spatial.model.Face;
 import willow.train.hexie.base.spatial.model.Vec;
 import willow.train.hexie.base.text.TextSpec;
 import willow.train.hexie.consist.model.TrainCommand;
 import willow.train.hexie.traincontrol.cab.CabControlHost;
 import willow.train.hexie.traincontrol.cab.CabControlLayouts;
 import willow.train.hexie.traincontrol.cab.CabNeutralPositions;
+import willow.train.hexie.traincontrol.cab.CabState;
 import willow.train.hexie.traincontrol.cab.CabTrainControl;
 import willow.train.hexie.traincontrol.cab.CabTrainRequest;
 import willow.train.hexie.traincontrol.cab.ControlSurface;
@@ -33,7 +34,6 @@ import willow.train.hexie.traincontrol.cab.Crh1CabControls;
 import willow.train.hexie.traincontrol.cab.TrainControl;
 import willow.train.hexie.traincontrol.ctcs2.Ctcs2Panel;
 import willow.train.hexie.traincontrol.omniconsole.OmniConsoleCatalog.ControlPartDef;
-import willow.train.hexie.traincontrol.omniconsole.OmniConsoleCatalog.MotionAxis;
 import willow.train.hexie.traincontrol.omniconsole.OmniConsoleConfig.*;
 import willow.train.hexie.traincontrol.omniconsole.OmniConsoleMeshLibrary.DeskTriangle;
 import willow.train.hexie.traincontrol.omniconsole.OmniConsoleMeshRaycaster.SurfaceFrame;
@@ -208,7 +208,7 @@ public final class OmniConsoleCabHost implements CabControlHost {
         double minX = -0.3, minY = 0.0, minZ = -0.2;
         double maxX = 1.3, maxY = 1.45, maxZ = 1.2;
 
-        List<DeskTriangle> deskTris = OmniConsoleMeshLibrary.resolveDeskTriangles(effective, null);
+        List<DeskTriangle> deskTris = OmniConsoleMeshLibrary.visibleDeskTriangles(effective, null);
         ControlSurface.Shape bodyShape = buildBodyShape(deskTris);
         AABB bodyAabb = bodyShape.bounds();
         if (bodyAabb != null) {
@@ -388,7 +388,7 @@ public final class OmniConsoleCabHost implements CabControlHost {
         return CabNeutralPositions.FROM_REQUEST;
     }
 
-    private static ControlSurface.Shape buildBodyShape(List<DeskTriangle> tris) {
+    public static ControlSurface.Shape buildBodyShape(List<DeskTriangle> tris) {
         if (tris == null || tris.isEmpty()) return ControlSurface.NO_BODY;
         double[][][] faces = new double[tris.size()][3][3];
         for (int i = 0; i < tris.size(); i++) {
@@ -415,9 +415,23 @@ public final class OmniConsoleCabHost implements CabControlHost {
         public static final String TARGET_SPEED = "hexie:omni_target_speed";
         public static final String LEGACY_TARGET_SPEED = "hexie:cc_target_speed";
         private final OmniConsoleConfig config;
+        private final Map<String, Set<Field>> controlFields = new LinkedHashMap<>();
+        private final Set<Field> sharedFields = EnumSet.noneOf(Field.class);
+        private final boolean hasDirectionControl;
 
         public OmniConsoleTrainControl(OmniConsoleConfig config) {
             this.config = config != null ? config : OmniConsoleConfig.DEFAULT;
+            var seen = EnumSet.noneOf(Field.class);
+            for (var ctrl : this.config.controls()) {
+                var fields = fields(ctrl);
+                controlFields.put(ctrl.uid(), fields);
+                for (Field field : fields) {
+                    if (!seen.add(field) && field != Field.MODE && field != Field.TOGGLE_DIRECTION) {
+                        sharedFields.add(field);
+                    }
+                }
+            }
+            this.hasDirectionControl = seen.contains(Field.DIRECTION) || seen.contains(Field.TOGGLE_DIRECTION);
         }
 
         public OmniConsoleConfig config() {
@@ -443,6 +457,44 @@ public final class OmniConsoleCabHost implements CabControlHost {
                 next.remove(LEGACY_TARGET_SPEED);
             }
             return new ControlState(next);
+        }
+
+        @Override
+        public ControlState synchronize(ControlState saved, CabTrainRequest current) {
+            ControlState restored = restore(saved, current);
+            if (!config.isTrainMode()) return restored;
+            var positions = new LinkedHashMap<>(restored.positions());
+            for (PlacedControl ctrl : config.controls()) {
+                if (ctrl.kind() == ControlKind.HANDLE) {
+                    int previous = positions.get(ctrl.uid());
+                    positions.put(ctrl.uid(), OmniConsoleNotches.fromRequest(ctrl, previous, current));
+                } else if (ctrl.kind() == ControlKind.BUTTON) {
+                    // Keep local edge-triggered buttons held. A second rising edge would toggle them again.
+                    boolean latch = ctrl.pressMode() == ButtonPressMode.LATCH;
+                    switch (ctrl.buttonAction()) {
+                        case PARKING_BRAKE -> positions.put(ctrl.uid(), latch && current.parking() ? 1 : 0);
+                        case EMERGENCY_BRAKE -> positions.put(ctrl.uid(), latch && current.emergencyDemand() ? 1 : 0);
+                        case TRACTION, SERVICE_BRAKE, REVERSER_FWD, REVERSER_OFF, REVERSER_REV ->
+                                positions.put(ctrl.uid(), 0);
+                        default -> {}
+                    }
+                }
+            }
+            for (Field field : sharedFields) positions.put(field.mirrorKey, 1);
+            // A remote demand replaces local cruise. A displayed DRIVE_HOLD must not resume its old setpoint.
+            positions.put(TARGET_SPEED, -1);
+            return new ControlState(positions);
+        }
+
+        @Override
+        public boolean synchronizedEnabled(CabTrainRequest current) {
+            return config.isTrainMode() && current.reverser() != 0;
+        }
+
+        @Override
+        public double tractionOutput(double signedPower, double consistBrake) {
+            // As on the fixed desks the interlock acts on the output, preserving the driver's exact demand.
+            return consistBrake > 0 ? 0 : signedPower;
         }
 
         @Override
@@ -481,31 +533,77 @@ public final class OmniConsoleCabHost implements CabControlHost {
         @Override
         public Set<Demand> operatedDemands(BlockControl control) {
             if (!config.isTrainMode() || control == null) return Set.of();
-            PlacedControl ctrl = config.findControl(control.id());
-            if (ctrl == null) return Set.of();
-            Set<Demand> demands = java.util.EnumSet.noneOf(Demand.class);
-            if (ctrl.kind() == ControlKind.BUTTON) {
-                collectDemands(ctrl.buttonAction(), demands);
-            } else if (ctrl.kind() == ControlKind.HANDLE) {
-                for (NotchSpec n : ctrl.notches()) {
-                    collectDemands(n.action(), demands);
-                }
-            }
-            return demands.isEmpty() ? Set.of() : Set.copyOf(demands);
+            var fields = controlFields.getOrDefault(control.id(), Set.of());
+            var demands = EnumSet.noneOf(Demand.class);
+            if (fields.contains(Field.POWER)) demands.add(Demand.POWER);
+            // A toggle is already detected by its direction change. Its release is not a new command.
+            if (fields.contains(Field.DIRECTION)) demands.add(Demand.REVERSER);
+            if (fields.contains(Field.SERVICE) || fields.contains(Field.EMERGENCY)
+                    || fields.contains(Field.PARKING)) demands.add(Demand.BRAKE);
+            return demands;
         }
 
-        private static void collectDemands(TrainAction action, Set<Demand> out) {
-            if (action == null) return;
-            switch (action) {
-                case TRACTION, DRIVE_HOLD, SPEED_INC, SPEED_DEC -> out.add(Demand.POWER);
-                case SERVICE_BRAKE, EMERGENCY_BRAKE, PARKING_BRAKE -> out.add(Demand.BRAKE);
-                case REVERSER_FWD, REVERSER_REV, REVERSER_OFF, DIRECTION_TOGGLE -> out.add(Demand.REVERSER);
-                case NEUTRAL -> {
-                    out.add(Demand.POWER);
-                    out.add(Demand.BRAKE);
-                }
-                default -> {}
+        // Only the fields owned by an operated control may be read back from the approximate surface.
+        // In particular the zero detent of a throttle does not own the brake (or vice versa).
+        private enum Field {
+            POWER, SERVICE, EMERGENCY, PARKING, DIRECTION, TOGGLE_DIRECTION, MODE;
+
+            final String mirrorKey = "hexie:omni_mirror_" + name();
+        }
+
+        static void retainMirrors(Map<String, Integer> saved, Map<String, Integer> normalized) {
+            for (Field field : Field.values()) {
+                if (saved.getOrDefault(field.mirrorKey, 0) == 1) normalized.put(field.mirrorKey, 1);
             }
+        }
+
+        // With two brake handles both displaying the remote brake, neither is a second local input.
+        // Clear the other projection once on takeover. Subsequent local gestures combine as usual.
+        private void takeOver(Map<String, Integer> positions, Set<Field> changed, PlacedControl operated) {
+            if (!config.isTrainMode()) return;
+            for (Field field : sharedFields) {
+                if (!changed.contains(field) || positions.remove(field.mirrorKey) == null) continue;
+                for (var ctrl : config.controls()) {
+                    if (ctrl == operated || !controlFields.get(ctrl.uid()).contains(field)) continue;
+                    if (ctrl.kind() == ControlKind.BUTTON) {
+                        if (ctrl.pressMode() == ButtonPressMode.LATCH) positions.put(ctrl.uid(), 0);
+                        continue;
+                    }
+                    int index = positions.getOrDefault(ctrl.uid(), ctrl.defaultNotch());
+                    TrainAction action = ctrl.notches().get(index).action();
+                    if (fieldOf(action) == field && action != TrainAction.DRIVE_HOLD) {
+                        positions.put(ctrl.uid(), OmniConsoleNotches.fromRequest(ctrl, index, CabState.NEUTRAL.request()));
+                    }
+                }
+            }
+        }
+
+        private static EnumSet<Field> fields(PlacedControl ctrl) {
+            var fields = EnumSet.noneOf(Field.class);
+            if (ctrl.kind() == ControlKind.BUTTON) {
+                addField(ctrl.buttonAction(), fields);
+            } else if (ctrl.kind() == ControlKind.HANDLE) {
+                for (NotchSpec n : ctrl.notches()) addField(n.action(), fields);
+            }
+            return fields;
+        }
+
+        private static void addField(TrainAction action, Set<Field> out) {
+            Field field = fieldOf(action);
+            if (field != null) out.add(field);
+        }
+
+        private static Field fieldOf(TrainAction action) {
+            return switch (action) {
+                case TRACTION, DRIVE_HOLD, SPEED_INC, SPEED_DEC -> Field.POWER;
+                case SERVICE_BRAKE -> Field.SERVICE;
+                case EMERGENCY_BRAKE -> Field.EMERGENCY;
+                case PARKING_BRAKE -> Field.PARKING;
+                case REVERSER_FWD, REVERSER_REV, REVERSER_OFF -> Field.DIRECTION;
+                case DIRECTION_TOGGLE -> Field.TOGGLE_DIRECTION;
+                case MODE_AUTO, MODE_MANUAL -> Field.MODE;
+                default -> null;
+            };
         }
 
         @Override
@@ -519,6 +617,7 @@ public final class OmniConsoleCabHost implements CabControlHost {
                               CabTrainRequest current, double speed) {
             Map<String, Integer> positions = new LinkedHashMap<>(after.positions());
             PlacedControl operated = control != null ? config.findControl(control.id()) : null;
+            var changed = operated == null ? Set.<Field>of() : controlFields.get(operated.uid());
             boolean toggledAuto = false;
             boolean toggledDirection = false;
             boolean releaseEmergency = false;
@@ -532,7 +631,6 @@ public final class OmniConsoleCabHost implements CabControlHost {
                         TrainAction act = operated.notches().get(idx).action();
                         if (act == TrainAction.MODE_AUTO_TOGGLE) toggledAuto = true;
                         if (act == TrainAction.DIRECTION_TOGGLE) toggledDirection = true;
-                        if (act == TrainAction.NEUTRAL && current.emergencyDemand()) releaseEmergency = true;
                         // Authentic CRH1A target-speed stepping & hold semantics
                         if (act == TrainAction.DRIVE_HOLD || act == TrainAction.SPEED_INC || act == TrainAction.SPEED_DEC) {
                             int prevIdx = MathClamp.clamp(before.getOrDefault(operated.uid(), operated.defaultNotch()), 0, maxIdx);
@@ -551,7 +649,7 @@ public final class OmniConsoleCabHost implements CabControlHost {
                             positions.put(TARGET_SPEED, target);
                         } else if (act == TrainAction.NEUTRAL || act == TrainAction.SERVICE_BRAKE || act == TrainAction.EMERGENCY_BRAKE) {
                             positions.put(TARGET_SPEED, -1);
-                            if (act != TrainAction.EMERGENCY_BRAKE && Math.abs(speed) < 0.05) {
+                            if (changed.contains(Field.EMERGENCY) && act != TrainAction.EMERGENCY_BRAKE && Math.abs(speed) < 0.05) {
                                 releaseEmergency = true;
                             }
                         }
@@ -584,8 +682,9 @@ public final class OmniConsoleCabHost implements CabControlHost {
                 }
             }
 
+            takeOver(positions, changed, operated);
             ControlState nextSurface = new ControlState(positions);
-            return buildResult(nextSurface, current, toggledAuto, toggledDirection, releaseEmergency, speed);
+            return buildResult(nextSurface, current, changed, toggledAuto, toggledDirection, releaseEmergency, speed);
         }
 
         @Override
@@ -595,6 +694,7 @@ public final class OmniConsoleCabHost implements CabControlHost {
             Map<String, Integer> positions = new LinkedHashMap<>(
                     currentSurface != null ? currentSurface.positions() : Map.of());
             boolean changed = false;
+            var affected = EnumSet.noneOf(Field.class);
             boolean toggledAuto = false;
             boolean toggledDirection = false;
             boolean releaseEmergency = false;
@@ -605,6 +705,7 @@ public final class OmniConsoleCabHost implements CabControlHost {
                 if (prev != next) {
                     positions.put(ctrl.uid(), next);
                     changed = true;
+                    addField(ctrl.buttonAction(), affected);
                     if (next == 1 && config.isTrainMode()) {
                         TrainAction act = ctrl.buttonAction();
                         if (act == TrainAction.MODE_AUTO_TOGGLE) toggledAuto = true;
@@ -616,62 +717,43 @@ public final class OmniConsoleCabHost implements CabControlHost {
             if (!changed) {
                 return new Result(currentSurface, current);
             }
-            return buildResult(new ControlState(positions), current, toggledAuto, toggledDirection, releaseEmergency, speed);
+            takeOver(positions, affected, null);
+            return buildResult(new ControlState(positions), current, affected, toggledAuto, toggledDirection, releaseEmergency, speed);
         }
 
-        private Result buildResult(ControlState nextSurface, CabTrainRequest current,
+        private Result buildResult(ControlState nextSurface, CabTrainRequest current, Set<Field> changed,
                                    boolean toggledAuto, boolean toggledDirection, boolean releaseEmergency, double speed) {
-            // In REDSTONE mode the console NEVER emits or alters train demands — only surface positions sync for redstone outputs!
-            if (!config.isTrainMode()) {
+            if (!config.isTrainMode() || (changed.isEmpty() && !toggledAuto && !releaseEmergency)) {
                 return new Result(nextSurface, current);
             }
             TrainOutputSnapshot out = OmniConsoleRuntime.evaluateTrain(config, nextSurface.positions());
-
-            // Preserve existing request fields if no control explicitly drives them
-            boolean hasPowerCtrl = hasTrainAction(TrainAction.TRACTION)
-                    || hasTrainAction(TrainAction.DRIVE_HOLD)
-                    || hasTrainAction(TrainAction.SPEED_INC)
-                    || hasTrainAction(TrainAction.SPEED_DEC);
-            boolean hasBrakeCtrl = hasTrainAction(TrainAction.SERVICE_BRAKE);
-            boolean hasReverserCtrl = hasTrainAction(TrainAction.REVERSER_FWD)
-                    || hasTrainAction(TrainAction.REVERSER_REV)
-                    || hasTrainAction(TrainAction.REVERSER_OFF);
-            boolean hasDirectionBtn = hasTrainAction(TrainAction.DIRECTION_TOGGLE);
-            boolean hasAutoModeCtrl = hasTrainAction(TrainAction.MODE_AUTO) || hasTrainAction(TrainAction.MODE_MANUAL);
-            boolean hasEmergencyCtrl = hasTrainAction(TrainAction.EMERGENCY_BRAKE);
-            boolean hasParkingCtrl = hasTrainAction(TrainAction.PARKING_BRAKE);
-
-            double power = hasPowerCtrl ? out.power() : current.power();
+            boolean powerChanged = changed.contains(Field.POWER);
+            double power = powerChanged ? out.power() : current.power();
             int targetSpeed = nextSurface.getOrDefault(TARGET_SPEED, -1);
-            boolean cruise = isCruiseActive(nextSurface);
-            if (cruise && targetSpeed >= 0) {
+            boolean cruise = powerChanged && targetSpeed >= 0 && isCruiseActive(nextSurface);
+            if (cruise) {
                 double speedError = targetSpeed / 36.0 - Math.abs(speed);
                 power = Math.max(power, MathClamp.clamp(speedError / 0.5, 0.0, 1.0));
             }
             double serviceLimit = TrainControl.Source.CAB_MANUAL.serviceBrakeLimit();
-            double serviceBrake = hasBrakeCtrl ? (out.serviceBrake() * serviceLimit) : current.serviceBrake();
-            int reverser = hasReverserCtrl ? out.reverser() : current.reverser();
+            double serviceBrake = changed.contains(Field.SERVICE) ? out.serviceBrake() * serviceLimit : current.serviceBrake();
+            int reverser = changed.contains(Field.DIRECTION) ? out.reverser() : current.reverser();
             if (toggledDirection) {
                 reverser = current.reverser() == -1 ? 1 : -1;
             } else if (reverser == 0 && cruise) {
                 reverser = current.reverser() == -1 ? -1 : 1;
-            } else if (!hasReverserCtrl && !hasDirectionBtn && power > 0.0 && serviceBrake == 0.0 && reverser == 0) {
+            } else if (powerChanged && !hasDirectionControl && power > 0.0 && serviceBrake == 0.0 && reverser == 0) {
                 // Allow a throttle-only custom desk (no reverser installed) to drive forward cleanly
                 reverser = 1;
             }
-            boolean automatic = hasAutoModeCtrl ? out.automatic() : current.automatic();
+            boolean automatic = changed.contains(Field.MODE) ? out.automatic() : current.automatic();
             if (toggledAuto) {
                 automatic = !current.automatic();
             }
-            // Safety-critical EMERGENCY_BRAKE & PARKING_BRAKE are never diluted by multi-handle averaging
-            boolean emergency = hasEmergencyCtrl ? out.emergencyBrake() : current.emergencyDemand();
-            boolean parking = hasParkingCtrl ? out.parkingBrake() : current.parking();
-
-            // Standard traction-vs-brake & reverser-cutout interlock (prevents erratic simultaneous power+brake)
-            if (emergency || parking || serviceBrake > 1e-4 || ((hasReverserCtrl || hasDirectionBtn) && reverser == 0)) {
-                power = 0.0;
-            }
-            boolean enabled = reverser != 0 || power > 1e-4 || serviceBrake > 1e-4 || emergency;
+            boolean emergency = changed.contains(Field.EMERGENCY) ? out.emergencyBrake() : current.emergencyDemand();
+            boolean parking = changed.contains(Field.PARKING) ? out.parkingBrake() : current.parking();
+            boolean enabled = changed.contains(Field.DIRECTION) || reverser != current.reverser()
+                    ? reverser != 0 : current.enabled();
 
             CabTrainRequest nextReq = new CabTrainRequest(
                     MathClamp.clamp(power, 0.0, 1.0),
@@ -684,19 +766,6 @@ public final class OmniConsoleCabHost implements CabControlHost {
                     releaseEmergency,
                     current.approach());
             return new Result(nextSurface, nextReq);
-        }
-
-        private boolean hasTrainAction(TrainAction target) {
-            if (!config.isTrainMode()) return false;
-            for (PlacedControl ctrl : config.controls()) {
-                if (ctrl.kind() == ControlKind.BUTTON && ctrl.buttonAction() == target) return true;
-                if (ctrl.kind() == ControlKind.HANDLE) {
-                    for (NotchSpec n : ctrl.notches()) {
-                        if (n.action() == target) return true;
-                    }
-                }
-            }
-            return false;
         }
     }
 }

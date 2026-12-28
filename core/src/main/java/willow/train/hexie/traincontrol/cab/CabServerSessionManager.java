@@ -350,6 +350,7 @@ public final class CabServerSessionManager {
         UUID trainId;
         BlockStateData blockState;
         ConsoleKind kind;
+        boolean trainControls;
         Face facing;
         int directionRelativeToTrain;
         double lastKnownSpeedMps;
@@ -362,13 +363,7 @@ public final class CabServerSessionManager {
 
         ConsoleRecord(ConsoleTarget target, CabState state, byte[] pendingTimetableOpaque, long seq) {
             this.key = target.key();
-            this.trainId = target.trainId();
-            this.blockState = target.blockState();
-            this.kind = target.kind();
-            this.facing = target.facing();
-            this.directionRelativeToTrain = target.directionRelativeToTrain();
-            this.lastKnownSpeedMps = target.speedMps();
-            this.targetInstanceToken = target.targetInstanceToken();
+            refreshMetadata(target);
             this.state = Objects.requireNonNull(state, "state");
             setPendingTimetable(pendingTimetableOpaque);
             this.inputSequence = seq;
@@ -386,6 +381,13 @@ public final class CabServerSessionManager {
             return HandleStateMsg.fromCabState(trainId, key.targetId(), key.cell(), state, kind);
         }
 
+        /** Moving an auxiliary switch or releasing a horn must not take over a sibling's cruise control. */
+        boolean surfaceOnly(CabState before) {
+            return kind == ConsoleKind.OMNI && before.simple() == state.simple()
+                    && before.input().equals(state.input()) && before.request().equals(state.request())
+                    && before.brakes().emergencyLatched() == state.brakes().emergencyLatched();
+        }
+
         boolean sameInstance(BlockId otherBlockId, long otherToken) {
             if (otherBlockId == null || !blockState.blockId().equals(otherBlockId)) {
                 return false;
@@ -397,6 +399,9 @@ public final class CabServerSessionManager {
             this.trainId = target.trainId();
             this.blockState = target.blockState();
             this.kind = target.kind();
+            // A redstone panel still has an interactive surface and its own handle broadcasts.
+            this.trainControls = kind != ConsoleKind.OMNI
+                    || OmniConsoleCabHost.INSTANCE.compiled(blockState).config().isTrainMode();
             this.facing = target.facing();
             this.directionRelativeToTrain = target.directionRelativeToTrain();
             this.lastKnownSpeedMps = target.key().inCarriage() ? target.speedMps() : 0.0;
@@ -1045,7 +1050,7 @@ public final class CabServerSessionManager {
         synchronized (lock) {
             // Deskless trains can still have a station stop, so include them in removal notifications.
             var desks = trainDesks.computeIfAbsent(trainId, id -> new LinkedHashMap<>());
-            boolean lostLastDesk = !desks.isEmpty() && keys.isEmpty();
+            boolean hadDesk = desks.values().stream().anyMatch(r -> r.trainControls);
             var invalidated = new HashSet<ConsoleKey>();
             for (var key : desks.keySet()) {
                 if (!keys.contains(key)) invalidated.add(key);
@@ -1061,7 +1066,7 @@ public final class CabServerSessionManager {
                 var desk = desks.get(active.key);
                 return desk == null || !desk.sameInstance(active.blockId, active.targetInstanceToken);
             });
-            return new DeskRefresh(invalidated, released, lostLastDesk);
+            return new DeskRefresh(invalidated, released, hadDesk && desks.values().stream().noneMatch(r -> r.trainControls));
         }
     }
 
@@ -1105,6 +1110,7 @@ public final class CabServerSessionManager {
             CabState.BrakeState brakes = new CabState.BrakeState(brake, false, false, false, false);
             boolean matchedCabBrake = false;
             for (ConsoleRecord rec : desks.values()) {
+                if (!rec.trainControls) continue;
                 CabState st = rec.state;
                 if (st.input().brake() > brake || (st.input().brake() == brake && !matchedCabBrake)) {
                     brake = st.input().brake();
@@ -1122,6 +1128,7 @@ public final class CabServerSessionManager {
             }
             List<HandleStateMsg> broadcasts = new ArrayList<>(desks.size());
             for (ConsoleRecord rec : desks.values()) {
+                if (!rec.trainControls) continue;
                 CabState prev = rec.state;
                 CabState resetSource = prev.withDemands(new CabState.Input(0.0, brake, 0), brakes).withApproach(false);
                 CabState synced = CabDeskControls.synchronize(
@@ -1210,6 +1217,7 @@ public final class CabServerSessionManager {
                 return List.of();
             }
             return desks.values().stream()
+                    .filter(r -> r.trainControls)
                     .sorted(CAB_ORDER)
                     .map(r -> {
                         boolean approach = r.state.approachHeld()
@@ -1262,7 +1270,7 @@ public final class CabServerSessionManager {
             int enabled = 0;
             ConsoleRecord selected = null;
             for (var desk : desks.values()) {
-                if (!desk.state.enabled()) continue;
+                if (!desk.trainControls || !desk.state.enabled()) continue;
                 enabled++;
                 if (selected == null || CAB_ORDER.compare(desk, selected) >= 0) selected = desk;
             }
@@ -1446,18 +1454,20 @@ public final class CabServerSessionManager {
 
     private ActionResult commit(CabInputChange change, long nowTick, List<ReleaseEffect> releases) {
         ConsoleRecord record = ensureRecord(change.target);
-        boolean changed = !change.before.equals(change.state)
-                || (change.keyboardUpdated && record.keyboardMask != change.mask);
+        boolean keysChanged = change.keyboardUpdated && record.keyboardMask != change.mask;
         record.state = change.state;
         if (change.keyboardUpdated) {
             record.keyboardMask = change.mask;
             record.lastKeyboardTick = nowTick;
         }
-        if (changed || change.physical) record.inputSequence = ++inputSequenceCounter;
+        boolean driving = keysChanged || !change.demands.isEmpty() || !record.surfaceOnly(change.before);
+        if (driving && (keysChanged || change.physical || !change.before.equals(change.state))) {
+            record.inputSequence = ++inputSequenceCounter;
+        }
 
         List<HandleStateMsg> broadcasts = new ArrayList<>();
         broadcasts.add(record.handleState());
-        if (record.key.inCarriage() && (change.physical || change.keyboardUpdated)) {
+        if (driving && record.key.inCarriage() && (change.physical || change.keyboardUpdated)) {
             synchronizeSiblingCabs(record.trainId, record, change.before, record.state, change.demands, broadcasts);
         }
         return new ActionResult(!change.shuntingBlocked, null, change.notice, record.state, record.cellData(),
@@ -1467,6 +1477,7 @@ public final class CabServerSessionManager {
     /** Propagate changed demands to sibling desks. */
     private void synchronizeSiblingCabs(UUID trainId, ConsoleRecord source, CabState before, CabState after,
                                         Set<CabTrainControl.Demand> operated, List<HandleStateMsg> broadcasts) {
+        if (!source.trainControls) return;
         boolean automaticChanged = before.automatic() != after.automatic();
         boolean shuntingChanged = before.simple() != after.simple();
         boolean powerChanged = operated.contains(CabTrainControl.Demand.POWER)
@@ -1476,7 +1487,8 @@ public final class CabServerSessionManager {
                 || !before.brakes().equals(after.brakes());
         boolean directionChanged = operated.contains(CabTrainControl.Demand.REVERSER)
                 || before.input().reverser() != after.input().reverser();
-        if (!automaticChanged && !shuntingChanged && !powerChanged && !brakeChanged && !directionChanged) {
+        boolean demandsChanged = powerChanged || brakeChanged || directionChanged;
+        if (!automaticChanged && !shuntingChanged && !demandsChanged) {
             return;
         }
         LinkedHashMap<ConsoleKey, ConsoleRecord> desks = trainDesks.get(trainId);
@@ -1485,7 +1497,7 @@ public final class CabServerSessionManager {
         }
         int sourceDir = source.directionRelativeToTrain;
         for (ConsoleRecord other : desks.values()) {
-            if (other.key.equals(source.key)) {
+            if (!other.trainControls || other.key.equals(source.key)) {
                 continue;
             }
             CabState prev = other.state;
@@ -1498,9 +1510,8 @@ public final class CabServerSessionManager {
                 broadcasts.add(other.handleState());
                 continue;
             }
-            if (automaticChanged) {
-                // The DMI switch must not rebuild handle detents or reset a desk's speed setting.
-                if (prev.mode() == after.mode() || !CabConsoleGeometry.hasDmi(other.kind)) continue;
+            if (automaticChanged && prev.mode() != after.mode() && CabConsoleGeometry.hasDmi(other.kind)) {
+                // A pure DMI switch preserves detents and cruise. A mixed handle may also change power.
                 var surface = new ControlState(prev.handlePositions());
                 var request = prev.request().withAutomatic(after.automatic());
                 for (var mount : hostFor(other.kind).surfaceGeometry(other.blockState).mounts()) {
@@ -1508,11 +1519,14 @@ public final class CabServerSessionManager {
                         surface = terminal.restore(surface, request);
                     }
                 }
-                other.state = new CabState(prev.input(), after.mode(), prev.brakes(), prev.approachHeld(),
+                prev = new CabState(prev.input(), after.mode(), prev.brakes(), prev.approachHeld(),
                         prev.deskEnabled(), prev.simple(), surface.positions());
-                broadcasts.add(other.handleState());
-                continue;
+                if (!demandsChanged) {
+                    other.state = prev;
+                    broadcasts.add(other.handleState());
+                }
             }
+            if (!demandsChanged) continue;
             int relDir = sourceDir * other.directionRelativeToTrain;
             CabState.Input demand = new CabState.Input(
                     powerChanged ? after.input().power() : prev.input().power(),
@@ -1561,7 +1575,7 @@ public final class CabServerSessionManager {
         }
         rec.state = released;
         rec.keyboardMask = 0;
-        if (!before.equals(released) || beforeMask != 0) {
+        if (beforeMask != 0 || (!before.equals(released) && !rec.surfaceOnly(before))) {
             rec.inputSequence = ++inputSequenceCounter;
         }
 
@@ -1584,14 +1598,14 @@ public final class CabServerSessionManager {
             return;
         }
         rec.state = released;
-        rec.inputSequence = ++inputSequenceCounter;
+        if (!rec.surfaceOnly(before)) rec.inputSequence = ++inputSequenceCounter;
         effects.add(releaseEffect(drag, rec, before, null, false));
     }
 
     private ReleaseEffect releaseEffect(ActiveInteraction source, ConsoleRecord rec, CabState before,
                                         CaptureResultMsg revocation, boolean dismount) {
         List<HandleStateMsg> siblings = new ArrayList<>();
-        if (rec.key.inCarriage() && !before.equals(rec.state)) {
+        if (rec.key.inCarriage() && !before.equals(rec.state) && !rec.surfaceOnly(before)) {
             synchronizeSiblingCabs(rec.trainId, rec, before, rec.state, Set.of(), siblings);
         }
         return new ReleaseEffect(source.playerId, source.key, rec.trainId, rec.kind, revocation, rec.state,

@@ -174,7 +174,7 @@ public final class PackDrivingConsoleBlock extends HorizontalDirectionalBlock im
         if (level.isClientSide) {
             return InteractionResult.SUCCESS;
         }
-        List<HexieSeatEntity> existing = level.getEntitiesOfClass(HexieSeatEntity.class, new AABB(seatPos));
+        List<HexieSeatEntity> existing = HexieSeatBlock.seatsAt(level, seatPos, pos);
         for (HexieSeatEntity occupied : existing) {
             if (occupied.isVehicle()) {
                 return InteractionResult.PASS;

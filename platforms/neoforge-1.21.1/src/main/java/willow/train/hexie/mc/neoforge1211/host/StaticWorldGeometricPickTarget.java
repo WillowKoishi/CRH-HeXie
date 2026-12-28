@@ -7,13 +7,11 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
-import java.util.function.Predicate;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.registries.BuiltInRegistries;
-import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.block.Block;
@@ -21,15 +19,13 @@ import net.minecraft.world.level.block.DoorBlock;
 import net.minecraft.world.level.block.HorizontalDirectionalBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.DoubleBlockHalf;
+import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
 import net.minecraft.world.phys.shapes.CollisionContext;
 import net.minecraft.world.phys.shapes.VoxelShape;
-import willow.train.hexie.base.picking.ControlInputLayout;
-import willow.train.hexie.base.picking.ControlState;
-import willow.train.hexie.base.picking.ControlStepRepeater;
 import willow.train.hexie.base.picking.PickSubPart;
 import willow.train.hexie.base.picking.PickableTarget;
 import willow.train.hexie.base.picking.SurfaceRay;
@@ -43,6 +39,7 @@ import willow.train.hexie.carbody.CouplerAdapterRules;
 import willow.train.hexie.carbody.geometry.PackHeadGeometryCatalog;
 import willow.train.hexie.mc.neoforge1211.compat.SableCompatHooks;
 import willow.train.hexie.mc.neoforge1211.custom.ModelWorkbenchBlock;
+import willow.train.hexie.mc.neoforge1211.omniconsole.OmniConsoleBlockEntity;
 import willow.train.hexie.mc.neoforge1211.packs.blocks.Crh1aAndSs7dHeadBlocks;
 import willow.train.hexie.mc.neoforge1211.packs.blocks.Crh2aHeadBlocks;
 import willow.train.hexie.mc.neoforge1211.packs.blocks.PackEndFaceBlocks;
@@ -61,54 +58,35 @@ import willow.train.hexie.mc.neoforge1211.signage.PassengerDisplayPanel;
 import willow.train.hexie.mc.neoforge1211.world.NeoForgeLevelBlockSpace;
 import willow.train.hexie.render.GizmoOverlaySubmission;
 import willow.train.hexie.render.RenderPose;
-import willow.train.hexie.traincontrol.cab.CabConsoleGeometry;
-import willow.train.hexie.traincontrol.cab.ControlSurface;
 import willow.train.hexie.traincontrol.cab.DrivingConsoleVisualEmitter.ConsoleKind;
-import willow.train.hexie.traincontrol.cab.DrivingConsoleVisualEmitter.HandleState;
-import willow.train.hexie.traincontrol.omniconsole.OmniConsoleCabHost;
+import willow.train.hexie.traincontrol.omniconsole.OmniConsoleConfig;
 
 /**
- * Client-side Z0 {@link PickableTarget} registered into {@code HexieCore.rayPicker()} providing exact geometric
- * picking for static world vehicle targets (replacing legacy {@code ClientGeometricPicker} / {@code NativeControlSurface}):
- * <ul>
- *   <li>Fine driving-console control picking delegated strictly to {@code :core} {@link CabConsoleGeometry} &amp; {@link ControlSurface};</li>
- *   <li>Held-control detent stepping delegated strictly to {@code :core} {@link ControlStepRepeater};</li>
- *   <li>Exact JSON coupler &amp; animated door/end-face shape clipping, oversized head shells, and display apertures;</li>
- *   <li>Verbatim {@link #winsAgainstVanilla} &amp; {@code StickerMode}/{@code FreePlaceBlockType} placement-tool guard;</li>
- *   <li>Pure API-6 Channel E {@link GizmoOverlaySubmission} outline generation.</li>
- * </ul>
+ * Picks static vehicle geometry in a single traversal. Console desks, controls and seats
+ * compete with doors, couplers and displays at the same distance limit.
  */
 public final class StaticWorldGeometricPickTarget implements PickableTarget {
     /** Verbatim {@code ClientGeometricPicker.vertex} RGBA {@code (0, 0, 0, 102)}. */
     public static final int OUTLINE_COLOR_ARGB = 0x66000000;
     public static final String OUTLINE_CHANNEL_ID = "hexie:static_geometric_pick_outline";
 
-    /** Live handle state &amp; animation source for static world driving consoles. */
-    public record ConsolePoseState(ControlState controls, ControlSurface.Animation animation) {
-        public static ConsolePoseState neutral(ConsoleKind kind) {
-            return new ConsolePoseState(
-                    HandleState.NEUTRAL.toControlState(kind),
-                    HandleState.NEUTRAL.toAnimation());
-        }
-    }
-
-    @FunctionalInterface
-    public interface ConsoleStateProvider {
-        ConsolePoseState resolve(ClientLevel level, BlockPos pos, BlockState state, ConsoleKind kind, float partialTick);
-    }
-
     public record StaticHitPayload(
             BlockPos targetPos,
             Direction face,
             Vec3 hitLocation,
             String kind,
-            CabConsoleGeometry.ControlHit consoleHit,
             PickSubPart part,
             CouplerAdapterRules.SurfacePart surface,
-            int adapterIndex
+            int adapterIndex,
+            ClientRayPicker.ConsoleHit console
     ) {
+        public StaticHitPayload(BlockPos targetPos, Direction face, Vec3 hitLocation, String kind,
+                                PickSubPart part, CouplerAdapterRules.SurfacePart surface, int adapterIndex) {
+            this(targetPos, face, hitLocation, kind, part, surface, adapterIndex, null);
+        }
+
         public StaticHitPayload(BlockPos targetPos, Direction face, Vec3 hitLocation, String kind) {
-            this(targetPos, face, hitLocation, kind, null, switch (kind) {
+            this(targetPos, face, hitLocation, kind, switch (kind) {
                 case "door" -> PickSubPart.DOOR_LEAF;
                 case "carriage25g_door" -> PickSubPart.ENDFACE_DOOR;
                 case "carriage25g_floor", "endface_floor" -> PickSubPart.COUPLER_FLOOR;
@@ -122,43 +100,9 @@ public final class StaticWorldGeometricPickTarget implements PickableTarget {
         public BlockHitResult toBlockHitResult() {
             return new BlockHitResult(hitLocation, face, targetPos, false);
         }
-
-        /** Verbatim {@code ClientGeometricPicker.Selection.outsideOwner}. */
-        public boolean outsideOwner() {
-            Vec3 local = hitLocation.subtract(Vec3.atLowerCornerOf(targetPos));
-            return local.x < 0.0 || local.x > 1.0
-                    || local.y < 0.0 || local.y > 1.0
-                    || local.z < 0.0 || local.z > 1.0;
-        }
-
-        public boolean hasControlHit() {
-            return consoleHit != null;
-        }
     }
 
     private static final UUID STATIC_WORLD_UUID = new UUID(0x5354415449435752L, 0x4C4447454F4D0001L);
-    private static volatile ConsoleStateProvider consoleStateProvider =
-            (level, pos, state, kind, partialTick) -> ConsolePoseState.neutral(kind);
-
-    private final ControlStepRepeater stepRepeater = new ControlStepRepeater();
-
-    public static void setConsoleStateProvider(ConsoleStateProvider provider) {
-        consoleStateProvider = provider != null
-                ? provider
-                : (level, pos, state, kind, partialTick) -> ConsolePoseState.neutral(kind);
-    }
-
-    /** Verbatim {@code ClientGeometricPicker.winsAgainstVanilla} (distance tie preserves vanilla selection). */
-    public static boolean winsAgainstVanilla(Vec3 eye, Vec3 geometricPoint, HitResult vanilla) {
-        if (eye == null || geometricPoint == null) return false;
-        return eye.distanceToSqr(geometricPoint) < vanillaDistanceSquared(eye, vanilla);
-    }
-
-    private static double vanillaDistanceSquared(Vec3 eye, HitResult vanilla) {
-        if (vanilla == null || vanilla.getType() == HitResult.Type.MISS) return Double.POSITIVE_INFINITY;
-        Minecraft mc = Minecraft.getInstance();
-        return eye.distanceToSqr(SableCompatHooks.renderHit(mc.level, vanilla, ClientRayPicker.partialTick(mc)));
-    }
 
     /** Verbatim {@code ClientGeometricPicker.use} guard protecting {@code StickerMode} &amp; {@code FreePlaceBlockType}. */
     public static boolean isClientDrivenPlacementTool(ItemStack held) {
@@ -172,20 +116,7 @@ public final class StaticWorldGeometricPickTarget implements PickableTarget {
         return "door".equals(k) || "carriage25g_door".equals(k);
     }
 
-    /**
-     * Returns {@code true} when {@code hit} should take ownership over Minecraft's vanilla {@code HitResult}:
-     * for all door hits, client geometric ray picking wins on exact distance ties and same-door hits (only yielding
-     * if an unrelated solid block is strictly closer in front); an identified subpart also takes precedence over its own block outline.
-     */
-    public static boolean winsOrOwnsHit(Vec3 eye, StaticHitPayload hit, HitResult vanilla) {
-        if (eye == null || hit == null) return false;
-        if (vanilla == null || vanilla.getType() == HitResult.Type.MISS) return true;
-        Minecraft mc = Minecraft.getInstance();
-        var frame = SableCompatHooks.render(mc.level, hit.targetPos(), ClientRayPicker.partialTick(mc));
-        return winsOrOwnsHit(hit, vanilla, eye.distanceToSqr(frame.toWorld(hit.hitLocation())),
-                vanillaDistanceSquared(eye, vanilla));
-    }
-
+    /** Door ties and identified subparts of the same block take precedence over its vanilla outline. */
     static boolean winsOrOwnsHit(StaticHitPayload hit, HitResult vanilla, double hitSq, double vanillaSq) {
         if (isDoorHit(hit)) {
             if (vanilla instanceof BlockHitResult bhr && isSameDoorTarget(bhr.getBlockPos(), hit.targetPos())) {
@@ -212,77 +143,6 @@ public final class StaticWorldGeometricPickTarget implements PickableTarget {
         if (level == null || !NeoForgeRayPickBridge.isChunkLoaded(level, vanillaPos)) return false;
         Block b = level.getBlockState(vanillaPos).getBlock();
         return DoorPickRange.supports(b) || b instanceof PackEndFaceBlocks.Carriage25GEndFaceBlock;
-    }
-
-    /** Verbatim {@code ClientGeometricPicker.use} reroute predicate for right-click interaction hooks. */
-    public static boolean shouldRerouteUse(Player player, InteractionHand hand, Vec3 eye,
-                                           StaticHitPayload hit, HitResult vanilla) {
-        if (player == null || hit == null || NeoForgeRayPickBridge.isClientDrivenPlacementTool(player, hand)) {
-            return false;
-        }
-        return winsOrOwnsHit(eye, hit, vanilla);
-    }
-
-    /** Delegates held {@code STEP_HOLD} detent stepping directly to {@code :core} {@link ControlStepRepeater}. */
-    public ControlStepRepeater stepRepeater() {
-        return stepRepeater;
-    }
-
-    public List<ControlInputLayout.Binding> tickStepHold(
-            List<ControlInputLayout.Binding> bindings,
-            Predicate<ControlInputLayout.Binding> physicallyDown) {
-        return stepRepeater.tick(bindings, physicallyDown);
-    }
-
-    public void resetStepHold() {
-        stepRepeater.reset();
-    }
-
-    /** Delegates static world driving-console entry-region containment directly to {@code :core} {@link CabConsoleGeometry}. */
-    public static boolean canEnterConsoleAt(BlockState state, BlockPos pos, Vec3 worldPoint) {
-        if (pos == null || worldPoint == null) return false;
-        ConsoleKind kind = NeoForgeRayPickBridge.resolveConsoleKind(state);
-        if (kind == null || kind == ConsoleKind.CRH2A_STANDARD) return false;
-        Face facing = NeoForgeLevelBlockSpace.toFace(horizontalFacing(state));
-        return CabConsoleGeometry.canEnterWorld(kind, facing, NeoForgeLevelBlockSpace.toCell(pos),
-                NeoForgeRayPickBridge.toVec(worldPoint));
-    }
-
-    /** Fine 3D static driving-console control pick delegating strictly to {@code :core} {@link CabConsoleGeometry}. */
-    public static Optional<CabConsoleGeometry.ControlHit> pickConsoleControl(
-            ClientLevel level, BlockPos pos, BlockState state,
-            Vec3 eye, Vec3 unitDir, double maxDistance, float partialTick) {
-        if (level == null || pos == null || state == null || maxDistance <= 0.0 || !Double.isFinite(maxDistance)) {
-            return Optional.empty();
-        }
-        ConsoleKind kind = NeoForgeRayPickBridge.resolveConsoleKind(state);
-        if (kind == null || kind == ConsoleKind.CRH2A_STANDARD) return Optional.empty();
-        SurfaceRay ray = NeoForgeRayPickBridge.toSurfaceRay(eye, unitDir);
-        if (ray == null) return Optional.empty();
-        Face face = NeoForgeLevelBlockSpace.toFace(horizontalFacing(state));
-        Cell cell = NeoForgeLevelBlockSpace.toCell(pos);
-        ConsolePoseState pose = resolveConsolePose(level, pos, state, kind, partialTick);
-        if (kind == ConsoleKind.OMNI) {
-            var be = NeoForgeRayPickBridge.blockEntityIfLoaded(level, pos);
-            var bsd = be instanceof willow.train.hexie.mc.neoforge1211.omniconsole.OmniConsoleBlockEntity cbe
-                    ? cbe.currentBlockStateData() : null;
-            return CabConsoleGeometry.pickSurfaceLocal(
-                    OmniConsoleCabHost.INSTANCE.surfaceGeometry(bsd),
-                    face, cell, ray, maxDistance, pose.controls(), pose.animation());
-        }
-        return CabConsoleGeometry.pickWorld(kind, face, cell, ray, maxDistance, pose.controls(), pose.animation());
-    }
-
-    /**
-     * Builds an API-6 Channel E {@link GizmoOverlaySubmission} selection outline for a winning geometric hit,
-     * replacing legacy {@code ClientGeometricPicker.outline} via pure-Java wireframe primitives.
-     */
-    public static Optional<GizmoOverlaySubmission> buildOutlineSubmission(
-            ClientLevel level, StaticHitPayload hit, HitResult vanilla, Vec3 eye) {
-        if (level == null || hit == null || eye == null || !winsOrOwnsHit(eye, hit, vanilla)) {
-            return Optional.empty();
-        }
-        return outlineForSelection(level, hit);
     }
 
     static Optional<GizmoOverlaySubmission> outlineForSelection(ClientLevel level, StaticHitPayload hit) {
@@ -324,27 +184,15 @@ public final class StaticWorldGeometricPickTarget implements PickableTarget {
             if (!outline.isEmpty() && ("bogey".equals(hit.kind()) || outline.bounds().inflate(1e-6).contains(local))) {
                 appendShapeBoxes(primitives, outline, pos);
             } else {
-                ConsoleKind kind = NeoForgeRayPickBridge.resolveConsoleKind(state);
-                if (kind != null && kind != ConsoleKind.CRH2A_STANDARD) {
-                    var bounds = CabConsoleGeometry.worldControlBounds(
-                            kind,
-                            NeoForgeLevelBlockSpace.toFace(horizontalFacing(state)),
-                            NeoForgeLevelBlockSpace.toCell(pos));
-                    if (bounds != null) {
-                        primitives.add(GizmoOverlaySubmission.GizmoPrimitive.wireframeBox(
-                                bounds.min(), bounds.max(), OUTLINE_COLOR_ARGB, 1.0f, true));
-                    }
-                } else {
-                    TargetSpec spec = oversizedBoundsFor(state);
-                    if (spec != null) {
-                        AABB worldBox = spec.localBounds().move(pos);
-                        primitives.add(GizmoOverlaySubmission.GizmoPrimitive.wireframeBox(
-                                new Vec(worldBox.minX, worldBox.minY, worldBox.minZ),
-                                new Vec(worldBox.maxX, worldBox.maxY, worldBox.maxZ),
-                                OUTLINE_COLOR_ARGB, 1.0f, true));
-                    } else if (!outline.isEmpty()) {
-                        appendShapeBoxes(primitives, outline, pos);
-                    }
+                TargetSpec spec = oversizedBoundsFor(state);
+                if (spec != null) {
+                    AABB worldBox = spec.localBounds().move(pos);
+                    primitives.add(GizmoOverlaySubmission.GizmoPrimitive.wireframeBox(
+                            new Vec(worldBox.minX, worldBox.minY, worldBox.minZ),
+                            new Vec(worldBox.maxX, worldBox.maxY, worldBox.maxZ),
+                            OUTLINE_COLOR_ARGB, 1.0f, true));
+                } else if (!outline.isEmpty()) {
+                    appendShapeBoxes(primitives, outline, pos);
                 }
             }
         }
@@ -470,13 +318,17 @@ public final class StaticWorldGeometricPickTarget implements PickableTarget {
     private static RayIndex<BlockPos> PLOT_TARGETS = new RayIndex<>();
     private static final java.util.Map<BlockPos, RayIndex<BlockPos>.Entry> ENTRIES = new java.util.HashMap<>();
 
-    static List<BlockPos> consoles(ClientLevel level, SurfaceRay ray, double reach) {
-        var result = new ArrayList<BlockPos>();
-        TARGETS.query(ray, reach, pos -> {
-            if (NeoForgeRayPickBridge.isChunkLoaded(level, pos)
-                    && NeoForgeRayPickBridge.resolveConsoleKind(level.getBlockState(pos)) != null) result.add(pos);
-        });
-        return result;
+    /** Only replace a native outline when the indexed console can take part in the same pick. */
+    static boolean hasConsole(BlockPos pos) {
+        if (!ENTRIES.containsKey(pos)) return false;
+        Minecraft mc = Minecraft.getInstance();
+        var chunk = NeoForgeRayPickBridge.loadedChunk(mc.level, pos);
+        if (chunk == null) return false;
+        var kind = NeoForgeRayPickBridge.resolveConsoleKind(chunk.getBlockState(pos));
+        if (kind == null || kind == ConsoleKind.CRH2A_STANDARD) return false;
+        if (mc.player != null && isClientDrivenPlacementTool(mc.player.getMainHandItem())) return false;
+        return kind != ConsoleKind.OMNI
+                || chunk.getBlockEntity(pos, LevelChunk.EntityCreationType.CHECK) instanceof OmniConsoleBlockEntity;
     }
 
     static void clearTargets() {
@@ -496,18 +348,24 @@ public final class StaticWorldGeometricPickTarget implements PickableTarget {
 
     static void addTarget(BlockPos pos, BlockState state, boolean moving) {
         removeTarget(pos);
-        // Cab controls belong to stationary consoles and HeXie carriages only.
-        if (moving && NeoForgeRayPickBridge.resolveConsoleKind(state) != null) return;
-        Block b = state.getBlock();
-        double pad = b instanceof ModelWorkbenchBlock ? 24 : b instanceof StandaloneBogeyBlock ? MovingPartRay.BOGEY_PICK_MARGIN :
-                b instanceof Crh1aAndSs7dHeadBlocks.Crh1aHeadBlock || b instanceof Crh1aAndSs7dHeadBlocks.Ss7dHeadBlock
-                        || HeadNumberMenu.isCrh2aHeadBlock(state)
-                        ? 8.5 : 3;
+        ConsoleKind console = NeoForgeRayPickBridge.resolveConsoleKind(state);
+        double pad = targetPadding(state, console);
         int x = pos.getX(), y = pos.getY(), z = pos.getZ();
         var bounds = new willow.train.hexie.base.spatial.model.AABB(x - pad, y - pad, z - pad,
                 x + 1 + pad, y + 1 + pad, z + 1 + pad);
         ENTRIES.put(pos, (moving ? PLOT_TARGETS : TARGETS).add(bounds, pos));
         ClientRayPicker.invalidate();
+    }
+
+    private static double targetPadding(BlockState state, ConsoleKind console) {
+        if (console == ConsoleKind.OMNI) return OmniConsoleConfig.PICK_PADDING;
+        Block block = state.getBlock();
+        if (block instanceof ModelWorkbenchBlock) return 24;
+        if (block instanceof StandaloneBogeyBlock) return MovingPartRay.BOGEY_PICK_MARGIN;
+        if (block instanceof Crh1aAndSs7dHeadBlocks.Crh1aHeadBlock
+                || block instanceof Crh1aAndSs7dHeadBlocks.Ss7dHeadBlock
+                || HeadNumberMenu.isCrh2aHeadBlock(state)) return 8.5;
+        return 3;
     }
 
     /** One per index query. Each candidate starts with the current distance limit from the index. */
@@ -536,17 +394,25 @@ public final class StaticWorldGeometricPickTarget implements PickableTarget {
         Hit intersect(BlockPos cursor, BlockState state, double maxDistance) {
             this.pos = cursor.immutable();
             this.state = state;
+            ConsoleKind kind = NeoForgeRayPickBridge.resolveConsoleKind(state);
+            if (kind != null) {
+                if (kind == ConsoleKind.CRH2A_STANDARD) return null;
+                var console = ClientRayPicker.pickWorldConsole(level, pos, state, surfaceRay, partialTick, maxDistance);
+                if (console == null) return null;
+                var payload = new StaticHitPayload(pos, NeoForgeLevelBlockSpace.toDirection(console.face()),
+                        NeoForgeRayPickBridge.toVec3(console.point()), "driving_console", console.subPart(), null, -1, console);
+                return new Hit(Category.CARBODY_OPENING, STATIC_WORLD_UUID, payload.kind(), console.distance(),
+                        console.point(), false, payload);
+            }
+
             cell = NeoForgeLevelBlockSpace.toCell(pos);
             best = null;
             limit = maxDistance;
             pickAnimatedDoor();
             end = eye.add(dir.scale(limit));
 
-            ConsoleKind console = NeoForgeRayPickBridge.resolveConsoleKind(state);
             Block block = state.getBlock();
-            if (console != null) {
-                pickConsole(console);
-            } else if (HeadNumberMenu.isCrh2aHeadBlock(state)) {
+            if (HeadNumberMenu.isCrh2aHeadBlock(state)) {
                 pickHeadNumber();
             } else if (block instanceof UniversalCouplerBlock coupler) {
                 pickCoupler(coupler);
@@ -594,33 +460,6 @@ public final class StaticWorldGeometricPickTarget implements PickableTarget {
             accept(kind, leaf.distance(), leaf.point(), payload);
         }
 
-        private void pickConsole(ConsoleKind kind) {
-            if (kind == ConsoleKind.CRH2A_STANDARD) return;
-            Face face = NeoForgeLevelBlockSpace.toFace(horizontalFacing(state));
-            var bounds = CabConsoleGeometry.worldControlBounds(kind, face, cell);
-            if (bounds == null) return;
-            AABB broadphase = toMcAabb(bounds).inflate(CabConsoleGeometry.ENTRY_BOUNDS_EPSILON);
-            if (!broadphase.contains(eye) && broadphase.clip(eye, end).isEmpty()) return;
-
-            ConsolePoseState pose = resolveConsolePose(level, pos, state, kind, partialTick);
-            CabConsoleGeometry.ControlHit hit;
-            if (kind == ConsoleKind.OMNI) {
-                var be = NeoForgeRayPickBridge.blockEntityIfLoaded(level, pos);
-                var bsd = be instanceof willow.train.hexie.mc.neoforge1211.omniconsole.OmniConsoleBlockEntity cbe
-                        ? cbe.currentBlockStateData() : null;
-                hit = CabConsoleGeometry.pickSurfaceLocal(
-                        OmniConsoleCabHost.INSTANCE.surfaceGeometry(bsd),
-                        face, cell, surfaceRay, limit, pose.controls(), pose.animation()).orElse(null);
-            } else {
-                hit = CabConsoleGeometry.pickWorld(kind, face, cell, surfaceRay, limit, pose.controls(), pose.animation())
-                        .orElse(null);
-            }
-            if (hit == null || hit.distance() >= limit) return;
-            var payload = new StaticHitPayload(pos, NeoForgeLevelBlockSpace.toDirection(hit.face()),
-                    NeoForgeRayPickBridge.toVec3(hit.point()), "driving_console", hit, PickSubPart.CONSOLE, null, -1);
-            acceptAt("driving_console:" + hit.control().id(), hit.distance(), payload);
-        }
-
         private void pickHeadNumber() {
             Player player = Minecraft.getInstance().player;
             if (player == null || !(player.getMainHandItem().getItem() instanceof ColoredBrushItem
@@ -656,7 +495,7 @@ public final class StaticWorldGeometricPickTarget implements PickableTarget {
                 double distance = eye.distanceTo(point);
                 if (distance < limit) {
                     var payload = new StaticHitPayload(pos, NeoForgeLevelBlockSpace.toDirection(hit.face()),
-                            point, "coupler", null, hit.pickPart(mesh.hasCovers()), hit.part(), hit.adapterIndex());
+                            point, "coupler", hit.pickPart(mesh.hasCovers()), hit.part(), hit.adapterIndex());
                     acceptAt("coupler", distance, payload);
                 }
                 return;
@@ -697,7 +536,7 @@ public final class StaticWorldGeometricPickTarget implements PickableTarget {
                 String kind = !is25g ? "endface_coupler" : contact.part() == PickSubPart.COUPLER_ADAPTER
                         ? "carriage25g_adapter" : "carriage25g_coupler";
                 var payload = new StaticHitPayload(pos, NeoForgeLevelBlockSpace.toDirection(contact.face()),
-                        NeoForgeRayPickBridge.toVec3(contact.point()), kind, null, contact.part(), null, -1);
+                        NeoForgeRayPickBridge.toVec3(contact.point()), kind, contact.part(), null, -1);
                 accept(kind, contact.distance(), contact.point(), payload);
             }
 
@@ -752,7 +591,7 @@ public final class StaticWorldGeometricPickTarget implements PickableTarget {
             Direction face = Direction.getNearest(hit.normal().x, hit.normal().y, hit.normal().z);
             PickSubPart part = hit.kind() == PackHeadCollisionGeometry.Crh1aHeadPickKind.COUPLER_HEAD
                     ? PickSubPart.COUPLER_HEAD : PickSubPart.COUPLER_COVER;
-            var payload = new StaticHitPayload(pos, face, hit.point(), "crh1_nose", null, part, null, -1);
+            var payload = new StaticHitPayload(pos, face, hit.point(), "crh1_nose", part, null, -1);
             acceptAt("crh1_nose", distance, payload);
         }
 
@@ -878,17 +717,6 @@ public final class StaticWorldGeometricPickTarget implements PickableTarget {
                 : (CouplerAdapterRules.AUTO_MODEL.equals(coupler.defaultCouplerModelId()) ? -0.2140625 : 0.0);
         AABB local = new AABB(0.05, 0.15, contactZ - totalDepth - 0.15, 0.95, 1.05, contactZ + 0.15);
         return rotateBox(local, facing).move(x, y, z);
-    }
-
-    private static ConsolePoseState resolveConsolePose(
-            ClientLevel level, BlockPos pos, BlockState state, ConsoleKind kind, float partialTick) {
-        ConsolePoseState resolved = consoleStateProvider.resolve(level, pos, state, kind, partialTick);
-        if (resolved == null || resolved.controls() == null) {
-            return ConsolePoseState.neutral(kind);
-        }
-        return resolved.animation() != null
-                ? resolved
-                : new ConsolePoseState(resolved.controls(), ControlSurface.Animation.AT_TARGET);
     }
 
     private static BlockPos resolveDoorHitPos(BlockState state, BlockPos cursor, Vec3 hitPt) {

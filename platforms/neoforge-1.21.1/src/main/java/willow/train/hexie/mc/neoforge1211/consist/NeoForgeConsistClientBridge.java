@@ -940,10 +940,6 @@ public final class NeoForgeConsistClientBridge {
         return BODY_CACHE.body(carriageId);
     }
 
-    public static List<CarriageRayScene.Console> consoles(SurfaceRay ray, double reach, float partial) {
-        return pickScene.consoles(ray, reach, partial);
-    }
-
     public static CarriageRayScene.Hit pickCarriage(SurfaceRay ray, double reach, float partial, long tick) {
         return pickCarriage(ray, reach, partial, tick, null);
     }
@@ -1400,6 +1396,9 @@ public final class NeoForgeConsistClientBridge {
         var picker = ClientRayPicker.current(mc);
         var bestHit = picker.carriageHit();
         if (bestHit == null) return;
+        if (picker.consoleHit() != null && picker.consoleHit().isPart()
+                && !willow.train.hexie.mc.neoforge1211.traincontrol.NeoForgeCabClientController
+                        .shouldBypassDirectClick(mc, hand, mc.player.isShiftKeyDown())) return;
 
         var hitBody = BODY_CACHE.body(bestHit.carriageId()).orElse(null);
         BlockStateData hitCellData = hitBody != null ? hitBody.cells().get(bestHit.localCell()) : null;

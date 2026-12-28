@@ -39,10 +39,19 @@ import willow.train.hexie.running.coupler.CouplerCatalog;
 import willow.train.hexie.running.runtime.TrainSimulationWorld.ClientCarriagePose;
 import willow.train.hexie.signage.PanelConversionCatalog;
 import willow.train.hexie.signage.PanelDisplayLayout;
+import willow.train.hexie.traincontrol.cab.CabCaptureController.ConsoleDescriptor;
+import willow.train.hexie.traincontrol.cab.DrivingConsoleVisualEmitter;
+import willow.train.hexie.traincontrol.cab.DrivingConsoleVisualEmitter.ConsoleKind;
+import willow.train.hexie.traincontrol.omniconsole.OmniConsoleCabHost;
+import willow.train.hexie.traincontrol.omniconsole.OmniConsoleConfig;
 
 /** Index the swept carriage poses and their local owners separately. Moving the train never rebuilds local geometry. */
 public final class CarriageRayScene {
-    public record Hit(HitPayload payload, double distance) {}
+    public record Hit(HitPayload payload, double distance, ClientRayPicker.ConsoleHit console) {
+        public Hit(HitPayload payload, double distance) {
+            this(payload, distance, null);
+        }
+    }
 
     private final RayIndex<UUID> cars = new RayIndex<>();
     private final Map<UUID, RayIndex<UUID>.Entry> entries = new HashMap<>();
@@ -99,6 +108,8 @@ public final class CarriageRayScene {
 
         private static double padding(BlockStateData state) {
             String path = state.blockId().path();
+            // Include offset controls and seats in both the carriage sweep and the local index.
+            if (OmniConsoleCabHost.isOmniConsole(state.blockId())) return OmniConsoleConfig.PICK_PADDING;
             // Broad-phase envelopes only. Exact surfaces are evaluated at render time.
             return path.equals("model_workbench") ? 24 : path.endsWith("_head") ? 9
                     : CarriageDynamicVisualEmitter.isStandaloneBogeyBlock(state)
@@ -169,26 +180,6 @@ public final class CarriageRayScene {
         return parts == null ? Double.POSITIVE_INFINITY : parts.radius;
     }
 
-    public record Console(ClientCarriagePose pose, Cell cell, BlockStateData state) {}
-
-    public java.util.List<Console> consoles(SurfaceRay ray, double reach, float partial) {
-        java.util.List<Console> found = new java.util.ArrayList<>();
-        cars.query(ray, reach, id -> {
-            var pose = NeoForgeConsistClientBridge.latestCarriagePose(id).orElse(null);
-            var body = NeoForgeConsistClientBridge.clientBody(id).orElse(null);
-            if (pose == null || body == null) return;
-            var spatial = NeoForgeConsistClientBridge.interpolatedSpatialPose(id, partial)
-                    .orElseGet(() -> NeoForgeConsistClientBridge.toSpatialPose(pose.bodyPose()));
-            owners.get(id).index(body.cells()).query(ray.local(spatial), reach, cell -> {
-                var state = body.cells().get(cell);
-                if (state != null && willow.train.hexie.traincontrol.cab.DrivingConsoleVisualEmitter.isConsoleBlockPath(state.blockId().path())) {
-                    found.add(new Console(pose, cell, state));
-                }
-            });
-        });
-        return found;
-    }
-
     public Hit pick(SurfaceRay worldRay, double reach, float partial, long tick, ConsistVisualOrchestrator orch) {
         return pick(worldRay, reach, partial, tick, orch, null);
     }
@@ -237,10 +228,22 @@ public final class CarriageRayScene {
             if (skipDecorations && NeoForgeConsistClientBridge.isWrenchDecoration(car.carriageId(), at, state)) {
                 return null;
             }
+            String path = state.blockId().path();
+            if (state.blockId().isHexie() && DrivingConsoleVisualEmitter.isConsoleBlockPath(path)) {
+                ConsoleKind kind = ConsoleKind.fromBlockPath(path);
+                if (kind != ConsoleKind.CRH2A_STANDARD) {
+                    Face facing = BlockStateData.parseHorizontalFace(state.properties().get("facing"));
+                    var desc = new ConsoleDescriptor(true, car.trainId(), car.carriageId(), at, facing, kind, false);
+                    var hit = ClientRayPicker.pickConsole(desc, state, ray, partial, max);
+                    // A miss must leave the ray clear for other cells behind gaps in the desk.
+                    if (hit == null) return null;
+                    return new Hit(new HitPayload(car.trainId(), car.carriageId(), at,
+                            hit.face(), hit.point(), hit.subPart()), hit.distance(), hit);
+                }
+            }
             Hit best = wrench ? mountedBogey(at, state, max) : null;
             if (best != null) max = best.distance();
 
-            String path = state.blockId().path();
             boolean head = state.blockId().isHexie() && (path.equals("ss7d_head") || path.equals("crh1a_head"));
             boolean endFace25 = state.blockId().isHexie() && path.equals("carriage25g_endface_dc600");
             MovingPartRay moving = orch != null && animated(state, head)

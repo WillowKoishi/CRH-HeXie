@@ -42,7 +42,6 @@ import willow.train.hexie.carbody.geometry.PackShapeCatalog.BuiltinShape;
 import willow.train.hexie.mc.neoforge1211.base.HexieSeatEntity;
 import willow.train.hexie.mc.neoforge1211.base.InteractionResults;
 import willow.train.hexie.mc.neoforge1211.base.NeoForgeBaseRegistries;
-import willow.train.hexie.mc.neoforge1211.compat.SableCompatHooks;
 import willow.train.hexie.mc.neoforge1211.packs.shared.PackCollisionShapes;
 import willow.train.hexie.mc.neoforge1211.world.NeoForgeLevelBlockSpace;
 
@@ -193,15 +192,14 @@ public class HexieSeatBlock extends HorizontalDirectionalBlock implements Simple
         if (player.isShiftKeyDown()) return InteractionResult.PASS;
         if (level.isClientSide) return InteractionResult.SUCCESS;
 
-        List<HexieSeatEntity> existing = level.getEntitiesOfClass(
-                HexieSeatEntity.class, new AABB(pos), EntitySelector.NO_SPECTATORS);
-        if (!existing.isEmpty() && existing.getFirst().isVehicle()) {
-            return InteractionResult.PASS;
+        List<HexieSeatEntity> existing = seatsAt(level, pos, pos);
+        for (HexieSeatEntity seat : existing) {
+            if (seat.isVehicle()) return InteractionResult.PASS;
         }
         Direction facing = state.getValue(FACING);
         Vec3 eye = seatEyeOffset(state);
         ConsoleInfo console = consoleResolver.adjacentConsole(level, pos, facing);
-        boolean bindCab = console != null && !SableCompatHooks.contains(level, pos);
+        boolean bindCab = console != null;
         HexieSeatEntity seat;
         if (!existing.isEmpty()) {
             seat = existing.getFirst();
@@ -219,6 +217,13 @@ public class HexieSeatBlock extends HorizontalDirectionalBlock implements Simple
             level.addFreshEntity(seat);
         }
         return player.startRiding(seat, true) ? InteractionResult.SUCCESS : InteractionResult.PASS;
+    }
+
+    /** Sable also returns entities from overlapping plots. A fallback seat belongs to its console. */
+    public static List<HexieSeatEntity> seatsAt(Level level, BlockPos seatPos, BlockPos owner) {
+        return level.getEntitiesOfClass(HexieSeatEntity.class, new AABB(seatPos),
+                seat -> EntitySelector.NO_SPECTATORS.test(seat) && seat.attachedCarriageId().isEmpty()
+                        && seat.seatAnchor().equals(owner));
     }
 
     @Override
@@ -263,8 +268,7 @@ public class HexieSeatBlock extends HorizontalDirectionalBlock implements Simple
             Vec3 hitLoc = hit.getLocation();
             int clickedPos = SeatLayout.getPositionForHit(facing, cell, new Vec(hitLoc.x, hitLoc.y, hitLoc.z));
 
-            List<HexieSeatEntity> seats = level.getEntitiesOfClass(
-                    HexieSeatEntity.class, new AABB(pos), EntitySelector.NO_SPECTATORS);
+            List<HexieSeatEntity> seats = seatsAt(level, pos, pos);
             HexieSeatEntity[] slotSeats = new HexieSeatEntity[4];
             SeatDismountSolver.SeatOccupant[] occupants = new SeatDismountSolver.SeatOccupant[4];
             for (int i = 0; i < 4; i++) {

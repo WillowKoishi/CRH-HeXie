@@ -12,11 +12,9 @@ import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.InteractionHand;
-import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Level;
-import net.minecraft.world.level.block.HorizontalDirectionalBlock;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.LevelChunk;
@@ -28,29 +26,22 @@ import net.neoforged.neoforge.server.ServerLifecycleHooks;
 import willow.train.hexie.HexieCore;
 import willow.train.hexie.base.network.PacketDirection;
 import willow.train.hexie.base.network.PacketId;
-import willow.train.hexie.base.picking.ControlState;
 import willow.train.hexie.base.picking.PickSubPart;
 import willow.train.hexie.base.picking.PickableTarget;
 import willow.train.hexie.base.picking.SurfaceRay;
-import willow.train.hexie.base.spatial.model.Face;
 import willow.train.hexie.base.spatial.model.Vec;
 import willow.train.hexie.carbody.CouplerAdapterRules;
 import willow.train.hexie.custom.sticker.StickerData;
 import willow.train.hexie.mc.neoforge1211.custom.CustomStickerItem;
 import willow.train.hexie.mc.neoforge1211.custom.FreePlaceBlockType;
-import willow.train.hexie.mc.neoforge1211.world.NeoForgeLevelBlockSpace;
-import willow.train.hexie.traincontrol.cab.CabConsoleGeometry;
-import willow.train.hexie.traincontrol.cab.ControlSurface;
 import willow.train.hexie.traincontrol.cab.DrivingConsoleVisualEmitter.ConsoleKind;
 
 /**
  * Unified server/client Z0 {@link willow.train.hexie.base.picking.RayPickService} bridge for MC 1.21.1 NeoForge.
  * Strictly common-safe (zero {@code net.minecraft.client.*} references) so dedicated servers and clients share:
  * <ul>
- *   <li>Z0 ray picking across floating rails, moving carriages, control surfaces, and static geometric targets;</li>
- *   <li>Verbatim {@code ClientGeometricPicker.winsAgainstVanilla} and {@code StickerMode}/{@code FreePlaceBlockType} guards;</li>
- *   <li>Non-chunk-loading target lookup helpers ported from {@code ControlInputTargets};</li>
- *   <li>Direct delegation to {@code :core} {@link CabConsoleGeometry} / {@link ControlSurface}.</li>
+ *   <li>Ray picking across floating rails, moving carriages, and static geometric targets.</li>
+ *   <li>Placement-tool guards and helper methods for querying loaded chunks and consoles.</li>
  * </ul>
  */
 public final class NeoForgeRayPickBridge {
@@ -181,10 +172,6 @@ public final class NeoForgeRayPickBridge {
         return pick(player, reachMeters, PickableTarget.Query.maskOf(PickableTarget.Category.TRACK_PLACEMENT));
     }
 
-    public static Optional<PickableTarget.Hit> pickControlSurface(Player player, double reachMeters) {
-        return pick(player, reachMeters, PickableTarget.Query.maskOf(PickableTarget.Category.CONTROL_SURFACE));
-    }
-
     public static Optional<PickableTarget.Hit> pickStaticWorldGeometric(Player player, double reachMeters) {
         return pick(player, reachMeters, PickableTarget.Query.maskOf(PickableTarget.Category.CARBODY_OPENING));
     }
@@ -256,17 +243,6 @@ public final class NeoForgeRayPickBridge {
         return chunk == null ? null : chunk.getBlockEntity(position, LevelChunk.EntityCreationType.CHECK);
     }
 
-    /** Verbatim {@code ControlInputTargets.seatDiscoveryLoaded} non-loading neighbor chunk readiness check. */
-    public static boolean seatDiscoveryLoaded(Level level, Entity vehicle, BlockPos console) {
-        if (level == null || vehicle == null || vehicle.isRemoved() || console == null) return false;
-        if (loadedChunk(level, console) == null) return false;
-        BlockPos base = vehicle.blockPosition();
-        for (Direction facing : Direction.Plane.HORIZONTAL) {
-            if (loadedChunk(level, base.relative(facing)) == null) return false;
-        }
-        return true;
-    }
-
     private static final java.util.Map<net.minecraft.world.level.block.Block, Optional<ConsoleKind>> CONSOLE_KIND_CACHE =
             new java.util.concurrent.ConcurrentHashMap<>();
 
@@ -280,33 +256,5 @@ public final class NeoForgeRayPickBridge {
             if (!willow.train.hexie.traincontrol.cab.DrivingConsoleVisualEmitter.isConsoleBlockPath(path)) return Optional.empty();
             return Optional.ofNullable(ConsoleKind.fromBlockPath(path));
         }).orElse(null);
-    }
-
-    /** Common-safe fine 3D driving console ray pick delegating strictly to {@code :core} {@link CabConsoleGeometry}. */
-    public static Optional<CabConsoleGeometry.ControlHit> pickConsoleControl(
-            BlockPos pos,
-            BlockState state,
-            Vec3 eye,
-            Vec3 direction,
-            double reachMeters,
-            ControlState controls,
-            ControlSurface.Animation animation) {
-        if (pos == null || !Double.isFinite(reachMeters) || reachMeters <= 0.0) return Optional.empty();
-        ConsoleKind kind = resolveConsoleKind(state);
-        if (kind == null || kind == ConsoleKind.CRH2A_STANDARD) return Optional.empty();
-        SurfaceRay ray = toSurfaceRay(eye, direction);
-        if (ray == null) return Optional.empty();
-        Direction facing = state.hasProperty(HorizontalDirectionalBlock.FACING)
-                ? state.getValue(HorizontalDirectionalBlock.FACING)
-                : Direction.NORTH;
-        Face face = NeoForgeLevelBlockSpace.toFace(facing);
-        return CabConsoleGeometry.pickWorld(
-                kind,
-                face,
-                NeoForgeLevelBlockSpace.toCell(pos),
-                ray,
-                reachMeters,
-                controls != null ? controls : ControlState.EMPTY,
-                animation != null ? animation : ControlSurface.Animation.AT_TARGET);
     }
 }

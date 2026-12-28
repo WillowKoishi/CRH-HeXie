@@ -6,17 +6,18 @@ import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.level.GameType;
-import net.minecraft.world.phys.Vec3;
 import net.neoforged.bus.api.EventPriority;
 import net.neoforged.neoforge.client.event.ClientPlayerNetworkEvent;
 import net.neoforged.neoforge.client.event.ClientTickEvent;
 import net.neoforged.neoforge.client.event.InputEvent;
 import net.neoforged.neoforge.client.event.RenderHighlightEvent;
+import net.neoforged.neoforge.client.event.RenderFrameEvent;
 import net.neoforged.neoforge.common.NeoForge;
 import org.lwjgl.glfw.GLFW;
 import willow.train.hexie.HexieCore;
 import willow.train.hexie.base.picking.CaptureSession;
 import willow.train.hexie.base.picking.ControlInputLayout.Device;
+import willow.train.hexie.mc.neoforge1211.traincontrol.NeoForgeCabClientController;
 import willow.train.hexie.render.ActionGroupFrame;
 import willow.train.hexie.render.GizmoOverlaySubmission;
 import willow.train.hexie.render.RenderPose;
@@ -55,8 +56,6 @@ public final class NeoForgeRayPickClientHooks {
     private static volatile boolean outlineVisible;
     private static long outlineSeq;
     private static GizmoOverlaySubmission lastOutlineOverlay;
-    private static long cachedPickGameTime = Long.MIN_VALUE;
-    private static StaticWorldGeometricPickTarget.StaticHitPayload cachedPickResult;
 
     private NeoForgeRayPickClientHooks() {}
 
@@ -75,6 +74,7 @@ public final class NeoForgeRayPickClientHooks {
         installed = true;
         HexieCore.rayPicker().registerTarget(STATIC_GEOM_TARGET);
         NeoForge.EVENT_BUS.addListener(NeoForgeRayPickClientHooks::onClientTickPre);
+        NeoForge.EVENT_BUS.addListener((RenderFrameEvent.Pre event) -> ClientRayPicker.invalidate());
         // SINGLE HIGHEST MouseButton.Pre entrypoint: releases active drags BEFORE INTERACT/vanilla.
         NeoForge.EVENT_BUS.addListener(EventPriority.HIGHEST, NeoForgeRayPickClientHooks::onMouseButton);
         NeoForge.EVENT_BUS.addListener(EventPriority.HIGHEST, NeoForgeRayPickClientHooks::onMouseScroll);
@@ -82,8 +82,6 @@ public final class NeoForgeRayPickClientHooks {
         NeoForge.EVENT_BUS.addListener(NeoForgeRayPickClientHooks::onRenderBlockHighlight);
         NeoForge.EVENT_BUS.addListener(NeoForgeRayPickClientHooks::onClientTickOutline);
         NeoForge.EVENT_BUS.addListener((ClientPlayerNetworkEvent.LoggingOut ev) -> {
-            cachedPickGameTime = Long.MIN_VALUE;
-            cachedPickResult = null;
             ClientRayPicker.invalidate();
             clearPickOutline();
             InputBridge bridge = inputBridge;
@@ -202,10 +200,8 @@ public final class NeoForgeRayPickClientHooks {
     }
 
     /**
-     * When vanilla block raycast misses (or hits farther behind), consults Z0 {@code HexieCore.rayPicker()}
-     * for oversized static geometric targets (CRH2A/CRH1A/SS7D upper nose shells, protruding couplers,
-     * tall doors, display panels). Interactive driving console controls are handled at {@code HIGHEST}
-     * priority by {@code NeoForgeCabClientController}'s unseated {@code directClick} hook.
+     * Reroute the selected static geometric hit to its owning block. The cab controller
+     * handles controls and configured seats separately.
      */
     private static void onUseItemOversizedPick(InputEvent.InteractionKeyMappingTriggered event) {
         if (!event.isUseItem() || SESSION.isCapturing() || activeCallbacks.isDragging()) return;
@@ -217,14 +213,20 @@ public final class NeoForgeRayPickClientHooks {
             return;
         }
 
-        var sp = ClientRayPicker.current(mc).worldHit();
+        var picker = ClientRayPicker.current(mc);
+        var sp = picker.worldHit();
+        if (picker.missedVanillaConsole()) {
+            picker.restoreNativeTarget(mc);
+            return;
+        }
         if (sp == null) return;
+        if (sp.console() != null) {
+            if (sp.console().isPart() && !NeoForgeCabClientController.shouldBypassDirectClick(
+                    mc, hand, mc.player.isShiftKeyDown())) return;
+            if (picker.vanillaOwnsDesk()) return;
+        }
         if ("bogey".equals(sp.kind()) && mc.player.getMainHandItem().isEmpty()) {
             hand = InteractionHand.OFF_HAND;
-        }
-        // Console control hits are handled strictly by unseated directClick (suppressing arm swing).
-        if (sp.hasControlHit()) {
-            return;
         }
         // Pure client-picked direct C2S interact (L15945: zero server raycast/collision rejection for out-of-cell leaves).
         NeoForgeRayPickBridge.sendWorldPickInteract(sp.targetPos(), sp.face(), sp.hitLocation(),
@@ -239,13 +241,9 @@ public final class NeoForgeRayPickClientHooks {
         Minecraft mc = Minecraft.getInstance();
         if (mc.player == null || mc.level == null || mc.screen != null || mc.options.hideGui) return;
         if (StaticWorldGeometricPickTarget.isClientDrivenPlacementTool(mc.player.getMainHandItem())) return;
-        // Reuse the same 20 Hz pick as the outline on every
-        // render frame while turning the camera (right-click still performs an exact live raycast).
-        StaticWorldGeometricPickTarget.StaticHitPayload sp = cachedPickResult;
-        if (sp == null || sp.hasControlHit()) return;
-        if (Math.abs(mc.level.getGameTime() - cachedPickGameTime) > 2L) return;
-        Vec3 eye = ClientRayPicker.eye(mc, ClientRayPicker.partialTick(mc));
-        if (StaticWorldGeometricPickTarget.winsOrOwnsHit(eye, sp, mc.hitResult)) {
+        var picker = ClientRayPicker.current(mc);
+        if (picker.vanillaOwnsDesk() && !picker.consoleHit().isPart()) return;
+        if (picker.missedVanillaConsole() || picker.carriageHit() != null || picker.worldHit() != null) {
             event.setCanceled(true);
         }
     }
@@ -259,9 +257,7 @@ public final class NeoForgeRayPickClientHooks {
             return;
         }
         var sp = ClientRayPicker.current(mc).worldHit();
-        cachedPickResult = sp;
-        cachedPickGameTime = mc.level.getGameTime();
-        if (sp == null || sp.hasControlHit()) {
+        if (sp == null || sp.console() != null) {
             clearPickOutline();
             return;
         }

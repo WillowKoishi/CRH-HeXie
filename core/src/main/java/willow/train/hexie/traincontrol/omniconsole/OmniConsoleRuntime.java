@@ -127,6 +127,8 @@ public final class OmniConsoleRuntime {
                 out.put(c.uid(), v != 0 ? 1 : 0);
             }
         }
+        // Preserve which shared handles are following the train across assembly and block-entity saves.
+        if (config.isTrainMode()) OmniConsoleCabHost.OmniConsoleTrainControl.retainMirrors(src, out);
         return out;
     }
 
@@ -321,10 +323,7 @@ public final class OmniConsoleRuntime {
                 headlight, wiper, pantograph, couplerCover, hornHigh, hornLow, doorLeft, doorRight);
     }
 
-    /**
-     * Picks the closest placed control hit by a ray in console-local NORTH space (works for both
-     * 3D editor selection and live in-world cab interaction via {@link ControlSurface#orientMatrix}).
-     */
+    /** Control proxy for the isolated 3D editor viewport. */
     public static Optional<PickedControl> pickLocalNorth(
             OmniConsoleConfig config, Vec rayOriginNorth, Vec rayDirNorth, double maxDist) {
         if (config == null || config.controls().isEmpty() || rayOriginNorth == null || rayDirNorth == null) {
@@ -367,19 +366,7 @@ public final class OmniConsoleRuntime {
         return best == null ? Optional.empty() : Optional.of(new PickedControl(best, bestDist, bestHit));
     }
 
-    /** Picks a placed control using a world-space or carriage-space ray against the console at {@code (cell, facing)}. */
-    public static Optional<PickedControl> pickWorld(
-            OmniConsoleConfig config, Face facing, Cell cell, SurfaceRay ray, double maxDist) {
-        if (config == null || cell == null || ray == null) return Optional.empty();
-        Vec localOrigin = ray.origin().subtract(new Vec(cell.x(), cell.y(), cell.z()));
-        Mat4 invOrient = ControlSurface.orientMatrix(oppositeHorizontal(facing));
-        // For orthogonal rotations around (0.5, 0, 0.5): inverse of CW rotation by k steps is rotation by (4 - k) steps.
-        Vec northOrigin = invOrient.transformPosition(localOrigin);
-        Vec northDir = invOrient.transformDirection(ray.direction());
-        return pickLocalNorth(config, northOrigin, northDir, maxDist);
-    }
-
-    /** Transforms a world-space ray into console-local NORTH space (for raw-mesh placement raycasting in the 3D editor). */
+    /** Converts the shared ray from world or carriage space to the model's north-facing coordinates. */
     public static SurfaceRay worldRayToNorthLocal(Face facing, Cell cell, Vec worldOrigin, Vec worldDir) {
         Objects.requireNonNull(cell, "cell");
         Vec localOrigin = worldOrigin.subtract(new Vec(cell.x(), cell.y(), cell.z()));
@@ -401,6 +388,12 @@ public final class OmniConsoleRuntime {
     /** Picks a placed driver seat using a NORTH-local ray against each seat's oriented bounding box. */
     public static Optional<PickedSeat> pickSeatLocalNorth(
             OmniConsoleConfig config, Vec rayOriginNorth, Vec rayDirNorth, double maxDist) {
+        return pickSeatLocalNorth(config, rayOriginNorth, rayDirNorth, maxDist, -1);
+    }
+
+    /** Ignore only the current rider's own slot. The ray can start inside its bounding box. */
+    public static Optional<PickedSeat> pickSeatLocalNorth(
+            OmniConsoleConfig config, Vec rayOriginNorth, Vec rayDirNorth, double maxDist, int ignoredSlot) {
         if (config == null || config.seats().isEmpty() || rayOriginNorth == null || rayDirNorth == null) {
             return Optional.empty();
         }
@@ -412,6 +405,7 @@ public final class OmniConsoleRuntime {
         PickedSeat best = null;
         List<PlacedSeat> seats = config.seats();
         for (int i = 0; i < seats.size(); i++) {
+            if (i == ignoredSlot) continue;
             PlacedSeat s = seats.get(i);
             OmniConsoleCatalog.SeatStyleDef def = OmniConsoleCatalog.seatStyle(s.seatStyleId());
             double rad = Math.toRadians(-s.yawDeg());
@@ -432,17 +426,6 @@ public final class OmniConsoleRuntime {
             }
         }
         return Optional.ofNullable(best);
-    }
-
-    /** Picks a placed driver seat using a world-space or carriage-space ray against the console at {@code (cell, facing)}. */
-    public static Optional<PickedSeat> pickSeatWorld(
-            OmniConsoleConfig config, Face facing, Cell cell, SurfaceRay ray, double maxDist) {
-        if (config == null || config.seats().isEmpty() || cell == null || ray == null) return Optional.empty();
-        Vec localOrigin = ray.origin().subtract(new Vec(cell.x(), cell.y(), cell.z()));
-        Mat4 invOrient = ControlSurface.orientMatrix(oppositeHorizontal(facing));
-        Vec northOrigin = invOrient.transformPosition(localOrigin);
-        Vec northDir = invOrient.transformDirection(ray.direction());
-        return pickSeatLocalNorth(config, northOrigin, northDir, maxDist);
     }
 
     /** Computes the world/carriage-space anchor position of {@code seat} on the console at {@code (cell, facing)}. */

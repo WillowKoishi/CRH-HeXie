@@ -24,6 +24,7 @@ import willow.train.hexie.base.spatial.model.Face;
 import willow.train.hexie.base.spatial.model.Vec;
 import willow.train.hexie.consist.sync.CarriageBlockSpace;
 import willow.train.hexie.mc.neoforge1211.compat.OmniConsoleCompatHooks;
+import willow.train.hexie.mc.neoforge1211.compat.SableCompatHooks;
 import willow.train.hexie.mc.neoforge1211.consist.CarriageSeats;
 import willow.train.hexie.mc.neoforge1211.network.PacketBuffers;
 import willow.train.hexie.mc.neoforge1211.world.NeoForgeHexieServerState;
@@ -222,7 +223,8 @@ public final class OmniConsoleNetwork {
         if (player == null || pos == null || player.isSpectator()) return false;
         ServerLevel level = player.serverLevel();
         if (!level.isLoaded(pos)) return false;
-        return player.position().distanceToSqr(Vec3.atCenterOf(pos)) <= MAX_INTERACT_DIST_SQ;
+        return SableCompatHooks.logicalDistanceSquared(level, player.position(), pos, Vec3.atCenterOf(pos))
+                <= MAX_INTERACT_DIST_SQ;
     }
 
     private record SaveMsg(BlockPos pos, byte[] configBytes) {}

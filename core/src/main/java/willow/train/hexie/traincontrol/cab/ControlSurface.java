@@ -339,7 +339,21 @@ public final class ControlSurface {
         double inverseYaw = Math.toRadians(-yaw(facing));
         Vec from = rotateY(origin.subtract(BLOCK_PIVOT), inverseYaw).add(BLOCK_PIVOT);
         Vec ray = rotateY(unitRay, inverseYaw);
+        Contact contact = contactNorth(from, ray, reach, controls, anim);
+        return contact == null || contact.control() == null ? null
+                : new Pick(contact.control(), contact.distance(), origin.add(unitRay.scale(contact.distance())));
+    }
 
+    /** A null control denotes a hit on the desk itself. A miss returns no contact. */
+    public record Contact(BlockControl control, double distance) {}
+
+    /** Closest visible surface along a unit ray in north-facing model space, including desks without controls. */
+    public Contact contactNorth(Vec from, Vec ray, double reach, ControlState controls, Animation anim) {
+        return contactNorth(from, ray, reach, controls, anim, body);
+    }
+
+    /** Client-side imported meshes can replace the temporary desk without rebuilding the controls. */
+    public Contact contactNorth(Vec from, Vec ray, double reach, ControlState controls, Animation anim, Shape deskShape) {
         var hit = SpatialPicker.pickParts(partBounds, from, ray, reach, (i, limit) -> {
             Part part = parts.get(i);
             Vec local = from;
@@ -351,11 +365,12 @@ public final class ControlSurface {
             }
             return part.shape().hit(local, axis, limit);
         });
-        if (hit.isEmpty()) return null;
-        double nearest = hit.get().distance();
-        if (!(body.hit(from, ray, nearest) >= nearest - EPSILON)) return null;
-        BlockControl selected = parts.get(hit.get().part()).control();
-        return new Pick(selected, nearest, origin.add(unitRay.scale(nearest)));
+        double nearest = hit.isPresent() ? hit.get().distance() : reach;
+        double desk = deskShape.hit(from, ray, nearest);
+        if (hit.isPresent() && desk >= nearest - EPSILON) {
+            return new Contact(parts.get(hit.get().part()).control(), nearest);
+        }
+        return desk < nearest ? new Contact(null, desk) : null;
     }
 
     public BlockControl hit(Face facing, Vec origin, Vec direction, ControlState controls) {

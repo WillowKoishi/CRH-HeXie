@@ -3,7 +3,6 @@ package willow.train.hexie.mc.neoforge1211.traincontrol;
 import com.mojang.blaze3d.platform.InputConstants;
 import com.mojang.blaze3d.platform.Window;
 import java.util.HashSet;
-import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
 import java.util.Set;
@@ -27,7 +26,6 @@ import net.neoforged.bus.api.EventPriority;
 import net.neoforged.neoforge.client.event.ClientTickEvent;
 import net.neoforged.neoforge.client.event.InputEvent;
 import net.neoforged.neoforge.client.event.RenderArmEvent;
-import net.neoforged.neoforge.client.event.RenderFrameEvent;
 import net.neoforged.neoforge.client.event.RenderGuiEvent;
 import net.neoforged.neoforge.client.event.RenderGuiLayerEvent;
 import net.neoforged.neoforge.client.event.ScreenEvent;
@@ -41,24 +39,21 @@ import willow.train.hexie.base.picking.BlockControl;
 import willow.train.hexie.base.picking.ControlInputLayout.Binding;
 import willow.train.hexie.base.picking.ControlInputLayout.Device;
 import willow.train.hexie.base.picking.ControlState;
-import willow.train.hexie.base.picking.SurfaceRay;
 import willow.train.hexie.base.space.BlockStateData;
 import willow.train.hexie.base.space.payload.ConsoleCellData;
 import willow.train.hexie.base.spatial.model.Cell;
 import willow.train.hexie.base.spatial.model.Face;
-import willow.train.hexie.base.spatial.model.Pose;
-import willow.train.hexie.base.spatial.model.Quat;
 import willow.train.hexie.base.spatial.model.Vec;
 import willow.train.hexie.mc.neoforge1211.base.HexieSeatEntity;
 import willow.train.hexie.mc.neoforge1211.compat.OmniConsoleCompatHooks;
 import willow.train.hexie.mc.neoforge1211.consist.NeoForgeConsistClientBridge;
-import willow.train.hexie.mc.neoforge1211.omniconsole.OmniConsoleBlockEntity;
 import willow.train.hexie.mc.neoforge1211.host.ClientRayPicker;
+import willow.train.hexie.mc.neoforge1211.host.ClientRayPicker.ConsoleHit;
 import willow.train.hexie.mc.neoforge1211.host.NeoForgeRayPickBridge;
 import willow.train.hexie.mc.neoforge1211.host.NeoForgeRayPickClientHooks;
-import willow.train.hexie.mc.neoforge1211.host.StaticWorldGeometricPickTarget;
+import willow.train.hexie.mc.neoforge1211.omniconsole.OmniConsoleBlockEntity;
+import willow.train.hexie.mc.neoforge1211.omniconsole.OmniConsoleNetwork;
 import willow.train.hexie.mc.neoforge1211.world.NeoForgeLevelBlockSpace;
-import willow.train.hexie.render.RenderPose;
 import willow.train.hexie.traincontrol.cab.CabCaptureController.CabTargetKey;
 import willow.train.hexie.traincontrol.cab.CabCaptureController.CaptionSpec;
 import willow.train.hexie.traincontrol.cab.CabCaptureController.ConsoleDescriptor;
@@ -81,7 +76,6 @@ import willow.train.hexie.traincontrol.cab.CabInteractionProtocol.CaptureResultM
 import willow.train.hexie.traincontrol.cab.CabInteractionProtocol.HandleStateMsg;
 import willow.train.hexie.traincontrol.cab.CabInteractionProtocol;
 import willow.train.hexie.traincontrol.cab.CabServerSessionManager;
-import willow.train.hexie.traincontrol.cab.ControlSurface;
 import willow.train.hexie.traincontrol.cab.DrivingConsoleVisualEmitter.ConsoleKind;
 import willow.train.hexie.traincontrol.cab.DrivingConsoleVisualEmitter.HandleState;
 import willow.train.hexie.traincontrol.omniconsole.OmniConsoleCabHost;
@@ -112,14 +106,6 @@ public final class NeoForgeCabClientController {
             double fallbackSpeedKmh
     ) {}
 
-    private record PointedControlHit(
-            ConsoleDescriptor descriptor,
-            ControlPick controlPick,
-            ControlState state,
-            double distance
-    ) {}
-
-
     private static final CabCaptureController CONTROLLER =
             new CabCaptureController(NeoForgeRayPickClientHooks.captureSession(), new CabHostCallbacks());
 
@@ -131,21 +117,6 @@ public final class NeoForgeCabClientController {
     private static boolean directClickActive;
     private static boolean directClickOffhand;
     private static boolean mouseReleasedByCab;
-
-    // Per-frame unseated pointer pick cache (invalidated on RenderFrameEvent.Pre & directClick)
-    private static long pointerFrameId;
-    private static long cachedControlFrame = -1L;
-    private static Object cachedControlNativeHit;
-    private static Vec3 cachedControlEye;
-    private static Vec3 cachedControlLook;
-    private static PointedControlHit cachedControlHit;
-    private static long cachedEntryFrame = -1L;
-    private static Vec3 cachedEntryEye;
-    private static Vec3 cachedEntryLook;
-    private static PointedEntryCandidate cachedEntryHit;
-    private static long cachedHudHoverGameTick = Long.MIN_VALUE;
-    private static PointedControlHit cachedHudControlHit;
-    private static PointedEntryCandidate cachedHudEntryHit;
 
     private static volatile boolean installed;
 
@@ -185,7 +156,6 @@ public final class NeoForgeCabClientController {
 
         NeoForgeRayPickClientHooks.setCallbacks(CONTROLLER.sessionCallbacks());
         NeoForgeRayPickClientHooks.setInputBridge(INPUT_BRIDGE);
-        StaticWorldGeometricPickTarget.setConsoleStateProvider(NeoForgeCabClientController::resolveStaticConsolePose);
         CabDmiClientState.installClientHandler(HexieCore.network());
 
         HexieCore.network().register(PacketDirection.S2C, CabInteractionProtocol.CAPTURE_RESULT_S2C, (ctx, payload) -> {
@@ -249,7 +219,6 @@ public final class NeoForgeCabClientController {
             });
         });
 
-        NeoForge.EVENT_BUS.addListener(NeoForgeCabClientController::onRenderFramePre);
         NeoForge.EVENT_BUS.addListener(NeoForgeCabClientController::onClientTickPost);
         NeoForge.EVENT_BUS.addListener(EventPriority.HIGHEST, NeoForgeCabClientController::onInteractionTriggered);
         // LOWEST ComputeFov applies exact 2*atan(tan(fov/2)/zoom) perspective zoom.
@@ -379,20 +348,6 @@ public final class NeoForgeCabClientController {
     // Event Hooks & Single-Funnel InputBridge Implementations
     // =========================================================================
 
-    private static void onRenderFramePre(RenderFrameEvent.Pre event) {
-        invalidatePointerCache();
-    }
-
-    private static void invalidatePointerCache() {
-        pointerFrameId++;
-        ClientRayPicker.invalidate();
-        cachedControlFrame = -1L;
-        cachedControlNativeHit = null;
-        cachedControlEye = null;
-        cachedControlLook = null;
-        cachedControlHit = null;
-    }
-
     private static void handleClientTickPre(Minecraft mc) {
         if (mc == null) return;
         boolean gameplay = NeoForgeRayPickClientHooks.isGameplayActive(mc);
@@ -502,7 +457,8 @@ public final class NeoForgeCabClientController {
                 gameplay,
                 blocked,
                 NeoForgeRayPickClientHooks.physicallyDown(mc),
-                keyCode -> findPointedEntry(mc, keyCode));
+                keyCode -> keyCode == CabControlLayouts.ENTRY_KEY && gameplay && !blocked
+                        ? entryForHit(mc, ClientRayPicker.current(mc).consoleHit(), keyCode) : null);
     }
 
     private static boolean handleMouseButton(Minecraft mc, int button, boolean pressed) {
@@ -566,33 +522,33 @@ public final class NeoForgeCabClientController {
         boolean blocked = NeoForgeRayPickClientHooks.isInputBlocked(mc);
         if (!gameplay || blocked) return;
 
-        boolean sneaking = mc.player != null && mc.player.isShiftKeyDown();
+        boolean sneaking = mc.player.isShiftKeyDown();
+        ConsoleHit hit = ClientRayPicker.current(mc).consoleHit();
+        if (hit == null) return;
+        var desc = hit.descriptor();
         if (shouldBypassDirectClick(mc, event.getHand(), sneaking)) {
-            if (!sneaking && mc.player != null
+            if (!sneaking && !desc.inCarriage() && desc.kind() == ConsoleKind.OMNI
                     && mc.player.getItemInHand(event.getHand()).is(
                             willow.train.hexie.mc.neoforge1211.custom.NeoForgeCustomRegistries.OMNI_CONSOLE_ITEM.get())) {
-                invalidatePointerCache();
-                PointedControlHit customHit = pickPointedConsoleControl(mc);
-                if (customHit != null && !customHit.descriptor().inCarriage()
-                        && customHit.descriptor().kind() == ConsoleKind.OMNI) {
-                    willow.train.hexie.mc.neoforge1211.omniconsole.OmniConsoleClientHooks.openEditor(
-                            NeoForgeLevelBlockSpace.toBlockPos(customHit.descriptor().cell()));
-                    event.setCanceled(true);
-                    event.setSwingHand(true);
-                }
-            }
-            return;
-        }
-
-        invalidatePointerCache();
-        PointedControlHit hit = pickPointedConsoleControl(mc);
-        if (hit == null) {
-            if (!sneaking && mc.player != null && mc.level != null && trySitOmniConsoleSeat(mc)) {
+                willow.train.hexie.mc.neoforge1211.omniconsole.OmniConsoleClientHooks.openEditor(
+                        NeoForgeLevelBlockSpace.toBlockPos(desc.cell()));
                 event.setCanceled(true);
-                event.setSwingHand(false);
+                event.setSwingHand(true);
             }
             return;
         }
+        if (hit.seatUid() != null) {
+            if (sneaking || mc.player.isSpectator() || CONTROLLER.isCapturing()) return;
+            if (desc.inCarriage()) {
+                OmniConsoleNetwork.sendSitCarriageSeat(desc.targetId(), desc.cell(), hit.seatUid());
+            } else {
+                OmniConsoleNetwork.sendSitSeat(NeoForgeLevelBlockSpace.toBlockPos(desc.cell()), hit.seatUid());
+            }
+            event.setCanceled(true);
+            event.setSwingHand(false);
+            return;
+        }
+        if (hit.control() == null) return;
 
         InputConstants.Key useKey = mc.options.keyUse.getKey();
         Device useDevice = useKey.getType() == InputConstants.Type.MOUSE ? Device.MOUSE : Device.KEY;
@@ -609,7 +565,7 @@ public final class NeoForgeCabClientController {
                     useDevice,
                     useKey.getValue(),
                     hit.descriptor(),
-                    hit.controlPick(),
+                    toControlPick(mc, hit, false),
                     hit.state(),
                     gameTime,
                     NeoForgeRayPickClientHooks.physicallyDown(mc));
@@ -621,87 +577,6 @@ public final class NeoForgeCabClientController {
             event.setCanceled(true);
             event.setSwingHand(false);
         }
-    }
-
-    /** Ray-picks placed driver seats on nearby static &amp; moving custom driving consoles; sits ONLY when clicking a seat. */
-    private static boolean trySitOmniConsoleSeat(Minecraft mc) {
-        if (mc.player == null || mc.level == null) return false;
-        net.minecraft.world.phys.Vec3 eye = mc.player.getEyePosition(1.0f);
-        net.minecraft.world.phys.Vec3 look = mc.player.getViewVector(1.0f);
-        Vec ro = new Vec(eye.x, eye.y, eye.z);
-        Vec rd = new Vec(look.x, look.y, look.z);
-        double maxDist = Math.max(5.5, mc.player.blockInteractionRange() + 1.5);
-        SurfaceRay worldRay = new SurfaceRay(ro, rd);
-
-        double bestDist = maxDist;
-        BlockPos bestStaticPos = null;
-        UUID bestCarriageId = null;
-        Cell bestCarriageCell = null;
-        String bestSeatUid = null;
-
-        // 1. Static world custom driving consoles within reach
-        BlockPos center = mc.player.blockPosition();
-        int r = 5;
-        for (int dx = -r; dx <= r; dx++) {
-            for (int dy = -3; dy <= 3; dy++) {
-                for (int dz = -r; dz <= r; dz++) {
-                    BlockPos pos = center.offset(dx, dy, dz);
-                    if (NeoForgeRayPickBridge.blockEntityIfLoaded(mc.level, pos) instanceof OmniConsoleBlockEntity cbe) {
-                        var cfg = cbe.config();
-                        if (cfg.seats().isEmpty()) continue;
-                        var st = mc.level.getBlockState(pos);
-                        Direction dir = st.hasProperty(net.minecraft.world.level.block.HorizontalDirectionalBlock.FACING)
-                                ? st.getValue(net.minecraft.world.level.block.HorizontalDirectionalBlock.FACING)
-                                : Direction.NORTH;
-                        Face face = willow.train.hexie.mc.neoforge1211.omniconsole.OmniConsoleBlock.toFace(dir);
-                        var seatHit = willow.train.hexie.traincontrol.omniconsole.OmniConsoleRuntime.pickSeatWorld(
-                                cfg, face, new Cell(pos.getX(), pos.getY(), pos.getZ()), worldRay, bestDist);
-                        if (seatHit.isPresent() && seatHit.get().distance() < bestDist) {
-                            bestDist = seatHit.get().distance();
-                            bestStaticPos = pos;
-                            bestCarriageId = null;
-                            bestCarriageCell = null;
-                            bestSeatUid = seatHit.get().seat().uid();
-                        }
-                    }
-                }
-            }
-        }
-
-        // 2. Moving carriage custom driving consoles within reach
-        var selection = ClientRayPicker.query(mc, worldRay, 1.0f);
-        for (var cc : selection.carriageConsoles()) {
-            if (ConsoleKind.fromBlockPath(cc.state().blockId().path()) != ConsoleKind.OMNI) continue;
-            var cfg = OmniConsoleCabHost.extractConfig(cc.state());
-            if (cfg.seats().isEmpty()) continue;
-            RenderPose renderPose = NeoForgeConsistClientBridge.interpolatedRenderPose(cc.pose().carriageId(), 1.0f).orElse(null);
-            if (renderPose == null) continue;
-            var q = renderPose.rotation();
-            Pose pose = new Pose(renderPose.translation(), new Quat(q.x(), q.y(), q.z(), q.w()));
-            SurfaceRay localRay = worldRay.local(pose);
-            Face face = parseFace(cc.state().properties().get("facing"));
-            var seatHit = willow.train.hexie.traincontrol.omniconsole.OmniConsoleRuntime.pickSeatWorld(
-                    cfg, face, cc.cell(), localRay, bestDist);
-            if (seatHit.isPresent() && seatHit.get().distance() < bestDist) {
-                bestDist = seatHit.get().distance();
-                bestStaticPos = null;
-                bestCarriageId = cc.pose().carriageId();
-                bestCarriageCell = cc.cell();
-                bestSeatUid = seatHit.get().seat().uid();
-            }
-        }
-
-        if (bestSeatUid == null) return false;
-        if (bestStaticPos != null) {
-            willow.train.hexie.mc.neoforge1211.omniconsole.OmniConsoleNetwork.sendSitSeat(bestStaticPos, bestSeatUid);
-            return true;
-        }
-        if (bestCarriageId != null && bestCarriageCell != null) {
-            willow.train.hexie.mc.neoforge1211.omniconsole.OmniConsoleNetwork.sendSitCarriageSeat(
-                    bestCarriageId, bestCarriageCell, bestSeatUid);
-            return true;
-        }
-        return false;
     }
 
     /** exact {@code LOWEST}-priority perspective zoom ({@code 2 * atan(tan(fov / 2) / zoom)}). */
@@ -763,21 +638,15 @@ public final class NeoForgeCabClientController {
                 if (!active.inCarriage() && !SYNCED_CAB_KEYS.contains(active.key())) {
                     CONTROLLER.onServerControlState(active.key(), activeState);
                 }
-                capturedHover = pickActiveConsoleControl(mc, active, CONTROLLER.pointerMode(), activeState).orElse(null);
+                capturedHover = activeControl(mc, active, CONTROLLER.pointerMode()).orElse(null);
             }
         } else {
-            long gameTick = mc.level != null ? mc.level.getGameTime() : Long.MIN_VALUE;
-            if (gameTick != cachedHudHoverGameTick) {
-                cachedHudHoverGameTick = gameTick;
-                PointedControlHit hit = pickPointedConsoleControl(mc);
-                cachedHudControlHit = hit;
-                cachedHudEntryHit = hit == null ? findPointedEntry(mc, null) : null;
-            }
-            if (cachedHudControlHit != null) {
-                unseatedHover = cachedHudControlHit.controlPick();
-                unseatedState = cachedHudControlHit.state();
+            ConsoleHit hit = ClientRayPicker.current(mc).consoleHit();
+            if (hit != null && hit.control() != null) {
+                unseatedHover = toControlPick(mc, hit, false);
+                unseatedState = hit.state();
             } else {
-                pointedEntry = cachedHudEntryHit;
+                pointedEntry = entryForHit(mc, hit, null);
             }
         }
 
@@ -809,57 +678,15 @@ public final class NeoForgeCabClientController {
         directClickOffhand = false;
         mouseReleasedByCab = false;
         SUPPRESSED_KEYS.clear();
-        cachedEntryFrame = -1L;
-        cachedEntryHit = null;
-        cachedHudHoverGameTick = Long.MIN_VALUE;
-        cachedHudControlHit = null;
-        cachedHudEntryHit = null;
-        invalidatePointerCache();
+        ClientRayPicker.invalidate();
     }
 
-    // =========================================================================
-    // Ray Picking (Captured Pointer/Look, Unseated Hover/directClick, Pointed 'E' Entry)
-    // =========================================================================
-
-    private static Optional<ControlPick> pickActiveConsoleControl(
-            Minecraft mc, ConsoleDescriptor desc, boolean pointerMode, ControlState state) {
-        if (mc == null || mc.player == null || mc.level == null || desc == null
-                || desc.kind() == ConsoleKind.CRH2A_STANDARD) {
-            return Optional.empty();
-        }
-        SurfaceRay worldRay = buildCameraPointerRay(mc, pointerMode);
-        double reach = ClientRayPicker.REACH;
-        float partial = partialTick(mc);
-        double animTime = mc.level.getGameTime() + partial;
-        ControlSurface.Animation anim = CONTROLLER.animationFor(desc.key(), animTime);
-
-        if (desc.inCarriage()) {
-            Optional<RenderPose> poseOpt = NeoForgeConsistClientBridge.interpolatedRenderPose(desc.targetId(), partial);
-            if (poseOpt.isEmpty()) return Optional.empty();
-            if (desc.kind() == ConsoleKind.OMNI) {
-                BlockStateData bsd = NeoForgeConsistClientBridge.clientBody(desc.targetId())
-                        .map(body -> body.cells().get(desc.cell())).orElse(null);
-                ControlSurface surf = OmniConsoleCabHost.INSTANCE.surfaceGeometry(bsd);
-                return pickCustomCarriage(surf, desc.facing(), desc.cell(), poseOpt.get(), worldRay, reach, state, anim)
-                        .map(hit -> toControlPick(mc, hit, pointerMode));
-            }
-            return CabConsoleGeometry.pickCarriage(
-                    desc.kind(), desc.facing(), desc.cell(), poseOpt.get(), worldRay, reach, state, anim)
-                    .map(hit -> toControlPick(mc, hit, pointerMode));
-        }
-        BlockPos pos = NeoForgeLevelBlockSpace.toBlockPos(desc.cell());
-        if (!NeoForgeRayPickBridge.isChunkLoaded(mc.level, pos)) {
-            return Optional.empty();
-        }
-        if (desc.kind() == ConsoleKind.OMNI) {
-            BlockStateData bsd = resolveStaticCustomBlockData(mc.level, pos);
-            ControlSurface surf = OmniConsoleCabHost.INSTANCE.surfaceGeometry(bsd);
-            return CabConsoleGeometry.pickSurfaceLocal(surf, desc.facing(), desc.cell(), worldRay, reach, state, anim)
-                    .map(hit -> toControlPick(mc, hit, pointerMode));
-        }
-        return CabConsoleGeometry.pickWorld(
-                desc.kind(), desc.facing(), desc.cell(), worldRay, reach, state, anim)
-                .map(hit -> toControlPick(mc, hit, pointerMode));
+    /** Capture restricts input to its owner, without making intervening objects transparent. */
+    private static Optional<ControlPick> activeControl(Minecraft mc, ConsoleDescriptor desc, boolean pointerMode) {
+        if (mc.player == null || mc.level == null || desc == null) return Optional.empty();
+        ConsoleHit hit = ClientRayPicker.current(mc).consoleHit();
+        if (hit == null || hit.control() == null || !desc.key().equals(hit.descriptor().key())) return Optional.empty();
+        return Optional.of(toControlPick(mc, hit, pointerMode));
     }
 
     private static BlockStateData resolveStaticCustomBlockData(ClientLevel level, BlockPos pos) {
@@ -867,23 +694,6 @@ public final class NeoForgeCabClientController {
             return cbe.currentBlockStateData();
         }
         return null;
-    }
-
-    private static Optional<CabConsoleGeometry.ControlHit> pickCustomCarriage(
-            ControlSurface surface, Face facing, Cell localCell, RenderPose renderPose,
-            SurfaceRay worldRay, double reach, ControlState controls, ControlSurface.Animation anim) {
-        if (surface == null || surface.parts().isEmpty() || renderPose == null || worldRay == null) {
-            return Optional.empty();
-        }
-        var q = renderPose.rotation();
-        Pose pose = new Pose(renderPose.translation(), new Quat(q.x(), q.y(), q.z(), q.w()));
-        SurfaceRay localRay = worldRay.local(pose);
-        Optional<CabConsoleGeometry.ControlHit> localHit = CabConsoleGeometry.pickSurfaceLocal(
-                surface, facing, localCell, localRay, reach, controls, anim);
-        if (localHit.isEmpty()) return Optional.empty();
-        var hit = localHit.get();
-        return Optional.of(new CabConsoleGeometry.ControlHit(
-                hit.control(), hit.distance(), pose.transform(hit.point()), hit.blockLocalPoint(), hit.face(), localCell));
     }
 
     /** Returns live server-synced control positions for a custom driving console, or empty if not yet synced. */
@@ -897,244 +707,16 @@ public final class NeoForgeCabClientController {
         return cs != null ? cs.positions() : java.util.Map.of();
     }
 
-    private static PointedControlHit pickPointedConsoleControl(Minecraft mc) {
-        if (mc == null || mc.player == null || mc.level == null) return null;
-        float partial = partialTick(mc);
-        Vec3 eye = playerRenderEye(mc, partial);
-        Vec3 look = mc.player.getViewVector(partial);
-        if (cachedControlFrame == pointerFrameId
-                && cachedControlNativeHit == mc.hitResult
-                && eye.equals(cachedControlEye)
-                && look.equals(cachedControlLook)) {
-            return cachedControlHit;
-        }
-        cachedControlFrame = pointerFrameId;
-        cachedControlNativeHit = mc.hitResult;
-        cachedControlEye = eye;
-        cachedControlLook = look;
-        cachedControlHit = computePointedConsoleControl(mc, eye, look, partial);
-        return cachedControlHit;
+    private static PointedEntryCandidate entryForHit(Minecraft mc, ConsoleHit hit, Integer entryKey) {
+        if (hit == null || hit.seatUid() != null) return null;
+        var desc = hit.descriptor();
+        return CONTROLLER.entryAtHit(desc, hit.point(), hit.distance(), entryKey,
+                unseatedValidity(mc.level, desc.inCarriage(), desc.targetId(), desc.cell(),
+                        NeoForgeLevelBlockSpace.toBlockPos(desc.cell()), desc.kind(), hit.point()),
+                () -> isUnseatedCaptureAllowed(Minecraft.getInstance()));
     }
 
-    private static PointedControlHit computePointedConsoleControl(Minecraft mc, Vec3 eye, Vec3 look, float partial) {
-        SurfaceRay worldRay = NeoForgeRayPickBridge.toSurfaceRay(eye, look);
-        if (worldRay == null) return null;
-        double reach = ClientRayPicker.REACH;
-
-        var selection = ClientRayPicker.query(mc, worldRay, partial);
-        double bestDist = reach;
-        PointedControlHit best = null;
-        double animTime = mc.level.getGameTime() + partial;
-        for (var cc : selection.carriageConsoles()) {
-            var pose = cc.pose();
-            Cell cell = cc.cell();
-            Face face = parseFace(cc.state().properties().get("facing"));
-            ConsoleKind kind = ConsoleKind.fromBlockPath(cc.state().blockId().path());
-            if (kind == null || kind == ConsoleKind.CRH2A_STANDARD) continue;
-            RenderPose renderPose = NeoForgeConsistClientBridge.interpolatedRenderPose(pose.carriageId(), partial).orElse(null);
-            if (renderPose == null) continue;
-            ConsoleDescriptor desc = new ConsoleDescriptor(
-                    true, pose.trainId(), pose.carriageId(), cell, face, kind, false);
-            ControlState state = CONTROLLER.controlStateFor(desc);
-            ControlSurface.Animation anim = CONTROLLER.animationFor(desc.key(), animTime);
-
-            Optional<CabConsoleGeometry.ControlHit> hitOpt = (kind == ConsoleKind.OMNI)
-                    ? pickCustomCarriage(OmniConsoleCabHost.INSTANCE.surfaceGeometry(cc.state()),
-                            face, cell, renderPose, worldRay, bestDist, state, anim)
-                    : CabConsoleGeometry.pickCarriage(
-                            kind, face, cell, renderPose, worldRay, bestDist, state, anim);
-            if (hitOpt.isEmpty()) continue;
-
-            CabConsoleGeometry.ControlHit hit = hitOpt.get();
-            if (selection.blocksControl(pose.carriageId(), cell, hit.distance())) continue;
-
-            if (hit.distance() < bestDist) {
-                bestDist = hit.distance();
-                best = new PointedControlHit(desc, toControlPick(mc, hit, false), state, hit.distance());
-            }
-        }
-
-        ClientLevel level = mc.level;
-        List<BlockPos> worldConsoles = selection.worldConsoles();
-        if (!worldConsoles.isEmpty()) {
-            String dimId = level.dimension().location().toString();
-            for (int wi = 0, wn = worldConsoles.size(); wi < wn; wi++) {
-                BlockPos pos = worldConsoles.get(wi);
-                BlockState state = level.getBlockState(pos);
-                ConsoleKind kind = NeoForgeRayPickBridge.resolveConsoleKind(state);
-                if (kind == null || kind == ConsoleKind.CRH2A_STANDARD) continue;
-
-                Cell cell = new Cell(pos.getX(), pos.getY(), pos.getZ());
-                Face face = horizontalFacing(state);
-                UUID benchTrainId = CabServerSessionManager.ConsoleKey.benchTrainId(dimId, cell);
-                ConsoleDescriptor desc = new ConsoleDescriptor(
-                        false, benchTrainId, CabCaptureController.NO_CARRIAGE, cell, face, kind, false);
-                ControlState cs = resolveStaticWorldControlState(level, pos, cell, kind, desc);
-                ControlSurface.Animation anim = CONTROLLER.animationFor(desc.key(), animTime);
-
-                Optional<CabConsoleGeometry.ControlHit> hitOpt = (kind == ConsoleKind.OMNI)
-                        ? CabConsoleGeometry.pickSurfaceLocal(
-                                OmniConsoleCabHost.INSTANCE.surfaceGeometry(resolveStaticCustomBlockData(level, pos)),
-                                face, cell, worldRay, bestDist, cs, anim)
-                        : CabConsoleGeometry.pickWorld(kind, face, cell, worldRay, bestDist, cs, anim);
-                if (hitOpt.isEmpty()) continue;
-
-                CabConsoleGeometry.ControlHit hit = hitOpt.get();
-                if (selection.blocksControl(null, cell, hit.distance())) continue;
-                if (hit.distance() < bestDist) {
-                    bestDist = hit.distance();
-                    best = new PointedControlHit(desc, toControlPick(mc, hit, false), cs, hit.distance());
-                }
-            }
-        }
-        return best;
-    }
-
-    /**
-     * Resolves nearest uncaptured {@link willow.train.hexie.base.picking.ControlInputLayout.Entry}
-     * (Directive 6 Item 1): passing {@code entryKey == 'E'} searches capture entry bounds; passing
-     * {@code entryKey == null} searches entry presentation hints only.
-     */
-    private static PointedEntryCandidate findPointedEntry(Minecraft mc, Integer entryKey) {
-        if (mc == null || mc.player == null || mc.level == null) return null;
-        if (entryKey != null && entryKey != CabControlLayouts.ENTRY_KEY) return null;
-        float partial = partialTick(mc);
-        Vec3 eye = playerRenderEye(mc, partial);
-        Vec3 look = mc.player.getViewVector(partial);
-        if (entryKey == null && cachedEntryFrame == pointerFrameId
-                && eye.equals(cachedEntryEye) && look.equals(cachedEntryLook)) {
-            return cachedEntryHit;
-        }
-        SurfaceRay worldRay = NeoForgeRayPickBridge.toSurfaceRay(eye, look);
-        if (worldRay == null) return null;
-        double reach = ClientRayPicker.REACH;
-
-        var selection = ClientRayPicker.query(mc, worldRay, partial);
-        PointedControlHit controlSelection = pickPointedConsoleControl(mc);
-        PointedEntryCandidate nearest = null;
-        ClientLevel capturedLevel = mc.level;
-        for (var cc : selection.carriageConsoles()) {
-            var pose = cc.pose();
-            Cell cell = cc.cell();
-            Face face = parseFace(cc.state().properties().get("facing"));
-            ConsoleKind kind = ConsoleKind.fromBlockPath(cc.state().blockId().path());
-            if (kind == null || kind == ConsoleKind.CRH2A_STANDARD) continue;
-            Pose spatialPose = NeoForgeConsistClientBridge.interpolatedSpatialPose(pose.carriageId(), partial).orElse(null);
-            if (spatialPose == null) continue;
-            ConsoleDescriptor desc = new ConsoleDescriptor(
-                    true, pose.trainId(), pose.carriageId(), cell, face, kind, false);
-            boolean simple = CONTROLLER.isSimpleMode(desc.key(), false);
-
-            Optional<PointedEntryCandidate> pickedOpt = (kind == ConsoleKind.OMNI)
-                    ? CabCaptureController.pickPointedEntry(
-                            desc, CabControlLayouts.createInputLayout(OmniConsoleCabHost.INSTANCE, cc.state(), simple),
-                            simple, worldRay, reach, spatialPose, entryKey, null, null)
-                    : CabCaptureController.pickPointedEntry(
-                            desc, simple, worldRay, reach, spatialPose, entryKey, null, null);
-            if (pickedOpt.isEmpty()) continue;
-
-            PointedEntryCandidate raw = pickedOpt.get();
-            if (selection.blocksControl(pose.carriageId(), cell, raw.distance())) continue;
-            if (controlSelection != null && !controlSelection.descriptor().key().equals(desc.key())
-                    && controlSelection.distance() < raw.distance()) {
-                continue;
-            }
-            if (nearest == null || raw.distance() < nearest.distance()) {
-                nearest = new PointedEntryCandidate(
-                        raw.descriptor(),
-                        raw.layout(),
-                        raw.simple(),
-                        raw.entry(),
-                        raw.distance(),
-                        raw.hitPoint(),
-                        raw.blockLocalPoint(),
-                        unseatedValidity(capturedLevel, true, pose.carriageId(), cell,
-                                NeoForgeLevelBlockSpace.toBlockPos(cell), kind, raw.hitPoint()),
-                        () -> isUnseatedCaptureAllowed(Minecraft.getInstance()));
-            }
-        }
-
-        List<BlockPos> worldConsoles = selection.worldConsoles();
-        if (!worldConsoles.isEmpty()) {
-            String dimId = capturedLevel.dimension().location().toString();
-            for (int wi = 0, wn = worldConsoles.size(); wi < wn; wi++) {
-                BlockPos pos = worldConsoles.get(wi);
-                BlockState state = capturedLevel.getBlockState(pos);
-                ConsoleKind kind = NeoForgeRayPickBridge.resolveConsoleKind(state);
-                if (kind == null || kind == ConsoleKind.CRH2A_STANDARD) continue;
-
-                Cell cell = new Cell(pos.getX(), pos.getY(), pos.getZ());
-                Face face = horizontalFacing(state);
-                UUID benchTrainId = CabServerSessionManager.ConsoleKey.benchTrainId(dimId, cell);
-                ConsoleDescriptor desc = new ConsoleDescriptor(
-                        false, benchTrainId, CabCaptureController.NO_CARRIAGE, cell, face, kind, false);
-                boolean simple = CONTROLLER.isSimpleMode(desc.key(), false);
-
-                Optional<PointedEntryCandidate> pickedOpt;
-                if (kind == ConsoleKind.OMNI) {
-                    BlockStateData customBsd = resolveStaticCustomBlockData(capturedLevel, pos);
-                    pickedOpt = CabCaptureController.pickPointedEntry(
-                            desc, CabControlLayouts.createInputLayout(OmniConsoleCabHost.INSTANCE, customBsd, simple),
-                            simple, worldRay, reach, (Pose) null, entryKey, null, null);
-                } else {
-                    pickedOpt = CabCaptureController.pickPointedEntry(
-                            desc, simple, worldRay, reach, (Pose) null, entryKey, null, null);
-                }
-                if (pickedOpt.isEmpty()) continue;
-
-                PointedEntryCandidate raw = pickedOpt.get();
-                if (selection.blocksControl(null, cell, raw.distance())) continue;
-                if (controlSelection != null && !controlSelection.descriptor().key().equals(desc.key())
-                        && controlSelection.distance() < raw.distance()) {
-                    continue;
-                }
-                if (nearest == null || raw.distance() < nearest.distance()) {
-                    nearest = new PointedEntryCandidate(
-                            raw.descriptor(),
-                            raw.layout(),
-                            raw.simple(),
-                            raw.entry(),
-                            raw.distance(),
-                            raw.hitPoint(),
-                            raw.blockLocalPoint(),
-                            unseatedValidity(capturedLevel, false, CabCaptureController.NO_CARRIAGE,
-                                    cell, pos, kind, raw.hitPoint()),
-                            () -> isUnseatedCaptureAllowed(Minecraft.getInstance()));
-                }
-            }
-        }
-        if (entryKey == null) {
-            cachedEntryFrame = pointerFrameId;
-            cachedEntryEye = eye;
-            cachedEntryLook = look;
-            cachedEntryHit = nearest;
-        }
-        return nearest;
-    }
-
-    private static SurfaceRay buildCameraPointerRay(Minecraft mc, boolean pointerMode) {
-        var camera = mc.gameRenderer.getMainCamera();
-        Window window = mc.getWindow();
-        Vec3 camPos = camera.getPosition();
-        var q = camera.rotation();
-        return CabCaptureController.pointerRay(
-                new Vec(camPos.x, camPos.y, camPos.z),
-                new Quat(q.x, q.y, q.z, q.w),
-                pointerMode,
-                mc.mouseHandler.xpos(),
-                mc.mouseHandler.ypos(),
-                window.getScreenWidth(),
-                window.getScreenHeight(),
-                window.getWidth(),
-                window.getHeight(),
-                CONTROLLER.renderedFovDegrees());
-    }
-
-    private static ControlPick toControlPick(Minecraft mc, CabConsoleGeometry.ControlHit hit, boolean pointerMode) {
-        Vec hostSpacePoint = new Vec(
-                hit.cell().x() + hit.blockLocalPoint().x(),
-                hit.cell().y() + hit.blockLocalPoint().y(),
-                hit.cell().z() + hit.blockLocalPoint().z());
+    private static ControlPick toControlPick(Minecraft mc, ConsoleHit hit, boolean pointerMode) {
         Window window = mc.getWindow();
         int guiW = Math.max(1, window.getGuiScaledWidth());
         int guiH = Math.max(1, window.getGuiScaledHeight());
@@ -1144,27 +726,14 @@ public final class NeoForgeCabClientController {
                 && h.dragSpec().axis() == BlockControl.Handle.DragAxis.HORIZONTAL;
         double anchor = horizontal ? normX * guiW : normY * guiH;
         int extent = horizontal ? guiW : guiH;
-        return new ControlPick(hit.control(), hostSpacePoint, anchor, extent, normX, normY);
+        return new ControlPick(hit.control(), hit.point(), anchor, extent, normX, normY);
     }
 
     // =========================================================================
     // Validity, State Resolution & Mouse/Key Helpers
     // =========================================================================
 
-    private static StaticWorldGeometricPickTarget.ConsolePoseState resolveStaticConsolePose(
-            ClientLevel level, BlockPos pos, BlockState state, ConsoleKind kind, float partialTick) {
-        Cell cell = NeoForgeLevelBlockSpace.toCell(pos);
-        String dimId = level.dimension().location().toString();
-        UUID benchTrainId = CabServerSessionManager.ConsoleKey.benchTrainId(dimId, cell);
-        Face face = horizontalFacing(state);
-        ConsoleDescriptor desc = new ConsoleDescriptor(
-                false, benchTrainId, CabCaptureController.NO_CARRIAGE, cell, face, kind, false);
-        ControlState cs = resolveStaticWorldControlState(level, pos, cell, kind, desc);
-        ControlSurface.Animation anim = CONTROLLER.animationFor(desc.key(), level.getGameTime() + partialTick);
-        return new StaticWorldGeometricPickTarget.ConsolePoseState(cs, anim);
-    }
-
-    private static ControlState controlStateForConsole(Minecraft mc, ConsoleDescriptor desc) {
+    public static ControlState controlStateForConsole(Minecraft mc, ConsoleDescriptor desc) {
         if (desc == null) return ControlState.EMPTY;
         if (!desc.inCarriage() && mc != null && mc.level != null) {
             BlockPos pos = NeoForgeLevelBlockSpace.toBlockPos(desc.cell());
@@ -1510,8 +1079,7 @@ public final class NeoForgeCabClientController {
         public Optional<ControlPick> resolveInteractPick(ConsoleDescriptor descriptor, boolean pointerMode, ControlState state) {
             Minecraft mc = Minecraft.getInstance();
             if (mc == null) return Optional.empty();
-            ControlState effectiveState = controlStateForConsole(mc, descriptor);
-            return pickActiveConsoleControl(mc, descriptor, pointerMode, effectiveState);
+            return activeControl(mc, descriptor, pointerMode);
         }
 
         @Override

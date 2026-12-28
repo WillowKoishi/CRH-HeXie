@@ -118,10 +118,7 @@ public final class OmniConsoleVisualEmitter {
                         Optional.empty(), List.of(deskRef), InstanceParams.DEFAULT));
             }
         } else {
-            List<DeskTriangle> rawTris = OmniConsoleMeshLibrary.resolveDeskTriangles(cfg, customMeshLookup);
-            List<DeskTriangle> finalTris = cfg.hasDmi()
-                    ? OmniConsoleCutoutBuilder.carveDmiCutouts(rawTris, cfg)
-                    : rawTris;
+            List<DeskTriangle> finalTris = OmniConsoleMeshLibrary.visibleDeskTriangles(cfg, customMeshLookup);
             String geomId = "hexie:omni_desk_" + Long.toUnsignedString(deskGroupId, 16) + "_" + Long.toUnsignedString(deskRevision, 16);
             ProceduralMeshSpec mesh = OmniConsoleCutoutBuilder.buildDeskProceduralMesh(
                     geomId, deskRevision, diskCacheableMesh, finalTris, facing);

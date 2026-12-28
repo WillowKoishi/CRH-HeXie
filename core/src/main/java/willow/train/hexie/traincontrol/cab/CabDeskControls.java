@@ -13,6 +13,7 @@ import willow.train.hexie.base.picking.ControlState;
 import willow.train.hexie.base.space.BlockStateData;
 import willow.train.hexie.base.text.TextSpec;
 import willow.train.hexie.traincontrol.cab.DrivingConsoleVisualEmitter.ConsoleKind;
+import willow.train.hexie.traincontrol.omniconsole.OmniConsoleCabHost.OmniHandleControl;
 
 /**
  * Pure-Java 1:1 port of legacy HeXie {@code CabDeskControls} with authoritative
@@ -68,7 +69,8 @@ public final class CabDeskControls {
         if (surface.control(cid) == null) return null;
         ControlInput normalized = CabControlLayouts.normalizeInput(host, block, current, input);
         if (normalized == null) return null;
-        CabState after = operateControls(host, block, cid, normalized.value(), current, speedMps);
+        CabState after = normalized.hasCommand()
+                ? operateControls(host, block, cid, normalized.value(), current, speedMps) : current;
         if (after == null) return null;
         boolean modeChanged = current.simple() != after.simple() || current.automatic() != after.automatic();
         CabState updated = after.withApproach(!modeChanged && hasApproachHeld(input.held()));
@@ -120,9 +122,13 @@ public final class CabDeskControls {
         }
         if (target == null) return null;
         CabTrainControl effectiveDesk = desk != null ? desk : CabTrainControl.NONE;
-        Integer value = resolveControlValue(target, current.surface(effectiveDesk), input);
+        ControlState surface = current.surface(effectiveDesk);
+        Integer value = resolveControlValue(target, surface, input);
         if (value == null) return null;
-        CabState after = operateControls(controls, effectiveDesk, cid, value, current, speedMps);
+        boolean stationaryRelease = input.kind() == ControlInput.Kind.RELEASE_HANDLE
+                && target instanceof OmniHandleControl handle && value == handle.notch(surface);
+        CabState after = stationaryRelease ? current
+                : operateControls(controls, effectiveDesk, cid, value, current, speedMps);
         if (after == null) return null;
         boolean modeChanged = current.simple() != after.simple() || current.automatic() != after.automatic();
         CabState updated = after.withApproach(!modeChanged && hasApproachHeld(input.held()));

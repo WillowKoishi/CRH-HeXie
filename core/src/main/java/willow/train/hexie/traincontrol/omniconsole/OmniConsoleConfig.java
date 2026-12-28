@@ -57,6 +57,8 @@ public record OmniConsoleConfig(
     public static final int MAX_CONSOLE_NAME_LENGTH = 48;
 
     public static final int MAX_SEATS = 4;
+    /** Conservative broad phase for both world and carriage indices. Includes offsets, rotation and part size. */
+    public static final double PICK_PADDING = 8.0;
     public static final int MIN_NOTCHES = 2;
     public static final int MAX_NOTCHES = 17;
     public static final int SABLE_CHANNEL_COUNT = 16;

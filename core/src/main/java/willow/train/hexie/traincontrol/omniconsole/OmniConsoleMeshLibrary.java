@@ -64,6 +64,13 @@ public final class OmniConsoleMeshLibrary {
         return builtinDeskTriangles(OmniConsoleCatalog.deskStyle(config.deskStyleId()));
     }
 
+    /** Picking and rendering must agree about the openings cut for mounted displays. */
+    public static List<DeskTriangle> visibleDeskTriangles(
+            OmniConsoleConfig config, Function<String, WorkbenchMeshData> customMeshLookup) {
+        var raw = resolveDeskTriangles(config, customMeshLookup);
+        return config.hasDmi() ? OmniConsoleCutoutBuilder.carveDmiCutouts(raw, config) : raw;
+    }
+
     public static List<DeskTriangle> builtinDeskTriangles(OmniConsoleCatalog.DeskStyleDef style) {
         if (style == null || style.customModel() || style.meshId().isEmpty()) {
             return List.of();

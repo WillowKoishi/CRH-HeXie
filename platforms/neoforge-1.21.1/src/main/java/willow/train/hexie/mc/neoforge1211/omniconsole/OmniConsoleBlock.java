@@ -6,7 +6,6 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.InteractionHand;
-import net.minecraft.world.InteractionResult;
 import net.minecraft.world.ItemInteractionResult;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.ItemStack;
@@ -26,11 +25,9 @@ import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.shapes.CollisionContext;
 import net.minecraft.world.phys.shapes.VoxelShape;
-import net.minecraft.world.phys.Vec3;
 import willow.train.hexie.base.spatial.model.Cell;
 import willow.train.hexie.base.spatial.model.Face;
 import willow.train.hexie.base.spatial.model.Vec;
-import willow.train.hexie.base.picking.SurfaceRay;
 import willow.train.hexie.mc.neoforge1211.base.HexieSeatEntity;
 import willow.train.hexie.mc.neoforge1211.base.NeoForgeBaseRegistries;
 import willow.train.hexie.mc.neoforge1211.compat.OmniConsoleCompatHooks;
@@ -106,7 +103,7 @@ public final class OmniConsoleBlock extends HorizontalDirectionalBlock implement
         if (player.isSpectator()) {
             return ItemInteractionResult.PASS_TO_DEFAULT_BLOCK_INTERACTION;
         }
-        // The cutter uses Item.useOn. A mounted seat must not consume its click first.
+        // Let the cutter handle the click in Item.useOn.
         if (OmniConsoleCompatHooks.isWiringTool(stack)) {
             return ItemInteractionResult.SKIP_DEFAULT_BLOCK_INTERACTION;
         }
@@ -117,40 +114,9 @@ public final class OmniConsoleBlock extends HorizontalDirectionalBlock implement
             }
             return ItemInteractionResult.sidedSuccess(level.isClientSide);
         }
+        // The client sends a dedicated seat request only when the seat wins the shared pick.
+        // A vanilla hit on the desk must not retry that selection.
         return ItemInteractionResult.PASS_TO_DEFAULT_BLOCK_INTERACTION;
-    }
-
-    /**
-     * Only sits the player when right-clicking directly on a placed driver seat belonging to this console;
-     * clicking the desk body itself NEVER auto-sits.
-     */
-    @Override
-    protected InteractionResult useWithoutItem(BlockState state, Level level, BlockPos pos,
-                                               Player player, BlockHitResult hit) {
-        if (player.isShiftKeyDown() || player.isSpectator()) {
-            return InteractionResult.PASS;
-        }
-        if (!(level.getBlockEntity(pos) instanceof OmniConsoleBlockEntity be)) {
-            return InteractionResult.PASS;
-        }
-        OmniConsoleConfig cfg = be.config();
-        if (cfg.seats().isEmpty()) {
-            return InteractionResult.PASS;
-        }
-        Direction facing = state.getValue(FACING);
-        Vec3 eye = player.getEyePosition();
-        Vec3 look = player.getLookAngle();
-        var picked = OmniConsoleRuntime.pickSeatWorld(
-                cfg, toFace(facing), new Cell(pos.getX(), pos.getY(), pos.getZ()),
-                new SurfaceRay(new Vec(eye.x, eye.y, eye.z), new Vec(look.x, look.y, look.z)), 6.5);
-        if (picked.isEmpty()) {
-            return InteractionResult.PASS;
-        }
-        if (level.isClientSide) {
-            return InteractionResult.SUCCESS;
-        }
-        return sitPlayerOnPlacedSeat(level, pos, facing, cfg, picked.get().seat().uid(), player)
-                ? InteractionResult.SUCCESS : InteractionResult.PASS;
     }
 
     /** Mounts {@code player} onto the exact placed driver seat {@code seatUid} of a static console. */

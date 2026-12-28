@@ -23,14 +23,11 @@ import willow.train.hexie.base.picking.ControlInputLayout.View;
 import willow.train.hexie.base.picking.ControlState;
 import willow.train.hexie.base.picking.SliderTrack;
 import willow.train.hexie.base.picking.SurfaceRay;
-import willow.train.hexie.base.spatial.model.AABB;
 import willow.train.hexie.base.spatial.model.Cell;
 import willow.train.hexie.base.spatial.model.Face;
-import willow.train.hexie.base.spatial.model.Pose;
 import willow.train.hexie.base.spatial.model.Quat;
 import willow.train.hexie.base.spatial.model.Vec;
 import willow.train.hexie.base.text.TextSpec;
-import willow.train.hexie.render.RenderPose;
 import willow.train.hexie.traincontrol.cab.DrivingConsoleVisualEmitter.ConsoleKind;
 import willow.train.hexie.traincontrol.cab.DrivingConsoleVisualEmitter.HandleState;
 import willow.train.hexie.traincontrol.cab.DrivingConsoleVisualEmitter.VisualTravelTracker;
@@ -213,7 +210,7 @@ public final class CabCaptureController {
         }
     }
 
-    /** Result of intersecting a player's interaction ray with a declared {@link ControlInputLayout.Entry}. */
+    /** Visible console hit within a declared {@link ControlInputLayout.Entry}. */
     public record PointedEntryCandidate(
             ConsoleDescriptor descriptor,
             ControlInputLayout layout,
@@ -1457,91 +1454,20 @@ public final class CabCaptureController {
         return Optional.of(drag.caption());
     }
 
-    /**
-     * Tests a world-space ray against {@code descriptor}'s declared {@link ControlInputLayout.Entry} regions
-     * (for both static world consoles and moving carriages via {@code carriagePoseOrNull}).
-     * Passing {@code entryKey == null} queries presentation hints only (skipping empty hints, verbatim
-     * {@code SurfacePointerQuery.java:83-84}); passing a key code (e.g. {@code 'E'}) matches that entry key.
-     */
-    public static Optional<PointedEntryCandidate> pickPointedEntry(
-            ConsoleDescriptor descriptor,
-            boolean simple,
-            SurfaceRay worldRay,
-            double reach,
-            Pose carriagePoseOrNull,
-            Integer entryKey,
-            BooleanSupplier validityCheck,
-            BooleanSupplier canCaptureCheck) {
-        Objects.requireNonNull(descriptor, "descriptor");
-        ControlInputLayout layout = CabControlLayouts.forConsole(descriptor.kind(), descriptor.facing(), simple);
-        return pickPointedEntry(descriptor, layout, simple, worldRay, reach, carriagePoseOrNull,
-                entryKey, validityCheck, canCaptureCheck);
-    }
-
-    /** Convenience overload accepting an API-6 {@link RenderPose} for moving carriages. */
-    public static Optional<PointedEntryCandidate> pickPointedEntry(
-            ConsoleDescriptor descriptor,
-            boolean simple,
-            SurfaceRay worldRay,
-            double reach,
-            RenderPose carriageRenderPoseOrNull,
-            Integer entryKey,
-            BooleanSupplier validityCheck,
-            BooleanSupplier canCaptureCheck) {
-        Pose pose = toRigidPose(carriageRenderPoseOrNull);
-        return pickPointedEntry(descriptor, simple, worldRay, reach, pose, entryKey, validityCheck, canCaptureCheck);
-    }
-
-    /** Overload accepting an explicit {@link ControlInputLayout} (e.g. custom blocks or unit tests with hints). */
-    public static Optional<PointedEntryCandidate> pickPointedEntry(
-            ConsoleDescriptor descriptor,
-            ControlInputLayout layout,
-            boolean simple,
-            SurfaceRay worldRay,
-            double reach,
-            Pose carriagePoseOrNull,
-            Integer entryKey,
-            BooleanSupplier validityCheck,
-            BooleanSupplier canCaptureCheck) {
-        Objects.requireNonNull(descriptor, "descriptor");
-        Objects.requireNonNull(layout, "layout");
-        if (worldRay == null || !Double.isFinite(reach) || reach <= 0.0 || layout.pointedEntries().isEmpty()) {
-            return Optional.empty();
-        }
-        SurfaceRay hostRay = carriagePoseOrNull != null ? worldRay.local(carriagePoseOrNull) : worldRay;
+    /** Validate the actual visible point selected by the client. Entry regions are not solid targets. */
+    public PointedEntryCandidate entryAtHit(ConsoleDescriptor descriptor, Vec hitPoint, double distance,
+                                             Integer entryKey, BooleanSupplier validity, BooleanSupplier canCapture) {
+        boolean simple = isSimpleMode(descriptor.key(), false);
+        ControlInputLayout layout = resolveLayoutFor(descriptor, simple);
         Cell cell = descriptor.cell();
-        PointedEntryCandidate nearest = null;
-        for (ControlInputLayout.Entry entry : layout.pointedEntries()) {
-            if (entryKey != null && entry.key() != entryKey) {
-                continue;
-            }
-            if (entryKey == null && entry.hint().isEmpty()) {
-                continue;
-            }
-            RayHit clipped = clipEntryBounds(entry.bounds(), cell, hostRay, reach);
-            if (clipped == null) {
-                continue;
-            }
-            Vec blockLocal = new Vec(
-                    clipped.point.x() - cell.x(),
-                    clipped.point.y() - cell.y(),
-                    clipped.point.z() - cell.z());
-            if (!CabControlLayouts.canEnter(layout, entry.key(), blockLocal)) {
-                continue;
-            }
-            if (layout == CabControlLayouts.forConsole(descriptor.kind(), descriptor.facing(), simple)
-                    && !CabConsoleGeometry.canEnter(descriptor.kind(), descriptor.facing(), blockLocal)) {
-                continue;
-            }
-            Vec worldHit = carriagePoseOrNull != null ? carriagePoseOrNull.transform(clipped.point) : clipped.point;
-            double distance = worldHit.subtract(worldRay.origin()).length();
-            if (distance <= reach + 1e-6 && (nearest == null || distance < nearest.distance())) {
-                nearest = new PointedEntryCandidate(
-                        descriptor.withSeated(false), layout, simple, entry, distance,
-                        clipped.point, blockLocal, validityCheck, canCaptureCheck);
-            }
+        Vec local = hitPoint.subtract(new Vec(cell.x(), cell.y(), cell.z()));
+        for (var entry : layout.pointedEntries()) {
+            if (entryKey != null ? entry.key() != entryKey : entry.hint().isEmpty()) continue;
+            if (!CabControlLayouts.canEnter(layout, entry.key(), local)) continue;
+            return new PointedEntryCandidate(descriptor.withSeated(false), layout, simple, entry,
+                    distance, hitPoint, local, validity, canCapture);
         }
-        return Optional.ofNullable(nearest);
+        return null;
     }
 
     // =========================================================================
@@ -1729,70 +1655,6 @@ public final class CabCaptureController {
             case NORTH, EAST, SOUTH, WEST -> facing;
             default -> Face.NORTH;
         };
-    }
-
-    private static Pose toRigidPose(RenderPose renderPose) {
-        if (renderPose == null) return null;
-        var q = renderPose.rotation();
-        return new Pose(renderPose.translation(), new Quat(q.x(), q.y(), q.z(), q.w()));
-    }
-
-    private record RayHit(double distance, Vec point) {}
-
-    /** Exact Kay-Kajiya slab intersection matching MC {@code AABB.clip(from, to)} (returning origin when inside). */
-    private static RayHit clipEntryBounds(AABB blockLocalBounds, Cell cell, SurfaceRay hostRay, double reach) {
-        Vec origin = hostRay.origin();
-        Vec dir = hostRay.direction();
-        double lenSq = dir.lengthSquared();
-        if (!Double.isFinite(origin.lengthSquared()) || !Double.isFinite(lenSq) || lenSq <= 0.0) {
-            return null;
-        }
-        double minX = blockLocalBounds.minX() + cell.x();
-        double minY = blockLocalBounds.minY() + cell.y();
-        double minZ = blockLocalBounds.minZ() + cell.z();
-        double maxX = blockLocalBounds.maxX() + cell.x();
-        double maxY = blockLocalBounds.maxY() + cell.y();
-        double maxZ = blockLocalBounds.maxZ() + cell.z();
-
-        if (origin.x() >= minX && origin.x() <= maxX
-                && origin.y() >= minY && origin.y() <= maxY
-                && origin.z() >= minZ && origin.z() <= maxZ) {
-            return new RayHit(0.0, origin);
-        }
-
-        Vec unit = dir.scale(1.0 / Math.sqrt(lenSq));
-        double[] mins = {minX, minY, minZ};
-        double[] maxs = {maxX, maxY, maxZ};
-        double[] o = {origin.x(), origin.y(), origin.z()};
-        double[] d = {unit.x(), unit.y(), unit.z()};
-
-        double tMin = 0.0;
-        double tMax = reach;
-        for (int axis = 0; axis < 3; axis++) {
-            if (Math.abs(d[axis]) < 1e-12) {
-                if (o[axis] < mins[axis] || o[axis] > maxs[axis]) {
-                    return null;
-                }
-            } else {
-                double inv = 1.0 / d[axis];
-                double t1 = (mins[axis] - o[axis]) * inv;
-                double t2 = (maxs[axis] - o[axis]) * inv;
-                if (t1 > t2) {
-                    double tmp = t1;
-                    t1 = t2;
-                    t2 = tmp;
-                }
-                if (t1 > tMin) tMin = t1;
-                if (t2 < tMax) tMax = t2;
-                if (tMin > tMax) {
-                    return null;
-                }
-            }
-        }
-        if (tMin < 0.0 || tMin > reach) {
-            return null;
-        }
-        return new RayHit(tMin, origin.add(unit.scale(tMin)));
     }
 
     private ControlInputLayout resolveLayoutFor(ConsoleDescriptor descriptor, boolean simple) {

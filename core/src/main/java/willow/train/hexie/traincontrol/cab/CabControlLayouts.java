@@ -500,8 +500,14 @@ public final class CabControlLayouts {
             if (!(control instanceof BlockControl.Handle handle) || !handle.hasSpringReturn() || input.value() != 0) {
                 return null;
             }
-            int value = handle.releasedNotch(handle.notch(host.surfaceState(block, state)));
+            int notch = handle.notch(host.surfaceState(block, state));
+            int value = handle.releasedNotch(notch);
             if (!handle.validNotches().contains(value)) return null;
+            // Another desk may have synchronized a stable detent during this drag.
+            // Releasing it must not submit its approximate value as a new driver command.
+            if (value == notch && handle instanceof OmniConsoleCabHost.OmniHandleControl) {
+                return new ControlInput("", 0, ControlInput.Kind.NONE, input.held());
+            }
             return new ControlInput(input.controlId(), value, ControlInput.Kind.SET, input.held());
         }
         if (input.kind() == ControlInput.Kind.STEP) {
