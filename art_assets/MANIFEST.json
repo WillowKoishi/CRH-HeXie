@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
-  "generated_date": "2026-12-26",
+  "generated_date": "2026-12-29",
   "default_art_license": "GPL-3.0-only",
   "summary": {
-    "total_manifest_entries": 606,
+    "total_manifest_entries": 634,
     "timelapse_frame_count": 1265,
     "claimed_runtime_exports": 1200,
     "status_counts": {
-      "exported": 288,
-      "wip_unexported": 293,
+      "exported": 289,
+      "wip_unexported": 320,
       "reference": 15,
       "timelapse": 1,
       "export_script": 1,
@@ -7994,6 +7994,190 @@
       "notes": "Unexported working source, intermediate texture, or superseded revision in art_assets/."
     },
     {
+      "source": "art_assets/normal_speed_carriage/carriage25k/25G手动塞拉门.png",
+      "license": "GPL-3.0-only",
+      "status": "wip_unexported",
+      "match_basis": "unmatched",
+      "export_method": "none",
+      "exports": [],
+      "notes": "25K carriage working source; no confirmed runtime export."
+    },
+    {
+      "source": "art_assets/normal_speed_carriage/carriage25k/25k下厢板1.png",
+      "license": "GPL-3.0-only",
+      "status": "wip_unexported",
+      "match_basis": "unmatched",
+      "export_method": "none",
+      "exports": [],
+      "notes": "25K carriage working source; no confirmed runtime export."
+    },
+    {
+      "source": "art_assets/normal_speed_carriage/carriage25k/25k下厢板2.png",
+      "license": "GPL-3.0-only",
+      "status": "wip_unexported",
+      "match_basis": "unmatched",
+      "export_method": "none",
+      "exports": [],
+      "notes": "25K carriage working source; no confirmed runtime export."
+    },
+    {
+      "source": "art_assets/normal_speed_carriage/carriage25k/carriage25g_all.bbmodel",
+      "license": "GPL-3.0-only",
+      "status": "wip_unexported",
+      "match_basis": "unmatched",
+      "export_method": "none",
+      "exports": [],
+      "notes": "25K carriage working source; no confirmed runtime export."
+    },
+    {
+      "source": "art_assets/normal_speed_carriage/carriage25k/carriage25k_ac_kld29kld40.png",
+      "license": "GPL-3.0-only",
+      "status": "wip_unexported",
+      "match_basis": "unmatched",
+      "export_method": "none",
+      "exports": [],
+      "notes": "25K carriage working source; no confirmed runtime export."
+    },
+    {
+      "source": "art_assets/normal_speed_carriage/carriage25k/carriage25k_all.bbmodel",
+      "license": "GPL-3.0-only",
+      "status": "wip_unexported",
+      "match_basis": "unmatched",
+      "export_method": "none",
+      "exports": [],
+      "notes": "25K carriage working source; no confirmed runtime export."
+    },
+    {
+      "source": "art_assets/normal_speed_carriage/carriage25k/carriage25k_carport_mid.png",
+      "license": "GPL-3.0-only",
+      "status": "wip_unexported",
+      "match_basis": "unmatched",
+      "export_method": "none",
+      "exports": [],
+      "notes": "25K carriage working source; no confirmed runtime export."
+    },
+    {
+      "source": "art_assets/normal_speed_carriage/carriage25k/carriage25k_carport_side.png",
+      "license": "GPL-3.0-only",
+      "status": "wip_unexported",
+      "match_basis": "unmatched",
+      "export_method": "none",
+      "exports": [],
+      "notes": "25K carriage working source; no confirmed runtime export."
+    },
+    {
+      "source": "art_assets/normal_speed_carriage/carriage25k/carriage25k_endface.png",
+      "license": "GPL-3.0-only",
+      "status": "wip_unexported",
+      "match_basis": "unmatched",
+      "export_method": "none",
+      "exports": [],
+      "notes": "25K carriage working source; no confirmed runtime export."
+    },
+    {
+      "source": "art_assets/normal_speed_carriage/carriage25k/carriage25k_folding_door.png",
+      "license": "GPL-3.0-only",
+      "status": "wip_unexported",
+      "match_basis": "unmatched",
+      "export_method": "none",
+      "exports": [],
+      "notes": "25K carriage working source; no confirmed runtime export."
+    },
+    {
+      "source": "art_assets/normal_speed_carriage/carriage25k/carriage25k_foldingdoor_ladder.png",
+      "license": "GPL-3.0-only",
+      "status": "wip_unexported",
+      "match_basis": "unmatched",
+      "export_method": "none",
+      "exports": [],
+      "notes": "25K carriage working source; no confirmed runtime export."
+    },
+    {
+      "source": "art_assets/normal_speed_carriage/carriage25k/carriage25k_panel_bottom.png",
+      "license": "GPL-3.0-only",
+      "status": "wip_unexported",
+      "match_basis": "unmatched",
+      "export_method": "none",
+      "exports": [],
+      "notes": "25K carriage working source; no confirmed runtime export."
+    },
+    {
+      "source": "art_assets/normal_speed_carriage/carriage25k/carriage25k_panel_upper.png",
+      "license": "GPL-3.0-only",
+      "status": "wip_unexported",
+      "match_basis": "unmatched",
+      "export_method": "none",
+      "exports": [],
+      "notes": "25K carriage working source; no confirmed runtime export."
+    },
+    {
+      "source": "art_assets/normal_speed_carriage/carriage25k/carriage25k_slab.png",
+      "license": "GPL-3.0-only",
+      "status": "wip_unexported",
+      "match_basis": "unmatched",
+      "export_method": "none",
+      "exports": [],
+      "notes": "25K carriage working source; no confirmed runtime export."
+    },
+    {
+      "source": "art_assets/normal_speed_carriage/carriage25k/general_janney_coupler.png",
+      "license": "GPL-3.0-only",
+      "status": "exported",
+      "match_basis": "sha256_exact",
+      "export_method": "texture_export",
+      "exports": [
+        "resources/core-generated/assets/hexie/textures/block/coupler/general_janney/general_janney_coupler.png",
+        "resources/packs/carriage25/assets/hexie/textures/block/carriage25/25g/endface/general_janney_coupler.png",
+        "resources/packs/ss7d/assets/hexie/textures/block/locos/ss7d/head/general_janney_coupler.png"
+      ],
+      "notes": "Byte-identical to the three listed runtime texture copies."
+    },
+    {
+      "source": "art_assets/normal_speed_carriage/carriage25k/塞拉门下小板板.png",
+      "license": "GPL-3.0-only",
+      "status": "wip_unexported",
+      "match_basis": "unmatched",
+      "export_method": "none",
+      "exports": [],
+      "notes": "25K carriage working source; no confirmed runtime export."
+    },
+    {
+      "source": "art_assets/normal_speed_carriage/carriage25k/手动塞拉门翻板支撑杆.png",
+      "license": "GPL-3.0-only",
+      "status": "wip_unexported",
+      "match_basis": "unmatched",
+      "export_method": "none",
+      "exports": [],
+      "notes": "25K carriage working source; no confirmed runtime export."
+    },
+    {
+      "source": "art_assets/normal_speed_carriage/carriage25k/登车梯翻板.png",
+      "license": "GPL-3.0-only",
+      "status": "wip_unexported",
+      "match_basis": "unmatched",
+      "export_method": "none",
+      "exports": [],
+      "notes": "25K carriage working source; no confirmed runtime export."
+    },
+    {
+      "source": "art_assets/normal_speed_carriage/carriage25k/端面空调端.png",
+      "license": "GPL-3.0-only",
+      "status": "wip_unexported",
+      "match_basis": "unmatched",
+      "export_method": "none",
+      "exports": [],
+      "notes": "25K carriage working source; no confirmed runtime export."
+    },
+    {
+      "source": "art_assets/normal_speed_carriage/carriage25k/翻板止动杆.png",
+      "license": "GPL-3.0-only",
+      "status": "wip_unexported",
+      "match_basis": "unmatched",
+      "export_method": "none",
+      "exports": [],
+      "notes": "25K carriage working source; no confirmed runtime export."
+    },
+    {
       "source": "art_assets/normal_speed_carriage/carriage25o/25owindow.png",
       "license": "GPL-3.0-only",
       "status": "wip_unexported",
@@ -10005,6 +10189,78 @@
       "export_method": "none",
       "exports": [],
       "notes": "Unexported working source, intermediate texture, or superseded revision in art_assets/."
+    },
+    {
+      "source": "art_assets/电气化/H型钢支柱/H型钢支柱.png",
+      "license": "GPL-3.0-only",
+      "status": "wip_unexported",
+      "match_basis": "unmatched",
+      "export_method": "none",
+      "exports": [],
+      "notes": "Electrification working source; no confirmed runtime export."
+    },
+    {
+      "source": "art_assets/电气化/H型钢支柱/工字钢支柱.bbmodel",
+      "license": "GPL-3.0-only",
+      "status": "wip_unexported",
+      "match_basis": "unmatched",
+      "export_method": "none",
+      "exports": [],
+      "notes": "Electrification working source; no confirmed runtime export."
+    },
+    {
+      "source": "art_assets/电气化/H型钢支柱/工字钢支柱带底座.bbmodel",
+      "license": "GPL-3.0-only",
+      "status": "wip_unexported",
+      "match_basis": "unmatched",
+      "export_method": "none",
+      "exports": [],
+      "notes": "Electrification working source; no confirmed runtime export."
+    },
+    {
+      "source": "art_assets/电气化/H型钢支柱/支柱底座.png",
+      "license": "GPL-3.0-only",
+      "status": "wip_unexported",
+      "match_basis": "unmatched",
+      "export_method": "none",
+      "exports": [],
+      "notes": "Electrification working source; no confirmed runtime export."
+    },
+    {
+      "source": "art_assets/电气化/预应力水泥柱/水泥柱底座.png",
+      "license": "GPL-3.0-only",
+      "status": "wip_unexported",
+      "match_basis": "unmatched",
+      "export_method": "none",
+      "exports": [],
+      "notes": "Electrification working source; no confirmed runtime export."
+    },
+    {
+      "source": "art_assets/电气化/预应力水泥柱/预应力水泥柱(不带底座).bbmodel",
+      "license": "GPL-3.0-only",
+      "status": "wip_unexported",
+      "match_basis": "unmatched",
+      "export_method": "none",
+      "exports": [],
+      "notes": "Electrification working source; no confirmed runtime export."
+    },
+    {
+      "source": "art_assets/电气化/预应力水泥柱/预应力水泥柱(带底座).bbmodel",
+      "license": "GPL-3.0-only",
+      "status": "wip_unexported",
+      "match_basis": "unmatched",
+      "export_method": "none",
+      "exports": [],
+      "notes": "Electrification working source; no confirmed runtime export."
+    },
+    {
+      "source": "art_assets/电气化/预应力水泥柱/预应力水泥柱.png",
+      "license": "GPL-3.0-only",
+      "status": "wip_unexported",
+      "match_basis": "unmatched",
+      "export_method": "none",
+      "exports": [],
+      "notes": "Electrification working source; no confirmed runtime export."
     }
   ]
 }

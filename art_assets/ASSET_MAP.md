@@ -6,10 +6,10 @@
 
 | Metric | Count |
 | --- | ---: |
-| Manifest entries (covering all tracked files under `art_assets/`) | 606 |
-| Exported source files mapped to runtime `resources/` | 288 |
+| Manifest entries (covering all tracked files under `art_assets/`) | 634 |
+| Exported source files mapped to runtime `resources/` | 289 |
 | Export scripts & metadata | 4 |
-| WIP / unexported working sources | 293 |
+| WIP / unexported working sources | 320 |
 | Reference / branding / verification copies | 15 |
 | Archival timelapse sequence (`art_assets/China_emu/CRH1/延时/**`) | 1 glob (1265 PNG frames) |
 | License & documentation meta files | 5 |
@@ -423,7 +423,7 @@ These counts help maintainers track inherited KuaYue/third-party artwork vs. any
 | `art_assets/normal_speed_bogies_refresh/sw-220k/sw220k_pulling_str_lh.obj` | `GPL-3.0-only` | `exported` | `manual` | `resources/packs/series25/assets/hexie/models/block/bogey/sw220k/sw220k_pulling_str.obj`<br>`resources/packs/series25/assets/hexie/models/block/bogey/sw220k/traction_frame_mount_left.obj`<br>`resources/packs/series25/assets/hexie/models/block/bogey/sw220k/traction_frame_mount_right.obj`<br>*(+2 more in MANIFEST.json)*<br>_Intermediate left-hand pulling rod OBJ variant_ |
 | `art_assets/normal_speed_bogies_refresh/sw-220k/sw-220kstr.bbmodel` | `GPL-3.0-only` | `exported` | `manual` | `resources/packs/series25/assets/hexie/models/block/bogey/sw220k/sw220k_pulling_str.json`<br>`resources/packs/series25/assets/hexie/models/block/bogey/sw220k/sw220k_pulling_str.mtl`<br>`resources/packs/series25/assets/hexie/models/block/bogey/sw220k/sw220k_pulling_str.obj`<br>*(+12 more in MANIFEST.json)*<br>_Source bbmodel for SW-220K traction rods and frame mounts_ |
 
-### `art_assets/normal_speed_carriage` (126 entries, 43 exported)
+### `art_assets/normal_speed_carriage` (146 entries, 44 exported)
 
 | Source | License | Status | Basis | Runtime Exports / Notes |
 | --- | --- | --- | --- | --- |
@@ -516,6 +516,26 @@ These counts help maintainers track inherited KuaYue/third-party artwork vs. any
 | `art_assets/normal_speed_carriage/carriage25g_add/翻板止动杆.png` | `GPL-3.0-only` | `wip_unexported` | `unmatched` | Unexported working source, intermediate texture, or superseded revision in art_assets/. |
 | `art_assets/normal_speed_carriage/carriage25g_add/塞拉门下小板板.png` | `GPL-3.0-only` | `wip_unexported` | `unmatched` | Unexported working source, intermediate texture, or superseded revision in art_assets/. |
 | `art_assets/normal_speed_carriage/carriage25g_add/手动塞拉门翻板支撑杆.png` | `GPL-3.0-only` | `wip_unexported` | `unmatched` | Unexported working source, intermediate texture, or superseded revision in art_assets/. |
+| `art_assets/normal_speed_carriage/carriage25k/25G手动塞拉门.png` | `GPL-3.0-only` | `wip_unexported` | `unmatched` | 25K carriage working source; no confirmed runtime export. |
+| `art_assets/normal_speed_carriage/carriage25k/25k下厢板1.png` | `GPL-3.0-only` | `wip_unexported` | `unmatched` | 25K carriage working source; no confirmed runtime export. |
+| `art_assets/normal_speed_carriage/carriage25k/25k下厢板2.png` | `GPL-3.0-only` | `wip_unexported` | `unmatched` | 25K carriage working source; no confirmed runtime export. |
+| `art_assets/normal_speed_carriage/carriage25k/carriage25g_all.bbmodel` | `GPL-3.0-only` | `wip_unexported` | `unmatched` | 25K carriage working source; no confirmed runtime export. |
+| `art_assets/normal_speed_carriage/carriage25k/carriage25k_ac_kld29kld40.png` | `GPL-3.0-only` | `wip_unexported` | `unmatched` | 25K carriage working source; no confirmed runtime export. |
+| `art_assets/normal_speed_carriage/carriage25k/carriage25k_all.bbmodel` | `GPL-3.0-only` | `wip_unexported` | `unmatched` | 25K carriage working source; no confirmed runtime export. |
+| `art_assets/normal_speed_carriage/carriage25k/carriage25k_carport_mid.png` | `GPL-3.0-only` | `wip_unexported` | `unmatched` | 25K carriage working source; no confirmed runtime export. |
+| `art_assets/normal_speed_carriage/carriage25k/carriage25k_carport_side.png` | `GPL-3.0-only` | `wip_unexported` | `unmatched` | 25K carriage working source; no confirmed runtime export. |
+| `art_assets/normal_speed_carriage/carriage25k/carriage25k_endface.png` | `GPL-3.0-only` | `wip_unexported` | `unmatched` | 25K carriage working source; no confirmed runtime export. |
+| `art_assets/normal_speed_carriage/carriage25k/carriage25k_folding_door.png` | `GPL-3.0-only` | `wip_unexported` | `unmatched` | 25K carriage working source; no confirmed runtime export. |
+| `art_assets/normal_speed_carriage/carriage25k/carriage25k_foldingdoor_ladder.png` | `GPL-3.0-only` | `wip_unexported` | `unmatched` | 25K carriage working source; no confirmed runtime export. |
+| `art_assets/normal_speed_carriage/carriage25k/carriage25k_panel_bottom.png` | `GPL-3.0-only` | `wip_unexported` | `unmatched` | 25K carriage working source; no confirmed runtime export. |
+| `art_assets/normal_speed_carriage/carriage25k/carriage25k_panel_upper.png` | `GPL-3.0-only` | `wip_unexported` | `unmatched` | 25K carriage working source; no confirmed runtime export. |
+| `art_assets/normal_speed_carriage/carriage25k/carriage25k_slab.png` | `GPL-3.0-only` | `wip_unexported` | `unmatched` | 25K carriage working source; no confirmed runtime export. |
+| `art_assets/normal_speed_carriage/carriage25k/general_janney_coupler.png` | `GPL-3.0-only` | `exported` | `sha256_exact` | `resources/core-generated/assets/hexie/textures/block/coupler/general_janney/general_janney_coupler.png`<br>`resources/packs/carriage25/assets/hexie/textures/block/carriage25/25g/endface/general_janney_coupler.png`<br>`resources/packs/ss7d/assets/hexie/textures/block/locos/ss7d/head/general_janney_coupler.png` |
+| `art_assets/normal_speed_carriage/carriage25k/塞拉门下小板板.png` | `GPL-3.0-only` | `wip_unexported` | `unmatched` | 25K carriage working source; no confirmed runtime export. |
+| `art_assets/normal_speed_carriage/carriage25k/手动塞拉门翻板支撑杆.png` | `GPL-3.0-only` | `wip_unexported` | `unmatched` | 25K carriage working source; no confirmed runtime export. |
+| `art_assets/normal_speed_carriage/carriage25k/登车梯翻板.png` | `GPL-3.0-only` | `wip_unexported` | `unmatched` | 25K carriage working source; no confirmed runtime export. |
+| `art_assets/normal_speed_carriage/carriage25k/端面空调端.png` | `GPL-3.0-only` | `wip_unexported` | `unmatched` | 25K carriage working source; no confirmed runtime export. |
+| `art_assets/normal_speed_carriage/carriage25k/翻板止动杆.png` | `GPL-3.0-only` | `wip_unexported` | `unmatched` | 25K carriage working source; no confirmed runtime export. |
 | `art_assets/normal_speed_carriage/carriage25o/25owindow.png` | `GPL-3.0-only` | `wip_unexported` | `unmatched` | 25B/25O carriage source artwork; not yet exported to runtime packs/carriage25. |
 | `art_assets/normal_speed_carriage/carriage25o/25o风管类似物.png` | `GPL-3.0-only` | `wip_unexported` | `unmatched` | 25B/25O carriage source artwork; not yet exported to runtime packs/carriage25. |
 | `art_assets/normal_speed_carriage/carriage25o/aircon.png` | `GPL-3.0-only` | `wip_unexported` | `unmatched` | 25B/25O carriage source artwork; not yet exported to runtime packs/carriage25. |
@@ -721,3 +741,16 @@ These counts help maintainers track inherited KuaYue/third-party artwork vs. any
 | `art_assets/train_components/general_janney_coupler.bbmodel` | `GPL-3.0-only` | `exported` | `bbmodel_embedded_tex_sha256+bbmodel_tex_name+filename_exact` | `resources/core-generated/assets/hexie/models/block/coupler/general_janney/base.json`<br>`resources/core-generated/assets/hexie/models/block/coupler/general_janney/base.obj`<br>`resources/core-generated/assets/hexie/models/block/coupler/general_janney/body.json`<br>*(+41 more in MANIFEST.json)* |
 | `art_assets/train_components/general_janney_coupler.png` | `GPL-3.0-only` | `exported` | `sha256_exact+filename_exact` | `resources/core-generated/assets/hexie/textures/block/coupler/general_janney/general_janney_coupler.png`<br>`resources/packs/carriage25/assets/hexie/textures/block/carriage25/25g/endface/general_janney_coupler.png`<br>`resources/packs/ss7d/assets/hexie/textures/block/locos/ss7d/head/general_janney_coupler.png` |
 | `art_assets/train_components/椅子22.bbmodel` | `GPL-3.0-only` | `exported` | `bbmodel_tex_name` | `resources/core-generated/assets/hexie/models/block/seats/yz_seat_22.json`<br>`resources/packs/series25/assets/hexie/textures/block/seats/seat_yz25b.png` |
+
+### `art_assets/电气化` (8 entries, 0 exported)
+
+| Source | License | Status | Basis | Runtime Exports / Notes |
+| --- | --- | --- | --- | --- |
+| `art_assets/电气化/H型钢支柱/H型钢支柱.png` | `GPL-3.0-only` | `wip_unexported` | `unmatched` | Electrification working source; no confirmed runtime export. |
+| `art_assets/电气化/H型钢支柱/工字钢支柱.bbmodel` | `GPL-3.0-only` | `wip_unexported` | `unmatched` | Electrification working source; no confirmed runtime export. |
+| `art_assets/电气化/H型钢支柱/工字钢支柱带底座.bbmodel` | `GPL-3.0-only` | `wip_unexported` | `unmatched` | Electrification working source; no confirmed runtime export. |
+| `art_assets/电气化/H型钢支柱/支柱底座.png` | `GPL-3.0-only` | `wip_unexported` | `unmatched` | Electrification working source; no confirmed runtime export. |
+| `art_assets/电气化/预应力水泥柱/水泥柱底座.png` | `GPL-3.0-only` | `wip_unexported` | `unmatched` | Electrification working source; no confirmed runtime export. |
+| `art_assets/电气化/预应力水泥柱/预应力水泥柱(不带底座).bbmodel` | `GPL-3.0-only` | `wip_unexported` | `unmatched` | Electrification working source; no confirmed runtime export. |
+| `art_assets/电气化/预应力水泥柱/预应力水泥柱(带底座).bbmodel` | `GPL-3.0-only` | `wip_unexported` | `unmatched` | Electrification working source; no confirmed runtime export. |
+| `art_assets/电气化/预应力水泥柱/预应力水泥柱.png` | `GPL-3.0-only` | `wip_unexported` | `unmatched` | Electrification working source; no confirmed runtime export. |
