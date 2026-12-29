@@ -2,7 +2,7 @@
   "parent": "hexie:block/mcintosh128k",
   "display": {
     "gui": {
-      "rotation": [25, 215, 0],
+      "rotation": [25, 125, 0],
       "translation": [0, 0, 0],
       "scale": [0.625, 0.625, 0.625]
     },

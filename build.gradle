@@ -89,6 +89,7 @@ tasks.register('runServer1211') {
 }
 
 // --- 1.20.1 Forge ---
+if (findProject(':platforms:forge-1.20.1') != null) {
 tasks.register('compile1201') {
     group = 'hexie - 1.20.1 forge'
     description = 'Compiles shared :core and 1.20.1 Forge mod.'
@@ -151,6 +152,7 @@ tasks.register('runServer1201') {
     description = 'Launches the 1.20.1 Forge dedicated server.'
     dependsOn ':platforms:forge-1.20.1:runServer'
 }
+}
 
 // --- Default / All Platforms ---
 tasks.register('build') {
@@ -168,5 +170,8 @@ tasks.register('check') {
 tasks.register('buildAll') {
     group = 'hexie'
     description = 'Builds all platform packages.'
-    dependsOn 'build1211', 'build1201'
+    dependsOn 'build1211'
+    if (findProject(':platforms:forge-1.20.1') != null) {
+        dependsOn 'build1201'
+    }
 }

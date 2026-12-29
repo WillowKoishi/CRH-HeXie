@@ -7,6 +7,13 @@ pluginManagement {
 
 rootProject.name = 'HeXie'
 
+// Optional per-checkout platform selection. An unconfigured checkout still includes both platforms.
+def localConfig = new Properties()
+def localFile = file('.gradle/hexie-local.properties')
+if (localFile.isFile()) {
+    localFile.withInputStream { localConfig.load(it) }
+}
+
 // =============================================================================
 // 1. Shared Core (Pure Java 17 domain library, shared by all MC platforms)
 // =============================================================================
@@ -16,4 +23,6 @@ include ':core'
 // 2. Mod Platforms (1.21.1 NeoForge embeds Create compat + legacy save migrator via Jar-in-Jar)
 // =============================================================================
 include ':platforms:neoforge-1.21.1'
-include ':platforms:forge-1.20.1'
+if (!localConfig.getProperty('neoForgeOnly', 'false').toBoolean()) {
+    include ':platforms:forge-1.20.1'
+}

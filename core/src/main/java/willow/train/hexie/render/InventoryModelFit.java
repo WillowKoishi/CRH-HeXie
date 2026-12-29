@@ -53,9 +53,15 @@ public final class InventoryModelFit {
     }
 
     public Optional<Transform> finish() {
+        return finish(SLOT_SPAN);
+    }
+
+    /** Target span is the fraction of the slot occupied by the longer projected side. */
+    public Optional<Transform> finish(double slotSpan) {
+        if (!(slotSpan > 0 && slotSpan <= 1)) throw new IllegalArgumentException("Invalid slot span");
         double span = Math.max(maxX - minX, maxY - minY);
         if (!(span > 1e-7) || !Double.isFinite(span)) return Optional.empty();
-        double scale = SLOT_SPAN / span;
+        double scale = slotSpan / span;
         Vec translation = new Vec(minX + maxX, minY + maxY, minZ + maxZ).scale(-0.5 * scale);
         return Optional.of(new Transform(degrees, translation, scale));
     }

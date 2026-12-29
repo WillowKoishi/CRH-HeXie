@@ -3,7 +3,7 @@
   "gui_light": "front",
   "display": {
     "gui": {
-      "rotation": [26, 218, 0],
+      "rotation": [30, 225, 0],
       "translation": [0, 0, 0],
       "scale": [0.72, 0.72, 0.72]
     },

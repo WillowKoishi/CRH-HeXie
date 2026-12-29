@@ -86,7 +86,8 @@ public final class InventoryBlockModels extends BakedModelWrapper<BakedModel> {
         Vector3f angle = original.rotation;
         var fit = new InventoryModelFit(angle.x, angle.y, angle.z);
         fit.include(mesh);
-        var result = fit.finish();
+        // Keep a full pixel on each side for painted presets and imported workbench scenes.
+        var result = fit.finish(14.0 / 16.0);
         if (result.isEmpty()) return new Matrix4f();
         Matrix4f before = itemMatrix(original);
         if (Math.abs(before.determinant()) < 1e-10f) return new Matrix4f();
