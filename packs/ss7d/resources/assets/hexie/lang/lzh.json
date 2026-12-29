@@ -30,5 +30,22 @@
   "gui.hexie.ss7d_bureau": "鐵路局",
   "gui.hexie.ss7d_depot": "機務段",
   "gui.hexie.ss7d_hide_depot": "隱局段標記",
-  "gui.hexie.ss7d_second_end": "選 II 端（未選為 I 端）"
+  "gui.hexie.ss7d_second_end": "選 II 端（未選為 I 端）",
+  "itemGroup.hexie.section.locos_ss7d": "SS7D 电力曳车",
+  "gui.hexie.itrains.ss7d_depot_show": "局段牌: 顯",
+  "gui.hexie.itrains.ss7d_depot_hide": "局段牌: 隱",
+  "gui.hexie.itrains.ss7d_end_1": "端位: Ⅰ端",
+  "gui.hexie.itrains.ss7d_end_2": "端位: Ⅱ端",
+  "gui.hexie.itrains.appearance_ss7d": "SS7D 側棚頂變體",
+  "gui.hexie.itrains.appearance_ss7d_def": "常樣（得 %s 塊）",
+  "gui.hexie.itrains.appearance_ss7d_alt": "替樣（得 %s 塊）",
+  "bogey.hexie.ss7d_front": "韶山7D（前臺車）",
+  "block.hexie.ss7d_head_floor": "SS7D 車首輿底",
+  "gui.hexie.ss7d_head_number.title": "SS7D 曳車車號牌編輯",
+  "gui.hexie.ss7d_head_number.bureau": "配屬鐵路局",
+  "gui.hexie.ss7d_head_number.depot": "配屬機務段",
+  "gui.hexie.ss7d_head_number.bureau_suffix": "局",
+  "gui.hexie.ss7d_head_number.depot_suffix": "段",
+  "gui.hexie.ss7d_head_number.hide_depot": "隱局段配屬牌",
+  "gui.hexie.ss7d_head_number.second_end": "定為 II 端"
 }

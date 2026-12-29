@@ -40,5 +40,10 @@
   "block.hexie.crh1a_trailer_bogey": "CRH1A 拖车台车",
   "simurail_bogey_entry.hexie.crh1a_trailer": "CRH1A 拖车台车",
   "container.hexie.bogey_check_overlay.hexie_crhbogey.hexie_crh1a_trailer.bogey.name": "CRH1A 拖车台车",
-  "container.hexie.bogey_check_overlay.hexie_crhbogey.hexie_crh1a_trailer.bogey.cart": "所宜车式: · CRH1A"
+  "container.hexie.bogey_check_overlay.hexie_crhbogey.hexie_crh1a_trailer.bogey.cart": "所宜车式: · CRH1A",
+  "itemGroup.hexie.section.emu_crh1a": "CRH1A 自驱车列",
+  "bogey.hexie.crh1a_motor": "CRH1A 動車臺車",
+  "bogey.hexie.crh1a_trailer": "CRH1A 拖車臺車",
+  "block.hexie.crh1a_head_floor": "CRH1A 車首輿底",
+  "block.hexie.crh1a_psg_door_member": "CRH1A 客室戶附構"
 }

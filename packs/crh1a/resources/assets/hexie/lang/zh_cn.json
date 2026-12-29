@@ -40,5 +40,13 @@
   "container.hexie.bogey_check_overlay.hexie_crhbogey.hexie_crh1a_trailer.bogey.name": "CRH1A 拖车转向架",
   "container.hexie.bogey_check_overlay.hexie_crhbogey.hexie_crh1a_trailer.bogey.cart": "适用车型: · CRH1A",
   "gui.hexie.cab.crh1_left_door_button": "左侧车门（点击开关）",
-  "gui.hexie.cab.crh1_right_door_button": "右侧车门（点击开关）"
+  "gui.hexie.cab.crh1_right_door_button": "右侧车门（点击开关）",
+  "itemGroup.hexie.section.emu_crh1a": "CRH1A 动车组",
+  "hexie.handbook.entry.reference.crh1a.page_1": "在「CRH1A 动车组」里找车头、地板、端面、宽窄窗板、车棚、裙板、客室门和驾驶台。用 CRH1A 动力或拖车转向架，按编组用途选择。",
+  "hexie.handbook.entry.reference.crh1a.page_2": "客室门可右键开关。驾驶台左右两侧的客室门按钮分别操作该侧门。单手柄有驱动、常用和紧急制动位置；目标速度增减位松手后返回驱动位。",
+  "hexie.handbook.entry.reference.crh1a.name": "CRH1A 动车组",
+  "bogey.hexie.crh1a_motor": "CRH1A 动车转向架",
+  "bogey.hexie.crh1a_trailer": "CRH1A 拖车转向架",
+  "block.hexie.crh1a_head_floor": "CRH1A 车头底板",
+  "block.hexie.crh1a_psg_door_member": "CRH1A 客室门附属构件"
 }

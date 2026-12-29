@@ -10,5 +10,9 @@
   "container.hexie.bogey_check_overlay.hexie_steambogey.hexie_qj.bogey.cart": "适用曳车: 前进型, (QJ)",
   "container.hexie.bogey_check_overlay.hexie_steambogey.hexie_qj_backward.bogey.name": "前进型动轮（反向）",
   "container.hexie.bogey_check_overlay.hexie_steambogey.hexie_qj_backward.bogey.speed": "制式行速: 80km/h",
-  "container.hexie.bogey_check_overlay.hexie_steambogey.hexie_qj_backward.bogey.cart": "适用曳车: 前进型, (QJ)"
+  "container.hexie.bogey_check_overlay.hexie_steambogey.hexie_qj_backward.bogey.cart": "适用曳车: 前进型, (QJ)",
+  "bogey.hexie.qj": "前進型動輪",
+  "bogey.hexie.qj_backward": "前進型動輪（反向）",
+  "block.hexie.qj_bogey": "前進型蒸汽曳車臺車",
+  "block.hexie.qj_pot_carcass": "前進型蒸汽曳車鍋爐殼"
 }

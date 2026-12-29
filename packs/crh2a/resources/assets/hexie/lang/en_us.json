@@ -65,5 +65,14 @@
   "block.hexie.crh2a_endface.variant.horizontal_plain": "Horizontal Connector without Wiring",
   "block.hexie.crh2a_endface.variant.changed": "End face appearance: %s",
   "block.hexie.crh2a_electronic_signage": "CRH2A Electronic Destination Display",
-  "block.hexie.crh2a_carriage_number_display": "CRH2A Carriage Number Display"
+  "block.hexie.crh2a_carriage_number_display": "CRH2A Carriage Number Display",
+  "itemGroup.hexie.section.emu_crh2a": "CRH2A EMU",
+  "hexie.handbook.entry.reference.crh2a.page_1": "Start with the head, floor, skirts, roof and end wall. DT206 and SKTB200 offer powered and trailer choices. Add the matching passenger doors, desk and driver’s seat.",
+  "hexie.handbook.entry.reference.crh2a.page_2": "Right-click the passenger door empty-handed. With the Harmony Wrench, tap to cycle the frame or hold to set slide direction. Edit electronic carriage numbers with the wrench (one or two digits, blank to clear). The destination display can use the train name and schedule endpoints.",
+  "hexie.handbook.entry.reference.crh2a.name": "CRH2A",
+  "bogey.hexie.dt206": "DT-206",
+  "bogey.hexie.sktb200": "SKTB-200",
+  "message.hexie.door.passenger_frame_show": "CRH2A Door Frame: Visible",
+  "message.hexie.door.passenger_frame_hide": "CRH2A Door Frame: Hidden",
+  "gui.hexie.crh2a_head_number.title": "CRH2A Nose Number"
 }

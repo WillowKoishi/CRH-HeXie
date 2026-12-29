@@ -6,8 +6,8 @@
   "block.hexie.df11g_carport_louver": "DF11G电阻制动风机百叶扇",
   "block.hexie.df11g_carport_louver_2": "DF11G机械室通风百叶扇",
   "block.hexie.df11g_carport_louver_3": "DF11G辅助风滤器百叶扇",
-  "block.hexie.df11g_carport_hexie": "DF11G车棚\"KUAYUE\"",
-  "block.hexie.df11g_panel_hexie": "DF11G下厢板\"跨越\"",
+  "block.hexie.df11g_carport_hexie": "东风11G \"和谐\" 车顶",
+  "block.hexie.df11g_panel_hexie": "东风11G \"和谐\" 下侧板",
   "block.hexie.df11g_panel_general": "DF11G通用下厢板",
   "block.hexie.df11g_panel_mid_general": "DF11G通用中厢板",
   "block.hexie.df11g_panel_cr": "DF11G中厢板-路徽",
@@ -26,5 +26,11 @@
   "container.hexie.bogey_check_overlay.hexie_loco.hexie_backward.bogey.speed": "最高运营速度: 170km/h",
   "container.hexie.bogey_check_overlay.hexie_loco.hexie_backward.bogey.cart": "适用机车: 东风11供电,型(DF11G)",
   "block.hexie.df11g_carport_kuayue": "东风11G \"跨越\" 车顶",
-  "block.hexie.df11g_panel_kuayue": "东风11G \"跨越\" 下侧板"
+  "block.hexie.df11g_panel_kuayue": "东风11G \"跨越\" 下侧板",
+  "itemGroup.hexie.section.locos_df11g": "DF11G 内燃机车(旧资产)",
+  "hexie.handbook.entry.reference.df11g.page_1": "在机车组件的东风 11G 旧资产分组找车头、排障器、车顶、侧板和设备室门。转向架选择器里用 DF11G 三轴机车转向架，装好后检查裙板和曲线间隙。",
+  "hexie.handbook.entry.reference.df11g.name": "东风 11G",
+  "bogey.hexie.df11g_backward": "DF11G（反向）",
+  "block.hexie.df11g_backward_bogey": "东风11G 反向转向架",
+  "block.hexie.df11g_front": "东风11G 车头前脸"
 }

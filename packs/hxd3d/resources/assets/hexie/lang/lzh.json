@@ -5,5 +5,6 @@
   "block.hexie.hxd3d_carport_general": "HXD3D车盖",
   "block.hexie.hxd3d_slab": "HXD3D舆底",
   "block.hexie.hxd3d_cab_door": "HXD3D御车室户",
-  "block.hexie.hxd3d_front.tooltip": "§c此非红枣！"
+  "block.hexie.hxd3d_front.tooltip": "§c此非红枣！",
+  "itemGroup.hexie.section.locos_hxd3d": "HXD3D 电力曳车(旧典)"
 }

@@ -31,5 +31,7 @@
   "block.hexie.panel_cr200j_marshalled_middle.tooltip": "§2岂有此理，吾欲呕矣",
   "block.hexie.slab_cr200j_marshalled_top.tooltip": "§2岂有此理，吾欲呕矣",
   "block.hexie.carport_cr200j_marshalled.tooltip": "§2岂有此理，吾欲呕矣",
-  "block.hexie.cr200j_front.tooltip": "可遥控"
+  "block.hexie.cr200j_front.tooltip": "可遥控",
+  "itemGroup.hexie.section.carriage_cr200j": "CR200J 复兴号(旧典)",
+  "container.hexie.inventory.button.cr200j": "CR200J1(旧典)"
 }

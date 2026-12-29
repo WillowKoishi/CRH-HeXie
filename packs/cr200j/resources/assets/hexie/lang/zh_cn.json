@@ -31,5 +31,9 @@
   "block.hexie.panel_cr200j_marshalled_middle.tooltip": "§2开什么玩笑，要吐了",
   "block.hexie.slab_cr200j_marshalled_top.tooltip": "§2开什么玩笑，要吐了",
   "block.hexie.carport_cr200j_marshalled.tooltip": "§2开什么玩笑，要吐了",
-  "block.hexie.cr200j_front.tooltip": "可遥控"
+  "block.hexie.cr200j_front.tooltip": "可遥控",
+  "itemGroup.hexie.section.carriage_cr200j": "CR200J 复兴号(旧资产)",
+  "container.hexie.inventory.button.cr200j": "CR200J1(旧资产)",
+  "hexie.handbook.entry.reference.cr200j.page_1": "到普速客车组件的 CR200J 旧资产分组取车头、厢板、裙板、门、窗和车棚。先用配套车体试拼，再按轨道类型和车辆用途选转向架。",
+  "hexie.handbook.entry.reference.cr200j.name": "CR200J 复兴号"
 }

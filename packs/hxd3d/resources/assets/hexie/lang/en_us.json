@@ -5,5 +5,8 @@
   "block.hexie.hxd3d_carport_general": "HXD3D Carport",
   "block.hexie.hxd3d_slab": "HXD3D Floor",
   "block.hexie.hxd3d_cab_door": "HXD3D Cab Door",
-  "block.hexie.hxd3d_front.tooltip": "§cIt's NOT a DATE!"
+  "block.hexie.hxd3d_front.tooltip": "§cIt's NOT a DATE!",
+  "itemGroup.hexie.section.locos_hxd3d": "HXD3D Electric Loco (Legacy)",
+  "hexie.handbook.entry.reference.hxd3d.page_1": "Look under legacy HXD3D parts for the head, red and Hexie panels, roof pieces and cab door. Fit a locomotive bogey that matches your track and home-built body.",
+  "hexie.handbook.entry.reference.hxd3d.name": "HXD3D"
 }

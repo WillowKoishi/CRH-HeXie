@@ -31,5 +31,9 @@
   "block.hexie.panel_cr200j_marshalled_middle.tooltip": "§2Gonna throw Up!",
   "block.hexie.slab_cr200j_marshalled_top.tooltip": "§2Gonna throw Up",
   "block.hexie.carport_cr200j_marshalled.tooltip": "§2Gonna throw Up!",
-  "block.hexie.cr200j_front.tooltip": "Remote Controllable"
+  "block.hexie.cr200j_front.tooltip": "Remote Controllable",
+  "itemGroup.hexie.section.carriage_cr200j": "CR200J Fuxing (Legacy)",
+  "container.hexie.inventory.button.cr200j": "CR200J (Legacy)",
+  "hexie.handbook.entry.reference.cr200j.page_1": "Look under the legacy CR200J coach parts for the head, boards, skirts, doors, windows and roof. Mock up the matching body, then choose bogeys by track type and vehicle role.",
+  "hexie.handbook.entry.reference.cr200j.name": "CR200J"
 }

@@ -8,8 +8,8 @@
   "block.hexie.df11g_carport_louver": "DF11G耗电止轮风扇百叶",
   "block.hexie.df11g_carport_louver_2": "DF11G机关室通风百叶",
   "block.hexie.df11g_carport_louver_3": "DF11G辅风滤尘百叶",
-  "block.hexie.df11g_carport_hexie": "DF11G车盖「KUAYUE」",
-  "block.hexie.df11g_panel_hexie": "DF11G舆下壁「跨越」",
+  "block.hexie.df11g_carport_hexie": "東風11G「和諧」車蓋",
+  "block.hexie.df11g_panel_hexie": "東風11G「和諧」下側壁",
   "block.hexie.df11g_panel_general": "DF11G通用舆下壁",
   "block.hexie.df11g_panel_mid_general": "DF11G通用舆中壁",
   "block.hexie.df11g_panel_cr": "DF11G舆中壁·路徽",
@@ -32,5 +32,9 @@
   "container.hexie.bogey_check_overlay.hexie_loco.create_small.bogey.cart": "适用曳车: 东风11供电型(DF11G)",
   "container.hexie.bogey_check_overlay.hexie_loco.hexie_backward.bogey.name": "DF11G（反向）",
   "container.hexie.bogey_check_overlay.hexie_loco.hexie_backward.bogey.speed": "行速之极: 170km/h",
-  "container.hexie.bogey_check_overlay.hexie_loco.hexie_backward.bogey.cart": "适用曳车: 东风11供电型(DF11G)"
+  "container.hexie.bogey_check_overlay.hexie_loco.hexie_backward.bogey.cart": "适用曳车: 东风11供电型(DF11G)",
+  "itemGroup.hexie.section.locos_df11g": "DF11G 内燃曳车(旧典)",
+  "bogey.hexie.df11g_backward": "DF11G（反向）",
+  "block.hexie.df11g_backward_bogey": "東風11G 反向臺車",
+  "block.hexie.df11g_front": "東風11G 車首前面"
 }

@@ -8,5 +8,11 @@
   "container.hexie.bogey_check_overlay.hexie_steambogey.hexie_qj.bogey.cart": "适用机车: 前进型, (QJ)",
   "container.hexie.bogey_check_overlay.hexie_steambogey.hexie_qj_backward.bogey.name": "前进型动轮（反向）",
   "container.hexie.bogey_check_overlay.hexie_steambogey.hexie_qj_backward.bogey.speed": "构造速度: 80km/h",
-  "container.hexie.bogey_check_overlay.hexie_steambogey.hexie_qj_backward.bogey.cart": "适用机车: 前进型, (QJ)"
+  "container.hexie.bogey_check_overlay.hexie_steambogey.hexie_qj_backward.bogey.cart": "适用机车: 前进型, (QJ)",
+  "hexie.handbook.entry.reference.qj.page_1": "在转向架选择器的蒸汽机车分类可选前进型走行部和反向变体。先放普通和谐转向架，用机械动力扳手右键顶部切换。搭车时给长轴距与连杆留出活动空间。",
+  "hexie.handbook.entry.reference.qj.name": "前进型走行部",
+  "bogey.hexie.qj": "前进型动轮",
+  "bogey.hexie.qj_backward": "前进型动轮（反向）",
+  "block.hexie.qj_bogey": "前进型蒸汽机车转向架",
+  "block.hexie.qj_pot_carcass": "前进型蒸汽机车锅炉外壳"
 }

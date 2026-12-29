@@ -65,5 +65,14 @@
   "block.hexie.crh2a_endface.variant.horizontal_plain": "水平式连接器（不带线）",
   "block.hexie.crh2a_endface.variant.changed": "端面样式：%s",
   "block.hexie.crh2a_electronic_signage": "CRH2A 电子水牌",
-  "block.hexie.crh2a_carriage_number_display": "CRH2A 车厢号显示屏"
+  "block.hexie.crh2a_carriage_number_display": "CRH2A 车厢号显示屏",
+  "itemGroup.hexie.section.emu_crh2a": "CRH2A 动车组",
+  "hexie.handbook.entry.reference.crh2a.page_1": "搭车时从车头、车底、裙板、车棚和端面开始。DT206 与 SKTB200 分别可作为动力和拖车选择。用自带客室门、驾驶台和驾驶座配齐车厢。",
+  "hexie.handbook.entry.reference.crh2a.page_2": "空手右键可开关客室门；和谐扳手短按切门框，长按调滑动方向。用和谐扳手编辑电子厢号（1–2 位数字，留空清除）。电子方向水牌可显示列车名称和时刻表端点。",
+  "hexie.handbook.entry.reference.crh2a.name": "CRH2A 动车组",
+  "bogey.hexie.dt206": "DT-206",
+  "bogey.hexie.sktb200": "SKTB-200",
+  "message.hexie.door.passenger_frame_show": "CRH2A 门内框：显示",
+  "message.hexie.door.passenger_frame_hide": "CRH2A 门内框：隐藏",
+  "gui.hexie.crh2a_head_number.title": "CRH2A 车头编号设置"
 }

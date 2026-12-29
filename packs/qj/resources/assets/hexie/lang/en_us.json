@@ -8,5 +8,11 @@
   "container.hexie.bogey_check_overlay.hexie_steambogey.hexie_qj.bogey.cart": "Loco: QianJin(QJ)",
   "container.hexie.bogey_check_overlay.hexie_steambogey.hexie_qj_backward.bogey.name": "QJ Driving Wheels (Backward)",
   "container.hexie.bogey_check_overlay.hexie_steambogey.hexie_qj_backward.bogey.speed": "Max speed: 80km/h",
-  "container.hexie.bogey_check_overlay.hexie_steambogey.hexie_qj_backward.bogey.cart": "Loco: QianJin(QJ)"
+  "container.hexie.bogey_check_overlay.hexie_steambogey.hexie_qj_backward.bogey.cart": "Loco: QianJin(QJ)",
+  "hexie.handbook.entry.reference.qj.page_1": "The steam group in the bogey selector offers QJ running gear and a reverse variant. Place a regular Hexie bogey and right-click its top with a Create Wrench. Leave room for the wheelbase and rods.",
+  "hexie.handbook.entry.reference.qj.name": "QJ Running Gear",
+  "bogey.hexie.qj": "QJ Driving Wheels",
+  "bogey.hexie.qj_backward": "QJ Driving Wheels (Backward)",
+  "block.hexie.qj_bogey": "QJ Steam Locomotive Bogey",
+  "block.hexie.qj_pot_carcass": "QJ Boiler Casing"
 }

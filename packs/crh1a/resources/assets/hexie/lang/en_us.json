@@ -40,5 +40,13 @@
   "container.hexie.bogey_check_overlay.hexie_crhbogey.hexie_crh1a_trailer.bogey.name": "CRH1A Trailer Bogey",
   "container.hexie.bogey_check_overlay.hexie_crhbogey.hexie_crh1a_trailer.bogey.cart": "Cart: · CRH1A",
   "gui.hexie.cab.crh1_left_door_button": "Left doors (click to open/close)",
-  "gui.hexie.cab.crh1_right_door_button": "Right doors (click to open/close)"
+  "gui.hexie.cab.crh1_right_door_button": "Right doors (click to open/close)",
+  "itemGroup.hexie.section.emu_crh1a": "CRH1A EMU",
+  "hexie.handbook.entry.reference.crh1a.page_1": "Find the head, floor, end, window panels, roof, skirts, doors and desk in the CRH1A section. Choose CRH1A powered or trailer bogeys to suit the formation.",
+  "hexie.handbook.entry.reference.crh1a.page_2": "Right-click passenger doors to open or close them. The cab’s left and right door buttons work on the respective side. The combined lever has drive, service and emergency positions. Speed-adjust positions return to drive when released.",
+  "hexie.handbook.entry.reference.crh1a.name": "CRH1A",
+  "bogey.hexie.crh1a_motor": "CRH1A Motor Bogey",
+  "bogey.hexie.crh1a_trailer": "CRH1A Trailer Bogey",
+  "block.hexie.crh1a_head_floor": "CRH1A Head Floor",
+  "block.hexie.crh1a_psg_door_member": "CRH1A Passenger Door Member"
 }
