@@ -7,11 +7,13 @@ import willow.train.hexie.base.panel.ITrainsPresets;
 import willow.train.hexie.itrains.ITrainsDraftState;
 import willow.train.hexie.itrains.ITrainsTemplateModel.CarriageTypeData;
 import willow.train.hexie.mc.neoforge1211.base.client.AquaButton;
+import willow.train.hexie.mc.neoforge1211.base.client.AquaHexColorBox;
 import willow.train.hexie.mc.neoforge1211.base.client.AquaTheme;
 
 /** Editing pane for legacy CarriageTypeSignEntity (车型/车号) with live graphic preview. */
 public final class CarriageTypePane implements ITrainsCategoryPane {
-    private EditBox ctChs, ctPinyin, ctAbbr, ctSub, ctNum, ctColor, ctRandMin, ctRandMax;
+    private EditBox ctChs, ctPinyin, ctAbbr, ctSub, ctNum, ctRandMin, ctRandMax;
+    private AquaHexColorBox ctColor;
 
     public CarriageTypePane() {}
 
@@ -21,7 +23,8 @@ public final class CarriageTypePane implements ITrainsCategoryPane {
 
     @Override
     public void clearRefs() {
-        ctChs = ctPinyin = ctAbbr = ctSub = ctNum = ctColor = ctRandMin = ctRandMax = null;
+        ctChs = ctPinyin = ctAbbr = ctSub = ctNum = ctRandMin = ctRandMax = null;
+        ctColor = null;
     }
 
     @Override
@@ -79,13 +82,13 @@ public final class CarriageTypePane implements ITrainsCategoryPane {
             ctNum.setValue(gen);
         }));
 
-        ctColor = ctx.addBox(x, row4, 96, boxH, ITrainsPresets.formatHexColor(draft.carriageType.color()), 16);
+        ctColor = ctx.addColorBox(x, row4, 96, boxH, draft.carriageType.color());
         int swH = Math.min(14, boxH);
         ctx.addColorSwatch(new ITrainsPaneContext.ColorSwatchSpot(
                 x + 100, row4 + Math.max(0, (boxH - swH) / 2), 14, swH, true,
-                () -> ctColor != null ? ITrainsPresets.parseColor(ctColor.getValue(), draft.carriageType.color()) : draft.carriageType.color(),
+                ctColor::rgb,
                 rgb -> {
-                    if (ctColor != null) ctColor.setValue(ITrainsPresets.formatHexColor(rgb));
+                    if (ctColor != null) ctColor.setRgb(rgb);
                     CarriageTypeData cur = draft.carriageType;
                     draft.carriageType = new CarriageTypeData(cur.typeChs(), cur.typePinyin(),
                             cur.typeAbbr(), cur.subType(), cur.number(), rgb, cur.applyMirror(), cur.mirror());
@@ -117,7 +120,7 @@ public final class CarriageTypePane implements ITrainsCategoryPane {
         ctx.addWidget(mirrorBtn);
 
         ctx.addColorPresetRow(x, row5, w, color -> {
-            if (ctColor != null) ctColor.setValue(ITrainsPresets.formatHexColor(color));
+            if (ctColor != null) ctColor.setRgb(color);
             CarriageTypeData cur = draft.carriageType;
             draft.carriageType = new CarriageTypeData(cur.typeChs(), cur.typePinyin(),
                     cur.typeAbbr(), cur.subType(), cur.number(), color, cur.applyMirror(), cur.mirror());
@@ -131,7 +134,7 @@ public final class CarriageTypePane implements ITrainsCategoryPane {
         draft.randomMaxStr = ctRandMax != null ? ctRandMax.getValue() : draft.randomMaxStr;
         draft.carriageType = new CarriageTypeData(
                 ctChs.getValue(), ctPinyin.getValue(), ctAbbr.getValue(), ctSub.getValue(),
-                ctNum.getValue(), ITrainsPresets.parseColor(ctColor.getValue(), draft.carriageType.color()),
+                ctNum.getValue(), ctColor.rgb(),
                 draft.carriageType.applyMirror(), draft.carriageType.mirror());
     }
 
@@ -143,7 +146,7 @@ public final class CarriageTypePane implements ITrainsCategoryPane {
         String abbr = ctAbbr != null ? ctAbbr.getValue() : ct.typeAbbr();
         String sub = ctSub != null ? ctSub.getValue() : ct.subType();
         String num = ctNum != null ? ctNum.getValue() : ct.number();
-        int rgb = ctColor != null ? ITrainsPresets.parseColor(ctColor.getValue(), ct.color()) : ct.color();
+        int rgb = ctColor != null ? ctColor.rgb() : ct.color();
         boolean mirrored = ct.applyMirror() && ct.mirror();
 
         CarriageSignPreviews.renderCarriageTypePreview(

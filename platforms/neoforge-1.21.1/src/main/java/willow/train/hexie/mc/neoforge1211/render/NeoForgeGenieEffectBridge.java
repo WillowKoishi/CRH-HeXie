@@ -160,7 +160,7 @@ public final class NeoForgeGenieEffectBridge implements AutoCloseable {
 
         double sampleTimeSec;
         if (state.needsCapture() || target == null) {
-            if (!captureSnapshot(gui, screenW, screenH, winX, winY, winW, winH, captureWindow)) {
+            if (captureSnapshot(gui, screenW, screenH, winX, winY, winW, winH, false, captureWindow) == null) {
                 state.finishImmediately();
                 return false;
             }
@@ -199,7 +199,8 @@ public final class NeoForgeGenieEffectBridge implements AutoCloseable {
         return true;
     }
 
-    private boolean captureSnapshot(
+    /** Borrowed until the next capture. The Dock and fullscreen transitions never run together. */
+    @Nullable TextureTarget captureSnapshot(
             GuiGraphics gui,
             int screenW,
             int screenH,
@@ -207,6 +208,7 @@ public final class NeoForgeGenieEffectBridge implements AutoCloseable {
             int winY,
             int winW,
             int winH,
+            boolean square,
             Runnable captureWindow) {
         Minecraft mc = Minecraft.getInstance();
         RenderTarget main = mc.getMainRenderTarget();
@@ -217,12 +219,13 @@ public final class NeoForgeGenieEffectBridge implements AutoCloseable {
                 || screenH <= 0
                 || winW <= 0
                 || winH <= 0) {
-            return false;
+            return null;
         }
 
         gui.flush();
 
         int prevFbo = GL11.glGetInteger(GL30.GL_DRAW_FRAMEBUFFER_BINDING);
+        int prevRead = GL11.glGetInteger(GL30.GL_READ_FRAMEBUFFER_BINDING);
         int[] prevViewport = new int[4];
         GL11.glGetIntegerv(GL11.GL_VIEWPORT, prevViewport);
         boolean prevScissor = GL11.glIsEnabled(GL11.GL_SCISSOR_TEST);
@@ -247,10 +250,11 @@ public final class NeoForgeGenieEffectBridge implements AutoCloseable {
             // highlights or gradients drawn on top of the opaque window punch down alpha.
             // Restore solid alpha = 1.0 across the window interior while leaving the four 8x8
             // anti-aliased rounded corners and outer soft drop shadow untouched.
-            sealWindowInteriorAlpha(gui.pose().last().pose(), winX, winY, winW, winH);
+            sealWindowInteriorAlpha(gui.pose().last().pose(), winX, winY, winW, winH, square);
         } finally {
             RenderSystem.colorMask(true, true, true, true);
-            GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, prevFbo);
+            GL30.glBindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER, prevFbo);
+            GL30.glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER, prevRead);
             RenderSystem.viewport(prevViewport[0], prevViewport[1], prevViewport[2], prevViewport[3]);
             if (prevScissor) {
                 GL11.glEnable(GL11.GL_SCISSOR_TEST);
@@ -266,13 +270,13 @@ public final class NeoForgeGenieEffectBridge implements AutoCloseable {
         GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_WRAP_S, GL12.GL_CLAMP_TO_EDGE);
         GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_WRAP_T, GL12.GL_CLAMP_TO_EDGE);
         GL30.glGenerateMipmap(GL11.GL_TEXTURE_2D);
-        return true;
+        return target;
     }
 
-    private void sealWindowInteriorAlpha(Matrix4f pose, int x0, int y0, int w, int h) {
+    private void sealWindowInteriorAlpha(Matrix4f pose, int x0, int y0, int w, int h, boolean square) {
         int x1 = x0 + w;
         int y1 = y0 + h;
-        int c = Math.min(ITrainsGenieState.WINDOW_CORNER_PX, Math.min(w / 2, h / 2));
+        int c = square ? 0 : Math.min(ITrainsGenieState.WINDOW_CORNER_PX, Math.min(w / 2, h / 2));
 
         FloatBuffer buf = acquirePosColorBuffer();
         buf.clear();
@@ -280,7 +284,7 @@ public final class NeoForgeGenieEffectBridge implements AutoCloseable {
         // Vertical strip between left/right rounded corners
         vertices += putSolidQuad(buf, x0 + c, y0, x1 - c, y1);
         // Horizontal strip between top/bottom rounded corners
-        vertices += putSolidQuad(buf, x0, y0 + c, x1, y1 - c);
+        if (c > 0) vertices += putSolidQuad(buf, x0, y0 + c, x1, y1 - c);
         if (vertices == 0) {
             return;
         }

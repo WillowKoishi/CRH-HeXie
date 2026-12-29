@@ -3,21 +3,23 @@ package willow.train.hexie.mc.neoforge1211.itrains.client.pane;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.network.chat.Component;
-import willow.train.hexie.base.panel.ITrainsPresets;
 import willow.train.hexie.itrains.ITrainsDraftState;
 import willow.train.hexie.itrains.ITrainsTemplateModel.CarriageNoData;
 import willow.train.hexie.mc.neoforge1211.base.client.AquaButton;
+import willow.train.hexie.mc.neoforge1211.base.client.AquaHexColorBox;
 import willow.train.hexie.mc.neoforge1211.base.client.AquaTheme;
 
 /** Editing pane for CarriageNoSignEntity (厢号牌). */
 public final class CarriageNoPane implements ITrainsCategoryPane {
-    private EditBox cnMsg, cnColor;
+    private EditBox cnMsg;
+    private AquaHexColorBox cnColor;
 
     public CarriageNoPane() {}
 
     @Override
     public void clearRefs() {
-        cnMsg = cnColor = null;
+        cnMsg = null;
+        cnColor = null;
     }
 
     @Override
@@ -25,18 +27,18 @@ public final class CarriageNoPane implements ITrainsCategoryPane {
         ITrainsDraftState draft = ctx.draft();
         CarriageNoData cn = draft.carriageNo;
         cnMsg = ctx.addTextBox(x, y + 12, w, 18, cn.message(), 64);
-        cnColor = ctx.addBox(x, y + 46, 108, 16, ITrainsPresets.formatHexColor(cn.color()), 16);
+        cnColor = ctx.addColorBox(x, y + 46, 108, 16, cn.color());
         ctx.addColorSwatch(new ITrainsPaneContext.ColorSwatchSpot(
                 x + 112, y + 47, 14, 14, true,
-                () -> cnColor != null ? ITrainsPresets.parseColor(cnColor.getValue(), draft.carriageNo.color()) : draft.carriageNo.color(),
+                cnColor::rgb,
                 rgb -> {
-                    if (cnColor != null) cnColor.setValue(ITrainsPresets.formatHexColor(rgb));
+                    if (cnColor != null) cnColor.setRgb(rgb);
                     CarriageNoData cur = draft.carriageNo;
                     draft.carriageNo = new CarriageNoData(cur.message(), rgb, cur.applySide(), cur.leftSide());
                 }));
 
         ctx.addColorPresetRow(x, y + 70, w, color -> {
-            if (cnColor != null) cnColor.setValue(ITrainsPresets.formatHexColor(color));
+            if (cnColor != null) cnColor.setRgb(color);
             CarriageNoData cur = draft.carriageNo;
             draft.carriageNo = new CarriageNoData(cur.message(), color, cur.applySide(), cur.leftSide());
         });
@@ -73,7 +75,7 @@ public final class CarriageNoPane implements ITrainsCategoryPane {
         CarriageNoData cur = draft.carriageNo;
         draft.carriageNo = new CarriageNoData(
                 cnMsg.getValue(),
-                ITrainsPresets.parseColor(cnColor.getValue(), cur.color()),
+                cnColor.rgb(),
                 cur.applySide(), cur.leftSide());
     }
 

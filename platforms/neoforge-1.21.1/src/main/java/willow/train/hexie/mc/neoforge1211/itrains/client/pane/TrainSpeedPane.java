@@ -3,19 +3,21 @@ package willow.train.hexie.mc.neoforge1211.itrains.client.pane;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.network.chat.Component;
-import willow.train.hexie.base.panel.ITrainsPresets;
 import willow.train.hexie.itrains.ITrainsDraftState;
 import willow.train.hexie.itrains.ITrainsTemplateModel.TrainSpeedData;
 import willow.train.hexie.mc.neoforge1211.base.client.AquaButton;
+import willow.train.hexie.mc.neoforge1211.base.client.AquaHexColorBox;
 import willow.train.hexie.mc.neoforge1211.base.client.AquaTheme;
 
 /** Editing pane for TrainSpeedSignEntity (限速标). */
 public final class TrainSpeedPane implements ITrainsCategoryPane {
-    private EditBox tsContent, tsColor, tsXOff, tsYOff;
+    private EditBox tsContent, tsXOff, tsYOff;
+    private AquaHexColorBox tsColor;
 
     @Override
     public void clearRefs() {
-        tsContent = tsColor = tsXOff = tsYOff = null;
+        tsContent = tsXOff = tsYOff = null;
+        tsColor = null;
     }
 
     @Override
@@ -40,18 +42,18 @@ public final class TrainSpeedPane implements ITrainsCategoryPane {
                     Component.literal(preset), b -> tsContent.setValue(preset)));
         }
 
-        tsColor = ctx.addBox(x, colorY, 108, boxH, ITrainsPresets.formatHexColor(ts.color()), 16);
+        tsColor = ctx.addColorBox(x, colorY, 108, boxH, ts.color());
         ctx.addColorSwatch(new ITrainsPaneContext.ColorSwatchSpot(
                 x + 112, colorY + Math.max(0, (boxH - 14) / 2), 14, Math.min(14, boxH), true,
-                () -> tsColor != null ? ITrainsPresets.parseColor(tsColor.getValue(), draft.trainSpeed.color()) : draft.trainSpeed.color(),
+                tsColor::rgb,
                 rgb -> {
-                    if (tsColor != null) tsColor.setValue(ITrainsPresets.formatHexColor(rgb));
+                    if (tsColor != null) tsColor.setRgb(rgb);
                     TrainSpeedData cur = draft.trainSpeed;
                     draft.trainSpeed = new TrainSpeedData(cur.content(), rgb, cur.applyLayout(),
                             cur.xOffset(), cur.yOffset(), cur.xRevert(), cur.yRevert());
                 }));
         ctx.addColorPresetRow(x, presetY, w, color -> {
-            if (tsColor != null) tsColor.setValue(ITrainsPresets.formatHexColor(color));
+            if (tsColor != null) tsColor.setRgb(color);
             TrainSpeedData cur = draft.trainSpeed;
             draft.trainSpeed = new TrainSpeedData(cur.content(), color, cur.applyLayout(),
                     cur.xOffset(), cur.yOffset(), cur.xRevert(), cur.yRevert());
@@ -112,7 +114,7 @@ public final class TrainSpeedPane implements ITrainsCategoryPane {
         TrainSpeedData cur = draft.trainSpeed;
         draft.trainSpeed = new TrainSpeedData(
                 tsContent.getValue(),
-                ITrainsPresets.parseColor(tsColor.getValue(), cur.color()),
+                tsColor.rgb(),
                 cur.applyLayout(),
                 ITrainsPaneContext.parseFloatSafe(tsXOff.getValue(), cur.xOffset()),
                 ITrainsPaneContext.parseFloatSafe(tsYOff.getValue(), cur.yOffset()),

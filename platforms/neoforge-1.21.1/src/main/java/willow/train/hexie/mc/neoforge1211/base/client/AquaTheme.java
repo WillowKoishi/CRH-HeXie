@@ -59,14 +59,22 @@ public final class AquaTheme {
     /** Full Ref 10-arg Aqua window chrome with optional consist bar and 8×8 rounded corners. */
     public static void drawWindowFrame(GuiGraphics gui, int x0, int y0, int w, int h,
                                        int headerH, int topAreaH, int sidebarW, int footerH, boolean hasTrainBar) {
+        drawWindowFrame(gui, x0, y0, w, h, headerH, topAreaH, sidebarW, footerH, hasTrainBar, false);
+    }
+
+    public static void drawWindowFrame(GuiGraphics gui, int x0, int y0, int w, int h,
+                                       int headerH, int topAreaH, int sidebarW, int footerH, boolean hasTrainBar,
+                                       boolean fullscreen) {
         int x1 = x0 + w;
         int y1 = y0 + h;
-        final int corner = 8;
+        final int corner = fullscreen ? 0 : 8;
 
         // Soft macOS drop shadow tucked inside rounded corners
-        gui.fill(x0 + 6, y0 + 3, x1 - 2, y1 + 4, 0x26000000);
-        gui.fill(x0 + 2, y0 + 6, x1 + 4, y1 - 3, 0x22000000);
-        gui.fill(x0 + 4, y0 + 4, x1 + 2, y1 + 2, 0x24000000);
+        if (!fullscreen) {
+            gui.fill(x0 + 6, y0 + 3, x1 - 2, y1 + 4, 0x26000000);
+            gui.fill(x0 + 2, y0 + 6, x1 + 4, y1 - 3, 0x22000000);
+            gui.fill(x0 + 4, y0 + 4, x1 + 2, y1 + 2, 0x24000000);
+        }
 
         // Main content pinstripe
         gui.fill(x0 + sidebarW, y0 + topAreaH, x1, y1 - footerH, WINDOW_BG_A);
@@ -114,6 +122,7 @@ public final class AquaTheme {
             gui.vLine(x0 + sidebarW, y0 + topAreaH, y1 - footerH, BORDER_INNER);
         }
 
+        if (fullscreen) return;
         // Outer metallic edges connecting 4 rounded corners
         gui.hLine(x0 + corner, x1 - corner - 1, y0, BORDER_OUTER);
         gui.hLine(x0 + corner, x1 - corner - 1, y1 - 1, BORDER_OUTER);
@@ -158,6 +167,20 @@ public final class AquaTheme {
         if (zoomHovered) {
             gui.hLine(x + 26, x + 29, y + 4, 0xCC0D4F18);
             gui.vLine(x + 27, y + 2, y + 5, 0xCC0D4F18);
+        }
+    }
+
+    /** The fullscreen control uses opposing arrows instead of the classic zoom plus. */
+    public static void drawFullscreenLights(GuiGraphics gui, int x, int y, boolean closeHover,
+                                            boolean greenHover, boolean fullscreen) {
+        drawTrafficLights(gui, x, y, closeHover, false, false);
+        if (!greenHover) return;
+        int ink = 0xEA0D4F18;
+        int gx = x + 24;
+        for (int i = 0; i < 3; i++) {
+            int j = fullscreen ? 2 - i : i;
+            gui.hLine(gx + (fullscreen ? 4 : 4 + j), gx + (fullscreen ? 6 - j : 6), y + 1 + i, ink);
+            gui.hLine(gx + (fullscreen ? 1 + j : 1), gx + (fullscreen ? 3 : 3 - j), y + 6 - i, ink);
         }
     }
 

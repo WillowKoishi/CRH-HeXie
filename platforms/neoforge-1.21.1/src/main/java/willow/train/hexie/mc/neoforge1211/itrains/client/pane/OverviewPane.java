@@ -84,7 +84,7 @@ public final class OverviewPane implements ITrainsCategoryPane {
         cards = buildCards(ctx, board);
         int boardHeight = board == null ? 0 : (ctx.isCompact() || preview ? 30 : 38);
         layout = new OverviewLayout(ctx.contentW(), ctx.contentH(), preview, boardHeight, cards.size(),
-                ctx.draft().visibleCategories.isEmpty());
+                ctx.draft().visibleCategories.isEmpty(), ctx.isFullscreen());
         int x = ctx.contentX(), y = ctx.contentY();
         boolean picker = ctx.isColorPickerOpen();
         if (layout.viewport > 0) {

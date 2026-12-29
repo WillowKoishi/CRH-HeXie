@@ -1,12 +1,12 @@
 package willow.train.hexie.mc.neoforge1211.base.client;
 
 import com.mojang.blaze3d.systems.RenderSystem;
-import java.util.Locale;
 import java.util.function.IntConsumer;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.network.chat.Component;
 import net.minecraft.util.Mth;
+import org.jetbrains.annotations.Nullable;
 
 /**
  * Classic Mac OS X Aqua floating HSV color wheel + H/S/V sliders popup window:
@@ -32,6 +32,7 @@ public final class AquaColorPicker {
     private final int originalRgb;
     private final IntConsumer onLiveChange;
     private final Runnable onClose;
+    private @Nullable AquaHexColorBox hexBox;
 
     private float hue; // 0..360
     private float sat; // 0..1
@@ -73,6 +74,27 @@ public final class AquaColorPicker {
     public void setPosition(int x, int y) {
         this.x = x;
         this.y = y;
+        if (hexBox != null) {
+            hexBox.setPosition(wellX(), wellY() + 28);
+            hexBox.pasteButton().setPosition(wellX() + 80 - hexBox.pasteButton().getWidth(), wellY() + 28);
+        }
+    }
+
+    /** Opt in only for screens that forward keyboard events to the popup. */
+    public AquaColorPicker withHexInput(Font font) {
+        hexBox = new AquaHexColorBox(font, wellX(), wellY() + 28, 80, 14, currentRgb(), color -> {
+            setRgb(color);
+            onLiveChange.accept(color);
+        });
+        return this;
+    }
+
+    public void keyPressed(int keyCode, int scanCode, int modifiers) {
+        if (hexBox != null) hexBox.keyPressed(keyCode, scanCode, modifiers);
+    }
+
+    public void charTyped(char codePoint, int modifiers) {
+        if (hexBox != null) hexBox.charTyped(codePoint, modifiers);
     }
 
     public void setRgb(int rgb) {
@@ -108,7 +130,11 @@ public final class AquaColorPicker {
         return screenW > WIDTH + SAFE_MARGIN * 2 || screenH > HEIGHT + SAFE_MARGIN * 2;
     }
 
-    private void emitLive() { onLiveChange.accept(currentRgb()); }
+    private void emitLive() {
+        int color = currentRgb();
+        if (hexBox != null) hexBox.setRgb(color);
+        onLiveChange.accept(color);
+    }
     private int wheelX() { return x + 8; }
     private int wheelY() { return y + TITLE_H + 5; }
     private int wellX() { return x + 78; }
@@ -157,10 +183,14 @@ public final class AquaColorPicker {
         gui.renderOutline(cx, cy, wellW, wellH, 0xFF7B8594);
         gui.vLine(cx + wellW / 2, cy + 1, cy + wellH - 2, 0x88FFFFFF);
 
-        String hex = String.format(Locale.ROOT, "#%06X", curRgb);
-        gui.fill(cx, cy + 28, cx + wellW, cy + 42, 0xFFFFFFFF);
-        gui.renderOutline(cx, cy + 28, wellW, 14, 0xFFAEB7C4);
-        AquaTheme.drawTextCentered(gui, font, hex, cx + wellW / 2, cy + 31, AquaTheme.TEXT_PRIMARY);
+        if (hexBox != null) {
+            hexBox.render(gui, mouseX, mouseY, 0);
+            hexBox.pasteButton().render(gui, mouseX, mouseY, 0);
+        } else {
+            gui.fill(cx, cy + 28, cx + wellW, cy + 42, 0xFFFFFFFF);
+            gui.renderOutline(cx, cy + 28, wellW, 14, 0xFFAEB7C4);
+            AquaTheme.drawTextCentered(gui, font, HexColorInput.format(curRgb), cx + wellW / 2, cy + 31, AquaTheme.TEXT_PRIMARY);
+        }
 
         String rgbStr = ((curRgb >> 16) & 0xFF) + ", " + ((curRgb >> 8) & 0xFF) + ", " + (curRgb & 0xFF);
         AquaTheme.drawTextCentered(gui, font, rgbStr, cx + wellW / 2, cy + 46, AquaTheme.TEXT_SECONDARY);
@@ -230,6 +260,11 @@ public final class AquaColorPicker {
             onClose.run();
             return true;
         }
+        if (hexBox != null) {
+            boolean editing = hexBox.mouseClicked(mouseX, mouseY, button);
+            hexBox.setFocused(editing);
+            if (editing || hexBox.pasteButton().mouseClicked(mouseX, mouseY, button)) return true;
+        }
         if (hitRect(mouseX, mouseY, x + 5, y + 4, 12, 12)
                 || hitRect(mouseX, mouseY, cancelBtnX(), footBtnY(), 46, 16)) {
             cancelAndClose();
@@ -271,8 +306,7 @@ public final class AquaColorPicker {
 
     public boolean mouseDragged(double mouseX, double mouseY) {
         if (dragTarget == 5) {
-            this.x = clampX((int) Math.round(mouseX - dragOffsetX));
-            this.y = clampY((int) Math.round(mouseY - dragOffsetY));
+            setPosition(clampX((int) Math.round(mouseX - dragOffsetX)), clampY((int) Math.round(mouseY - dragOffsetY)));
             return true;
         }
         if (dragTarget == 1) {

@@ -120,6 +120,7 @@
   "gui.hexie.free_paint.share_export_file": "导出 .crhpanel",
   "gui.hexie.free_paint.share_copy_code": "复制分享码",
   "gui.hexie.free_paint.share_paste_code": "剪贴板导入",
+  "gui.hexie.itrains.paste_color": "从剪贴板提取并粘贴十六进制色号",
   "gui.hexie.free_paint.share_open_dir": "打开目录",
   "gui.hexie.free_paint.share_library_header": "CRHpanel 本地分享库 (%d 份，点击载入)",
   "gui.hexie.free_paint.share_import_ext": "外部文件",

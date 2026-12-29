@@ -17,6 +17,7 @@ import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.components.Tooltip;
 import net.minecraft.client.gui.navigation.FocusNavigationEvent;
 import net.minecraft.client.gui.navigation.ScreenDirection;
+import net.minecraft.client.gui.navigation.ScreenRectangle;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
 import net.minecraft.util.Mth;
@@ -54,6 +55,7 @@ import willow.train.hexie.mc.neoforge1211.itrains.client.pane.ModernMarkingPane;
 import willow.train.hexie.mc.neoforge1211.itrains.client.pane.OverviewPane;
 import willow.train.hexie.mc.neoforge1211.itrains.client.pane.PanelTextPane;
 import willow.train.hexie.mc.neoforge1211.itrains.client.pane.TrainSpeedPane;
+import willow.train.hexie.mc.neoforge1211.render.ITrainsFullscreenEffect;
 import willow.train.hexie.mc.neoforge1211.render.NeoForgeGenieEffectBridge;
 
 /**
@@ -118,8 +120,13 @@ public final class ITrainsScreen extends Screen implements ITrainsPaneContext, I
 
     // macOS Dock Genie open/close transition bridge
     private final NeoForgeGenieEffectBridge genieEffect = new NeoForgeGenieEffectBridge();
+    private final ITrainsFullscreenEffect fullscreenEffect = new ITrainsFullscreenEffect(genieEffect);
+    private boolean fullscreen;
+    private boolean togglePending;
+    private float lightsVisible = 1;
+    private long lastLightsTime;
     private boolean genieOpenTriggered = false;
-    private boolean capturingGenieFrame = false;
+    private boolean capturingWindow;
     private boolean closingConfirmed = false;
     private boolean sessionClosedSent = false;
 
@@ -271,6 +278,8 @@ public final class ITrainsScreen extends Screen implements ITrainsPaneContext, I
         colorPicker = null;
         windowDragging = false;
         consistBar.cancelDrag();
+        togglePending = false;
+        fullscreenEffect.close();
         clearFocus();
         genieEffect.startClose();
     }
@@ -283,6 +292,7 @@ public final class ITrainsScreen extends Screen implements ITrainsPaneContext, I
 
     @Override
     public void removed() {
+        fullscreenEffect.close();
         genieEffect.close();
         if (!sessionClosedSent) {
             sessionClosedSent = true;
@@ -304,34 +314,47 @@ public final class ITrainsScreen extends Screen implements ITrainsPaneContext, I
 
     @Override
     public void resize(Minecraft mc, int width, int height) {
+        fullscreenEffect.close();
+        if (togglePending) {
+            fullscreen = !fullscreen;
+            togglePending = false;
+        }
         boolean wasClosing = genieEffect.isClosing();
         genieEffect.abortOnResize();
         if (wasClosing) {
             finishClosingNow();
             return;
         }
-        flushActive();
-        super.resize(mc, width, height);
+        reflowEditor(() -> super.resize(mc, width, height));
+    }
+
+    private ScreenRectangle windowedBounds() {
+        int preferredW = hasTrainBar() ? 468 : 424;
+        int preferredH = hasTrainBar() ? 316 + ITrainsConsistBar.BAR_H : 250;
+        int w = Math.min(preferredW, Math.max(320, width - 8));
+        int h = Math.min(preferredH, Math.max(204, height - 6));
+        int x = hasCustomWindowPos ? clampPosition(customLeftPos, width - w) : (width - w) / 2;
+        int y = hasCustomWindowPos ? clampPosition(customTopPos, height - h) : (height - h) / 2;
+        return new ScreenRectangle(x, y, w, h);
+    }
+
+    private void layoutEditor(ScreenRectangle window) {
+        imageWidth = fullscreen ? width : window.width();
+        imageHeight = fullscreen ? height : window.height();
+        leftPos = fullscreen ? 0 : window.left();
+        topPos = fullscreen ? 0 : window.top();
+        lightsVisible = fullscreen ? 0 : 1;
+        lastLightsTime = 0;
+        if (hasTrainBar()) {
+            consistBar.ensureActiveCarriageVisible();
+        }
+        ensureActiveSidebarRowVisible();
+        rebuildAllWidgets();
     }
 
     @Override
     protected void init() {
-        int preferredW = hasTrainBar() ? 468 : 424;
-        int preferredH = hasTrainBar() ? 316 + ITrainsConsistBar.BAR_H : 250;
-        this.imageWidth = Math.min(preferredW, Math.max(320, this.width - 8));
-        this.imageHeight = Math.min(preferredH, Math.max(204, this.height - 6));
-        this.leftPos = (this.width - this.imageWidth) / 2;
-        this.topPos = (this.height - this.imageHeight) / 2;
-        if (hasCustomWindowPos) {
-            this.leftPos = clampWindowX(customLeftPos);
-            this.topPos = clampWindowY(customTopPos);
-            this.customLeftPos = this.leftPos;
-            this.customTopPos = this.topPos;
-        }
-        if (hasTrainBar()) {
-            consistBar.ensureActiveCarriageVisible();
-        }
-        rebuildAllWidgets();
+        layoutEditor(windowedBounds());
         if (!genieOpenTriggered) {
             genieOpenTriggered = true;
             genieEffect.startOpen();
@@ -350,41 +373,79 @@ public final class ITrainsScreen extends Screen implements ITrainsPaneContext, I
         return HEADER_H + (hasTrainBar() ? ITrainsConsistBar.BAR_H : 0);
     }
 
-    private int clampWindowX(int candidate) {
-        int maxX = this.width - this.imageWidth - WINDOW_SAFE_MARGIN;
-        return maxX <= WINDOW_SAFE_MARGIN
-                ? (this.width - this.imageWidth) / 2
-                : Mth.clamp(candidate, WINDOW_SAFE_MARGIN, maxX);
+    private static int clampPosition(int candidate, int space) {
+        return space <= 2 * WINDOW_SAFE_MARGIN ? space / 2
+                : Mth.clamp(candidate, WINDOW_SAFE_MARGIN, space - WINDOW_SAFE_MARGIN);
     }
 
-    private int clampWindowY(int candidate) {
-        int maxY = this.height - this.imageHeight - WINDOW_SAFE_MARGIN;
-        return maxY <= WINDOW_SAFE_MARGIN
-                ? (this.height - this.imageHeight) / 2
-                : Mth.clamp(candidate, WINDOW_SAFE_MARGIN, maxY);
+    private boolean switchingSpace() {
+        return togglePending || fullscreenEffect.isAnimating();
+    }
+
+    private void reflowEditor(Runnable layout) {
+        // Keep uncommitted text (including partial numeric/color input) across widget recreation.
+        var fields = editBoxes();
+        var focus = getFocused();
+        flushActive();
+        clearFocus();
+        layout.run();
+        var restored = editBoxes();
+        if (fields.size() != restored.size()) return;
+        for (int i = 0; i < fields.size(); i++) {
+            EditBox old = fields.get(i), box = restored.get(i);
+            if (!box.getValue().equals(old.getValue())) box.setValue(old.getValue());
+            if (old == focus) {
+                setFocused(box);
+                box.setCursorPosition(old.getCursorPosition());
+                // EditBox exposes selected text but no anchor. Read its offset from the discarded field.
+                old.setCursorPosition(0);
+                box.setHighlightPos(old.getHighlighted().length());
+            }
+        }
+    }
+
+    private List<EditBox> editBoxes() {
+        return children().stream().filter(EditBox.class::isInstance).map(EditBox.class::cast).toList();
     }
 
     private boolean canDragMainWindow() {
-        return this.width > this.imageWidth + WINDOW_SAFE_MARGIN * 2
-                || this.height > this.imageHeight + WINDOW_SAFE_MARGIN * 2;
+        return !fullscreen && (this.width > this.imageWidth + WINDOW_SAFE_MARGIN * 2
+                || this.height > this.imageHeight + WINDOW_SAFE_MARGIN * 2);
     }
 
-    private boolean isOverCloseTrafficLight(double mouseX, double mouseY) {
-        int tx = leftPos + 8;
-        int ty = topPos + 9;
+    private void updateLights(int mouseX, int mouseY) {
+        if (!fullscreen) return;
+        long now = System.nanoTime();
+        float step = lastLightsTime == 0 ? 0 : Math.min(1, (now - lastLightsTime) / 140_000_000f);
+        lastLightsTime = now;
+        boolean reveal = mouseY >= 0 && (mouseY < 3 || (mouseY < HEADER_H && (mouseX < 48 || lightsVisible > 0)));
+        lightsVisible = Mth.clamp(lightsVisible + (reveal ? step : -step), 0, 1);
+    }
+
+    private int lightsY() {
+        return topPos + 9 - Math.round((1 - lightsVisible) * 18);
+    }
+
+    private int lcdOffset() {
+        return 6 + Math.round(lightsVisible * 40);
+    }
+
+    private boolean overLight(double mouseX, double mouseY, int index) {
+        if (lightsVisible < .95f) return false;
+        int tx = leftPos + 8 + 12 * index;
+        int ty = lightsY();
         return mouseX >= tx - 1 && mouseX < tx + 9 && mouseY >= ty - 1 && mouseY < ty + 9;
     }
 
     private boolean isOverDraggableTitlebar(double mouseX, double mouseY) {
         int rightLimit = headerActionsLeftX > leftPos ? headerActionsLeftX - 2 : leftPos + imageWidth - 4;
-        return mouseX >= leftPos && mouseX < rightLimit
-                && mouseY >= topPos && mouseY < topPos + HEADER_H
-                && !isOverCloseTrafficLight(mouseX, mouseY);
+        return mouseX >= leftPos + 44 && mouseX < rightLimit
+                && mouseY >= topPos && mouseY < topPos + HEADER_H;
     }
 
     private void moveMainWindowTo(int nextLeft, int nextTop) {
-        int clampedLeft = clampWindowX(nextLeft);
-        int clampedTop = clampWindowY(nextTop);
+        int clampedLeft = clampPosition(nextLeft, width - imageWidth);
+        int clampedTop = clampPosition(nextTop, height - imageHeight);
         int dx = clampedLeft - this.leftPos;
         int dy = clampedTop - this.topPos;
         if (dx == 0 && dy == 0) return;
@@ -587,7 +648,7 @@ public final class ITrainsScreen extends Screen implements ITrainsPaneContext, I
 
     @Override
     public boolean mouseScrolled(double mouseX, double mouseY, double scrollX, double scrollY) {
-        if (genieEffect.isAnimating()) return true;
+        if (genieEffect.isAnimating() || switchingSpace()) return true;
         if (colorPicker != null || activePane().hasActiveOverlay()) return true;
         if (hasTrainBar() && consistBar.mouseScrolled(mouseX, mouseY, scrollY)) return true;
 
@@ -617,6 +678,7 @@ public final class ITrainsScreen extends Screen implements ITrainsPaneContext, I
 
     @Override
     public boolean keyPressed(int keyCode, int scanCode, int modifiers) {
+        if (switchingSpace()) return true;
         if (genieEffect.isAnimating()) {
             if (keyCode == GLFW.GLFW_KEY_ESCAPE) {
                 onClose();
@@ -632,6 +694,7 @@ public final class ITrainsScreen extends Screen implements ITrainsPaneContext, I
                 colorPicker = null;
                 return true;
             }
+            colorPicker.keyPressed(keyCode, scanCode, modifiers);
             return true;
         }
         if (keyCode == GLFW.GLFW_KEY_ESCAPE && consistBar.isDragActive()) {
@@ -642,7 +705,12 @@ public final class ITrainsScreen extends Screen implements ITrainsPaneContext, I
             return true;
         }
         if (keyCode == GLFW.GLFW_KEY_ESCAPE && shouldCloseOnEsc()) {
-            onClose();
+            if (fullscreen) {
+                togglePending = true;
+                setDragging(false);
+            } else {
+                onClose();
+            }
             return true;
         }
         var focused = getFocused();
@@ -673,13 +741,17 @@ public final class ITrainsScreen extends Screen implements ITrainsPaneContext, I
 
     @Override
     public boolean charTyped(char codePoint, int modifiers) {
-        if (genieEffect.isAnimating()) return true;
+        if (genieEffect.isAnimating() || switchingSpace()) return true;
+        if (colorPicker != null) {
+            colorPicker.charTyped(codePoint, modifiers);
+            return true;
+        }
         return super.charTyped(codePoint, modifiers);
     }
 
     @Override
     public boolean mouseClicked(double mouseX, double mouseY, int button) {
-        if (genieEffect.isAnimating()) return true;
+        if (genieEffect.isAnimating() || switchingSpace()) return true;
         if (colorPicker != null) {
             return colorPicker.mouseClicked(mouseX, mouseY, button);
         }
@@ -690,8 +762,12 @@ public final class ITrainsScreen extends Screen implements ITrainsPaneContext, I
             consistBar.cancelDrag();
             return true;
         }
-        if (button == GLFW.GLFW_MOUSE_BUTTON_LEFT && isOverCloseTrafficLight(mouseX, mouseY)) {
+        if (button == GLFW.GLFW_MOUSE_BUTTON_LEFT && overLight(mouseX, mouseY, 0)) {
             onClose();
+            return true;
+        }
+        if (button == GLFW.GLFW_MOUSE_BUTTON_LEFT && overLight(mouseX, mouseY, 2)) {
+            if (!consistBar.isDragActive() && !windowDragging && !isDragging()) togglePending = true;
             return true;
         }
         if (button == GLFW.GLFW_MOUSE_BUTTON_LEFT && canDragMainWindow() && isOverDraggableTitlebar(mouseX, mouseY)) {
@@ -709,7 +785,7 @@ public final class ITrainsScreen extends Screen implements ITrainsPaneContext, I
                     this.colorPicker = new AquaColorPicker(
                             spot.x() + spot.w() / 2, spot.y(),
                             this.width, this.height, initRgb,
-                            spot.onLiveChange(), () -> this.colorPicker = null);
+                            spot.onLiveChange(), () -> this.colorPicker = null).withHexInput(font);
                     return true;
                 }
             }
@@ -725,7 +801,7 @@ public final class ITrainsScreen extends Screen implements ITrainsPaneContext, I
 
     @Override
     public boolean mouseDragged(double mouseX, double mouseY, int button, double dragX, double dragY) {
-        if (genieEffect.isAnimating()) return true;
+        if (genieEffect.isAnimating() || switchingSpace()) return true;
         if (colorPicker != null) {
             return colorPicker.mouseDragged(mouseX, mouseY);
         }
@@ -750,7 +826,7 @@ public final class ITrainsScreen extends Screen implements ITrainsPaneContext, I
 
     @Override
     public boolean mouseReleased(double mouseX, double mouseY, int button) {
-        if (genieEffect.isAnimating()) return true;
+        if (genieEffect.isAnimating() || switchingSpace()) return true;
         if (colorPicker != null) {
             return colorPicker.mouseReleased();
         }
@@ -777,7 +853,7 @@ public final class ITrainsScreen extends Screen implements ITrainsPaneContext, I
 
     @Override
     public void renderBackground(GuiGraphics gui, int mouseX, int mouseY, float partialTick) {
-        if (!capturingGenieFrame) {
+        if (!capturingWindow && !fullscreen) {
             super.renderBackground(gui, mouseX, mouseY, partialTick);
         }
         renderWindowBg(gui, mouseX, mouseY);
@@ -792,12 +868,14 @@ public final class ITrainsScreen extends Screen implements ITrainsPaneContext, I
 
         AquaTheme.drawWindowFrame(
                 gui, x0, y0, imageWidth, imageHeight,
-                HEADER_H, topH, SIDEBAR_W, FOOTER_H, hasTrainBar());
+                HEADER_H, topH, SIDEBAR_W, FOOTER_H, hasTrainBar(), fullscreen);
 
-        boolean closeHover = colorPicker == null && isOverCloseTrafficLight(mouseX, mouseY);
-        AquaTheme.drawCloseOrb(gui, x0 + 8, y0 + 9, closeHover);
+        if (lightsVisible > 0) {
+            AquaTheme.drawFullscreenLights(gui, x0 + 8, lightsY(),
+                    overLight(effMouseX, effMouseY, 0), overLight(effMouseX, effMouseY, 2), fullscreen);
+        }
 
-        int lcdX = x0 + 22;
+        int lcdX = x0 + lcdOffset();
         int lcdRight = Math.max(lcdX + 80, (headerActionsLeftX > 0 ? headerActionsLeftX : x0 + imageWidth - 120) - 6);
         AquaTheme.drawItunesLcd(gui, lcdX, y0 + 3, lcdRight - lcdX, 20);
 
@@ -843,7 +921,7 @@ public final class ITrainsScreen extends Screen implements ITrainsPaneContext, I
                     gui, this.width, this.height,
                     this.leftPos, this.topPos, this.imageWidth, this.imageHeight,
                     openedHand,
-                    () -> renderWindowForGenieCapture(gui, partialTick));
+                    () -> renderWindowForCapture(gui, partialTick));
             if (stillAnimating) {
                 return;
             }
@@ -853,9 +931,23 @@ public final class ITrainsScreen extends Screen implements ITrainsPaneContext, I
             }
         }
 
+        if (togglePending) {
+            togglePending = false;
+            ScreenRectangle window = windowedBounds();
+            Runnable toggle = () -> {
+                fullscreen = !fullscreen;
+                layoutEditor(window);
+            };
+            fullscreenEffect.start(gui, !fullscreen, window,
+                    () -> renderWindowForCapture(gui, partialTick), () -> reflowEditor(toggle));
+        }
+        if (fullscreenEffect.isAnimating() && fullscreenEffect.render(gui,
+                () -> super.renderBackground(gui, mouseX, mouseY, partialTick))) return;
+
         boolean modalOverlay = colorPicker != null || activePane().hasActiveOverlay();
         int bgMouseX = modalOverlay ? -1000 : mouseX;
         int bgMouseY = modalOverlay ? -1000 : mouseY;
+        updateLights(bgMouseX, bgMouseY);
         renderWindowContents(gui, bgMouseX, bgMouseY, partialTick);
 
         activePane().renderOverlay(gui, this, mouseX, mouseY);
@@ -878,12 +970,12 @@ public final class ITrainsScreen extends Screen implements ITrainsPaneContext, I
         }
     }
 
-    private void renderWindowForGenieCapture(GuiGraphics gui, float partialTick) {
-        capturingGenieFrame = true;
+    private void renderWindowForCapture(GuiGraphics gui, float partialTick) {
+        capturingWindow = true;
         try {
             renderWindowContents(gui, -1000, -1000, partialTick);
         } finally {
-            capturingGenieFrame = false;
+            capturingWindow = false;
         }
     }
 
@@ -901,7 +993,7 @@ public final class ITrainsScreen extends Screen implements ITrainsPaneContext, I
         ITrainsSnapshot.TargetCounts counts = state.counts;
 
         // iTunes LCD header
-        int lcdX = 22;
+        int lcdX = lcdOffset();
         int lcdRight = Math.max(lcdX + 80, (headerActionsLeftX > 0 ? headerActionsLeftX - leftPos : imageWidth - 120) - 6);
         int lcdTextMaxW = Math.max(36, lcdRight - lcdX - 27);
         AquaTheme.drawAppIcon(gui, lcdX + 4, 5);
@@ -1057,6 +1149,11 @@ public final class ITrainsScreen extends Screen implements ITrainsPaneContext, I
     @Override
     public boolean isCompact() {
         return contentH() < 156;
+    }
+
+    @Override
+    public boolean isFullscreen() {
+        return fullscreen;
     }
 
     @Override

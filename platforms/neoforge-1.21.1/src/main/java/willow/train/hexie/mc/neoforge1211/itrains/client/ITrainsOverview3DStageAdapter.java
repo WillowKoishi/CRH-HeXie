@@ -236,6 +236,8 @@ public final class ITrainsOverview3DStageAdapter implements AutoCloseable {
 
     public void clearFrameState() {
         this.visibleThisFrame = false;
+        this.draggingRotate = false;
+        this.draggingPanTrack = false;
         this.stageState.clearHover();
     }
 

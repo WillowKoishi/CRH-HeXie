@@ -7,15 +7,18 @@ import willow.train.hexie.base.panel.ITrainsPresets;
 import willow.train.hexie.itrains.ITrainsDraftState;
 import willow.train.hexie.itrains.ITrainsTemplateModel.ModernMarkingData;
 import willow.train.hexie.mc.neoforge1211.base.client.AquaButton;
+import willow.train.hexie.mc.neoforge1211.base.client.AquaHexColorBox;
 import willow.train.hexie.mc.neoforge1211.base.client.AquaTheme;
 
 /** Editing pane for VehicleMarkings (车体标牌: 25系五段式 / 动车三段式). */
 public final class ModernMarkingPane implements ITrainsCategoryPane {
-    private EditBox mmChs, mmPinyin, mmAbbr, mmSub, mmNum, mmLegNum, mmLegChs, mmLegEng, mmColor;
+    private EditBox mmChs, mmPinyin, mmAbbr, mmSub, mmNum, mmLegNum, mmLegChs, mmLegEng;
+    private AquaHexColorBox mmColor;
 
     @Override
     public void clearRefs() {
-        mmChs = mmPinyin = mmAbbr = mmSub = mmNum = mmLegNum = mmLegChs = mmLegEng = mmColor = null;
+        mmChs = mmPinyin = mmAbbr = mmSub = mmNum = mmLegNum = mmLegChs = mmLegEng = null;
+        mmColor = null;
     }
 
     @Override
@@ -68,12 +71,12 @@ public final class ModernMarkingPane implements ITrainsCategoryPane {
             mmLegEng = ctx.addTextBox(x + half + 6, y + 56, half, 16, mm.legacyEnglish(), 64);
         }
 
-        mmColor = ctx.addBox(x, y + 88, 108, 16, ITrainsPresets.formatHexColor(mm.color()), 16);
+        mmColor = ctx.addColorBox(x, y + 88, 108, 16, mm.color());
         ctx.addColorSwatch(new ITrainsPaneContext.ColorSwatchSpot(
                 x + 112, y + 89, 14, 14, true,
-                () -> mmColor != null ? ITrainsPresets.parseColor(mmColor.getValue(), draft.modernMarking.color()) : draft.modernMarking.color(),
+                mmColor::rgb,
                 rgb -> {
-                    if (mmColor != null) mmColor.setValue(ITrainsPresets.formatHexColor(rgb));
+                    if (mmColor != null) mmColor.setRgb(rgb);
                     ModernMarkingData cur = draft.modernMarking;
                     draft.modernMarking = new ModernMarkingData(
                             cur.type25zMode(),
@@ -82,7 +85,7 @@ public final class ModernMarkingPane implements ITrainsCategoryPane {
                             rgb, cur.descriptionLeft());
                 }));
         ctx.addColorPresetRow(x, y + 112, w, color -> {
-            if (mmColor != null) mmColor.setValue(ITrainsPresets.formatHexColor(color));
+            if (mmColor != null) mmColor.setRgb(color);
             ModernMarkingData cur = draft.modernMarking;
             draft.modernMarking = new ModernMarkingData(
                     cur.type25zMode(),
@@ -100,13 +103,13 @@ public final class ModernMarkingPane implements ITrainsCategoryPane {
                     true, mmChs.getValue(), mmPinyin.getValue(), mmAbbr.getValue(),
                     mmSub.getValue(), mmNum.getValue(),
                     cur.legacyNumber(), cur.legacyChinese(), cur.legacyEnglish(),
-                    ITrainsPresets.parseColor(mmColor.getValue(), cur.color()),
+                    mmColor.rgb(),
                     cur.descriptionLeft());
         } else if (!cur.type25zMode() && mmLegNum != null) {
             draft.modernMarking = new ModernMarkingData(
                     false, cur.typeChs(), cur.typePinyin(), cur.typeAbbr(), cur.subType(), cur.number(),
                     mmLegNum.getValue(), mmLegChs.getValue(), mmLegEng.getValue(),
-                    ITrainsPresets.parseColor(mmColor.getValue(), cur.color()),
+                    mmColor.rgb(),
                     cur.descriptionLeft());
         }
     }

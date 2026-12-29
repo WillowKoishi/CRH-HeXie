@@ -11,10 +11,10 @@ import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
 import willow.train.hexie.HexieCore;
-import willow.train.hexie.base.panel.ITrainsPresets;
 import willow.train.hexie.itrains.ITrainsDraftState;
 import willow.train.hexie.itrains.ITrainsTemplateModel.EndFace25gData;
 import willow.train.hexie.mc.neoforge1211.base.client.AquaButton;
+import willow.train.hexie.mc.neoforge1211.base.client.AquaHexColorBox;
 import willow.train.hexie.mc.neoforge1211.base.client.AquaTheme;
 
 /** Editing pane for 25G DC600V end-face markings (基本参数 / A1-A5厂修 + 路徽预览). */
@@ -29,9 +29,16 @@ public final class EndFace25gPane implements ITrainsCategoryPane {
             0x0056CC,
             0x181818
     };
+    private static final int PRESET_X = 93;
+
+    private static int presetStep(int width) {
+        return Math.min(18, (width - PRESET_X - 26) / COLOR_PRESETS.length);
+    }
+
     private static final String[] REPAIR_ROWS = { "A1", "A2", "A3", "A4", "A5" };
 
-    private EditBox efDepot, efCapacity, efTare, efLoad, efTotalLen, efConvLen, efColor;
+    private EditBox efDepot, efCapacity, efTare, efLoad, efTotalLen, efConvLen;
+    private AquaHexColorBox efColor;
     private int firstVisibleEnd;
     private final List<EditBox> efEndNumbers = new ArrayList<>();
     private final EditBox[] efRepairDates = new EditBox[EndFace25gData.REPAIR_ROWS];
@@ -39,7 +46,8 @@ public final class EndFace25gPane implements ITrainsCategoryPane {
 
     @Override
     public void clearRefs() {
-        efDepot = efCapacity = efTare = efLoad = efTotalLen = efConvLen = efColor = null;
+        efDepot = efCapacity = efTare = efLoad = efTotalLen = efConvLen = null;
+        efColor = null;
         efEndNumbers.clear();
         Arrays.fill(efRepairDates, null);
         Arrays.fill(efRepairUnits, null);
@@ -122,12 +130,12 @@ public final class EndFace25gPane implements ITrainsCategoryPane {
                         ef.endNumberFor(start + i), EndFace25gData.MAX_FIELD_LEN, "xxx"));
             }
 
-            efColor = ctx.addBox(x, colRowY, 54, swatchH, ITrainsPresets.formatHexColor(ef.emblemColor()), 12);
+            efColor = ctx.addColorBox(x, colRowY, 72, swatchH, ef.emblemColor());
             IntSupplier efColorGetter = () -> efColor != null
-                    ? ITrainsPresets.parseColor(efColor.getValue(), draft.endFace25g.emblemColor())
+                    ? efColor.rgb()
                     : draft.endFace25g.emblemColor();
             IntConsumer efColorSetter = rgb -> {
-                if (efColor != null) efColor.setValue(ITrainsPresets.formatHexColor(rgb));
+                if (efColor != null) efColor.setRgb(rgb);
                 EndFace25gData cur = draft.endFace25g;
                 draft.endFace25g = new EndFace25gData(
                         cur.depot(), cur.capacity(), cur.tareWeight(),
@@ -135,17 +143,17 @@ public final class EndFace25gPane implements ITrainsCategoryPane {
                         cur.repairDates(), cur.repairUnits(), rgb, cur.endNumbers());
             };
             ctx.addColorSwatch(new ITrainsPaneContext.ColorSwatchSpot(
-                    x + 57, colRowY + Math.max(0, (swatchH - 14) / 2), 14, Math.min(14, swatchH), true,
+                    x + 75, colRowY + Math.max(0, (swatchH - 14) / 2), 14, Math.min(14, swatchH), true,
                     efColorGetter, efColorSetter));
             int ex = x + w - 24;
             int ey = compact ? colRowY - 9 : colRowY - 6;
             ctx.addColorSwatch(new ITrainsPaneContext.ColorSwatchSpot(ex - 2, ey - 2, 24, 27, false, efColorGetter, efColorSetter));
 
-            int presetStart = x + 75;
+            int step = presetStep(w);
             for (int i = 0; i < COLOR_PRESETS.length; i++) {
                 final int preset = COLOR_PRESETS[i];
-                ctx.addWidget(AquaButton.toolbar(presetStart + i * 18, colRowY, 16, swatchH, Component.empty(), b -> {
-                    if (efColor != null) efColor.setValue(ITrainsPresets.formatHexColor(preset));
+                ctx.addWidget(AquaButton.toolbar(x + PRESET_X + i * step, colRowY, step - 2, swatchH, Component.empty(), b -> {
+                    if (efColor != null) efColor.setRgb(preset);
                     ctx.flushActive();
                     EndFace25gData cur = draft.endFace25g;
                     draft.endFace25g = new EndFace25gData(
@@ -180,7 +188,7 @@ public final class EndFace25gPane implements ITrainsCategoryPane {
                 updatedEnds.set(firstVisibleEnd + i, efEndNumbers.get(i).getValue());
             }
             int col = efColor != null
-                    ? ITrainsPresets.parseColor(efColor.getValue(), cur.emblemColor())
+                    ? efColor.rgb()
                     : cur.emblemColor();
             draft.endFace25g = new EndFace25gData(
                     efDepot.getValue(), efCapacity.getValue(), efTare.getValue(),
@@ -215,17 +223,17 @@ public final class EndFace25gPane implements ITrainsCategoryPane {
         int swatchH = compact ? 15 : 16;
 
         int currentCol = efColor != null
-                ? ITrainsPresets.parseColor(efColor.getValue(), draft.endFace25g.emblemColor())
+                ? efColor.rgb()
                 : draft.endFace25g.emblemColor();
-        int presetStart = cx + 75;
+        int step = presetStep(cw);
         for (int i = 0; i < COLOR_PRESETS.length; i++) {
-            int sx = presetStart + i * 18;
+            int sx = cx + PRESET_X + i * step;
             int sy = colRowY;
-            gui.fill(sx + 2, sy + 2, sx + 14, sy + swatchH - 2, 0xFF000000 | COLOR_PRESETS[i]);
-            gui.renderOutline(sx + 2, sy + 2, 12, swatchH - 4, 0x44000000);
+            gui.fill(sx + 2, sy + 2, sx + step - 4, sy + swatchH - 2, 0xFF000000 | COLOR_PRESETS[i]);
+            gui.renderOutline(sx + 2, sy + 2, step - 6, swatchH - 4, 0x44000000);
             if (currentCol == COLOR_PRESETS[i]) {
-                gui.renderOutline(sx - 1, sy - 1, 18, swatchH + 2, AquaTheme.AQUA_BLUE);
-                gui.renderOutline(sx, sy, 16, swatchH, 0xFFFFFFFF);
+                gui.renderOutline(sx - 1, sy - 1, step, swatchH + 2, AquaTheme.AQUA_BLUE);
+                gui.renderOutline(sx, sy, step - 2, swatchH, 0xFFFFFFFF);
             }
         }
 

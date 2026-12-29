@@ -120,6 +120,7 @@
   "gui.hexie.free_paint.share_export_file": "Export .crhpanel",
   "gui.hexie.free_paint.share_copy_code": "Copy Code",
   "gui.hexie.free_paint.share_paste_code": "Paste Code",
+  "gui.hexie.itrains.paste_color": "Paste a six-digit hex color from the clipboard",
   "gui.hexie.free_paint.share_open_dir": "Open Folder",
   "gui.hexie.free_paint.share_library_header": "CRHpanel Library (%d files, click to load)",
   "gui.hexie.free_paint.share_import_ext": "Browse...",

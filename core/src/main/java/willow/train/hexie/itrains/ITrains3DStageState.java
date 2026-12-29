@@ -13,7 +13,6 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.function.Predicate;
-import willow.train.hexie.animation.bogey.BogeyRenderEmitter;
 import willow.train.hexie.base.math.Mat4;
 import willow.train.hexie.base.math.MathClamp;
 import willow.train.hexie.base.panel.ITrainsPresets;
@@ -98,7 +97,9 @@ public final class ITrains3DStageState {
 
     private static final long GROUP_CUR_INTERIOR = 0x69545233_00000010L;
     private static final long GROUP_CUR_SHELL = 0x69545233_00000011L;
-    private static final double RAIL_DEPTH_BELOW_BOGEY_CELL = 0.25;
+    // As in FlowPlacement the tread lies RAIL_SURFACE_HEIGHT below the mount cell center.
+    // The model lift is already part of each bogey mesh transform.
+    private static final double RAIL_DEPTH_BELOW_BOGEY_CELL = BogeyTuning.RAIL_SURFACE_HEIGHT - 0.5;
     private static final double RAY_NEAR_OFFSET = 200.0;
     private static final float GIZMO_LINE_WIDTH = 2.0f;
 
@@ -1659,8 +1660,6 @@ public final class ITrains3DStageState {
         int bogeyCount = 0;
         double bogeySumX = 0.0;
         double bogeySumZ = 0.0;
-        final double railContactFromBogeyOrigin =
-                BogeyRenderEmitter.WORLD_BOGEY_MODEL_Y + BogeyTuning.RAIL_HEIGHT_INCREASE + BogeyTuning.RAIL_SURFACE_HEIGHT;
 
         Map<Cell, StageCell> cellsByPos = new HashMap<>(scene.cells().size() * 2);
         Map<Cell, List<StageCell>> cellsByRoot = new HashMap<>();
@@ -1687,7 +1686,7 @@ public final class ITrains3DStageState {
                     mountZ += off.z();
                     floorOffset = crh2.bogey().floorHeightOffset();
                 }
-                double railY = mountY + 0.5 + railContactFromBogeyOrigin - floorOffset;
+                double railY = mountY - RAIL_DEPTH_BELOW_BOGEY_CELL - floorOffset;
                 if (railY < minBogeyRailTopY) minBogeyRailTopY = railY;
                 bogeySumX += mountX + 0.5;
                 bogeySumZ += mountZ + 0.5;
@@ -1702,7 +1701,7 @@ public final class ITrains3DStageState {
         }
         for (BogeyAttachmentPayload bp : scene.attachedBogeys()) {
             Cell p = bp.anchorCell();
-            double railY = p.y() + 0.5 + railContactFromBogeyOrigin - bp.bogey().floorHeightOffset();
+            double railY = p.y() - RAIL_DEPTH_BELOW_BOGEY_CELL - bp.bogey().floorHeightOffset();
             if (railY < minBogeyRailTopY) minBogeyRailTopY = railY;
             bogeySumX += p.x() + 0.5;
             bogeySumZ += p.z() + 0.5;

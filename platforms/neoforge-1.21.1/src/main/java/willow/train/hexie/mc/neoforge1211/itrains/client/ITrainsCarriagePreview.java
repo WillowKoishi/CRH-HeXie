@@ -41,6 +41,7 @@ import willow.train.hexie.mc.neoforge1211.flow.CarriageFlowRenderLayer;
 import willow.train.hexie.mc.neoforge1211.flow.CarriagePreviewWorld;
 import willow.train.hexie.render.GizmoOverlaySubmission.GizmoPrimitive;
 import willow.train.hexie.render.GizmoOverlaySubmission.Kind;
+import willow.train.hexie.running.bogey.BogeyTuning;
 
 /** Material batches owned by one iTrains carriage, including during the switch animation. */
 final class ITrainsCarriagePreview implements AutoCloseable {
@@ -82,13 +83,15 @@ final class ITrainsCarriagePreview implements AutoCloseable {
 
     private static CarriageFlowRenderLayer bakeRails(int length) {
         BlockState track = trackState();
+        // Bake the strip relative to the rail head, including the flat vanilla fallback.
+        double headHeight = track.is(Blocks.RAIL) ? 1.0 / 16.0 : BogeyTuning.RAIL_SURFACE_HEIGHT;
         int half = (length + 56) / 2 + 1;
         var renderer = Minecraft.getInstance().getBlockRenderer();
         return CarriageFlowRenderLayer.capture(buffers -> {
             PoseStack pose = new PoseStack();
             for (int z = -half; z <= half; z++) {
                 pose.pushPose();
-                pose.translate(-0.5, 0, z - 0.5);
+                pose.translate(-0.5, -headHeight, z - 0.5);
                 renderer.renderSingleBlock(track, pose, buffers, LightTexture.FULL_BRIGHT, OverlayTexture.NO_OVERLAY, ModelData.EMPTY, null);
                 pose.popPose();
             }
@@ -160,7 +163,7 @@ final class ITrainsCarriagePreview implements AutoCloseable {
             if (trackLayer != null) {
                 Vec rail = state.railCenter();
                 Matrix4f track = new Matrix4f(view)
-                        .translate((float) rail.x(), (float) rail.y() - 0.75f, (float) rail.z());
+                        .translate((float) rail.x(), (float) rail.y(), (float) rail.z());
                 if (state.currentScene().alongX()) track.rotateY((float) Math.PI / 2);
                 CarriageFlowRenderLayer.composite(0.92f, () -> trackLayer.drawNative(track));
             }

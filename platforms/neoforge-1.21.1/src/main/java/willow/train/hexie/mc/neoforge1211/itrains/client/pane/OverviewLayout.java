@@ -13,13 +13,15 @@ final class OverviewLayout {
     final int width, viewport, top, height, innerWidth, boardHeight, cardsTop, hintTop, totalHeight, maxScroll;
     private final int leftWidth, cards;
 
-    OverviewLayout(int width, int height, boolean preview, int boardHeight, int cards, boolean hint) {
+    OverviewLayout(int width, int height, boolean preview, int boardHeight, int cards, boolean hint,
+                   boolean fullscreen) {
         this.width = width;
         this.boardHeight = boardHeight;
         this.cards = cards;
         // At the smallest window sizes leave a complete row below the preview.
-        viewport = preview && height >= 120
-                ? Math.min(height - GAP - CARD_H - 2, Math.clamp(height * 64 / 100, 100, 156)) : 0;
+        int previewHeight = Math.max(100, height * 64 / 100);
+        if (!fullscreen) previewHeight = Math.min(156, previewHeight);
+        viewport = preview && height >= 120 ? Math.min(height - GAP - CARD_H - 2, previewHeight) : 0;
         top = viewport > 0 ? viewport + GAP : 0;
         this.height = Math.max(0, height - top);
         cardsTop = boardHeight == 0 ? 0 : boardHeight + 5;

@@ -7,7 +7,7 @@ import net.minecraft.network.chat.Component;
 import willow.train.hexie.mc.neoforge1211.traincontrol.HudFonts;
 
 /** Crisp white recessed Mac OS X Aqua text field with glowing blue focus halo and Heiti font support. */
-public final class AquaEditBox extends EditBox {
+public class AquaEditBox extends EditBox {
     public AquaEditBox(Font fallbackFont, int x, int y, int w, int h, Component message) {
         super(HudFonts.heitiOrFallback(fallbackFont), x, y, w, h, message);
         setBordered(false);

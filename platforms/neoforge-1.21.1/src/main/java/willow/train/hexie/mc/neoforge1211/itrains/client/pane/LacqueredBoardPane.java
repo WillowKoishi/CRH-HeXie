@@ -3,15 +3,16 @@ package willow.train.hexie.mc.neoforge1211.itrains.client.pane;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.network.chat.Component;
-import willow.train.hexie.base.panel.ITrainsPresets;
 import willow.train.hexie.itrains.ITrainsDraftState;
 import willow.train.hexie.itrains.ITrainsTemplateModel.LacqueredBoardData;
 import willow.train.hexie.mc.neoforge1211.base.client.AquaButton;
+import willow.train.hexie.mc.neoforge1211.base.client.AquaHexColorBox;
 import willow.train.hexie.mc.neoforge1211.base.client.AquaTheme;
 
 /** Editing pane for LacqueredBoardEntity (方向水牌) with live enamel route board preview. */
 public final class LacqueredBoardPane implements ITrainsCategoryPane {
-    private EditBox lbLeftChs, lbRightChs, lbLeftPy, lbRightPy, lbType, lbNo, lbBeltCol, lbTextCol, lbPyCol, lbXOff;
+    private EditBox lbLeftChs, lbRightChs, lbLeftPy, lbRightPy, lbType, lbNo, lbXOff;
+    private AquaHexColorBox lbBeltCol, lbTextCol, lbPyCol;
 
     public LacqueredBoardPane() {}
 
@@ -21,7 +22,8 @@ public final class LacqueredBoardPane implements ITrainsCategoryPane {
 
     @Override
     public void clearRefs() {
-        lbLeftChs = lbRightChs = lbLeftPy = lbRightPy = lbType = lbNo = lbBeltCol = lbTextCol = lbPyCol = lbXOff = null;
+        lbLeftChs = lbRightChs = lbLeftPy = lbRightPy = lbType = lbNo = lbXOff = null;
+        lbBeltCol = lbTextCol = lbPyCol = null;
     }
 
     @Override
@@ -48,17 +50,19 @@ public final class LacqueredBoardPane implements ITrainsCategoryPane {
         lbNo = ctx.addTextBox(x + half + 6, y3, half, boxH, lb.trainNo(), 64);
 
         int third = (w - 12) / 3;
-        lbBeltCol = ctx.addBox(x, colY, third - 18, boxH, ITrainsPresets.formatHexColor(lb.beltColor()), 16);
-        lbTextCol = ctx.addBox(x + third + 6, colY, third - 18, boxH, ITrainsPresets.formatHexColor(lb.textColor()), 16);
-        lbPyCol = ctx.addBox(x + (third + 6) * 2, colY, third - 18, boxH, ITrainsPresets.formatHexColor(lb.pinyinColor()), 16);
+        boolean narrow = third < 82;
+        int fieldWidth = narrow ? third : third - 18;
+        lbBeltCol = ctx.addColorBox(x, colY, fieldWidth, boxH, lb.beltColor());
+        lbTextCol = ctx.addColorBox(x + third + 6, colY, fieldWidth, boxH, lb.textColor());
+        lbPyCol = ctx.addColorBox(x + (third + 6) * 2, colY, fieldWidth, boxH, lb.pinyinColor());
 
-        int swH = Math.min(14, boxH);
-        int swY = colY + Math.max(0, (boxH - swH) / 2);
+        int swH = narrow ? 8 : Math.min(14, boxH);
+        int swY = narrow ? colY - 9 : colY + Math.max(0, (boxH - swH) / 2);
         ctx.addColorSwatch(new ITrainsPaneContext.ColorSwatchSpot(
                 x + third - 15, swY, 14, swH, true,
-                () -> lbBeltCol != null ? ITrainsPresets.parseColor(lbBeltCol.getValue(), draft.lacqueredBoard.beltColor()) : draft.lacqueredBoard.beltColor(),
+                lbBeltCol::rgb,
                 rgb -> {
-                    if (lbBeltCol != null) lbBeltCol.setValue(ITrainsPresets.formatHexColor(rgb));
+                    if (lbBeltCol != null) lbBeltCol.setRgb(rgb);
                     LacqueredBoardData cur = draft.lacqueredBoard;
                     draft.lacqueredBoard = new LacqueredBoardData(cur.leftChs(), cur.rightChs(),
                             cur.leftPinyin(), cur.rightPinyin(), cur.trainType(), cur.trainNo(),
@@ -66,9 +70,9 @@ public final class LacqueredBoardPane implements ITrainsCategoryPane {
                 }));
         ctx.addColorSwatch(new ITrainsPaneContext.ColorSwatchSpot(
                 x + third + 6 + third - 15, swY, 14, swH, true,
-                () -> lbTextCol != null ? ITrainsPresets.parseColor(lbTextCol.getValue(), draft.lacqueredBoard.textColor()) : draft.lacqueredBoard.textColor(),
+                lbTextCol::rgb,
                 rgb -> {
-                    if (lbTextCol != null) lbTextCol.setValue(ITrainsPresets.formatHexColor(rgb));
+                    if (lbTextCol != null) lbTextCol.setRgb(rgb);
                     LacqueredBoardData cur = draft.lacqueredBoard;
                     draft.lacqueredBoard = new LacqueredBoardData(cur.leftChs(), cur.rightChs(),
                             cur.leftPinyin(), cur.rightPinyin(), cur.trainType(), cur.trainNo(),
@@ -76,9 +80,9 @@ public final class LacqueredBoardPane implements ITrainsCategoryPane {
                 }));
         ctx.addColorSwatch(new ITrainsPaneContext.ColorSwatchSpot(
                 x + (third + 6) * 2 + third - 15, swY, 14, swH, true,
-                () -> lbPyCol != null ? ITrainsPresets.parseColor(lbPyCol.getValue(), draft.lacqueredBoard.pinyinColor()) : draft.lacqueredBoard.pinyinColor(),
+                lbPyCol::rgb,
                 rgb -> {
-                    if (lbPyCol != null) lbPyCol.setValue(ITrainsPresets.formatHexColor(rgb));
+                    if (lbPyCol != null) lbPyCol.setRgb(rgb);
                     LacqueredBoardData cur = draft.lacqueredBoard;
                     draft.lacqueredBoard = new LacqueredBoardData(cur.leftChs(), cur.rightChs(),
                             cur.leftPinyin(), cur.rightPinyin(), cur.trainType(), cur.trainNo(),
@@ -86,7 +90,7 @@ public final class LacqueredBoardPane implements ITrainsCategoryPane {
                 }));
 
         ctx.addColorPresetRow(x, presetY, w, color -> {
-            if (lbBeltCol != null) lbBeltCol.setValue(ITrainsPresets.formatHexColor(color));
+            if (lbBeltCol != null) lbBeltCol.setRgb(color);
             LacqueredBoardData cur = draft.lacqueredBoard;
             draft.lacqueredBoard = new LacqueredBoardData(cur.leftChs(), cur.rightChs(),
                     cur.leftPinyin(), cur.rightPinyin(), cur.trainType(), cur.trainNo(),
@@ -122,9 +126,9 @@ public final class LacqueredBoardPane implements ITrainsCategoryPane {
                 lbLeftChs.getValue(), lbRightChs.getValue(),
                 lbLeftPy.getValue(), lbRightPy.getValue(),
                 lbType.getValue(), lbNo.getValue(),
-                ITrainsPresets.parseColor(lbBeltCol.getValue(), cur.beltColor()),
-                ITrainsPresets.parseColor(lbTextCol.getValue(), cur.textColor()),
-                ITrainsPresets.parseColor(lbPyCol.getValue(), cur.pinyinColor()),
+                lbBeltCol.rgb(),
+                lbTextCol.rgb(),
+                lbPyCol.rgb(),
                 cur.applyXOffset(),
                 ITrainsPaneContext.parseDoubleSafe(lbXOff.getValue(), cur.xOffset()));
     }
@@ -138,9 +142,9 @@ public final class LacqueredBoardPane implements ITrainsCategoryPane {
         String rightPy = lbRightPy != null ? lbRightPy.getValue() : lb.rightPinyin();
         String typeStr = lbType != null ? lbType.getValue() : lb.trainType();
         String noStr = lbNo != null ? lbNo.getValue() : lb.trainNo();
-        int beltRgb = lbBeltCol != null ? ITrainsPresets.parseColor(lbBeltCol.getValue(), lb.beltColor()) : lb.beltColor();
-        int inkRgb = lbTextCol != null ? ITrainsPresets.parseColor(lbTextCol.getValue(), lb.textColor()) : lb.textColor();
-        int pyRgb = lbPyCol != null ? ITrainsPresets.parseColor(lbPyCol.getValue(), lb.pinyinColor()) : lb.pinyinColor();
+        int beltRgb = lbBeltCol != null ? lbBeltCol.rgb() : lb.beltColor();
+        int inkRgb = lbTextCol != null ? lbTextCol.rgb() : lb.textColor();
+        int pyRgb = lbPyCol != null ? lbPyCol.rgb() : lb.pinyinColor();
 
         CarriageSignPreviews.renderLacqueredBoardPreview(
                 gui, ctx.font(), ctx.contentX(), ctx.contentY(), ctx.contentW(), previewHeight(ctx),

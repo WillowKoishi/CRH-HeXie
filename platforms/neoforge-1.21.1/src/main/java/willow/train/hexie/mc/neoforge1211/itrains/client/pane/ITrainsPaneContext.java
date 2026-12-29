@@ -9,6 +9,7 @@ import net.minecraft.client.gui.components.EditBox;
 import willow.train.hexie.itrains.ITrainsCategory;
 import willow.train.hexie.itrains.ITrainsDraftState;
 import willow.train.hexie.mc.neoforge1211.base.TextInputScreen;
+import willow.train.hexie.mc.neoforge1211.base.client.AquaHexColorBox;
 
 /**
  * Controlled bridge provided by {@code ITrainsScreen} to each category / overview pane,
@@ -48,6 +49,8 @@ public interface ITrainsPaneContext {
 
     boolean isCompact();
 
+    boolean isFullscreen();
+
     int leftPos();
 
     int topPos();
@@ -69,6 +72,12 @@ public interface ITrainsPaneContext {
     <T extends AbstractWidget> T addWidget(T widget);
 
     EditBox addBox(int x, int y, int w, int h, String value, int maxLen);
+
+    default AquaHexColorBox addColorBox(int x, int y, int w, int h, int rgb) {
+        var box = addWidget(new AquaHexColorBox(font(), x, y, w, h, rgb, ignored -> flushActive()));
+        addWidget(box.pasteButton());
+        return box;
+    }
 
     default EditBox addTextBox(int x, int y, int w, int h, String value, int maxCodePoints) {
         EditBox box = addBox(x, y, w, h, "", maxCodePoints * 2);
