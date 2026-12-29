@@ -11,6 +11,33 @@ def builtinPacks = [
         'ss7d', 'df11g', 'hxd3d', 'qj'
 ]
 ext.hexieBuiltinPacks = builtinPacks
+
+// Keep pack order stable for the language and creative catalog merges. Shared
+// and mixed files stay under resources/packs; each path has a single owner.
+def packResourceRoots = builtinPacks.collectMany { pack ->
+    [layout.projectDirectory.dir("resources/packs/${pack}"),
+     layout.projectDirectory.dir("packs/${pack}/resources")]
+}
+def verifyPackResources = tasks.register('verifyPackResources') {
+    group = 'verification'
+    description = 'Rejects duplicate resources across built-in packs before processing.'
+    doLast {
+        def owners = [:]
+        packResourceRoots.each { root ->
+            root.asFileTree.visit { entry ->
+                if (entry.directory) return
+                String path = entry.relativePath.pathString
+                // Translations intentionally share a path; mergeLangFiles validates their keys.
+                if (path.startsWith('assets/hexie/lang/') && path.endsWith('.json')) return
+                def previous = owners.put(path, entry.file)
+                if (previous != null) {
+                    throw new GradleException("Duplicate pack resource '${path}': ${previous} vs ${entry.file}")
+                }
+            }
+        }
+    }
+}
+
 ext.hexieFontResourcePatterns = [
         'assets/hexie/sign_fonts/**',
         'META-INF/licenses/sign-fonts/**',
@@ -21,9 +48,7 @@ ext.hexieSharedResourceDirs = {
             rootProject.file('resources/core-main'),
             rootProject.file('resources/core-generated'),
             rootProject.file('resources/common')
-    ] + builtinPacks.collect { pack ->
-        rootProject.file("resources/packs/${pack}")
-    }
+    ] + packResourceRoots.collect { it.asFile }
 }
 
 def mergedLangDir = layout.buildDirectory.dir('generated/merged-lang')
@@ -31,16 +56,16 @@ def mergeLangFiles = tasks.register('mergeLangFiles') {
     group = 'build'
     description = 'Merges translation files from core, renderer, all 9 built-in packs, and common overlay.'
 
+    dependsOn verifyPackResources
     def baseLangDirs = [
             layout.projectDirectory.dir('resources/core-generated/assets/hexie/lang'),
             layout.projectDirectory.dir('resources/core-main/assets/hexie/lang'),
             layout.projectDirectory.dir('platforms/neoforge-1.21.1/renderer/resources/assets/hexie/lang')
-    ] + builtinPacks.collect { pack ->
-        layout.projectDirectory.dir("resources/packs/${pack}/assets/hexie/lang")
-    }
+    ]
+    def packLangDirs = packResourceRoots.collect { it.dir('assets/hexie/lang') }
     def commonOverlayLangDir = layout.projectDirectory.dir('resources/common/assets/hexie/lang')
 
-    (baseLangDirs + [commonOverlayLangDir]).each { dir ->
+    (baseLangDirs + packLangDirs + [commonOverlayLangDir]).each { dir ->
         inputs.files(fileTree(dir: dir, include: '*.json'))
                 .withPathSensitivity(PathSensitivity.RELATIVE)
     }
@@ -55,7 +80,7 @@ def mergeLangFiles = tasks.register('mergeLangFiles') {
         def mergedByLocale = new LinkedHashMap<String, LinkedHashMap<String, Object>>()
         def packOriginsByLocale = new LinkedHashMap<String, Map<String, String>>()
 
-        def ingestDir = { File dir, boolean isOverlay ->
+        def ingestDir = { File dir, boolean isPack ->
             if (!dir.isDirectory()) return
             def files = dir.listFiles({ File f -> f.isFile() && f.name.endsWith('.json') } as FileFilter)
             if (files == null) return
@@ -71,19 +96,18 @@ def mergeLangFiles = tasks.register('mergeLangFiles') {
                 def relSource = projectDir.toPath().relativize(langFile.toPath()).toString().replace('\\', '/')
                 parsed.each { k, v ->
                     String key = k.toString()
-                    if (!isOverlay && origins.containsKey(key)
-                            && origins[key].startsWith('resources/packs/')
-                            && relSource.startsWith('resources/packs/')) {
+                    if (isPack && origins.containsKey(key)) {
                         throw new GradleException("Duplicate pack translation key '${key}' in ${locale}: ${origins[key]} vs ${relSource}")
                     }
-                    origins[key] = relSource
+                    if (isPack) origins[key] = relSource
                     merged[key] = v
                 }
             }
         }
 
         baseLangDirs.each { d -> ingestDir(d.asFile, false) }
-        ingestDir(commonOverlayLangDir.asFile, true)
+        packLangDirs.each { d -> ingestDir(d.asFile, true) }
+        ingestDir(commonOverlayLangDir.asFile, false)
 
         def generator = new groovy.json.JsonGenerator.Options().disableUnicodeEscaping().build()
         mergedByLocale.each { locale, entries ->
@@ -110,15 +134,11 @@ def mergeCreativeCatalog = tasks.register('mergeCreativeCatalog') {
     def catalogRoots = [
             layout.projectDirectory.dir('resources/core-main/data/hexie/creative_catalog'),
             layout.projectDirectory.dir('resources/common/data/hexie/creative_catalog')
-    ] + builtinPacks.collect { pack ->
-        layout.projectDirectory.dir("resources/packs/${pack}/data/hexie/creative_catalog")
-    }
+    ] + packResourceRoots.collect { it.dir('data/hexie/creative_catalog') }
     def assetRoots = [
             layout.projectDirectory.dir('resources/core-main/assets'),
             layout.projectDirectory.dir('resources/core-generated/assets')
-    ] + builtinPacks.collect { pack ->
-        layout.projectDirectory.dir("resources/packs/${pack}/assets")
-    }
+    ] + packResourceRoots.collect { it.dir('assets') }
 
     catalogRoots.each { dir ->
         inputs.files(fileTree(dir: dir, include: '**/*.json'))

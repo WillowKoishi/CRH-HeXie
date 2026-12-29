@@ -2,6 +2,14 @@ plugins {
     id 'java-library'
 }
 
+sourceSets.main.java {
+    rootProject.ext.hexieBuiltinPacks.each { pack ->
+        srcDir rootProject.file("packs/${pack}/java")
+    }
+    // Pre-port CRH1A interaction code is not part of the platform-neutral API.
+    exclude 'willow/train/hexie/world/blockinteract/CRH1CabDoorButton.java'
+}
+
 java {
     toolchain {
         // Java 17 bytecode ensures compatibility with both MC 1.20.1 Forge and MC 1.21.1 NeoForge.

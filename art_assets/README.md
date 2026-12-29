@@ -12,7 +12,7 @@ The project's code, build scripts and documentation remain under the [MIT licens
 
 ## Source-to-export mapping
 
-The item-by-item mapping between editable sources under `art_assets/` (as well as the build-time pixel-art compiler under `platforms/neoforge-1.21.1/media-art/`) and exported runtime assets under `resources/` is maintained in:
+The item-by-item mapping between editable sources under `art_assets/` (as well as the build-time pixel-art compiler under `platforms/neoforge-1.21.1/media-art/`) and exported runtime assets under `resources/` and `packs/<id>/resources/` is maintained in:
 
 - [`MANIFEST.json`](MANIFEST.json): machine-readable manifest covering every tracked file in `art_assets/`, validated automatically by `./gradlew verifyCompliance`.
 - [`ASSET_MAP.md`](ASSET_MAP.md): human-readable mapping table and reverse-audit summary distinguishing GPL-3.0-only `art_assets/` exports from inherited KuaYue 0.3.9n (MIT) and third-party runtime assets.

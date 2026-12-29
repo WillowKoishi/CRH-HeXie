@@ -79,6 +79,9 @@ sourceSets {
     main {
         java {
             srcDir 'renderer/java'
+            rootProject.ext.hexieBuiltinPacks.each { pack ->
+                srcDir rootProject.file("packs/${pack}/neoforge-1.21.1/java")
+            }
         }
         resources {
             srcDir 'renderer/resources'
@@ -330,7 +333,7 @@ def generateMedia = tasks.register('generateMedia', Exec) {
 // pieces then expose the sky between them. Keep the shared sources for other versions.
 def roofModels = ['carport_25bgzk', 'carport_25bgzk_air_condition_all', 'carport_25t', 'carport_25t_toilet']
         .collect { "assets/hexie/models/block/${it}.json".toString() }
-def roofSources = rootProject.file('resources/packs/series25')
+def roofSources = rootProject.file('packs/series25/resources')
 def roofOutput = layout.buildDirectory.dir('generated/coachRoofs')
 def prepareCoachRoofs = tasks.register('prepareCoachRoofs') {
     inputs.files(roofModels.collect { new File(roofSources, it) })

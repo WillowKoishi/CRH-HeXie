@@ -10,7 +10,7 @@ from pathlib import Path
 
 SOURCE = Path(__file__).resolve().parent
 ROOT = SOURCE.parents[3]
-RESOURCES = ROOT / "resources/packs/crh1a"
+RESOURCES = ROOT / "packs/crh1a/resources"
 MODELS = RESOURCES / "assets/hexie/models/block/bogey"
 TEXTURES = RESOURCES / "assets/hexie/textures/block/bogey"
 # These visible, fully textured meshes were disabled together with the frame's wheel references.
@@ -219,7 +219,10 @@ def main():
     mismatches = []
     for path, data in files.items():
         if args.check:
-            if not path.exists() or path.read_bytes() != data:
+            actual = path.read_bytes() if path.is_file() else None
+            # Git may check out generated text with CRLF. PNGs must match byte for byte.
+            if actual != data and not (path.suffix in {".json", ".mtl", ".obj"}
+                                       and actual == data.replace(b"\n", b"\r\n")):
                 mismatches.append(str(path.relative_to(ROOT)))
         else:
             path.parent.mkdir(parents=True, exist_ok=True)

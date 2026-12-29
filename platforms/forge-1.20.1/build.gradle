@@ -46,13 +46,7 @@ def adaptDataFor1201 = tasks.register('adaptDataFor1201') {
     group = 'build'
     description = 'Adapts shared MC 1.21.1 recipes, loot_table, advancement, and tag directories to MC 1.20.1 Forge format.'
 
-    def sharedDirs = [
-            rootProject.file('resources/core-main'),
-            rootProject.file('resources/core-generated'),
-            rootProject.file('resources/common')
-    ] + rootProject.ext.hexieBuiltinPacks.collect { pack ->
-        rootProject.file("resources/packs/${pack}")
-    }
+    def sharedDirs = rootProject.ext.hexieSharedResourceDirs()
     sharedDirs.each { dir ->
         inputs.files(fileTree(dir: new File(dir, 'data'), include: '**/*'))
                 .withPathSensitivity(PathSensitivity.RELATIVE)
@@ -192,13 +186,7 @@ tasks.named('processResources', ProcessResources).configure {
     }
 
     // Shared assets (non-data) from core + all 9 built-in packs
-    def sharedDirs = [
-            rootProject.file('resources/core-main'),
-            rootProject.file('resources/core-generated'),
-            rootProject.file('resources/common')
-    ] + rootProject.ext.hexieBuiltinPacks.collect { pack ->
-        rootProject.file("resources/packs/${pack}")
-    }
+    def sharedDirs = rootProject.ext.hexieSharedResourceDirs()
     sharedDirs.each { dir ->
         from(dir) {
             exclude 'assets/hexie/lang/**'
