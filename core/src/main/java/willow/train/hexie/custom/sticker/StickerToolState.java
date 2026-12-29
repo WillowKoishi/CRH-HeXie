@@ -400,22 +400,29 @@ public final class StickerToolState {
         if (result.failed()) {
             return result;
         }
-        byte[] fittedBytes = result.pngBytes();
-        synchronized (this) {
-            localImageBytes = fittedBytes;
-            localImageHash = result.hash();
-            localImageName = result.displayName();
-            localImageWidth = result.width();
-            localImageHeight = result.height();
-            localImageAspect = (float) result.width() / (float) result.height();
-            float baseH = DEFAULT_DECAL_BASE_HEIGHT;
-            float baseW = Math.max(DecalParams.MIN_SIZE, Math.min(DecalParams.MAX_SIZE, baseH * localImageAspect));
-            decalParams = new DecalParams(result.hash(), baseW, baseH, decalParams.rotationDegrees(), 0f, 0f);
-        }
+        selectLoadedImage(result);
         if (localCacheSink != null) {
-            localCacheSink.accept(result.hash(), fittedBytes.clone());
+            localCacheSink.accept(result.hash(), result.pngBytes());
         }
         return result;
+    }
+
+    /** Select an imported image or a verified cache hit without re-encoding the content-addressed PNG. */
+    public synchronized void selectLoadedImage(ImageLoadResult result) {
+        if (!result.success() || result.width() <= 0 || result.height() <= 0
+                || !AssetHash.isValidHex(result.hash()) || result.pngBytes == null || result.pngBytes.length == 0) {
+            throw new IllegalArgumentException("Unloaded decal");
+        }
+        localImageBytes = result.pngBytes();
+        localImageHash = result.hash();
+        localImageName = result.displayName();
+        localImageWidth = result.width();
+        localImageHeight = result.height();
+        localImageAspect = (float) result.width() / (float) result.height();
+        lastLoadedPath = "";
+        float baseH = DEFAULT_DECAL_BASE_HEIGHT;
+        float baseW = Math.max(DecalParams.MIN_SIZE, Math.min(DecalParams.MAX_SIZE, baseH * localImageAspect));
+        decalParams = new DecalParams(result.hash(), baseW, baseH, decalParams.rotationDegrees(), 0f, 0f);
     }
 
     /**

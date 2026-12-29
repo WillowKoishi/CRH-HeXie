@@ -530,6 +530,10 @@ public final class ITrains3DStageState {
     private double resetTargetYaw;
     private double resetTargetPitch;
     private double resetTargetZoom;
+    private double resetTargetPan;
+    private Vec focusOffset = Vec.ZERO;
+    private Vec resetFromFocus = Vec.ZERO;
+    private Vec resetTargetFocus = Vec.ZERO;
     private double resetStartedAt = Double.NEGATIVE_INFINITY;
 
     // Shell wall+roof cutaway animation state
@@ -577,6 +581,7 @@ public final class ITrains3DStageState {
             this.switchStartedAt = Double.isFinite(nowSec) ? nowSec : 0.0;
             this.switchProgress = 0.0;
             this.panTrack = 0.0;
+            this.focusOffset = Vec.ZERO;
             this.resettingView = false;
             // Preserve the user's orbit relative to the track, including the return trip.
             this.yaw += axisTurn(exitingScene.alongX(), next.alongX());
@@ -645,6 +650,11 @@ public final class ITrains3DStageState {
 
     /** Starts a smooth {@value #RESET_ANIM_SECONDS}s shortest-arc camera reset to default yaw/pitch/zoom/pan. */
     public void startResetCamera(double nowSec) {
+        startCamera(nowSec, defaultYaw(), DEFAULT_PITCH, 1, null);
+    }
+
+    /** Frame a point in the original carriage coordinates, keeping track panning independent of focus. */
+    public void startCamera(double nowSec, double targetYaw, double targetPitch, double targetZoom, Vec focus) {
         if (Double.isFinite(nowSec)) {
             animate(nowSec);
         }
@@ -652,11 +662,19 @@ public final class ITrains3DStageState {
         this.resetFromPitch = this.pitch;
         this.resetFromZoom = this.zoom;
         this.resetFromPan = this.panTrack;
-        double targetY = defaultYaw();
-        double diff = wrapDegrees(targetY - this.yaw);
+        double diff = wrapDegrees(targetYaw - this.yaw);
         this.resetTargetYaw = this.yaw + diff;
-        this.resetTargetPitch = DEFAULT_PITCH;
-        this.resetTargetZoom = 1.0;
+        this.resetTargetPitch = MathClamp.clamp(targetPitch, MIN_PITCH, 90);
+        this.resetTargetZoom = MathClamp.clamp(targetZoom, MIN_ZOOM, MAX_ZOOM);
+        this.resetFromFocus = focusOffset;
+        this.resetTargetFocus = Vec.ZERO;
+        this.resetTargetPan = 0;
+        if (focus != null && currentScene != null) {
+            Vec p = toCentered(focus);
+            boolean x = currentScene.alongX();
+            resetTargetPan = MathClamp.clamp(-(x ? p.x() : p.z()), -maxTrackPan(), maxTrackPan());
+            resetTargetFocus = new Vec(x ? 0 : p.x(), p.y() + (hasBogeys() ? .25 : 0), x ? p.z() : 0);
+        }
         this.resetStartedAt = Double.isFinite(nowSec) ? nowSec : 0.0;
         this.resettingView = true;
     }
@@ -667,6 +685,7 @@ public final class ITrains3DStageState {
         this.pitch = DEFAULT_PITCH;
         this.zoom = 1.0;
         this.panTrack = 0.0;
+        this.focusOffset = Vec.ZERO;
         this.resettingView = false;
         this.cameraInitialized = true;
     }
@@ -676,7 +695,7 @@ public final class ITrains3DStageState {
         if (!Double.isFinite(dx) || !Double.isFinite(dy)) return;
         this.resettingView = false;
         this.yaw += dx * 0.65;
-        this.pitch = MathClamp.clamp(this.pitch + dy * 0.55, MIN_PITCH, MAX_PITCH);
+        this.pitch = MathClamp.clamp(this.pitch + dy * 0.55, MIN_PITCH, Math.max(MAX_PITCH, this.pitch));
         this.hoveredPick = PickResult.NONE;
     }
 
@@ -734,6 +753,37 @@ public final class ITrains3DStageState {
     }
 
     // ---- Exact-Shape Hover & Ray Picking ----
+
+    public record SurfaceHit(StageCell cell, Face face, Vec point, double distance) {}
+
+    /** Raw stage coordinates can be either physical world coordinates or assembled carriage coordinates. */
+    public Ray sceneRay(double x, double y, int w, int h) {
+        Ray ray = screenToRay(x, y, w, h);
+        Vec center = new Vec(currentScene.centerX(), currentScene.centerY(), currentScene.centerZ());
+        return new Ray(center.add(toCenteredDir(ray.origin())), toCenteredDir(ray.dir()));
+    }
+
+    /** Project a raw carriage point to the top-left-relative editor viewport. */
+    public Vec screenPoint(Vec point, int w, int h) {
+        Vec eye = cameraViewRotation().transformDirection(toCentered(point).subtract(currentLookAt()));
+        double scale = effectiveScale(w, h);
+        return new Vec(w * 0.5 + scale * eye.x(), h * 0.5 - scale * eye.y(), eye.z());
+    }
+
+    /** Includes unlabelled walls and floors. Only the frontmost, visible shape accepts placement. */
+    public SurfaceHit surfaceHit(Ray centeredRay) {
+        if (currentScene == null || isSwitching() || !isShellSettled() || pickBounds == null) return null;
+        BoxRay ray = new BoxRay(centeredRay.origin(), centeredRay.dir());
+        var hit = firstShape(ray);
+        if (hit == null) return null;
+        PickBox box = pickBoxes.get(hit.part());
+        var plane = ray.intersect(box.box(), Double.POSITIVE_INFINITY);
+        if (plane == null) return null;
+        Face face = plane.face();
+        if (currentScene.reversed() && face.dy() == 0) face = face.opposite();
+        Vec center = new Vec(currentScene.centerX(), currentScene.centerY(), currentScene.centerZ());
+        return new SurfaceHit(box.cell(), face, center.add(toCenteredDir(ray.point(plane.t()))), plane.t());
+    }
 
     /** Updates hover pick against draggable Sticker/FreePlace handles and exact {@code localShapeBoxes}. */
     public PickResult updateHover(Vec rayOrigin, Vec rayDir) {
@@ -1207,6 +1257,13 @@ public final class ITrains3DStageState {
     public StageScene currentScene() { return currentScene; }
     public long dynamicRevision() { return dynamicRevision; }
     public boolean isStickerShell(UUID id) { return currentMetrics.stickerShellById().getOrDefault(id, false); }
+    public boolean shellFor(StickerEntry draft) {
+        return draft.fragment() != null && draft.fragment().onCarriageBody()
+                || inferStickerShell(draft, currentMetrics.cellsByPos());
+    }
+    public double surfaceFor(StickerEntry draft) {
+        return computeStickerSurfaceOutward(draft, currentMetrics.cellsByPos());
+    }
     public double stickerSurfaceOut(UUID id) {
         return currentMetrics.stickerSurfaceOutById().getOrDefault(id, STICKER_DEFAULT_OUTWARD);
     }
@@ -1273,12 +1330,14 @@ public final class ITrains3DStageState {
             yaw = resetFromYaw + (resetTargetYaw - resetFromYaw) * t;
             pitch = resetFromPitch + (resetTargetPitch - resetFromPitch) * t;
             zoom = resetFromZoom + (resetTargetZoom - resetFromZoom) * t;
-            panTrack = resetFromPan * (1.0 - t);
+            panTrack = resetFromPan + (resetTargetPan - resetFromPan) * t;
+            focusOffset = resetFromFocus.scale(1 - t).add(resetTargetFocus.scale(t));
             if (raw >= 1.0) {
-                yaw = defaultYaw();
-                pitch = DEFAULT_PITCH;
-                zoom = 1.0;
-                panTrack = 0.0;
+                yaw = (resetTargetYaw % 360 + 360) % 360;
+                pitch = resetTargetPitch;
+                zoom = resetTargetZoom;
+                panTrack = resetTargetPan;
+                focusOffset = resetTargetFocus;
                 resettingView = false;
             }
         }
@@ -1325,7 +1384,7 @@ public final class ITrains3DStageState {
         double lz = currentScene.alongX() ? 0.0 : -panTrack;
         // Visually balances carriage + decorative rail bed slightly downward (matching iTrainsCarriageFlowViewport:459-461)
         double ly = hasBogeys() ? -0.25 : 0.0;
-        return new Vec(lx, ly, lz);
+        return new Vec(lx, ly, lz).add(focusOffset);
     }
 
     private Mat4 cameraViewRotation() {
@@ -1543,6 +1602,14 @@ public final class ITrains3DStageState {
 
     private record PickBox(StageCell cell, AABB box, int dragIndex) {}
 
+    private SpatialPicker.PartHit firstShape(BoxRay ray) {
+        return SpatialPicker.pickParts(pickBounds, ray, Double.POSITIVE_INFINITY, (index, limit) -> {
+            PickBox candidate = pickBoxes.get(index);
+            if (shellVisibility <= 0.5f && candidate.cell().shell()) return Double.POSITIVE_INFINITY;
+            return ray.entry(candidate.box(), limit);
+        }).orElse(null);
+    }
+
     private PickResult pickInternal(Vec rayOrigin, Vec rayDir, int categoryMask) {
         if (currentScene == null || currentScene.isEmpty() || isSwitching() || !isShellSettled()) {
             return PickResult.NONE;
@@ -1556,11 +1623,7 @@ public final class ITrains3DStageState {
         }
         boolean includeShell = shellVisibility > 0.5f;
         BoxRay ray = new BoxRay(rayOrigin, rayUnit);
-        var hit = SpatialPicker.pickParts(pickBounds, ray, Double.POSITIVE_INFINITY, (index, limit) -> {
-            PickBox candidate = pickBoxes.get(index);
-            if (!includeShell && candidate.cell().shell()) return Double.POSITIVE_INFINITY;
-            return ray.entry(candidate.box(), limit);
-        }).orElse(null);
+        var hit = firstShape(ray);
 
         // Decals may sit slightly behind their support surface. Occlusion by other parts still applies.
         double limit = hit == null ? Double.POSITIVE_INFINITY : hit.distance() + STICKER_PRIORITY_EPS;

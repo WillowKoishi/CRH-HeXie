@@ -100,6 +100,7 @@ public final class ITrainsOverview3DStageAdapter implements AutoCloseable {
     ) {}
 
     private final ITrains3DStageState stageState = new ITrains3DStageState();
+    private final ITrainsProStage pro = new ITrainsProStage(stageState);
 
     private @Nullable Object loadedSceneKey;
     private int loadedCarriageIndex = -1;
@@ -128,6 +129,20 @@ public final class ITrainsOverview3DStageAdapter implements AutoCloseable {
         return stageState;
     }
 
+    public ITrainsProStage pro() {
+        return pro;
+    }
+
+    /** Capture a copy target without switching the camera or creating a second GPU preview. */
+    public @Nullable StageScene snapshotFor(ITrainsPaneContext ctx, int index) {
+        var drafts = ctx.allDrafts();
+        if (index < 0 || index >= drafts.length || drafts[index] == null || Minecraft.getInstance().level == null) return null;
+        var captured = captureScene(ctx, drafts[index].initial);
+        if (captured == null) return null;
+        captured.world().clear();
+        return captured.scene();
+    }
+
     /**
      * Ensures the active carriage's 3D {@link StageScene} (running or static) is loaded and
      * synchronized with live cell/sticker/asset revisions.
@@ -149,10 +164,10 @@ public final class ITrainsOverview3DStageAdapter implements AutoCloseable {
         boolean keyChanged = !Objects.equals(sceneKey, loadedSceneKey);
         boolean shouldRebuild = keyChanged || preview == null
                 || loadedResourceGen != CarriageFlowClient.resourceGeneration
-                || (!stageState.isDragging() && forceReload);
+                || (!stageState.isDragging() && !pro.dragging() && forceReload);
 
         long nowMs = System.currentTimeMillis();
-        if (!shouldRebuild && !stageState.isDragging()
+        if (!shouldRebuild && !stageState.isDragging() && !pro.dragging()
                 && nowMs - lastPollMs >= ITrains3DStageState.FINGERPRINT_POLL_MS) {
             lastPollMs = nowMs;
             long fp = computeLiveFingerprint(ctx, snap);
@@ -182,6 +197,7 @@ public final class ITrainsOverview3DStageAdapter implements AutoCloseable {
                 }
                 try {
                     stageState.setScene(captured.scene(), switchDir, nowSeconds());
+                    pro.sceneChanged();
                     next = new ITrainsCarriagePreview(captured.origin(), captured.world(), captured.cells(),
                             captured.bogeys(), stageState);
                 } finally {
@@ -229,6 +245,7 @@ public final class ITrainsOverview3DStageAdapter implements AutoCloseable {
         viewY += dy;
         innerX += dx;
         innerY += dy;
+        pro.viewport(innerX, innerY, innerW, innerH);
         if (activePopup != null) {
             activePopup.translate(dx, dy);
         }
@@ -256,6 +273,7 @@ public final class ITrainsOverview3DStageAdapter implements AutoCloseable {
         this.innerY = y + 1;
         this.innerW = Math.max(1, w - 2);
         this.innerH = Math.max(1, h - 2);
+        pro.viewport(innerX, innerY, innerW, innerH);
         this.visibleThisFrame = stageState.currentScene() != null && !stageState.currentScene().isEmpty()
                 && w > 24 && h > 24;
         if (!visibleThisFrame) {
@@ -269,7 +287,7 @@ public final class ITrainsOverview3DStageAdapter implements AutoCloseable {
                 && mouseY >= innerY && mouseY < innerY + innerH;
         if (!stageState.isDragging()) {
             if (!stageState.isSwitching() && pointerInView && !draggingRotate && !draggingPanTrack
-                    && !ctx.isColorPickerOpen() && activePopup == null
+                    && !ctx.isColorPickerOpen() && activePopup == null && !pro.suppressHover()
                     && controlAt(mouseX, mouseY) < 0 && stageState.isShellSettled()) {
                 Ray ray = stageState.screenToRay(mouseX - innerX, mouseY - innerY, innerW, innerH);
                 stageState.updateHover(ray.origin(), ray.dir(), ctx.draft().visibleCategoryMask);
@@ -286,13 +304,14 @@ public final class ITrainsOverview3DStageAdapter implements AutoCloseable {
         gui.fillGradient(x + 1, y + (h * 2) / 3, x + w - 1, y + h - 1, 0x00121C29, 0x44101925);
         gui.flush();
 
-        preview.render(gui, innerX, innerY, innerW, innerH, stageState, frame, exitingPreview);
+        preview.render(gui, innerX, innerY, innerW, innerH, stageState, frame, exitingPreview, pro.draft());
 
         gui.renderOutline(x, y, w, h, 0xFF6B819E);
         gui.hLine(x + 1, x + w - 2, y + 1, 0x33FFFFFF);
         gui.flush();
 
         RenderSystem.clear(GL11.GL_DEPTH_BUFFER_BIT, Minecraft.ON_OSX);
+        pro.drawHandles(gui, mouseX, mouseY);
         renderOverlayControls(gui, ctx.font(), frame, mouseX, mouseY);
     }
 
@@ -385,6 +404,7 @@ public final class ITrainsOverview3DStageAdapter implements AutoCloseable {
         }
 
         if (!stageState.isSwitching() && stageState.isShellSettled()) {
+            if (pro.press(mouseX, mouseY)) return true;
             stageState.setVisibleCategoryMask(ctx.draft().visibleCategoryMask);
             Ray ray = stageState.screenToRay(mouseX - innerX, mouseY - innerY, innerW, innerH);
             PickResult hit = stageState.updateHover(ray.origin(), ray.dir(), ctx.draft().visibleCategoryMask);
@@ -392,6 +412,8 @@ public final class ITrainsOverview3DStageAdapter implements AutoCloseable {
                 return false;
             }
             if (hit.isDragTarget()) {
+                // In Pro every manipulation must go through the pending layout, even on a missed handle.
+                if (pro.enabled()) return true;
                 if (stageState.beginDrag(ray.origin(), ray.dir())) {
                     this.dragPressMouseX = mouseX;
                     this.dragPressMouseY = mouseY;
@@ -421,6 +443,10 @@ public final class ITrainsOverview3DStageAdapter implements AutoCloseable {
     }
 
     public boolean mouseDragged(double mouseX, double mouseY, int button, double dragX, double dragY) {
+        if (button == GLFW.GLFW_MOUSE_BUTTON_LEFT && pro.dragging()) {
+            pro.move(mouseX, mouseY, isCtrlHeld(), Screen.hasShiftDown());
+            return true;
+        }
         if (button == GLFW.GLFW_MOUSE_BUTTON_RIGHT && draggingRotate) {
             stageState.orbit(dragX, dragY);
             return true;
@@ -447,6 +473,7 @@ public final class ITrainsOverview3DStageAdapter implements AutoCloseable {
     }
 
     public boolean mouseReleased(ITrainsPaneContext ctx, int button) {
+        if (button == GLFW.GLFW_MOUSE_BUTTON_LEFT && pro.release()) return true;
         if (button == GLFW.GLFW_MOUSE_BUTTON_RIGHT && draggingRotate) {
             draggingRotate = false;
             return true;
@@ -481,6 +508,7 @@ public final class ITrainsOverview3DStageAdapter implements AutoCloseable {
 
     public boolean keyPressed(int keyCode) {
         if (keyCode == GLFW.GLFW_KEY_ESCAPE) {
+            if (pro.cancelDrag()) return true;
             if (stageState.isDragging()) {
                 stageState.cancelDrag();
                 dragMovedPastSlop = false;
@@ -1049,6 +1077,7 @@ public final class ITrainsOverview3DStageAdapter implements AutoCloseable {
     }
 
     private void unload() {
+        pro.sceneChanged();
         closeExitingPreview();
         if (preview != null) preview.close();
         preview = null;

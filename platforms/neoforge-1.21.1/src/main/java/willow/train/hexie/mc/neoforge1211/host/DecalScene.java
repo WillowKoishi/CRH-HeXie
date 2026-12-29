@@ -48,7 +48,7 @@ import willow.train.hexie.mc.neoforge1211.world.NeoForgeLevelBlockSpace;
 import willow.train.hexie.render.ModelPartRef;
 
 /** One exposure. All targets use the same world-space ray, projection plane and occlusion pass. */
-final class DecalScene {
+public final class DecalScene {
     private static final Cell ORIGIN = new Cell(0, 0, 0);
     private static final Vec UP = new Vec(0, 1, 0), NORTH = new Vec(0, 0, -1);
     private static final double REACH = ClientRayPicker.REACH;
@@ -72,6 +72,46 @@ final class DecalScene {
 
     record Piece(DecalPlacement.Piece data, Mat4 toWorld) {}
     record Exposure(Plane plane, List<Piece> pieces) {}
+
+    /** Shared texture masks and mesh ranges for one editor scene, including all copies in an array.
+     * Each exposure has independent geometry and depth tests in the original carriage coordinates. */
+    public static final class CarriageProjector {
+        private final ClientLevel level;
+        private final HexieV3NeoForgeRenderConsumer renderer;
+        private final UUID carriage;
+        private final Set<Cell> owners;
+        private final ProjectionTextures textures;
+        private final ProjectionIndex index = new ProjectionIndex();
+
+        public CarriageProjector(ClientLevel level, HexieV3NeoForgeRenderConsumer renderer,
+                                 UUID carriage, Set<Cell> owners) {
+            this.level = level;
+            this.renderer = renderer;
+            this.carriage = carriage;
+            this.owners = carriage == null ? Set.copyOf(owners) : Set.of();
+            this.textures = new ProjectionTextures(renderer);
+        }
+
+        public List<DecalPlacement.Piece> project(Plane plane) {
+            textures.begin();
+            var scene = new DecalScene(this, plane);
+            return scene.expose().pieces.stream().map(Piece::data).toList();
+        }
+    }
+
+    private DecalScene(CarriageProjector editor, Plane plane) {
+        this.level = editor.level;
+        this.renderer = editor.renderer;
+        this.textures = editor.textures;
+        this.index = editor.index;
+        this.ray = new SurfaceRay(plane.center(), plane.normal().scale(-1));
+        this.partial = 1;
+        this.plane = plane;
+        this.normal = plane.normal();
+        var space = new Space(editor.carriage, SableCompatHooks.WORLD_FRAME, Mat4.IDENTITY);
+        space.editorCells = editor.owners;
+        spaces.add(space);
+    }
 
     DecalScene(ClientLevel level, HexieV3NeoForgeRenderConsumer renderer, ProjectionTextures textures, ProjectionIndex index,
                SurfaceRay ray, float partial, double extent) {
@@ -213,6 +253,7 @@ final class DecalScene {
         private Box area;
         private ProjectionIndex.Footprint footprint;
         private Map<Cell, BlockStateData> hullCells;
+        private Set<Cell> editorCells;
 
         Space(UUID car, SableCompatHooks.Frame frame, Mat4 toWorld) {
             this.car = car;
@@ -345,6 +386,7 @@ final class DecalScene {
         private void block(BlockPos pos, BlockState state) {
             if (state == null || state.isAir()) return;
             Cell cell = NeoForgeLevelBlockSpace.toCell(pos);
+            if (editorCells != null && !editorCells.contains(cell)) return;
             Mat4 at = Mat4.translation(cell.x(), cell.y(), cell.z());
             if (StickerClientController.isWorldStickerSurface(state)) {
                 var door = state.getBlock() instanceof DoorBlock ? DecalDoor.pose(cell, state(cell)) : null;

@@ -55,6 +55,7 @@ import willow.train.hexie.itrains.ITrainsSnapshot;
 import willow.train.hexie.itrains.ITrainsTemplateModel;
 import willow.train.hexie.itrains.TypedCellSnapshot;
 import willow.train.hexie.mc.neoforge1211.consist.NeoForgeConsistRuntimeBridge;
+import willow.train.hexie.mc.neoforge1211.custom.CustomNetworkHandlers;
 import willow.train.hexie.mc.neoforge1211.itrains.ITrainsPacket.Apply;
 import willow.train.hexie.mc.neoforge1211.network.NeoForgeNetworkChannel;
 import willow.train.hexie.mc.neoforge1211.signage.PassengerDisplayPanel;
@@ -88,6 +89,8 @@ public final class NeoForgeITrainsBridge {
     public static final PacketId CONSIST_OP_C2S = PacketId.hexie("itrains/consist_op");
     public static final PacketId CONSIST_RESULT_S2C = PacketId.hexie("itrains/consist_result");
     public static final PacketId DRAG_C2S = PacketId.hexie("itrains/drag");
+    private static final PacketId LAYOUT_C2S = PacketId.hexie("itrains/layout");
+    private static final PacketId LAYOUT_RESULT_S2C = PacketId.hexie("itrains/layout_result");
     public static final PacketId CLOSE_SESSION_C2S = PacketId.hexie("itrains/close_session");
     public static final PacketId SESSION_INVALID_S2C = PacketId.hexie("itrains/session_invalid");
 
@@ -121,6 +124,7 @@ public final class NeoForgeITrainsBridge {
     private static volatile ClientSessionReceiver clientSessionReceiver = (id, bundle) -> {};
     private static volatile ClientApplyResultReceiver clientApplyResultReceiver = (id, idx, act, mask, res) -> {};
     private static volatile ClientConsistResultReceiver clientConsistResultReceiver = (id, res) -> {};
+    private static volatile BiConsumer<Integer, ITrainsLayout.Result> clientLayoutReceiver = (id, res) -> {};
 
     private NeoForgeITrainsBridge() {}
 
@@ -135,6 +139,19 @@ public final class NeoForgeITrainsBridge {
         registerC2S(APPLY_C2S, Apply::read, NeoForgeITrainsBridge::handleApply);
         registerC2S(CONSIST_OP_C2S, ITrainsPacket::readConsistRequestBuf, NeoForgeITrainsBridge::handleConsistOp);
         registerC2S(DRAG_C2S, ITrainsPacket::readDragOpBuf, NeoForgeITrainsBridge::handleDrag);
+        // Wait for any preceding image upload before decoding the edit and rechecking the session.
+        HexieCore.network().register(PacketDirection.C2S, LAYOUT_C2S, (ctx, bytes) -> {
+            ServerPlayer player = ctx.senderPlayerId().map(NeoForgeITrainsBridge::resolvePlayer).orElse(null);
+            if (player == null || !ACTIVE_SESSIONS.containsKey(player.getUUID())) return;
+            CustomNetworkHandlers.afterPlayerUploads(player, bytes.length, () -> {
+                ActiveSession session = ACTIVE_SESSIONS.get(player.getUUID());
+                if (session == null) return;
+                var packet = decode(LAYOUT_C2S, bytes, ITrainsLayout.Request::read);
+                if (packet != null && packet.sessionId() == session.sessionId) {
+                    handleLayout(player, session, packet.body());
+                }
+            });
+        });
         registerC2S(CLOSE_SESSION_C2S, buf -> null,
                 (player, session, ignored) -> ACTIVE_SESSIONS.remove(player.getUUID(), session));
 
@@ -148,6 +165,9 @@ public final class NeoForgeITrainsBridge {
                         id, applied.carriageIndex(), applied.action(), applied.mask(), applied.result()));
         registerS2C(CONSIST_RESULT_S2C, ITrainsPacket::readConsistResultBuf,
                 (id, result) -> clientConsistResultReceiver.onConsistResult(id, result));
+        registerS2C(LAYOUT_RESULT_S2C, ITrainsLayout.Result::read, (id, result) -> {
+            if (id == activeClientSessionId) clientLayoutReceiver.accept(id, result);
+        });
         registerS2C(SESSION_INVALID_S2C, buf -> null, (id, ignored) -> {
             if (id == activeClientSessionId) clearClientState();
         });
@@ -193,6 +213,10 @@ public final class NeoForgeITrainsBridge {
 
     public static void setClientConsistResultReceiver(@Nullable ClientConsistResultReceiver receiver) {
         clientConsistResultReceiver = receiver != null ? receiver : (id, res) -> {};
+    }
+
+    public static void setClientLayoutReceiver(BiConsumer<Integer, ITrainsLayout.Result> receiver) {
+        clientLayoutReceiver = Objects.requireNonNull(receiver);
     }
 
     public static int activeClientSessionId() {
@@ -387,6 +411,16 @@ public final class NeoForgeITrainsBridge {
     public static void sendDrag(int sessionId, ITrainsDragOp op) {
         if (op == null || !op.isValid()) return;
         HexieCore.network().sendToServer(DRAG_C2S, ITrainsPacket.encode(sessionId, buf -> writeDragOpBuf(buf, op)));
+    }
+
+    public static boolean sendLayout(int sessionId, ITrainsLayout.Request request) {
+        if (sessionId <= 0 || sessionId != activeClientSessionId) return false;
+        try {
+            return CustomNetworkHandlers.sendAfterStickerUploads(
+                    LAYOUT_C2S, ITrainsPacket.encode(sessionId, request::write));
+        } catch (IllegalArgumentException ex) {
+            return false;
+        }
     }
 
     public static void sendCloseSession(int sessionId) {
@@ -639,6 +673,52 @@ public final class NeoForgeITrainsBridge {
                     msg.copy().withStyle(result.success() ? ChatFormatting.GREEN : ChatFormatting.RED),
                     true);
         }
+    }
+
+    private static void handleLayout(ServerPlayer player, ActiveSession session, ITrainsLayout.Request request) {
+        ITrainsLayout.Result result;
+        try {
+            result = applyLayout(player, session, request);
+        } catch (RuntimeException failure) {
+            LOGGER.error("iTrains layout failed in session {}", session.sessionId, failure);
+            result = session.layout.failure(request, "failed");
+        }
+        HexieCore.network().sendToPlayer(player.getUUID(), LAYOUT_RESULT_S2C,
+                ITrainsPacket.encode(session.sessionId, result::write));
+    }
+
+    private static ITrainsLayout.Result applyLayout(
+            ServerPlayer player, ActiveSession session, ITrainsLayout.Request request) {
+        UUID carriage = request.carriageId();
+        if (!isSessionValid(player, session) || session.running != (carriage != null)) {
+            return session.layout.failure(request, "denied");
+        }
+        if (!session.running) {
+            return session.layout.execute(player, new NeoForgeLevelBlockSpace(player.serverLevel()),
+                    session.benchArea, request, cell -> {
+                        BlockPos pos = NeoForgeLevelBlockSpace.toBlockPos(cell);
+                        return session.benchArea.contains(pos) && player.serverLevel().mayInteract(player, pos);
+                    });
+        }
+        var sim = NeoForgeHexieServerState.simulationWorld();
+        var topo = sim == null ? null : sim.consists().consist(session.trainId).orElse(null);
+        if (topo == null || !session.containsVisibleCarriage(carriage) || !topo.containsCarriage(carriage)) {
+            return session.layout.failure(request, "denied");
+        }
+        if (!ITrainsConsistController.isConsistStopped(sim, session.trainId)) {
+            return session.layout.failure(request, "moving");
+        }
+        var space = sim.consists().blockSpace(carriage).orElse(null);
+        if (space == null) return session.layout.failure(request, "denied");
+        long before = space.revision();
+        var attachments = space.anchoredAttachments();
+        var result = session.layout.execute(player, space, null, request,
+                cell -> canInteractCarriageWorld(player, space, cell));
+        if (space.revision() != before) {
+            broadcastSpaceMutations(space, before, !attachments.equals(space.anchoredAttachments()));
+            NeoForgeHexieServerState.markSavedDirty();
+        }
+        return result;
     }
 
     private static void handleDrag(ServerPlayer player, ActiveSession session, ITrainsDragOp op) {
@@ -960,6 +1040,7 @@ public final class NeoForgeITrainsBridge {
     }
 
     private static final class ActiveSession {
+        final ITrainsLayoutEditor layout = new ITrainsLayoutEditor();
         final int sessionId;
         final UUID ownerId;
         final InteractionHand hand;

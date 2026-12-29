@@ -28,6 +28,8 @@ import willow.train.hexie.custom.protocol.CustomNetOps.PaintBatchDataMsg;
 
 /** Connection identities and tick dispatch are owned by their respective game threads. */
 final class ImageTransfers {
+    // A late repair may finish after another player already restored the same PNG.
+    static final PacketId STICKER_REPAIR_CHUNK = PacketId.hexie("custom/sticker_repair_chunk");
     static final int FRAME_BYTES = 24 * 1024;
     static final int TICK_BYTES = 4 * FRAME_BYTES;
     private static final int DATA_BYTES = FRAME_BYTES - 128;
@@ -57,6 +59,9 @@ final class ImageTransfers {
         final ImageDeliveryQueue stickers = new ImageDeliveryQueue();
         final ImageDeliveryQueue assets = new ImageDeliveryQueue();
         final java.util.Set<String> storedWorkbench = new java.util.HashSet<>();
+        // Client-only view of this connection's own uploads. Downloads and repairs never add entries.
+        java.util.List<String> uploadedStickers = java.util.List.of();
+        final java.util.Set<String> importedStickers = new java.util.HashSet<>();
         boolean awaitStickerRepair;
         private int cursor;
         private boolean rejected;
@@ -204,11 +209,13 @@ final class ImageTransfers {
             session.awaitStickerRepair = true;
             return true;
         }
+        if (!repair && hash != null && kind == AssetKind.STICKER_PNG && session.uploadedStickers.contains(hash)) return true;
         byte[] snapshot = bytes.clone();
         return session.accept(lane.submit(key, snapshot.length, () -> {
             String digest = AssetHash.ofBytes(snapshot).hex();
             if (hash != null && !digest.equals(hash)) throw new IllegalArgumentException("Upload SHA-256 mismatch");
-            return slices(snapshot, (i, n, part) -> toServer(CustomNetOps.ASSET_CHUNK_UP_C2S,
+            PacketId channel = repair ? STICKER_REPAIR_CHUNK : CustomNetOps.ASSET_CHUNK_UP_C2S;
+            return slices(snapshot, (i, n, part) -> toServer(channel,
                     CustomBinaryCodec.encodeAssetChunkUpload(new AssetChunkUploadMsg(kind, digest, i, n, part))));
         }, session::reject));
     }

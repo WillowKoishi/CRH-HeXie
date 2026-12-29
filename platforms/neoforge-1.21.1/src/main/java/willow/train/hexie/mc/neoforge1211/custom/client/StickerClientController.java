@@ -69,7 +69,8 @@ public final class StickerClientController {
     private static final StickerEditorController CORE =
             new StickerEditorController(StickerToolState.shared(), new StickerChunkIndex());
     static void onDecalStored(String hash) {
-        CORE.state().markHashUploaded(hash);
+        // A background repair also receives an ACK. It must not suppress a later deliberate import.
+        if (CustomNetworkHandlers.uploadedStickers().contains(hash)) CORE.state().markHashUploaded(hash);
     }
 
     private static final Map<Long, Long> CHUNK_REVISIONS = new ConcurrentHashMap<>();

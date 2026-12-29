@@ -3,6 +3,7 @@ package willow.train.hexie.mc.neoforge1211.custom.client;
 import java.awt.FileDialog;
 import java.awt.Frame;
 import java.nio.file.Path;
+import java.util.function.Consumer;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.Button;
@@ -21,6 +22,7 @@ import willow.train.hexie.custom.sticker.StickerEditorController.WindowField;
 import willow.train.hexie.custom.sticker.StickerToolState;
 import willow.train.hexie.custom.sticker.StickerToolState.ImageLoadResult;
 import willow.train.hexie.mc.neoforge1211.base.client.AquaIntSlider;
+import willow.train.hexie.mc.neoforge1211.custom.CustomNetworkHandlers;
 
 /**
  * Thin NeoForge 1.21.1 parameter dialog for the dedicated window (万象车窗) or image-decal (图片贴花) tool,
@@ -38,6 +40,7 @@ public final class StickerModeScreen extends Screen {
     private EditBox frameColorBox, glassColorBox, glassAlphaBox, thicknessBox, radiusBox, widthBox, heightBox;
     private EditBox imagePathBox;
     private AquaIntSlider towardPlayer, inward;
+    private StickerGallery gallery;
     private String statusMessage = "";
 
     public StickerModeScreen(StickerMode mode) {
@@ -109,11 +112,23 @@ public final class StickerModeScreen extends Screen {
         }
         addRenderableWidget(imagePathBox);
 
-        addRenderableWidget(Button.builder(Component.translatable("gui.hexie.sticker.browse_image"), b -> openNativeFileDialog())
-                .bounds(left + 14, top + 65, 132, 20).build());
+        addRenderableWidget(Button.builder(Component.translatable("gui.hexie.sticker.gallery.import"), b ->
+                pickFile(picked -> {
+                    if (picked == null) return;
+                    imagePathBox.setValue(picked);
+                    loadPath(picked);
+                }, () -> statusMessage = Component.translatable("gui.hexie.sticker.file_dialog_failed").getString()))
+                .bounds(left + 14, top + 65, 76, 20).build());
 
         addRenderableWidget(Button.builder(Component.translatable("gui.hexie.sticker.load_path"), b -> loadPath(imagePathBox.getValue()))
-                .bounds(left + 154, top + 65, 122, 20).build());
+                .bounds(left + 94, top + 65, 76, 20).build());
+
+        addRenderableWidget(Button.builder(Component.translatable("gui.hexie.sticker.gallery.title"), b -> {
+            gallery = new StickerGallery(image -> {
+                imagePathBox.setValue("");
+                statusMessage = Component.translatable("gui.hexie.sticker.gallery.loaded").getString();
+            }, () -> gallery = null);
+        }).bounds(left + 174, top + 65, 102, 20).build());
 
         Range range = StickerClientController.toolState().projectionRange();
         towardPlayer = addDepthSlider("gui.hexie.sticker.depth_toward_player", top + 120, range.towardPlayer());
@@ -141,27 +156,29 @@ public final class StickerModeScreen extends Screen {
                 towardPlayer.intValue() / (double) STEPS_PER_BLOCK, inward.intValue() / (double) STEPS_PER_BLOCK));
     }
 
-    private void openNativeFileDialog() {
+    static void pickFile(Consumer<String> accept, Runnable onError) {
+        Minecraft mc = Minecraft.getInstance();
+        Screen owner = mc.screen;
         Thread picker = new Thread(() -> {
             String picked;
             try {
                 picked = pickWithTinyFd();
             } catch (Throwable t) {
-                picked = pickWithAwtFallback();
+                try {
+                    picked = pickWithAwtFallback();
+                } catch (Throwable unavailable) {
+                    mc.execute(() -> { if (mc.screen == owner) onError.run(); });
+                    return;
+                }
             }
-            if (picked != null && !picked.isBlank()) {
-                final String finalPath = picked;
-                Minecraft.getInstance().execute(() -> {
-                    if (imagePathBox != null) imagePathBox.setValue(finalPath);
-                    loadPath(finalPath);
-                });
-            }
+            final String path = picked;
+            mc.execute(() -> { if (mc.screen == owner) accept.accept(path == null || path.isBlank() ? null : path); });
         }, "HeXie-Sticker-FilePicker");
         picker.setDaemon(true);
         picker.start();
     }
 
-    private String pickWithTinyFd() {
+    private static String pickWithTinyFd() {
         try (MemoryStack stack = MemoryStack.stackPush()) {
             PointerBuffer filters = stack.mallocPointer(4);
             filters.put(stack.UTF8("*.png"));
@@ -175,20 +192,17 @@ public final class StickerModeScreen extends Screen {
         }
     }
 
-    private String pickWithAwtFallback() {
+    private static String pickWithAwtFallback() {
+        FileDialog dialog = new FileDialog((Frame) null,
+                Component.translatable("gui.hexie.sticker.file_dialog_title").getString(), FileDialog.LOAD);
         try {
-            FileDialog dialog = new FileDialog((Frame) null,
-                    Component.translatable("gui.hexie.sticker.file_dialog_title").getString(), FileDialog.LOAD);
             dialog.setFile("*.png;*.jpg;*.jpeg;*.bmp");
             dialog.setVisible(true);
             String dir = dialog.getDirectory();
             String file = dialog.getFile();
-            dialog.dispose();
             return (dir != null && file != null) ? Path.of(dir, file).toString() : null;
-        } catch (Throwable t) {
-            Minecraft.getInstance().execute(() ->
-                    statusMessage = Component.translatable("gui.hexie.sticker.file_dialog_failed").getString());
-            return null;
+        } finally {
+            dialog.dispose();
         }
     }
 
@@ -196,6 +210,7 @@ public final class StickerModeScreen extends Screen {
         ImageLoadResult result = StickerClientController.toolState().loadLocalImagePath(
                 rawPath,
                 (hash, pngBytes) -> CustomClientAssetCache.putLocalBlob(AssetKind.STICKER_PNG, hash, pngBytes));
+        if (result.success()) CustomNetworkHandlers.rememberLocalSticker(result.hash());
         if (StickerToolState.KEY_FILE_NOT_FOUND.equals(result.messageKey())
                 || StickerToolState.KEY_READ_FAILED.equals(result.messageKey())) {
             statusMessage = Component.translatable(result.messageKey(), result.messageArg()).getString();
@@ -225,7 +240,7 @@ public final class StickerModeScreen extends Screen {
 
     @Override
     public void render(GuiGraphics gui, int mouseX, int mouseY, float partialTick) {
-        super.render(gui, mouseX, mouseY, partialTick);
+        super.render(gui, gallery == null ? mouseX : -1, gallery == null ? mouseY : -1, partialTick);
         gui.drawCenteredString(font, title, left + PANEL_W / 2, top + 8, 0xFFFFFF);
 
         if (mode == StickerMode.WINDOW) {
@@ -250,7 +265,34 @@ public final class StickerModeScreen extends Screen {
             }
             gui.drawWordWrap(font, Component.translatable("gui.hexie.sticker.projection_controls"),
                     left + 14, top + 174, PANEL_W - 28, 0x9BB4D0);
+            if (gallery != null) gallery.render(gui, mouseX, mouseY);
         }
+    }
+
+    @Override
+    public boolean mouseClicked(double x, double y, int button) {
+        return gallery != null ? gallery.mouseClicked(x, y, button) : super.mouseClicked(x, y, button);
+    }
+
+    @Override
+    public boolean mouseScrolled(double x, double y, double dx, double dy) {
+        return gallery != null ? gallery.mouseScrolled(x, y, dx, dy) : super.mouseScrolled(x, y, dx, dy);
+    }
+
+    @Override
+    public boolean keyPressed(int key, int scan, int mods) {
+        return gallery != null ? gallery.keyPressed(key, scan, mods) : super.keyPressed(key, scan, mods);
+    }
+
+    @Override
+    public boolean charTyped(char codePoint, int modifiers) {
+        return gallery != null || super.charTyped(codePoint, modifiers);
+    }
+
+    @Override
+    public void removed() {
+        if (gallery != null) gallery.close();
+        super.removed();
     }
 
     @Override
@@ -272,6 +314,10 @@ public final class StickerModeScreen extends Screen {
 
     @Override
     public void onClose() {
+        if (gallery != null) {
+            gallery.close();
+            return;
+        }
         applyCurrentInputs();
         super.onClose();
     }

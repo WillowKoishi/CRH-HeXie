@@ -52,6 +52,7 @@ final class ITrainsCarriagePreview implements AutoCloseable {
     private CarriageFlowRenderLayer dynamicInterior, dynamicShell;
     private ITrainsSignLayer interiorSigns, shellSigns;
     private long dynamicRevision = -1;
+    private ITrainsProStage.Draft shown = ITrainsProStage.Draft.EMPTY;
 
     ITrainsCarriagePreview(Cell origin, CarriagePreviewWorld world, List<CarriageFlowAssets.Cell> cells,
                            List<BogeyAttachmentPayload> bogeys, ITrains3DStageState state) {
@@ -74,7 +75,7 @@ final class ITrainsCarriagePreview implements AutoCloseable {
                     HexieNeoForgeMod.LOGGER.warn("Could not render the optional iTrains preview track", ex);
                 }
             }
-            refreshDynamic(state);
+            refreshDynamic(state, ITrainsProStage.Draft.EMPTY);
         } catch (RuntimeException e) {
             close();
             throw e;
@@ -123,15 +124,15 @@ final class ITrainsCarriagePreview implements AutoCloseable {
         return false;
     }
 
-    private void refreshDynamic(ITrains3DStageState state) {
-        if (dynamicRevision == state.dynamicRevision()) return;
-        // Frozen image fragments are drawn in this layer but are never independent drag targets.
-        if (!state.hasDraggableItems() && state.currentScene().stickers().isEmpty()) return;
+    private void refreshDynamic(ITrains3DStageState state, ITrainsProStage.Draft draft) {
+        if (dynamicRevision == state.dynamicRevision() && shown.equals(draft)) return;
+        if (shown.edits().isEmpty() && draft.edits().isEmpty()
+                && !state.hasDraggableItems() && state.currentScene().stickers().isEmpty()) return;
         pendingDecals.clear();
-        CarriageFlowRenderLayer nextInterior = ITrainsDynamicLayer.bake(state, false, origin, pendingDecals);
+        CarriageFlowRenderLayer nextInterior = ITrainsDynamicLayer.bake(state, false, origin, pendingDecals, draft);
         CarriageFlowRenderLayer nextShell;
         try {
-            nextShell = ITrainsDynamicLayer.bake(state, true, origin, pendingDecals);
+            nextShell = ITrainsDynamicLayer.bake(state, true, origin, pendingDecals, draft);
         } catch (RuntimeException e) {
             nextInterior.close();
             throw e;
@@ -141,11 +142,12 @@ final class ITrainsCarriagePreview implements AutoCloseable {
         dynamicInterior = nextInterior;
         dynamicShell = nextShell;
         dynamicRevision = state.dynamicRevision();
+        shown = draft;
     }
 
     void render(GuiGraphics gui, int x, int y, int w, int h, ITrains3DStageState state,
-                StageFrame frame, ITrainsCarriagePreview exiting) {
-        refreshDynamic(state);
+                StageFrame frame, ITrainsCarriagePreview exiting, ITrainsProStage.Draft draft) {
+        refreshDynamic(state, draft);
         float scale = (float) frame.scale();
         float yaw = (float) Math.toRadians(state.yaw());
         Vec look = frame.lookAt();

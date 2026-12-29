@@ -6,8 +6,10 @@ import dev.hexie.renderer.neoforge.DecalDepthBias;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Optional;
 import java.util.Set;
+import java.util.UUID;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.LightTexture;
 import net.minecraft.client.renderer.MultiBufferSource;
@@ -34,6 +36,7 @@ import willow.train.hexie.custom.sticker.StickerData.StickerMode;
 import willow.train.hexie.custom.sticker.StickerData.WindowParams;
 import willow.train.hexie.custom.sticker.StickerPlaneMath;
 import willow.train.hexie.itrains.ITrains3DStageState;
+import willow.train.hexie.itrains.ITrains3DStageState.StageSticker;
 import willow.train.hexie.mc.neoforge1211.flow.CarriageFlowPreview;
 import willow.train.hexie.mc.neoforge1211.flow.CarriageFlowRenderLayer;
 import willow.train.hexie.mc.neoforge1211.render.WindowModelParts;
@@ -44,48 +47,60 @@ final class ITrainsDynamicLayer {
     private ITrainsDynamicLayer() {}
 
     static CarriageFlowRenderLayer bake(ITrains3DStageState state, boolean exterior, Cell origin,
-                                         Set<String> pendingDecals) {
+                                         Set<String> pendingDecals, ITrainsProStage.Draft draft) {
         var scene = state.currentScene();
-        var dispatcher = Minecraft.getInstance().getBlockRenderer();
         return CarriageFlowRenderLayer.capture(buffers -> {
             PoseStack pose = new PoseStack();
+            Set<Cell> replacedSeats = new HashSet<>();
+            Set<UUID> replacedImages = new HashSet<>();
+            for (var edit : draft.edits()) {
+                if (edit.beforeSeat() != null) replacedSeats.add(edit.cell());
+                if (edit.beforeSticker() != null) replacedImages.add(group(edit.beforeSticker()));
+                if (!exterior && edit.afterSeat() != null) {
+                    var seat = edit.afterSeat();
+                    seat(buffers, pose, relativeTo(edit.cell(), origin), seat,
+                            seat.offsetX(), seat.offsetY(), seat.offsetZ());
+                }
+            }
             for (var cell : scene.cells()) {
                 if (cell.shell() != exterior || !(cell.payload() instanceof FreePlaceCellData data)) continue;
+                if (replacedSeats.contains(cell.localCell())) continue;
                 FreePlaceConfig cfg = FreePlaceConfig.fromCellData(cell.blockId(), data);
-                var id = cfg.model().blockId();
-                var target = BuiltInRegistries.BLOCK.get(
-                        ResourceLocation.fromNamespaceAndPath(id.namespace(), id.path())).defaultBlockState();
-                if (target.isAir()) continue;
                 float[] off = state.effectiveFreePlaceOffset(cell.localCell(), cfg);
-                Cell pos = relativeTo(cell.localCell(), origin);
-                pose.pushPose();
-                pose.translate(pos.x() + 0.5 + off[0], pos.y() + 0.5 + off[1], pos.z() + 0.5 + off[2]);
-                pose.mulPose(new Quaternionf().rotationYXZ(
-                        (float) Math.toRadians(-cfg.yaw()),
-                        (float) Math.toRadians(cfg.pitch()),
-                        (float) Math.toRadians(cfg.roll())));
-                pose.translate(-0.5, -0.5, -0.5);
-                dispatcher.getModelRenderer().renderModel(
-                        pose.last(), buffers.getBuffer(RenderType.cutoutMipped()),
-                        target, dispatcher.getBlockModel(target), 1f, 1f, 1f,
-                        LightTexture.FULL_BRIGHT, OverlayTexture.NO_OVERLAY, ModelData.EMPTY, null);
-                pose.popPose();
+                seat(buffers, pose, relativeTo(cell.localCell(), origin), cfg, off[0], off[1], off[2]);
             }
 
-            DecalBatch.Frames frames = null;
-            var cells = new HashMap<Cell, BlockStateData>();
+            var poses = new FragmentPoses(scene);
             DecalWindows windows = null;
             var stickers = new ArrayList<>(scene.stickers());
+            if (!replacedImages.isEmpty()) stickers.removeIf(s -> replacedImages.contains(group(s.entry())));
+            Set<UUID> additions = new HashSet<>();
+            for (var edit : draft.edits()) {
+                var projection = edit.projectionAfter();
+                if (projection != null) {
+                    long layer = edit.beforeSticker() != null && edit.beforeSticker().fragment() != null
+                            ? edit.beforeSticker().fragment().drawLayer() : Long.MAX_VALUE - 1;
+                    for (var piece : projection.pieces()) {
+                        var entry = projection.entry(piece, layer);
+                        stickers.add(new StageSticker(entry, scene.snapshot().running()));
+                        additions.add(entry.id());
+                    }
+                }
+                if (edit.afterSticker() == null) continue;
+                stickers.add(new StageSticker(edit.afterSticker(), scene.snapshot().running()));
+                additions.add(edit.afterSticker().id());
+            }
             stickers.sort(Comparator.comparingLong(s -> s.entry().fragment() == null
                     ? Long.MIN_VALUE : s.entry().fragment().drawLayer()));
             var images = new ImageRuns();
             for (var sticker : stickers) {
                 StickerEntry entry = sticker.entry();
-                if (state.isStickerShell(entry.id()) != exterior) continue;
+                boolean preview = additions.contains(entry.id());
+                if ((preview ? state.shellFor(entry) : state.isStickerShell(entry.id())) != exterior) continue;
                 if (entry.fragment() != null) {
                     if (windows == null) {
                         var openings = new ArrayList<StickerEntry>();
-                        for (var item : scene.stickers()) {
+                        for (var item : stickers) {
                             var w = item.entry();
                             if (w.mode() != StickerMode.WINDOW) continue;
                             var offset = state.effectiveStickerOffset(w);
@@ -93,44 +108,76 @@ final class ITrainsDynamicLayer {
                         }
                         windows = new DecalWindows(openings);
                     }
-                    var c = entry.anchorCell();
-                    Mat4 poseInScene = Mat4.translation(c.x(), c.y(), c.z());
-                    if (entry.fragment().moving()) {
-                        if (cells.isEmpty()) {
-                            for (var host : scene.cells()) {
-                                cells.put(host.localCell(), new BlockStateData(host.blockId(), host.properties(),
-                                        Optional.ofNullable(host.payload())));
-                            }
-                        }
-                        String key = entry.fragment().partKey();
-                        if (DecalDoor.HINGE.equals(key) || key.startsWith(DecalBatch.WINDOW_PART)) {
-                            var leaf = DecalDoor.HINGE.equals(key) ? DecalDoor.pose(c, cells.get(c))
-                                    : WindowModelParts.pose(c, cells.get(c), key);
-                            if (leaf == null) continue;
-                            poseInScene = leaf.toMat4();
-                        } else {
-                            if (frames == null) frames = WorldVisualEmitter.previewFrames(cells, 0);
-                            var frame = DecalBatch.find(frames, c, entry.fragment().partKey());
-                            if (frame == null) continue;
-                            poseInScene = frame.currentPose().toMat4();
-                        }
-                    }
+                    Mat4 poseInScene = poses.at(entry);
+                    if (poseInScene == null) continue;
                     drawFragment(buffers, images, entry, windows, poseInScene, origin, pendingDecals);
                     continue;
                 }
                 float[] off = state.effectiveStickerOffset(entry);
                 Vec center = StickerPlaneMath.unproject(relativeTo(entry.anchorCell(), origin),
-                        entry.facing(), off[0], off[1], state.stickerSurfaceOut(entry.id()));
+                        entry.facing(), off[0], off[1], preview ? state.surfaceFor(entry) : state.stickerSurfaceOut(entry.id()));
                 Vec u = StickerPlaneMath.axisU(entry.facing());
                 Vec v = StickerPlaneMath.axisV(entry.facing());
                 Vec normal = StickerPlaneMath.outward(entry.facing());
                 if (entry.mode() == StickerMode.DECAL) {
-                    drawDecal(buffers, entry.decal(), center, u, v, normal, pendingDecals);
+                    drawDecal(buffers, entry.decal(), center, u, v, normal, pendingDecals,
+                            preview && draft.flipU(entry), preview && draft.flipV(entry));
                 } else {
                     drawWindow(buffers, entry.window(), center, u, v, normal);
                 }
             }
         });
+    }
+
+    static UUID group(StickerEntry entry) {
+        return entry.fragment() == null ? entry.id() : entry.fragment().placementId();
+    }
+
+    private static void seat(MultiBufferSource buffers, PoseStack pose, Cell pos, FreePlaceConfig cfg,
+                             float x, float y, float z) {
+        var dispatcher = Minecraft.getInstance().getBlockRenderer();
+        var id = cfg.model().blockId();
+        var target = BuiltInRegistries.BLOCK.get(
+                ResourceLocation.fromNamespaceAndPath(id.namespace(), id.path())).defaultBlockState();
+        if (target.isAir()) return;
+        pose.pushPose();
+        pose.translate(pos.x() + 0.5 + x, pos.y() + 0.5 + y, pos.z() + 0.5 + z);
+        pose.mulPose(new Quaternionf().rotationYXZ(
+                (float) Math.toRadians(-cfg.yaw()), (float) Math.toRadians(cfg.pitch()), (float) Math.toRadians(cfg.roll())));
+        pose.translate(-0.5, -0.5, -0.5);
+        dispatcher.getModelRenderer().renderModel(pose.last(), buffers.getBuffer(RenderType.cutoutMipped()),
+                target, dispatcher.getBlockModel(target), 1f, 1f, 1f, LightTexture.FULL_BRIGHT,
+                OverlayTexture.NO_OVERLAY, ModelData.EMPTY, null);
+        pose.popPose();
+    }
+
+    /** Shared by picking and rendering, so door and sash coordinates are identical. */
+    static final class FragmentPoses {
+        private final ITrains3DStageState.StageScene scene;
+        private final HashMap<Cell, BlockStateData> cells = new HashMap<>();
+        private DecalBatch.Frames frames;
+
+        FragmentPoses(ITrains3DStageState.StageScene scene) {
+            this.scene = scene;
+        }
+
+        Mat4 at(StickerEntry e) {
+            Cell c = e.anchorCell();
+            if (!e.fragment().moving()) return Mat4.translation(c.x(), c.y(), c.z());
+            if (cells.isEmpty()) {
+                for (var host : scene.cells()) cells.put(host.localCell(),
+                        new BlockStateData(host.blockId(), host.properties(), Optional.ofNullable(host.payload())));
+            }
+            String key = e.fragment().partKey();
+            if (DecalDoor.HINGE.equals(key) || key.startsWith(DecalBatch.WINDOW_PART)) {
+                var leaf = DecalDoor.HINGE.equals(key) ? DecalDoor.pose(c, cells.get(c))
+                        : WindowModelParts.pose(c, cells.get(c), key);
+                return leaf == null ? null : leaf.toMat4();
+            }
+            if (frames == null) frames = WorldVisualEmitter.previewFrames(cells, 0);
+            var frame = DecalBatch.find(frames, c, key);
+            return frame == null ? null : frame.currentPose().toMat4();
+        }
     }
 
     private static Cell relativeTo(Cell pos, Cell origin) {
@@ -178,7 +225,7 @@ final class ITrainsDynamicLayer {
     }
 
     private static void drawDecal(MultiBufferSource buffers, DecalParams decal, Vec center, Vec u, Vec v,
-                                  Vec normal, Set<String> pendingDecals) {
+                                  Vec normal, Set<String> pendingDecals, boolean flipU, boolean flipV) {
         ResourceLocation tex = decal.hasImage() ? CarriageFlowPreview.stickerTexture(decal.imageHash()) : null;
         if (tex == null && decal.hasImage()) pendingDecals.add(decal.imageHash());
         int tint = tex != null ? 0xFFFFFFFF : 0xAA4FA9F5;
@@ -188,10 +235,11 @@ final class ITrainsDynamicLayer {
         double cos = Math.cos(angle), sin = Math.sin(angle);
         Vec right = u.scale(cos).add(v.scale(sin)).scale(decal.width() * 0.5);
         Vec up = v.scale(cos).subtract(u.scale(sin)).scale(decal.height() * 0.5);
-        vertex(buf, center.subtract(right).subtract(up), 0, 1, normal, tint);
-        vertex(buf, center.add(right).subtract(up), 1, 1, normal, tint);
-        vertex(buf, center.add(right).add(up), 1, 0, normal, tint);
-        vertex(buf, center.subtract(right).add(up), 0, 0, normal, tint);
+        float left = flipU ? 1 : 0, top = flipV ? 1 : 0;
+        vertex(buf, center.subtract(right).subtract(up), left, 1 - top, normal, tint);
+        vertex(buf, center.add(right).subtract(up), 1 - left, 1 - top, normal, tint);
+        vertex(buf, center.add(right).add(up), 1 - left, top, normal, tint);
+        vertex(buf, center.subtract(right).add(up), left, top, normal, tint);
     }
 
     private static void drawWindow(MultiBufferSource buffers, WindowParams window, Vec center, Vec u, Vec v, Vec normal) {

@@ -1,0 +1,261 @@
+package willow.train.hexie.mc.neoforge1211.itrains.client;
+
+import java.math.BigDecimal;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.function.DoubleConsumer;
+import java.util.function.DoubleSupplier;
+import java.util.function.IntConsumer;
+import java.util.function.IntSupplier;
+import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.client.gui.components.EditBox;
+import net.minecraft.client.gui.components.Tooltip;
+import net.minecraft.util.Mth;
+import willow.train.hexie.custom.sticker.StickerData.*;
+import willow.train.hexie.mc.neoforge1211.base.client.AquaButton;
+import willow.train.hexie.mc.neoforge1211.base.client.AquaHexColorBox;
+import willow.train.hexie.mc.neoforge1211.base.client.AquaTheme;
+import willow.train.hexie.mc.neoforge1211.itrains.client.pane.ITrainsPaneContext.ColorSwatchSpot;
+import static willow.train.hexie.mc.neoforge1211.itrains.client.ProLayout.*;
+import static willow.train.hexie.mc.neoforge1211.itrains.client.ITrainsProPane.label;
+
+/** Inspector uses a dock on wide screens and borrows the source list in a compact window. */
+final class ProInspector {
+    private static final int STEP = 19;
+    private final ITrainsScreen screen;
+    private final ITrainsProPane page;
+    private final ProDraft d;
+    private final int x, y, w, h;
+    private record Field(String key, EditBox edit, DoubleSupplier current) {}
+    private final List<Field> fields = new ArrayList<>();
+    private int count, visible;
+    private boolean syncing;
+    private int left() { return screen.leftPos() + x; }
+    private int top() { return screen.topPos() + y; }
+
+    ProInspector(ITrainsScreen screen, ITrainsProPane page, ProDraft d, int x, int y, int w, int h) {
+        this.screen = screen;
+        this.page = page;
+        this.d = d;
+        this.x = x - screen.leftPos();
+        this.y = y - screen.topPos();
+        this.w = w;
+        this.h = h;
+        visible = Math.max(1, (h - STEP * 2) / STEP);
+        int half = (w - 2) / 2;
+        toggle(x, y, half, "values", !d.pattern, () -> tab(false));
+        toggle(x + half + 2, y, w - half - 2, "array", d.pattern, () -> tab(true));
+        if (d.pattern) arrayFields();
+        else properties();
+        int lastY = top() + h - 18;
+        toggle(x, lastY, 23, "up", false, () -> scroll(-1)).active = d.scroll > 0;
+        toggle(x + w - 23, lastY, 23, "down", false, () -> scroll(1)).active = d.scroll + visible < count;
+        toggle(x + 25, lastY, w - 50, "hide", false, () -> { d.inspect = false; screen.requestRebuild(); });
+    }
+
+    private void tab(boolean array) {
+        d.pattern = array;
+        d.scroll = 0;
+        screen.requestRebuild();
+    }
+
+    private AquaButton toggle(int x, int y, int width, String key, boolean selected, Runnable action) {
+        return screen.addWidget(AquaButton.toggle(x, y, width, 16, label(key), selected, b -> action.run())
+                .withTooltip(Tooltip.create(label(key))));
+    }
+
+    boolean contains(double mx, double my) {
+        return mx >= left() - 3 && mx < left() + w + 3 && my >= top() && my < top() + h;
+    }
+
+    void scroll(int by) {
+        int next = Mth.clamp(d.scroll + by, 0, Math.max(0, count - visible));
+        if (next == d.scroll) return;
+        d.scroll = next;
+        screen.requestRebuild();
+    }
+
+    private int row() {
+        int index = count++ - d.scroll;
+        return index < 0 || index >= visible ? -1 : top() + (1 + index) * STEP;
+    }
+
+    private void option(String key, boolean selected, Runnable change) {
+        int y = row();
+        if (y >= 0) toggle(left(), y, w, key, selected, () -> {
+            change.run();
+            d.clearInput();
+            page.changed(true);
+        });
+    }
+
+    private static String format(double value) {
+        return BigDecimal.valueOf(Math.round(value * 10000) / 10000.0).stripTrailingZeros().toPlainString();
+    }
+
+    private void field(String key, DoubleSupplier read, double min, double max, DoubleConsumer change) {
+        int y = row();
+        if (y < 0) return;
+        int width = Math.max(55, w / 2);
+        EditBox box = screen.addBox(left() + w - width, y, width, 16,
+                d.typed.getOrDefault(key, format(read.getAsDouble())), 12);
+        fields.add(new Field(key, box, read));
+        if (d.invalid.contains(key)) box.setTextColor(AquaTheme.AQUA_RED);
+        box.setTooltip(Tooltip.create(label(key).copy().append("  " + format(min) + " … " + format(max))));
+        box.setFilter(s -> s.matches("-?[0-9]*([.,][0-9]*)?"));
+        box.setResponder(text -> {
+            if (syncing) return;
+            d.typed.put(key, text);
+            double v = willow.train.hexie.mc.neoforge1211.itrains.client.pane.ITrainsPaneContext
+                    .parseDoubleSafe(text.replace(',', '.'), Double.NaN);
+            boolean integer = key.equals("rows") || key.equals("cols") || key.equals("opposite");
+            boolean valid = v >= min && v <= max && (!integer || v == Math.rint(v));
+            box.setTextColor(valid ? AquaTheme.TEXT_PRIMARY : AquaTheme.AQUA_RED);
+            if (!valid) {
+                d.invalid.add(key);
+                return;
+            }
+            d.invalid.remove(key);
+            change.accept(v);
+            page.changed(false);
+            refresh(box);
+        });
+    }
+
+    void refresh(EditBox except) {
+        syncing = true;
+        try {
+            for (Field f : fields) {
+                if (f.current == null || f.edit == except || d.invalid.contains(f.key)) continue;
+                String next = format(f.current.getAsDouble());
+                if (!next.equals(f.edit.getValue())) {
+                    d.typed.remove(f.key);
+                    f.edit.setValue(next);
+                    f.edit.setTextColor(AquaTheme.TEXT_PRIMARY);
+                }
+            }
+        } finally { syncing = false; }
+    }
+
+    private void color(String key, IntSupplier read, IntConsumer write) {
+        int y = row();
+        if (y < 0) return;
+        int width = Math.max(72, w / 2);
+        int x = left() + w - width;
+        var box = screen.addWidget(new AquaHexColorBox(screen.font(), x, y, width, 16, read.getAsInt(), rgb -> {
+            write.accept(rgb);
+            page.changed(false);
+        }));
+        screen.addWidget(box.pasteButton());
+        fields.add(new Field(key, box, null));
+        screen.addColorSwatch(new ColorSwatchSpot(x - 16, y, 14, 15, true, box::rgb, rgb -> {
+            box.setRgb(rgb);
+            write.accept(rgb);
+            page.changed(false);
+        }));
+    }
+
+    private void arrayFields() {
+        Array a = d.array;
+        if (seat(d.selected) && !d.selected.afterSeat().model().seat()) {
+            option("values", false, () -> {d.pattern = false; d.scroll = 0;});
+            return;
+        }
+        field("rows", () -> a.rows(), 1, 256, v -> { a.count = (int)v; a.fill = false; });
+        field("pitch", () -> a.fill ? a.pitch : Math.abs(a.step()), .0625, 128, v -> {
+            a.pitch = v;
+            if (Double.isFinite(a.length)) a.fill = true;
+        });
+        option("mirror", a.mirror, () -> a.mirror = !a.mirror);
+        option("end", d.endPick, () -> d.endPick = !d.endPick);
+        option("reverse", a.reverse, () -> a.reverse = !a.reverse);
+        if (Double.isFinite(a.length)) {
+            option("fit", a.fill, () -> a.fill = !a.fill);
+            option("freeLength", false, () -> { a.count = a.rows(); a.pitch = Math.abs(a.step());
+                a.length = Double.NaN; a.fill = false; d.scroll = 0; });
+        }
+        option("skip", a.skip, () -> a.skip = !a.skip);
+        if (seat(d.selected)) {
+            field("cols", () -> a.columns, 1, 12, v -> a.columns = a.oppositeColumns = (int)v);
+            field("opposite", () -> a.oppositeColumns, 1, 12, v -> a.oppositeColumns = (int)v);
+            field("spacing", () -> a.spacing, .0625, 16, v -> a.spacing = v);
+            option("alternate", a.alternate, () -> a.alternate = !a.alternate);
+            option("align", a.alignWindows, () -> a.alignWindows = !a.alignWindows);
+        }
+        if (image(d.selected)) option("artMirror", a.flipMirror, () -> a.flipMirror = !a.flipMirror);
+    }
+
+    private WindowParams win() { return d.selected.afterSticker().window(); }
+    private DecalParams decal() { return d.selected.afterSticker().decal(); }
+    private double width() { return image(d.selected) ? decal().width() : win().width(); }
+    private double height() { return image(d.selected) ? decal().height() : win().height(); }
+
+    private void properties() {
+        if (seat(d.selected)) {
+            if (d.selected.afterSeat().model().seat()) {
+                field("angle", () -> d.selected.afterSeat().yaw(), -360, 360, v -> d.rotate((float)v));
+                option("turn", false, () -> d.rotate(d.selected.afterSeat().yaw() + 90));
+            }
+            field("x", () -> d.selected.afterSeat().offsetX(), -2, 2, v -> {
+                var c = d.selected.afterSeat(); d.seatConfig(c.withOffset((float)v, c.offsetY(), c.offsetZ()));
+            });
+            field("y", () -> d.selected.afterSeat().offsetY(), -2, 2, v -> {
+                var c = d.selected.afterSeat(); d.seatConfig(c.withOffset(c.offsetX(), (float)v, c.offsetZ()));
+            });
+            field("z", () -> d.selected.afterSeat().offsetZ(), -2, 2, v -> {
+                var c = d.selected.afterSeat(); d.seatConfig(c.withOffset(c.offsetX(), c.offsetY(), (float)v));
+            });
+            if (d.selected.afterSeat().model().seat()) {
+                field("pitchAngle", () -> d.selected.afterSeat().pitch(), -180, 180, v -> {
+                    var c = d.selected.afterSeat(); d.seatConfig(c.withRotation(c.yaw(), (float)v, c.roll()));
+                });
+                field("roll", () -> d.selected.afterSeat().roll(), -180, 180, v -> {
+                    var c = d.selected.afterSeat(); d.seatConfig(c.withRotation(c.yaw(), c.pitch(), (float)v));
+                });
+            }
+            return;
+        }
+        boolean pic = image(d.selected);
+        field("width", this::width, .0625, 16, v -> d.size((float)v,
+                (float)(pic && d.lock ? v * height() / width() : height())));
+        field("height", this::height, .0625, 16, v -> d.size(
+                (float)(pic && d.lock ? v * width() / height() : width()), (float)v));
+        if (pic) {
+            field("angle", () -> decal().rotationDegrees(), -360, 360, v -> d.rotate((float)v));
+            field("scale", () -> width() / d.baseWidth * 100, 1, 25600, v ->
+                    d.size((float)(d.baseWidth * v / 100), (float)(d.baseHeight * v / 100)));
+            option("lock", d.lock, () -> d.lock = !d.lock);
+        }
+        field("u", () -> pic ? decal().offsetU() : win().offsetU(), -16, 16, v ->
+                d.offset((float)v, pic ? decal().offsetV() : win().offsetV()));
+        field("v", () -> pic ? decal().offsetV() : win().offsetV(), -16, 16, v ->
+                d.offset(pic ? decal().offsetU() : win().offsetU(), (float)v));
+        if (pic) {
+            option("turn", false, () -> d.rotate(decal().rotationDegrees() + 90));
+            option("flipU", d.flipU, () -> d.flipU = !d.flipU);
+            option("flipV", d.flipV, () -> d.flipV = !d.flipV);
+            option("resetSize", false, () -> {d.rotate(0); d.size((float)d.baseWidth, (float)d.baseHeight);});
+        } else {
+            field("frameWidth", () -> win().frameThickness(), 0, 8, v -> d.windowStyle(win().frameColorRgb(),
+                    win().glassColorRgb(), win().glassAlpha(), (float)v, win().cornerRadius()));
+            field("radius", () -> win().cornerRadius(), 0, 8, v -> d.windowStyle(win().frameColorRgb(),
+                    win().glassColorRgb(), win().glassAlpha(), win().frameThickness(), (float)v));
+            field("alpha", () -> win().glassAlpha() * 100, 0, 100, v -> d.windowStyle(win().frameColorRgb(),
+                    win().glassColorRgb(), (float)v / 100, win().frameThickness(), win().cornerRadius()));
+            color("frame", () -> win().frameColorRgb(), rgb -> d.windowStyle(rgb,
+                    win().glassColorRgb(), win().glassAlpha(), win().frameThickness(), win().cornerRadius()));
+            color("glass", () -> win().glassColorRgb(), rgb -> d.windowStyle(win().frameColorRgb(),
+                    rgb, win().glassAlpha(), win().frameThickness(), win().cornerRadius()));
+        }
+    }
+
+    void draw(GuiGraphics gui) {
+        AquaTheme.drawGroupBox(gui, left() - 3, top() - 2, w + 6, h + 2);
+        for (var field : fields) {
+            var text = label(field.key).getString();
+            int limit = field.edit.getX() - left() - (field.current == null ? 18 : 2);
+            AquaTheme.drawText(gui, screen.font(), AquaTheme.trimText(screen.font(), text, limit),
+                    left(), field.edit.getY() + 4, AquaTheme.TEXT_PRIMARY);
+        }
+    }
+}

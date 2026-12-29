@@ -39,7 +39,11 @@ public final class OverviewPane implements ITrainsCategoryPane {
         Jump jump() { return new Jump(carriageIndex, ITrainsCategory.LACQUERED_BOARD, borrowed); }
     }
 
-    private final ITrainsOverview3DStageAdapter stageAdapter = new ITrainsOverview3DStageAdapter();
+    private final ITrainsOverview3DStageAdapter stageAdapter;
+
+    public OverviewPane(ITrainsOverview3DStageAdapter stageAdapter) {
+        this.stageAdapter = stageAdapter;
+    }
     private @Nullable OverviewLayout layout;
     private @Nullable BoardSource board;
     private List<StatCard> cards = List.of();
@@ -79,6 +83,7 @@ public final class OverviewPane implements ITrainsCategoryPane {
 
     @Override
     public void renderBg(GuiGraphics gui, ITrainsPaneContext ctx, int mouseX, int mouseY) {
+        stageAdapter.pro().clear();
         boolean preview = stageAdapter.ensureLoaded(ctx);
         board = findRouteBoard(ctx);
         cards = buildCards(ctx, board);

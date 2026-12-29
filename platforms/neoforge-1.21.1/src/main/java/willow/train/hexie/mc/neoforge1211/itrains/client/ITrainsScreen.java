@@ -62,7 +62,7 @@ import willow.train.hexie.mc.neoforge1211.render.NeoForgeGenieEffectBridge;
  * Thin NeoForge 1.21.1 packet-opened management screen for {@code iTrains} styled after classic
  * 2001–2010 Mac OS X Aqua &amp; iTunes.
  *
- * <p>Coordinates window chrome, Finder/iTunes source-list sidebar (always-present Overview plus
+ * <p>Coordinates window chrome, Finder/iTunes source-list sidebar (Flow Pro, Overview and
  * discovered built-in &amp; Z0 addon extra-facet categories), {@link ITrainsConsistBar}, floating
  * {@link AquaColorPicker}, {@link NeoForgeGenieEffectBridge}, and modular per-category panes,
  * delegating all domain state, validation, and networking to {@code :core} and
@@ -109,7 +109,11 @@ public final class ITrainsScreen extends Screen implements ITrainsPaneContext, I
 
     // Delegated UI components
     private final ITrainsConsistBar consistBar;
-    private final OverviewPane overviewPane = new OverviewPane();
+    private final ITrainsOverview3DStageAdapter stage = new ITrainsOverview3DStageAdapter();
+    private final OverviewPane overviewPane = new OverviewPane(stage);
+    private final ITrainsProPane proPane = new ITrainsProPane(this, stage);
+    // Navigation pages have no apply-mask bit. Categories remain per carriage.
+    private boolean flowPro = true;
     private final Map<ITrainsCategory, ITrainsCategoryPane> categoryPanes = new EnumMap<>(ITrainsCategory.class);
     private final Map<ITrainsCategory, AquaCheckbox> sidebarCheckboxes = new EnumMap<>(ITrainsCategory.class);
     private final List<ColorSwatchSpot> colorSwatchSpots = new ArrayList<>();
@@ -132,6 +136,14 @@ public final class ITrainsScreen extends Screen implements ITrainsPaneContext, I
 
     /** Installs the client-side {@link NeoForgeITrainsBridge} S2C session, apply, and consist receivers. */
     public static void installClientBridge() {
+        NeoForgeITrainsBridge.setClientLayoutReceiver((sid, result) -> {
+            Minecraft mc = Minecraft.getInstance();
+            mc.execute(() -> {
+                if (mc.screen instanceof ITrainsScreen screen && screen.sessionId == sid) {
+                    screen.proPane.accept(result);
+                }
+            });
+        });
         NeoForgeITrainsBridge.setClientReceivers(
                 (sid, bundle) -> {
                     Minecraft mc = Minecraft.getInstance();
@@ -199,6 +211,7 @@ public final class ITrainsScreen extends Screen implements ITrainsPaneContext, I
     }
 
     private ITrainsCategoryPane activePane() {
+        if (flowPro) return proPane;
         ITrainsCategory cat = draft().activeCategory;
         return cat == null ? overviewPane : categoryPanes.getOrDefault(cat, overviewPane);
     }
@@ -301,6 +314,7 @@ public final class ITrainsScreen extends Screen implements ITrainsPaneContext, I
         colorPicker = null;
         windowDragging = false;
         consistBar.cancelDrag();
+        proPane.onClose();
         overviewPane.onClose();
         for (ITrainsCategoryPane pane : categoryPanes.values()) {
             pane.onClose();
@@ -467,7 +481,7 @@ public final class ITrainsScreen extends Screen implements ITrainsPaneContext, I
     }
 
     private int sidebarTotalRows() {
-        return 1 + draft().visibleCategories.size();
+        return 2 + draft().visibleCategories.size();
     }
 
     private int sidebarVisibleRows() {
@@ -477,9 +491,9 @@ public final class ITrainsScreen extends Screen implements ITrainsPaneContext, I
 
     private void ensureActiveSidebarRowVisible() {
         ITrainsDraftState state = draft();
-        int targetIdx = state.activeCategory == null
-                ? 0
-                : 1 + state.visibleCategories.indexOf(state.activeCategory);
+        int targetIdx = flowPro ? 0 : state.activeCategory == null
+                ? 1
+                : 2 + state.visibleCategories.indexOf(state.activeCategory);
         if (targetIdx < 0) targetIdx = 0;
         int maxRows = sidebarVisibleRows();
         if (targetIdx < state.sidebarScroll) {
@@ -496,6 +510,7 @@ public final class ITrainsScreen extends Screen implements ITrainsPaneContext, I
         colorPicker = null;
         sidebarCheckboxes.clear();
         applyBtn = null;
+        proPane.clearRefs();
         overviewPane.clearRefs();
         for (ITrainsCategoryPane pane : categoryPanes.values()) {
             pane.clearRefs();
@@ -504,9 +519,18 @@ public final class ITrainsScreen extends Screen implements ITrainsPaneContext, I
         ITrainsDraftState state = draft();
         buildToolbar(state);
         if (hasTrainBar()) consistBar.buildWidgets(this::addRenderableWidget);
-        buildSidebar(state);
+        if (!inspectorInSidebar()) buildSidebar(state);
         activePane().build(this, contentX(), contentY(), contentW());
-        buildFooter(state);
+        if (flowPro) proPane.buildFooter(leftPos, topPos + imageHeight - FOOTER_H + 3, imageWidth);
+        else buildFooter(state);
+    }
+
+    private boolean inspectorInSidebar() {
+        return flowPro && proPane.usesSidebar();
+    }
+
+    boolean canEditLayout() {
+        return !consistBar.isOpInFlight() && !consistBar.isDragActive();
     }
 
     private void buildToolbar(ITrainsDraftState state) {
@@ -576,7 +600,9 @@ public final class ITrainsScreen extends Screen implements ITrainsPaneContext, I
         int width = SIDEBAR_W - 5 - (rows > visible ? 7 : 0);
         int end = Math.min(rows, state.sidebarScroll + visible);
         for (int i = state.sidebarScroll; i < end; i++, y += ROW_H + 1) {
-            ITrainsCategory category = i == 0 ? null : state.visibleCategories.get(i - 1);
+            boolean pro = i == 0;
+            ITrainsCategory category = i < 2 ? null : state.visibleCategories.get(i - 2);
+            boolean selected = pro ? flowPro : !flowPro && category == state.activeCategory;
             int offset = category == null ? 0 : 17;
             if (category != null) {
                 var checkbox = new AquaCheckbox(x, y, 16, ROW_H - 1, category.inMask(state.applyMask),
@@ -585,11 +611,13 @@ public final class ITrainsScreen extends Screen implements ITrainsPaneContext, I
                 addRenderableWidget(checkbox);
             }
             addRenderableWidget(new AquaSidebarRow(x + offset, y, width - offset, ROW_H - 1,
-                    Component.translatable(OverviewPane.categoryKey(category)),
-                    category == null ? -1 : state.counts.countFor(category), category == state.activeCategory,
+                    pro ? ITrainsProPane.label("title") : category == null ? ITrainsProPane.label("overview")
+                            : Component.translatable(OverviewPane.categoryKey(category)),
+                    category == null ? -1 : state.counts.countFor(category), selected,
                     b -> {
-                        if (state.activeCategory == category) return;
+                        if (selected) return;
                         flushActive();
+                        flowPro = pro;
                         state.activeCategory = category;
                         ensureActiveSidebarRowVisible();
                         rebuildAllWidgets();
@@ -649,14 +677,16 @@ public final class ITrainsScreen extends Screen implements ITrainsPaneContext, I
     @Override
     public boolean mouseScrolled(double mouseX, double mouseY, double scrollX, double scrollY) {
         if (genieEffect.isAnimating() || switchingSpace()) return true;
-        if (colorPicker != null || activePane().hasActiveOverlay()) return true;
+        if (colorPicker != null) return true;
+        if (flowPro && proPane.routeScroll(mouseX, mouseY, scrollX, scrollY)) return true;
+        if (activePane().hasActiveOverlay()) return true;
         if (hasTrainBar() && consistBar.mouseScrolled(mouseX, mouseY, scrollY)) return true;
 
         int topH = topAreaH();
         ITrainsDraftState state = draft();
         int maxRows = sidebarVisibleRows();
         int maxScroll = Math.max(0, sidebarTotalRows() - maxRows);
-        if (maxScroll > 0 && scrollY != 0.0
+        if (!inspectorInSidebar() && maxScroll > 0 && scrollY != 0.0
                 && mouseX >= leftPos && mouseX < leftPos + SIDEBAR_W
                 && mouseY >= topPos + topH && mouseY < topPos + imageHeight - FOOTER_H) {
             int next = Mth.clamp(state.sidebarScroll + (scrollY > 0.0 ? -1 : 1), 0, maxScroll);
@@ -679,6 +709,7 @@ public final class ITrainsScreen extends Screen implements ITrainsPaneContext, I
     @Override
     public boolean keyPressed(int keyCode, int scanCode, int modifiers) {
         if (switchingSpace()) return true;
+        if (flowPro && proPane.awaitingResult()) return true;
         if (genieEffect.isAnimating()) {
             if (keyCode == GLFW.GLFW_KEY_ESCAPE) {
                 onClose();
@@ -742,6 +773,7 @@ public final class ITrainsScreen extends Screen implements ITrainsPaneContext, I
     @Override
     public boolean charTyped(char codePoint, int modifiers) {
         if (genieEffect.isAnimating() || switchingSpace()) return true;
+        if (flowPro && (proPane.modal() || proPane.awaitingResult())) return true;
         if (colorPicker != null) {
             colorPicker.charTyped(codePoint, modifiers);
             return true;
@@ -752,6 +784,8 @@ public final class ITrainsScreen extends Screen implements ITrainsPaneContext, I
     @Override
     public boolean mouseClicked(double mouseX, double mouseY, int button) {
         if (genieEffect.isAnimating() || switchingSpace()) return true;
+        if (flowPro && proPane.awaitingResult() && button == GLFW.GLFW_MOUSE_BUTTON_LEFT
+                && !overLight(mouseX, mouseY, 0)) return true;
         if (colorPicker != null) {
             return colorPicker.mouseClicked(mouseX, mouseY, button);
         }
@@ -894,7 +928,7 @@ public final class ITrainsScreen extends Screen implements ITrainsPaneContext, I
         int totalRows = sidebarTotalRows();
         int maxRows = sidebarVisibleRows();
         int maxScroll = Math.max(0, totalRows - maxRows);
-        if (maxScroll > 0) {
+        if (!inspectorInSidebar() && maxScroll > 0) {
             int trackX = x0 + SIDEBAR_W - 7;
             int trackTop = y0 + topH + SIDEBAR_HEADER_H + 4;
             int trackHeight = Math.max(20, maxRows * (ROW_H + 1) - 2);
@@ -1021,7 +1055,8 @@ public final class ITrainsScreen extends Screen implements ITrainsPaneContext, I
         }
 
         int topH = topAreaH();
-        Component sidebarHeader = Component.translatable("gui.hexie.itrains.sidebar_header");
+        Component sidebarHeader = inspectorInSidebar() ? ITrainsProPane.label("inspector")
+                : Component.translatable("gui.hexie.itrains.sidebar_header");
         AquaTheme.drawText(gui, font, sidebarHeader, 8, topH + 5, 0xCCFFFFFF);
         AquaTheme.drawText(gui, font, sidebarHeader, 8, topH + 4, 0xFF425066);
 
@@ -1029,7 +1064,10 @@ public final class ITrainsScreen extends Screen implements ITrainsPaneContext, I
         int cx = SIDEBAR_W + 8;
         int cy = topH + 4;
         int cw = imageWidth - SIDEBAR_W - 14;
-        if (state.activeCategory == null) {
+        if (flowPro) {
+            proPane.renderFooter(gui, imageWidth, imageHeight - FOOTER_H + 8);
+            return;
+        } else if (state.activeCategory == null) {
             Component overviewHeader = Component.translatable("gui.hexie.itrains.overview.header");
             AquaTheme.drawText(gui, font, overviewHeader, cx, cy, AquaTheme.TEXT_HEADER_NAVY);
         } else {
@@ -1298,6 +1336,7 @@ public final class ITrainsScreen extends Screen implements ITrainsPaneContext, I
         }
         ITrainsDraftState target = draft();
         if (target.visibleCategories.contains(category)) {
+            flowPro = false;
             target.activeCategory = category;
             ensureActiveSidebarRowVisible();
         }
@@ -1309,6 +1348,7 @@ public final class ITrainsScreen extends Screen implements ITrainsPaneContext, I
         if (nextIndex < 0 || nextIndex >= carriageStates.length || nextIndex == activeCarriageIndex) return;
         flushActive();
         activeCarriageIndex = nextIndex;
+        if (flowPro) ensureActiveSidebarRowVisible();
         if (hasTrainBar()) {
             consistBar.ensureActiveCarriageVisible();
         }
