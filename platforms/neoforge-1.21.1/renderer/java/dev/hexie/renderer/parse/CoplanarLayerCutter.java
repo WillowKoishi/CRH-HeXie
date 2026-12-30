@@ -73,7 +73,7 @@ public final class CoplanarLayerCutter {
      * order and process only the spans touched by each opening. Never regroup on material:
      * equal-depth caps, interpolation and subsequent sticker projections depend on that order.
      */
-    static final class WindowBatch {
+    public static final class WindowBatch {
         private static final int SPAN = 32;
 
         private static final class Page {
@@ -94,7 +94,7 @@ public final class CoplanarLayerCutter {
         private int size, cursor;
         private boolean changed;
 
-        WindowBatch(CompiledMesh source) {
+        public WindowBatch(CompiledMesh source) {
             original = source;
             size = source.triangles().size();
             append(pages, source.triangles(), 0, size);
@@ -123,11 +123,24 @@ public final class CoplanarLayerCutter {
         }
 
         void add(PlaneFrame frame, ParametricWindowSpec spec, List<CompiledMesh> overlays) {
-            if (candidates(bounds(frame, spec)).isEmpty()) return;
+            add(frame, spec, overlays, false);
+        }
+
+        /** Editor path. Capture the insert's aperture before replacing the cut faces. */
+        public WindowSurface addWithSurface(PlaneFrame frame, ParametricWindowSpec spec, List<CompiledMesh> overlays) {
+            return add(frame, spec, overlays, true);
+        }
+
+        private WindowSurface add(PlaneFrame frame, ParametricWindowSpec spec, List<CompiledMesh> overlays, boolean sample) {
+            if (candidates(bounds(frame, spec)).isEmpty()) return null;
             int segments = ParametricWindowSpec.DEFAULT_CORNER_SEGMENTS;
             var loop = ensureCcw(dedupUv(spec.outerLoop(segments)));
-            CutFaces result = cutFaces(active, frame, loop, spec, segments, this);
-            if (!result.modified()) return;
+            var caps = new ArrayList<Cap>();
+            var walls = new BitSet();
+            var field = locate(active, frame, loop, spec, caps, walls);
+            if (field == null) return null;
+            CutFaces result = new Opening(frame, field, loop, spec, segments, active.size()).apply(active, caps, walls, this);
+            if (!result.modified()) return null;
             changed = true;
             if (!result.windowFrame().isEmpty()) overlays.add(result.windowFrame());
             if (!result.windowGlass().isEmpty()) overlays.add(result.windowGlass());
@@ -148,13 +161,14 @@ public final class CoplanarLayerCutter {
             append(next, faces, start, faces.size());
             size += faces.size() - active.size();
             pages = next;
+            return sample ? surface(field) : null;
         }
 
         private void boundary(int input, int output) {
             if (selected.get(cursor).inputEnd == input) selected.get(cursor++).outputEnd = output;
         }
 
-        CompiledMesh finish() {
+        public CompiledMesh finish() {
             if (!changed) return original;
             var out = new ArrayList<Tri>(size);
             for (Page p : pages) out.addAll(p.faces);
@@ -180,7 +194,7 @@ public final class CoplanarLayerCutter {
 
     private static CutResult cut(CompiledMesh hostMesh, PlaneFrame frame, List<UV> outerLoop,
                                  ParametricWindowSpec windowSpec, int cornerSegments) {
-        var result = cutFaces(hostMesh.triangles(), frame, outerLoop, windowSpec, cornerSegments, null);
+        var result = cutFaces(hostMesh.triangles(), frame, outerLoop, windowSpec, cornerSegments);
         return new CutResult(result.modified() ? hostMesh.withTriangles(result.host()) : hostMesh,
                 result.windowFrame(), result.windowGlass(), result.wEntry(), result.wExit(),
                 result.zeroThickness(), result.modified(), result.cutEntryTriangles(), result.cutExitTriangles());
@@ -197,15 +211,40 @@ public final class CoplanarLayerCutter {
     }
 
     private static CutFaces cutFaces(List<Tri> tris, PlaneFrame frame, List<UV> outerLoop,
-                                     ParametricWindowSpec windowSpec, int cornerSegments, WindowBatch batch) {
+                                     ParametricWindowSpec windowSpec, int cornerSegments) {
         if (tris.isEmpty() || outerLoop.size() < 3) {
             return CutFaces.unchanged(tris, 0, 0, true);
         }
 
-        var bounds = windowSpec == null ? null : bounds(frame, windowSpec);
-        var overlap = new Overlap();
         var caps = new ArrayList<Cap>();
         var walls = new BitSet();
+        var field = locate(tris, frame, outerLoop, windowSpec, caps, walls);
+        if (field == null) return CutFaces.unchanged(tris, 0, 0, true);
+        var cut = new Opening(frame, field, outerLoop, windowSpec, cornerSegments, tris.size());
+        return cut.apply(tris, caps, walls, null);
+    }
+
+    /** Read-only track placement for moving inserts. Never builds or caches a cut host. */
+    public record WindowSurface(double entry, double exit, List<List<UV>> patches) {}
+
+    public static WindowSurface sampleWindowSurface(List<Tri> tris, PlaneFrame frame, ParametricWindowSpec spec) {
+        var contour = spec.outerLoop(ParametricWindowSpec.DEFAULT_CORNER_SEGMENTS);
+        var field = locate(tris, frame, contour, spec, new ArrayList<>(), new BitSet());
+        return field == null ? null : surface(field);
+    }
+
+    private static WindowSurface surface(WindowDepthField field) {
+        var patches = new ArrayList<List<UV>>();
+        for (Cap cap : field.entries()) {
+            if (field.cuts(cap) && !field.hiddenByOpaqueEntry(cap)) patches.add(List.of(cap.a(), cap.b(), cap.c()));
+        }
+        return new WindowSurface(field.minEntry(), field.fallbackExit(), List.copyOf(patches));
+    }
+
+    private static WindowDepthField locate(List<Tri> tris, PlaneFrame frame, List<UV> outerLoop,
+                                           ParametricWindowSpec windowSpec, List<Cap> caps, BitSet walls) {
+        var bounds = windowSpec == null ? null : bounds(frame, windowSpec);
+        var overlap = new Overlap();
         // Keep every intersecting cap in input order. A steep cap outside the anchor depth
         // range may still be part of a layer established by its neighbour.
         for (int i = 0; i < tris.size(); i++) {
@@ -226,10 +265,7 @@ public final class CoplanarLayerCutter {
                     frame.depth(t.a().pos()), frame.depth(t.b().pos()), frame.depth(t.c().pos()), det, mid));
         }
 
-        var field = WindowDepthField.locate(caps);
-        if (field == null) return CutFaces.unchanged(tris, 0, 0, true);
-        var cut = new Opening(frame, field, outerLoop, windowSpec, cornerSegments, tris.size());
-        return cut.apply(tris, caps, walls, batch);
+        return WindowDepthField.locate(caps);
     }
 
     /** Accumulates one opening. Replacement faces stay on their source page, new cavity walls go last. */
@@ -240,6 +276,8 @@ public final class CoplanarLayerCutter {
         private final ParametricWindowSpec spec;
         private final List<UV> innerLoop;
         private final double thick;
+        private final boolean singleTrim;
+        private final boolean exteriorAtExit;
         private final boolean bridge;
         private final List<Tri> host;
         private final List<Tri> frameOut = new ArrayList<>(), glassOut = new ArrayList<>();
@@ -256,7 +294,9 @@ public final class CoplanarLayerCutter {
             var inner = outline == null ? null : outline.inner();
             innerLoop = inner == null ? null : ensureCcw(dedupUv(inner));
             thick = outline == null ? 0.0 : outline.thickness;
-            bridge = !field.zeroThickness() && thick <= 1e-5;
+            singleTrim = spec != null && spec.frameSide() != 0 && thick > 1e-5;
+            exteriorAtExit = singleTrim && spec.frameSide() > 0;
+            bridge = !field.zeroThickness() && (thick <= 1e-5 || singleTrim);
             host = new ArrayList<>(size + 32);
         }
 
@@ -287,8 +327,16 @@ public final class CoplanarLayerCutter {
                 host.add(t);
                 return;
             }
-            var clipped = subtractConvexFromTri(t, frame, outerLoop, cap.isEntry() && bridge, segments);
-            host.addAll(clipped.outside);
+            // A single trim sits on the cabin skin. Cut only the clear opening through both
+            // skins so the exterior keeps its paint and the liner cannot leak at grazing angles.
+            var clipped = subtractConvexFromTri(t, frame, outerLoop, cap.isEntry() && bridge && !singleTrim, segments);
+            if (clipped.cut && singleTrim) {
+                if (innerLoop == null) host.add(t);
+                else host.addAll(subtractConvexFromTri(t, frame, innerLoop,
+                        bridge && cap.isEntry() != exteriorAtExit, segments).outside);
+            } else {
+                host.addAll(clipped.outside);
+            }
             if (!clipped.cut) return;
             if (!cap.isEntry()) {
                 exits++;
@@ -301,30 +349,33 @@ public final class CoplanarLayerCutter {
         }
 
         private void clipWall(Tri t) {
+            if (singleTrim && innerLoop == null) {
+                host.add(t);
+                return;
+            }
+            var opening = singleTrim ? innerLoop : outerLoop;
             double da = frame.depth(t.a().pos()), db = frame.depth(t.b().pos()), dc = frame.depth(t.c().pos());
             double minW = Math.min(da, Math.min(db, dc)), maxW = Math.max(da, Math.max(db, dc));
             double pad = field.zeroThickness() ? 0.01 : 0.012;
             if (maxW <= field.minEntry() - pad || minW >= field.maxExit() + pad) {
                 host.add(t);
             } else if (field.zeroThickness() || maxW <= field.maxExit() + 0.015) {
-                host.addAll(clipPerpendicularTriOutsidePrism(t, frame, outerLoop));
+                host.addAll(clipPerpendicularTriOutsidePrism(t, frame, opening));
             } else {
                 var split = splitTriByMaxDepth(t, frame, field.maxExit() + 0.008);
                 host.addAll(split.deeper);
                 for (Tri shallow : split.shallower) {
-                    host.addAll(clipPerpendicularTriOutsidePrism(shallow, frame, outerLoop));
+                    host.addAll(clipPerpendicularTriOutsidePrism(shallow, frame, opening));
                 }
             }
         }
 
         private void emitCavityWalls(int nextFaceId) {
             for (var seg : segments) {
-                Vec p0Front = seg.p0.v().pos();
-                Vec p1Front = seg.p1.v().pos();
-                double w0f = frame.depth(p0Front), w1f = frame.depth(p1Front);
-                double w0b = field.exitDepthAt(seg.p0.uv(), w0f), w1b = field.exitDepthAt(seg.p1.uv(), w1f);
-                Vec p0Back = p0Front.plus(frame.w().times(w0b - w0f));
-                Vec p1Back = p1Front.plus(frame.w().times(w1b - w1f));
+                // Carry the paint from the exterior around the reveal, even for a sticker
+                // applied from inside the car. Keep the same front-to-back triangle winding.
+                Vec p0Front = revealPoint(seg.p0, false), p1Front = revealPoint(seg.p1, false);
+                Vec p0Back = revealPoint(seg.p0, true), p1Back = revealPoint(seg.p1, true);
                 Vec edge = p1Front.minus(p0Front);
                 Vec wallNormal = edge.cross(frame.w());
                 double len = Math.sqrt(wallNormal.dot(wallNormal));
@@ -339,6 +390,14 @@ public final class CoplanarLayerCutter {
                 host.add(seg.wall(nextFaceId++, v0f, v1f, v1b));
                 host.add(seg.wall(nextFaceId++, v0f, v1b, v0b));
             }
+        }
+
+        private Vec revealPoint(PolyVert edge, boolean exit) {
+            Vec p = edge.v().pos();
+            if (exit == exteriorAtExit) return p;
+            double depth = frame.depth(p);
+            double target = exit ? field.exitDepthAt(edge.uv(), depth) : field.entryDepthAt(edge.uv());
+            return p.plus(frame.w().times(target - depth));
         }
 
         private void emitSurfaceClippedWindow(List<PolyVert> cutPoly, Vec frontN) {
@@ -380,7 +439,7 @@ public final class CoplanarLayerCutter {
                 }
             }
 
-            if (thick > 1e-5 && !field.zeroThickness()) {
+            if (thick > 1e-5 && !field.zeroThickness() && !singleTrim) {
                 int fid = frameOut.size();
                 for (int i = 0; i < glassPoly.size(); i++) {
                     PolyVert p0 = glassPoly.get(i), p1 = glassPoly.get((i + 1) % glassPoly.size());
@@ -417,8 +476,10 @@ public final class CoplanarLayerCutter {
             }
             int fid = frameOut.size();
             for (int i = 1; i + 1 < n; i++) {
-                fid = addTriIfValid(frameOut, fid, front[0], front[i], front[i + 1], frontN, "hexie:window_frame", fArgb, false);
-                fid = addTriIfValid(frameOut, fid, back[0], back[i + 1], back[i], backN, "hexie:window_frame", fArgb, false);
+                if (spec.hasTrim(true))
+                    fid = addTriIfValid(frameOut, fid, front[0], front[i], front[i + 1], frontN, "hexie:window_frame", fArgb, false);
+                if (spec.hasTrim(false))
+                    fid = addTriIfValid(frameOut, fid, back[0], back[i + 1], back[i], backN, "hexie:window_frame", fArgb, false);
             }
         }
     }
@@ -511,6 +572,25 @@ public final class CoplanarLayerCutter {
         Vec backN = frame.w();
 
         if (thick > 1e-5) {
+            // A standalone preview has no host wall to cover the outside of the extrusion.
+            // Close every segment of the outer loop, including the rounded corners.
+            if (!zeroThickness) {
+                UV last = outerPts.get(outerPts.size() - 1);
+                Vec a = frame.unproject(last.u(), last.v(), wEntry);
+                Vec b = frame.unproject(last.u(), last.v(), wExit);
+                for (UV uv : outerPts) {
+                    Vec c = frame.unproject(uv.u(), uv.v(), wEntry);
+                    Vec d = frame.unproject(uv.u(), uv.v(), wExit);
+                    Vec normal = frame.w().cross(c.minus(a));
+                    double len = Math.sqrt(normal.dot(normal));
+                    if (len > 1e-12) {
+                        fid = addQuadIfValid(frameTris, fid, a, b, d, c, normal.times(1.0 / len),
+                                "hexie:window_frame", fArgb, false);
+                    }
+                    a = c;
+                    b = d;
+                }
+            }
             if (innerPts == null) {
                 Vec centerF = frame.unproject(cx, cy, wEntry);
                 Vec centerB = frame.unproject(cx, cy, wExit);

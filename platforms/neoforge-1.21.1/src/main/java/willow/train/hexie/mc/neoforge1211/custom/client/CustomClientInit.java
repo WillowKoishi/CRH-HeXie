@@ -54,8 +54,7 @@ public final class CustomClientInit {
 
         StickerClientController.installInputHooks();
 
-        CustomClientHooks.setStickerModeOpener(mode ->
-                Minecraft.getInstance().setScreen(new StickerModeScreen(mode)));
+        CustomClientHooks.setStickerModeOpener(StickerClientController::openSettingsScreen);
 
         CustomClientHooks.setFreePlaceEditorOpener(pos -> {
             Minecraft mc = Minecraft.getInstance();

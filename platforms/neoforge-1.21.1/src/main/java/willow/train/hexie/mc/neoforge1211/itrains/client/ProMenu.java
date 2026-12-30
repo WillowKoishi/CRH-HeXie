@@ -27,6 +27,12 @@ final class ProMenu {
 
     void add(Component text, Runnable action) { rows.add(new Row(text, action)); }
 
+    void keepPosition(ProMenu previous) {
+        first = previous.first;
+        selection = previous.selection;
+        scroll(0);
+    }
+
     private int hit(double mx, double my) {
         if (mx < x || mx >= x + w || my < y + 3) return -1;
         int row = (int)((my - y - 3) / HEIGHT);

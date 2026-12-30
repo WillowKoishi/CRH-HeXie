@@ -8,6 +8,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import willow.train.hexie.base.space.payload.FreePlaceCellData;
+import willow.train.hexie.base.space.payload.WindowMotion.Style;
 import willow.train.hexie.base.spatial.model.Cell;
 import willow.train.hexie.base.spatial.model.Face;
 import willow.train.hexie.base.spatial.model.Vec;
@@ -16,6 +17,8 @@ import willow.train.hexie.custom.freeplace.FreePlacePlacementController;
 import willow.train.hexie.custom.sticker.StickerData.*;
 import willow.train.hexie.custom.sticker.StickerPlaneMath;
 import willow.train.hexie.custom.sticker.StickerTransform;
+import willow.train.hexie.custom.sticker.WindowMechanics;
+import willow.train.hexie.custom.sticker.WindowPreset;
 import willow.train.hexie.itrains.ITrains3DStageState.StageCell;
 import willow.train.hexie.itrains.ITrains3DStageState.StageScene;
 import willow.train.hexie.mc.neoforge1211.itrains.ITrainsLayout;
@@ -129,8 +132,25 @@ final class ProLayout {
 
     static Edit stickerTemplate(DecalParams picture) {
         return Edit.sticker(null, new StickerEntry(UUID.randomUUID(), new Cell(0,0,0), Face.NORTH,
-                picture == null ? StickerMode.WINDOW : StickerMode.DECAL, WindowParams.DEFAULT,
-                picture == null ? DecalParams.DEFAULT : picture, 1));
+                StickerMode.DECAL, WindowParams.DEFAULT, picture, 1));
+    }
+
+    record WindowChoice(Style style, WindowPreset preset) {
+        WindowParams apply(WindowParams w) {
+            return preset != null ? preset.apply(w)
+                    : w.withMotion(WindowMechanics.convert(w.motion(), style).withReversed(false));
+        }
+    }
+
+    static Edit windowTemplate(WindowChoice choice) {
+        return Edit.sticker(null, new StickerEntry(UUID.randomUUID(), new Cell(0,0,0), Face.NORTH,
+                StickerMode.WINDOW, choice.apply(WindowMechanics.defaults(choice.style())), DecalParams.DEFAULT, 1));
+    }
+
+    static Edit changeStyle(Edit edit, WindowChoice choice) {
+        var e = edit.afterSticker();
+        var w = choice.apply(e.window());
+        return w.equals(e.window()) ? edit : Edit.sticker(edit.beforeSticker(), e.withWindow(w));
     }
 
     static Edit brush(Edit template) {
@@ -138,7 +158,7 @@ final class ProLayout {
                 : Edit.sticker(null, template.afterSticker().withNewId(UUID.randomUUID()));
     }
 
-    Edit place(Edit template, Cell target, Face face, Vec hit, boolean fine) {
+    Edit place(Edit template, Cell target, Face face, Vec hit, boolean fine, WindowChoice choice) {
         StageCell support = cells.get(target);
         if (support == null) return null;
         if (seat(template)) {
@@ -156,8 +176,24 @@ final class ProLayout {
         float u = (float) (Math.round(uv.u() * grid) / grid);
         float v = (float) (Math.round(uv.v() * grid) / grid);
         StickerEntry s = template.afterSticker();
+        var params = s.window().withOffset(u, v);
+        if (window(template)) {
+            for (var old : windows) {
+                if ((old.facing() == face || old.facing() == face.opposite())
+                        && old.inAnchorLayer(target.x(), target.y(), target.z())
+                        && WindowMechanics.contains(old, hit)) {
+                    if (choice != null) return changeStyle(Edit.sticker(old, old), choice);
+                    var motion = WindowMechanics.convert(old.window().motion(), params.motion().style())
+                            .withReversed(params.motion().reversed());
+                    return Edit.sticker(old, old.withWindow(old.window().withMotion(motion)));
+                }
+            }
+            var centre = new Vec(scene.centerX(), scene.centerY(), scene.centerZ());
+            boolean inside = centre.sub(StickerPlaneMath.faceCenter(target, face)).dot(StickerPlaneMath.outward(face)) > 0;
+            params = params.withMotion(params.motion().withInwardPositive(inside));
+        }
         return Edit.sticker(null, new StickerEntry(s.id(), target, face, s.mode(),
-                s.window().withOffset(u, v), s.decal().withOffset(u, v), 1));
+                params, s.decal().withOffset(u, v), 1));
     }
 
     static Vec point(Edit e) {

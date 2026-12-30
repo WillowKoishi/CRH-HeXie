@@ -52,9 +52,9 @@ public final class StickerEditorController {
     // ---- Panel layout constants verbatim to StickerModeScreen & StickerEditorScreen ----
     public static final int MODE_PANEL_W = 290;
     public static final int MODE_PANEL_H = 236;
-    public static final int EDITOR_PANEL_W = 248;
-    public static final int EDITOR_PANEL_H = 246;
-    public static final int EDITOR_TITLE_H = 20;
+    public static final int EDITOR_PANEL_W = 322;
+    public static final int EDITOR_PANEL_H = 232;
+    public static final int EDITOR_TITLE_H = 26;
     public static final int DEFAULT_EDITOR_PANEL_X = 16;
     public static final int DEFAULT_EDITOR_PANEL_Y = 24;
 
@@ -148,7 +148,7 @@ public final class StickerEditorController {
             return this == WHITE_BRUSH;
         }
 
-        /** True ONLY for {@code window_sticker} and {@code custom_sticker}. */
+        /** True for the dedicated window and decal tools. */
         public boolean canPlaceOrEdit() {
             return this == WINDOW_STICKER || this == DECAL_STICKER;
         }
@@ -168,8 +168,8 @@ public final class StickerEditorController {
             } else {
                 path = trimmed;
             }
+            if (WindowMechanics.style(path) != null) return WINDOW_STICKER;
             return switch (path) {
-                case "window_sticker" -> WINDOW_STICKER;
                 case "custom_sticker" -> DECAL_STICKER;
                 case "brush" -> WHITE_BRUSH;
                 default -> NONE;
@@ -367,6 +367,8 @@ public final class StickerEditorController {
     // Editor floating panel & 3D arrow drag state
     private int panelX = DEFAULT_EDITOR_PANEL_X;
     private int panelY = DEFAULT_EDITOR_PANEL_Y;
+    private int panelWidth = EDITOR_PANEL_W;
+    private int panelHeight = EDITOR_PANEL_H;
     private boolean draggingPanel;
     private int dragOffX;
     private int dragOffY;
@@ -415,6 +417,7 @@ public final class StickerEditorController {
     public InteractionOutcome handleToolUseOnBlock(String itemId, Cell pos, Face facing, Vec hitLocation,
                                                    boolean sneaking, boolean ctrlDown) {
         ToolKind tool = ToolKind.fromItemId(itemId);
+        if (tool == ToolKind.WINDOW_STICKER) selectWindowTool(itemId);
         return switch (tool) {
             case WHITE_BRUSH -> handleBrushRemove(pos, facing);
             case WINDOW_STICKER, DECAL_STICKER ->
@@ -429,10 +432,16 @@ public final class StickerEditorController {
      */
     public InteractionOutcome handleToolUseAir(String itemId) {
         ToolKind tool = ToolKind.fromItemId(itemId);
+        if (tool == ToolKind.WINDOW_STICKER) selectWindowTool(itemId);
         if (tool.canPlaceOrEdit()) {
             return handleRightClickAir(tool.stickerMode());
         }
         return InteractionOutcome.Pass.INSTANCE;
+    }
+
+    private void selectWindowTool(String itemId) {
+        WindowParams current = state.windowParams();
+        state.setWindowParams(WindowMechanics.forTool(current, WindowMechanics.style(itemId.trim())));
     }
 
     /** Opens fixed-mode settings for {@code window_sticker} or {@code custom_sticker}. */
@@ -622,11 +631,11 @@ public final class StickerEditorController {
         }
         return switch (field) {
             case GLASS_ALPHA -> new WindowParams(base.frameColorRgb(), base.glassColorRgb(), base.glassAlpha() + delta,
-                    base.frameThickness(), base.cornerRadius(), base.width(), base.height(), base.offsetU(), base.offsetV());
+                    base.frameThickness(), base.cornerRadius(), base.width(), base.height(), base.offsetU(), base.offsetV(), base.motion());
             case FRAME_THICKNESS -> new WindowParams(base.frameColorRgb(), base.glassColorRgb(), base.glassAlpha(),
-                    base.frameThickness() + delta, base.cornerRadius(), base.width(), base.height(), base.offsetU(), base.offsetV());
+                    base.frameThickness() + delta, base.cornerRadius(), base.width(), base.height(), base.offsetU(), base.offsetV(), base.motion());
             case CORNER_RADIUS -> new WindowParams(base.frameColorRgb(), base.glassColorRgb(), base.glassAlpha(),
-                    base.frameThickness(), base.cornerRadius() + delta, base.width(), base.height(), base.offsetU(), base.offsetV());
+                    base.frameThickness(), base.cornerRadius() + delta, base.width(), base.height(), base.offsetU(), base.offsetV(), base.motion());
             case WIDTH -> base.withSize(base.width() + delta, base.height());
             case HEIGHT -> base.withSize(base.width(), base.height() + delta);
             case OFFSET_U -> base.withOffset(base.offsetU() + delta, base.offsetV());
@@ -639,6 +648,51 @@ public final class StickerEditorController {
     public static WindowParams stepWindowParamByIndex(WindowParams base, int numericIndex, float delta) {
         WindowField field = WindowField.fromNumericIndex(numericIndex);
         return field == null ? base : stepWindowParam(base, field, delta);
+    }
+
+    /**
+     * A live numeric form can briefly pass through a very small width or height while typing.
+     * Keep the requested trim dimensions separate from the clamped preview until the next sync.
+     */
+    public static final class WindowNumberInput {
+        private float thickness;
+        private float radius;
+
+        public WindowNumberInput(WindowParams initial) {
+            thickness = initial.frameThickness();
+            radius = initial.cornerRadius();
+        }
+
+        public Optional<WindowParams> edit(WindowParams current, WindowField field, String text) {
+            if (!field.isNumeric()) throw new IllegalArgumentException("Expected numeric field");
+            float value = parseFloat(text.replace(',', '.'), Float.NaN);
+            if (!Float.isFinite(value)) return Optional.empty();
+            if (field == WindowField.WIDTH || field == WindowField.HEIGHT) {
+                if (value < WindowParams.MIN_SIZE || value > WindowParams.MAX_SIZE) return Optional.empty();
+                return Optional.of(new WindowParams(current.frameColorRgb(), current.glassColorRgb(),
+                        current.glassAlpha(), thickness, radius,
+                        field == WindowField.WIDTH ? value : current.width(),
+                        field == WindowField.HEIGHT ? value : current.height(),
+                        current.offsetU(), current.offsetV(), current.motion()));
+            }
+            if (field == WindowField.FRAME_THICKNESS) thickness = value;
+            if (field == WindowField.CORNER_RADIUS) radius = value;
+            return Optional.of(parseWindowField(current, field, Float.toString(value)));
+        }
+    }
+
+    /** Preserve untouched fields at full precision even if a text box displays a rounded value. */
+    public static WindowParams parseWindowField(WindowParams current, WindowField field, String value) {
+        return parseEditorWindowParams(current,
+                field == WindowField.FRAME_COLOR ? value : null,
+                field == WindowField.GLASS_COLOR ? value : null,
+                field == WindowField.GLASS_ALPHA ? value : null,
+                field == WindowField.FRAME_THICKNESS ? value : null,
+                field == WindowField.CORNER_RADIUS ? value : null,
+                field == WindowField.WIDTH ? value : null,
+                field == WindowField.HEIGHT ? value : null,
+                field == WindowField.OFFSET_U ? value : null,
+                field == WindowField.OFFSET_V ? value : null);
     }
 
     /** Parses the 7 {@code StickerModeScreen} inputs while preserving {@code fallback.offsetU()/offsetV()}. */
@@ -656,7 +710,7 @@ public final class StickerEditorController {
                 parseFloat(width, cur.width()),
                 parseFloat(height, cur.height()),
                 cur.offsetU(),
-                cur.offsetV());
+                cur.offsetV(), cur.motion());
     }
 
     /** Parses all 9 {@code StickerEditorScreen} inputs verbatim to {@code StickerEditorScreen.applyFieldsLive}. */
@@ -675,7 +729,7 @@ public final class StickerEditorController {
                 parseFloat(width, cur.width()),
                 parseFloat(height, cur.height()),
                 parseFloat(offsetU, cur.offsetU()),
-                parseFloat(offsetV, cur.offsetV()));
+                parseFloat(offsetV, cur.offsetV()), cur.motion());
     }
 
     public static String formatColor(int rgb) {
@@ -862,14 +916,19 @@ public final class StickerEditorController {
         this.panelY = y;
     }
 
+    public synchronized void setPanelSize(int width, int height) {
+        panelWidth = Math.max(1, width);
+        panelHeight = Math.max(EDITOR_TITLE_H, height);
+    }
+
     public synchronized boolean isPointInPanelTitleBar(double mouseX, double mouseY) {
-        return mouseX >= panelX && mouseX <= panelX + EDITOR_PANEL_W
+        return mouseX >= panelX && mouseX <= panelX + panelWidth
                 && mouseY >= panelY && mouseY <= panelY + EDITOR_TITLE_H;
     }
 
     public synchronized boolean isPointInPanel(double mouseX, double mouseY) {
-        return mouseX >= panelX && mouseX <= panelX + EDITOR_PANEL_W
-                && mouseY >= panelY && mouseY <= panelY + EDITOR_PANEL_H;
+        return mouseX >= panelX && mouseX <= panelX + panelWidth
+                && mouseY >= panelY && mouseY <= panelY + panelHeight;
     }
 
     public synchronized boolean beginPanelDrag(double mouseX, double mouseY) {
@@ -886,8 +945,8 @@ public final class StickerEditorController {
         if (!draggingPanel || !Double.isFinite(mouseX) || !Double.isFinite(mouseY)) {
             return false;
         }
-        int maxX = Math.max(0, screenWidth - EDITOR_PANEL_W);
-        int maxY = Math.max(0, screenHeight - EDITOR_PANEL_H);
+        int maxX = Math.max(0, screenWidth - panelWidth);
+        int maxY = Math.max(0, screenHeight - panelHeight);
         panelX = Math.max(0, Math.min(maxX, (int) mouseX - dragOffX));
         panelY = Math.max(0, Math.min(maxY, (int) mouseY - dragOffY));
         return true;
@@ -1207,7 +1266,7 @@ public final class StickerEditorController {
         WindowParams w = preview.window();
         double hw = w.width() * 0.5;
         double hh = w.height() * 0.5;
-        double rOut = Math.min(w.cornerRadius(), Math.min(hw, hh));
+        double rOut = Math.min(w.effectiveCornerRadius(), Math.min(hw, hh));
         int steps = StickerWindowPreviewClipper.defaultCornerSteps(w);
         List<UV> loop = StickerPlaneMath.sampleRoundedRect(w.offsetU(), w.offsetV(), hw, hh, rOut, steps);
 

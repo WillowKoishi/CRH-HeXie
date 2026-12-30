@@ -47,6 +47,8 @@ import willow.train.hexie.consist.sync.CarriageBody;
 import willow.train.hexie.consist.sync.CarriageInteractionProtocol.CarriageAttachmentsMsg;
 import willow.train.hexie.consist.sync.TrainComposition;
 import willow.train.hexie.custom.sticker.StickerData.StickerEntry;
+import willow.train.hexie.custom.sticker.StickerData.StickerMode;
+import willow.train.hexie.custom.sticker.WindowMechanics;
 import willow.train.hexie.itrains.ITrains3DStageState.DragCommit;
 import willow.train.hexie.itrains.ITrains3DStageState.PickResult;
 import willow.train.hexie.itrains.ITrains3DStageState.Ray;
@@ -647,7 +649,7 @@ public final class ITrainsOverview3DStageAdapter implements AutoCloseable {
                 if (ae.data().payload() instanceof StickerAttachmentPayload sp) {
                     StickerEntry entry = StickerEntry.fromAttachmentPayload(sp).withAnchorCell(ae.anchorCell());
                     if (seen.add(entry.id())) {
-                        stickers.add(new StageSticker(entry, true));
+                        stickers.add(captureSticker(cid, entry));
                     }
                 } else if (ae.data().payload() instanceof BogeyAttachmentPayload bp) {
                     attachedBogeys.add(bp);
@@ -698,13 +700,20 @@ public final class ITrainsOverview3DStageAdapter implements AutoCloseable {
         for (StickerEntry entry : StickerClientController.allEntries()) {
             if (entry != null && area.contains(NeoForgeLevelBlockSpace.toBlockPos(entry.anchorCell()))
                     && seenStickers.add(entry.id())) {
-                stickers.add(new StageSticker(entry, false));
+                stickers.add(captureSticker(null, entry));
             }
         }
         fp = fp * 31L + StickerClientController.decalRevision();
         fp = fp * 31L + StickerClientController.cutoutEpoch();
         fp = fp * 31L + BogeyAttachmentStore.clientRevision();
         return finalizeScene(snap, raws, stickers, attachedBogeys, false, fp == 0L ? 1L : fp);
+    }
+
+    private static StageSticker captureSticker(UUID carriage, StickerEntry entry) {
+        if (entry.mode() == StickerMode.WINDOW) {
+            entry = WindowMechanics.withMotion(entry, ITrainsDynamicLayer.travel(carriage, entry));
+        }
+        return new StageSticker(entry, carriage != null);
     }
 
     private static CapturedScene finalizeScene(

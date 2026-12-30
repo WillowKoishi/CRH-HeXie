@@ -1,0 +1,7 @@
+{
+  "parent": "minecraft:item/generated",
+  "textures": {
+    "layer0": "hexie:item/free_tools/window_sticker",
+    "layer1": "hexie:item/free_tools/inward_tilt_window_sticker"
+  }
+}

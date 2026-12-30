@@ -20,9 +20,11 @@ import net.neoforged.neoforge.registries.DeferredHolder;
 import net.neoforged.neoforge.registries.DeferredItem;
 import net.neoforged.neoforge.registries.DeferredRegister;
 import willow.train.hexie.HexieCore;
+import willow.train.hexie.base.space.payload.WindowMotion.Style;
 import willow.train.hexie.carbody.PartCatalog;
 import willow.train.hexie.custom.freeplace.FreePlaceModel;
 import willow.train.hexie.custom.sticker.StickerData.StickerMode;
+import willow.train.hexie.custom.sticker.WindowMechanics;
 import willow.train.hexie.mc.neoforge1211.base.ItemData;
 import willow.train.hexie.mc.neoforge1211.carbody.PanelExtensionBridge;
 import willow.train.hexie.mc.neoforge1211.omniconsole.OmniConsoleBlock;
@@ -100,8 +102,24 @@ public final class NeoForgeCustomRegistries {
     public static final DeferredItem<CustomStickerItem> CUSTOM_STICKER = ITEMS.register(
             "custom_sticker", () -> new CustomStickerItem(StickerMode.DECAL, new Item.Properties().stacksTo(1)));
 
-    public static final DeferredItem<CustomStickerItem> WINDOW_STICKER = ITEMS.register(
-            "window_sticker", () -> new CustomStickerItem(StickerMode.WINDOW, new Item.Properties().stacksTo(1)));
+    public static final DeferredItem<CustomStickerItem> WINDOW_STICKER = registerWindow(Style.SEALED);
+    public static final DeferredItem<CustomStickerItem> DOUBLE_LIFT_WINDOW_STICKER = registerWindow(Style.DOUBLE_LIFT);
+    public static final DeferredItem<CustomStickerItem> HALF_LIFT_WINDOW_STICKER = registerWindow(Style.HALF_LIFT);
+    public static final DeferredItem<CustomStickerItem> INWARD_TILT_WINDOW_STICKER = registerWindow(Style.INWARD_TILT);
+
+    private static DeferredItem<CustomStickerItem> registerWindow(Style style) {
+        String path = ResourceLocation.parse(WindowMechanics.itemId(style)).getPath();
+        return ITEMS.register(path, () -> new CustomStickerItem(style, new Item.Properties().stacksTo(1)));
+    }
+
+    public static CustomStickerItem windowItem(Style style) {
+        return switch (style) {
+            case SEALED -> WINDOW_STICKER.get();
+            case DOUBLE_LIFT -> DOUBLE_LIFT_WINDOW_STICKER.get();
+            case HALF_LIFT -> HALF_LIFT_WINDOW_STICKER.get();
+            case INWARD_TILT -> INWARD_TILT_WINDOW_STICKER.get();
+        };
+    }
 
     public static final DeferredItem<ITrainsItem> ITRAINS = ITEMS.register(
             "itrains", () -> new ITrainsItem(new Item.Properties().stacksTo(1)));

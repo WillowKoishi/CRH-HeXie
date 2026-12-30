@@ -47,11 +47,20 @@ public final class NeoForgeRayPickClientHooks {
         void onLoggingOut();
     }
 
+    /** Attachment gestures share the primary input funnel and yield to cab capture. */
+    public interface AttachmentInput {
+        boolean button(Minecraft mc, int button, boolean pressed);
+        boolean scroll(double delta);
+        boolean dragLook(double horizontal, double vertical);
+        boolean active();
+    }
+
     private static final String SOURCE_PICK_OUTLINE = "hexie:world_pick_outline";
     private static final CaptureSession SESSION = new CaptureSession();
     private static final StaticWorldGeometricPickTarget STATIC_GEOM_TARGET = new StaticWorldGeometricPickTarget();
     private static volatile CaptureSession.Callbacks activeCallbacks = new CaptureSession.Callbacks() {};
     private static volatile InputBridge inputBridge;
+    private static volatile AttachmentInput attachmentInput;
     private static volatile boolean installed;
     private static volatile boolean outlineVisible;
     private static long outlineSeq;
@@ -67,6 +76,15 @@ public final class NeoForgeRayPickClientHooks {
 
     public static void setInputBridge(InputBridge bridge) {
         inputBridge = bridge;
+    }
+
+    public static void setAttachmentInput(AttachmentInput input) { attachmentInput = input; }
+
+    /** Mouse deltas follow the same capture priority as the press that started a drag. */
+    public static boolean attachmentLook(double horizontal, double vertical) {
+        AttachmentInput input = attachmentInput;
+        return input != null && !SESSION.isCapturing() && !activeCallbacks.isDragging()
+                && input.dragLook(horizontal, vertical);
     }
 
     public static synchronized void install() {
@@ -168,8 +186,12 @@ public final class NeoForgeRayPickClientHooks {
         if (mc == null) return;
         boolean pressed = event.getAction() == GLFW.GLFW_PRESS;
         InputBridge bridge = inputBridge;
+        AttachmentInput attachment = attachmentInput;
         boolean consumed;
-        if (bridge != null) {
+        if (attachment != null && !SESSION.isCapturing() && !activeCallbacks.isDragging()
+                && attachment.button(mc, event.getButton(), pressed)) {
+            consumed = true;
+        } else if (bridge != null) {
             consumed = bridge.onMouseButton(mc, event.getButton(), pressed);
         } else {
             if (!activeCallbacks.isDragging() && (isInputBlocked(mc) || !SESSION.isCapturing())) {
@@ -186,6 +208,10 @@ public final class NeoForgeRayPickClientHooks {
     private static void onMouseScroll(InputEvent.MouseScrollingEvent event) {
         Minecraft mc = Minecraft.getInstance();
         if (mc == null || event.getScrollDeltaY() == 0.0) return;
+        if (attachmentInput != null && attachmentInput.active() && attachmentInput.scroll(event.getScrollDeltaY())) {
+            event.setCanceled(true);
+            return;
+        }
         InputBridge bridge = inputBridge;
         boolean consumed;
         if (bridge != null) {
@@ -251,6 +277,7 @@ public final class NeoForgeRayPickClientHooks {
     private static void onClientTickOutline(ClientTickEvent.Post event) {
         Minecraft mc = Minecraft.getInstance();
         if (mc.player == null || mc.level == null || mc.screen != null || mc.options.hideGui
+                || (attachmentInput != null && attachmentInput.active())
                 || SESSION.isCapturing() || activeCallbacks.isDragging()
                 || StaticWorldGeometricPickTarget.isClientDrivenPlacementTool(mc.player.getMainHandItem())) {
             clearPickOutline();

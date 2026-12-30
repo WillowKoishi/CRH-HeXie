@@ -21,6 +21,7 @@
   ],
   "client": [
     "CameraAccessor",
+    "GuiOverlayAccessor",
     "CarriageFlowCreativeScreenMixin",
     "CarriageFlowContainerScreenMixin",
     "CreativeModeInventoryScreenAccessor",

@@ -586,7 +586,7 @@ public final class CarriageFlowPreview implements AutoCloseable {
         return new MaterialTextureRef(MaterialTextureRef.Kind.SOLID, "solid", false);
     }
 
-    private static ResourceLocation resolveMaterialTexture(@Nullable String materialId) {
+    public static ResourceLocation resolveMaterialTexture(@Nullable String materialId) {
         MaterialTextureRef ref = parseMaterialTextureRef(materialId);
         if (ref.kind() == MaterialTextureRef.Kind.SOLID || ref.key().isEmpty()) {
             return ensureWhiteTexture();

@@ -43,6 +43,7 @@ import willow.train.hexie.custom.sticker.StickerData.StickerMode;
 import willow.train.hexie.custom.sticker.StickerData.WindowParams;
 import willow.train.hexie.custom.sticker.StickerPlaneMath;
 import willow.train.hexie.custom.sticker.StickerWindowPreviewClipper;
+import willow.train.hexie.custom.sticker.WindowSashMesh;
 import willow.train.hexie.custom.workbench.ModelWorkbenchSessionManager;
 import willow.train.hexie.custom.workbench.WorkbenchMeshData;
 import willow.train.hexie.custom.workbench.WorkbenchModels;
@@ -1510,24 +1511,23 @@ public final class CustomSceneEmitter {
                 || hostSurfaces == null || hostSurfaces.isEmpty() || !Double.isFinite(outwardOffset)) {
             return new ProceduralMeshSpec(geometryId, revision, List.of());
         }
-        StickerWindowPreviewClipper.ClippedWindow clipped =
-                StickerWindowPreviewClipper.clipWindow(params, hostSurfaces);
-        if (clipped.framePolys().isEmpty() && clipped.glassPolys().isEmpty()) {
-            return new ProceduralMeshSpec(geometryId, revision, List.of());
-        }
+        var frame = StickerWindowPreviewClipper.clipFrameRing(params, hostSurfaces);
         Vec n = StickerPlaneMath.outward(facing);
         int frameArgb = StickerWindowPreviewClipper.framePreviewArgb(params);
-        int glassArgb = StickerWindowPreviewClipper.glassPreviewArgb(params);
 
-        List<ProceduralMeshSpec.Tri> tris = new ArrayList<>(
-                (clipped.framePolys().size() + clipped.glassPolys().size()) * 4);
+        List<ProceduralMeshSpec.Tri> tris = new ArrayList<>(frame.size() * 4);
         int[] fid = {0};
-        for (StickerWindowPreviewClipper.Poly2D poly : clipped.framePolys()) {
-            emitClippedPoly2DFan(tris, fid, anchor, facing, outwardOffset, n, poly, frameArgb);
+        if (params.frameSide() >= 0) {
+            for (var poly : frame) {
+                emitClippedPoly2DFan(tris, fid, anchor, facing, outwardOffset, n, poly, frameArgb);
+            }
         }
-        for (StickerWindowPreviewClipper.Poly2D poly : clipped.glassPolys()) {
-            emitClippedPoly2DFan(tris, fid, anchor, facing, outwardOffset, n, poly, glassArgb);
+        var mask = new ArrayList<List<StickerPlaneMath.UV>>();
+        for (var rect : hostSurfaces) {
+            if (rect != null && rect.isValid()) mask.add(rect.toUvList().stream()
+                    .map(uv -> new StickerPlaneMath.UV(uv.u() - params.offsetU(), uv.v() - params.offsetV())).toList());
         }
+        previewInsert(tris, params, anchor, facing, outwardOffset, mask);
         return new ProceduralMeshSpec(geometryId, revision, tris);
     }
 
@@ -1570,25 +1570,35 @@ public final class CustomSceneEmitter {
                 || surfaceQuads == null || surfaceQuads.isEmpty() || !Double.isFinite(outwardBias)) {
             return new ProceduralMeshSpec(geometryId, revision, List.of());
         }
+        // Ask for the entire clear area even when the glass itself is invisible. Rubber seals
+        // and movable hardware still use that mask, and get the original tint below.
+        var probe = StickerWindowPreviewClipper.hasVisibleGlass(params) ? params
+                : new WindowParams(params.frameColorRgb(), params.glassColorRgb(), 1, params.frameThickness(),
+                        params.cornerRadius(), params.width(), params.height(), params.offsetU(), params.offsetV(), params.motion());
         StickerWindowPreviewClipper.ClippedSurfaceWindow clipped =
                 StickerWindowPreviewClipper.clipToSurfaceQuads(
-                        params, anchor, facing, surfaceQuads, outwardBias,
+                        probe, anchor, facing, surfaceQuads, outwardBias,
                         StickerWindowPreviewClipper.defaultCornerSteps(params));
         if (clipped.framePolys().isEmpty() && clipped.glassPolys().isEmpty()) {
             return new ProceduralMeshSpec(geometryId, revision, List.of());
         }
         int frameArgb = StickerWindowPreviewClipper.framePreviewArgb(params);
-        int glassArgb = StickerWindowPreviewClipper.glassPreviewArgb(params);
 
         List<ProceduralMeshSpec.Tri> tris = new ArrayList<>(
                 (clipped.framePolys().size() + clipped.glassPolys().size()) * 4);
         int[] fid = {0};
-        for (StickerWindowPreviewClipper.ClippedPoly3D poly : clipped.framePolys()) {
-            emitClippedPoly3DFan(tris, fid, poly, frameArgb);
+        if (params.frameSide() >= 0) {
+            for (var poly : clipped.framePolys()) {
+                emitClippedPoly3DFan(tris, fid, poly, frameArgb);
+            }
         }
-        for (StickerWindowPreviewClipper.ClippedPoly3D poly : clipped.glassPolys()) {
-            emitClippedPoly3DFan(tris, fid, poly, glassArgb);
+        var mask = new ArrayList<List<StickerPlaneMath.UV>>();
+        for (var patch : clipped.glassPolys()) {
+            Vec bias = patch.normal().scale(outwardBias);
+            mask.add(patch.vertices().stream().map(point -> StickerPlaneMath.project(anchor, facing, point.sub(bias)))
+                    .map(uv -> new StickerPlaneMath.UV(uv.u() - params.offsetU(), uv.v() - params.offsetV())).toList());
         }
+        previewInsert(tris, params, anchor, facing, clipped.maxOutDist() + outwardBias, mask);
         return new ProceduralMeshSpec(geometryId, revision, tris);
     }
 
@@ -1605,7 +1615,7 @@ public final class CustomSceneEmitter {
         double cx = w.offsetU(), cy = w.offsetV();
         double hw = w.width() * 0.5, hh = w.height() * 0.5;
         double thick = Math.min(w.frameThickness(), Math.min(hw, hh));
-        double rOut = Math.min(w.cornerRadius(), Math.min(hw, hh));
+        double rOut = Math.min(w.effectiveCornerRadius(), Math.min(hw, hh));
         double ihw = Math.max(0.0, hw - thick), ihh = Math.max(0.0, hh - thick);
         double rIn = Math.max(0.0, Math.min(rOut - thick, Math.min(ihw, ihh)));
         int steps = rOut > 1e-4 ? 6 : 1;
@@ -1615,12 +1625,11 @@ public final class CustomSceneEmitter {
                 ? StickerPlaneMath.sampleRoundedRect(cx, cy, ihw, ihh, rIn, steps) : null;
 
         int frameArgb = StickerWindowPreviewClipper.framePreviewArgb(w);
-        int glassArgb = StickerWindowPreviewClipper.glassPreviewArgb(w);
         List<ProceduralMeshSpec.Tri> tris = new ArrayList<>(outerLoop.size() * 4);
         int fid = 0;
 
         if (innerLoop == null || innerLoop.size() != outerLoop.size()) {
-            if (thick > 1e-4) {
+            if (thick > 1e-4 && w.frameSide() >= 0) {
                 Vec centerPt = StickerPlaneMath.unproject(anchor, facing, cx, cy, outwardOffset);
                 for (int i = 0; i < outerLoop.size(); i++) {
                     StickerPlaneMath.UV a = outerLoop.get(i);
@@ -1635,7 +1644,7 @@ public final class CustomSceneEmitter {
                 }
             }
         } else {
-            if (thick > 1e-4) {
+            if (thick > 1e-4 && w.frameSide() >= 0) {
                 for (int i = 0; i < outerLoop.size(); i++) {
                     int ni = (i + 1) % outerLoop.size();
                     Vec o0 = StickerPlaneMath.unproject(anchor, facing, outerLoop.get(i).u(), outerLoop.get(i).v(), outwardOffset);
@@ -1654,22 +1663,17 @@ public final class CustomSceneEmitter {
                             "solid", frameArgb, true));
                 }
             }
-            if (StickerWindowPreviewClipper.hasVisibleGlass(w)) {
-                Vec centerPt = StickerPlaneMath.unproject(anchor, facing, cx, cy, outwardOffset);
-                for (int i = 0; i < innerLoop.size(); i++) {
-                    StickerPlaneMath.UV a = innerLoop.get(i);
-                    StickerPlaneMath.UV b = innerLoop.get((i + 1) % innerLoop.size());
-                    Vec pa = StickerPlaneMath.unproject(anchor, facing, a.u(), a.v(), outwardOffset);
-                    Vec pb = StickerPlaneMath.unproject(anchor, facing, b.u(), b.v(), outwardOffset);
-                    tris.add(new ProceduralMeshSpec.Tri(fid++,
-                            centerPt.x(), centerPt.y(), centerPt.z(), n.x(), n.y(), n.z(), 0.5, 0.5,
-                            pa.x(), pa.y(), pa.z(), n.x(), n.y(), n.z(), 0.0, 0.0,
-                            pb.x(), pb.y(), pb.z(), n.x(), n.y(), n.z(), 1.0, 1.0,
-                            "solid", glassArgb, true));
-                }
-            }
+            previewInsert(tris, w, anchor, facing, outwardOffset, null);
         }
         return new ProceduralMeshSpec(geometryId, revision, tris);
+    }
+
+    private static void previewInsert(List<ProceduralMeshSpec.Tri> tris, WindowParams w, Cell anchor, Face facing,
+                                      double depth, List<List<StickerPlaneMath.UV>> mask) {
+        // The held-tool preview is in front of the intact host until the actual hole is committed.
+        Vec center = StickerPlaneMath.unproject(anchor, facing, w.offsetU(), w.offsetV(), depth + .034);
+        WindowSashMesh.append(tris, w, w.motion(), center, StickerPlaneMath.axisU(facing),
+                StickerPlaneMath.axisV(facing), StickerPlaneMath.outward(facing), WindowSashMesh.aperture(w, mask), true);
     }
 
     /**
@@ -1891,7 +1895,7 @@ public final class CustomSceneEmitter {
         double cy = params.offsetV();
         double hw = params.width() * 0.5;
         double hh = params.height() * 0.5;
-        double rOut = Math.min(params.cornerRadius(), Math.min(hw, hh));
+        double rOut = Math.min(params.effectiveCornerRadius(), Math.min(hw, hh));
         int steps = StickerWindowPreviewClipper.defaultCornerSteps(params);
         List<StickerPlaneMath.UV> loop = StickerPlaneMath.sampleRoundedRect(cx, cy, hw, hh, rOut, steps);
         int n = loop.size();

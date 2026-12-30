@@ -263,6 +263,13 @@ public final class ClientRayPicker {
 
     public StaticHitPayload worldHit() { return world; }
 
+    /** Attachment hits refine the selected host surface, never a second ray behind an obstruction. */
+    public BlockHitResult worldBlock() {
+        if (carriage != null) return null;
+        if (world != null) return world.toBlockHitResult();
+        return nativeHit instanceof BlockHitResult block && block.getType() == HitResult.Type.BLOCK ? block : null;
+    }
+
     boolean vanillaOwnsDesk() {
         return world != null && world.console() != null && original instanceof BlockHitResult block
                 && block.getType() == HitResult.Type.BLOCK && block.getBlockPos().equals(world.targetPos());

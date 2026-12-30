@@ -6,6 +6,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.UnaryOperator;
+import willow.train.hexie.base.space.payload.WindowMotion;
 import willow.train.hexie.custom.freeplace.FreePlaceConfig;
 import willow.train.hexie.custom.sticker.StickerData.*;
 import willow.train.hexie.mc.neoforge1211.itrains.ITrainsLayout.Edit;
@@ -14,6 +16,7 @@ import static willow.train.hexie.mc.neoforge1211.itrains.client.ProLayout.*;
 /** A draft lives for the whole screen session and follows a carriage through consist reordering. */
 final class ProDraft {
     Edit selected, brush, hover;
+    WindowChoice windowChoice;
     List<Edit> pasted = List.of();
     final Set<UUID> pastedFlipU = new HashSet<>(), pastedFlipV = new HashSet<>();
     Array array = new Array();
@@ -33,6 +36,7 @@ final class ProDraft {
 
     void reset() {
         selected = brush = hover = null;
+        windowChoice = null;
         pasted = List.of();
         pastedFlipU.clear();
         pastedFlipV.clear();
@@ -117,10 +121,31 @@ final class ProDraft {
     void seatConfig(FreePlaceConfig c) { selected = Edit.seat(selected.cell(), selected.beforeSeat(), c); }
     void sticker(StickerEntry s) { selected = Edit.sticker(selected.beforeSticker(), s); }
 
+    // Only explicit presets resize the group. Switches keep each window's own frame, size and side.
+    boolean windowBatch() { return selected != null && !pasted.isEmpty(); }
+
+    void motion(UnaryOperator<WindowMotion> change) {
+        windows(w -> w.withMotion(change.apply(w.motion())));
+    }
+
+    void windows(UnaryOperator<WindowParams> change) {
+        if (windowBatch()) {
+            pasted = pasted.stream().map(e -> updateWindow(e, change)).toList();
+            selected = pasted.getFirst();
+        } else selected = updateWindow(selected, change);
+    }
+
+    private static Edit updateWindow(Edit edit, UnaryOperator<WindowParams> change) {
+        var e = edit.afterSticker();
+        var w = e.window();
+        var next = change.apply(w);
+        return next.equals(w) ? edit : Edit.sticker(edit.beforeSticker(), e.withWindow(next));
+    }
+
     void windowStyle(int frame, int glass, float alpha, float thickness, float radius) {
         var e = selected.afterSticker();
         var w = e.window();
         sticker(e.withWindow(new WindowParams(frame, glass, alpha, thickness, radius,
-                w.width(), w.height(), w.offsetU(), w.offsetV())));
+                w.width(), w.height(), w.offsetU(), w.offsetV(), w.motion())));
     }
 }

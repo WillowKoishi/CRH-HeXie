@@ -215,7 +215,7 @@ public final class StickerWindowPreviewClipper {
         if (params == null) return SHARP_CORNER_STEPS;
         double hw = params.width() * 0.5;
         double hh = params.height() * 0.5;
-        double rOut = Math.min(params.cornerRadius(), Math.min(hw, hh));
+        double rOut = Math.min(params.effectiveCornerRadius(), Math.min(hw, hh));
         return rOut > CORNER_RADIUS_EPSILON ? ROUNDED_CORNER_STEPS : SHARP_CORNER_STEPS;
     }
 
@@ -476,7 +476,7 @@ public final class StickerWindowPreviewClipper {
         double hw = w.width() * 0.5;
         double hh = w.height() * 0.5;
         double thick = Math.min(w.frameThickness(), Math.min(hw, hh));
-        double rOut = Math.min(w.cornerRadius(), Math.min(hw, hh));
+        double rOut = Math.min(w.effectiveCornerRadius(), Math.min(hw, hh));
         double ihw = Math.max(0.0, hw - thick);
         double ihh = Math.max(0.0, hh - thick);
         double rIn = Math.max(0.0, Math.min(rOut - thick, Math.min(ihw, ihh)));
@@ -493,9 +493,9 @@ public final class StickerWindowPreviewClipper {
         return new WindowLoops(thick, rawOuter, outer, inner);
     }
 
-    private record Split2D(List<UV> in, List<UV> out) {}
+    record Split2D(List<UV> in, List<UV> out) {}
 
-    private static List<UV> clipHalfPlane(List<UV> in, double nx, double ny, double offset) {
+    static List<UV> clipHalfPlane(List<UV> in, double nx, double ny, double offset) {
         if (in.isEmpty()) return in;
         List<UV> out = new ArrayList<>(in.size() + 2);
         UV prev = in.get(in.size() - 1);
@@ -517,7 +517,7 @@ public final class StickerWindowPreviewClipper {
         return out;
     }
 
-    private static List<UV> clipByConvexLoop2D(List<UV> poly, List<UV> loopCcw) {
+    static List<UV> clipByConvexLoop2D(List<UV> poly, List<UV> loopCcw) {
         List<UV> cur = poly;
         int m = loopCcw.size();
         for (int k = 0; k < m && cur.size() >= 3; k++) {
@@ -529,7 +529,7 @@ public final class StickerWindowPreviewClipper {
         return cur;
     }
 
-    private static Split2D splitByEdge2D(List<UV> poly, UV a, UV b) {
+    static Split2D splitByEdge2D(List<UV> poly, UV a, UV b) {
         int n = poly.size();
         if (n == 0) return new Split2D(List.of(), List.of());
         double ex = b.u() - a.u();
@@ -620,7 +620,7 @@ public final class StickerWindowPreviewClipper {
         return new ClippedPoly3D(verts, normal);
     }
 
-    private static List<UV> deduplicateLoop(List<UV> pts) {
+    static List<UV> deduplicateLoop(List<UV> pts) {
         if (pts == null || pts.isEmpty()) return List.of();
         List<UV> out = new ArrayList<>(pts.size());
         for (int i = 0; i < pts.size(); i++) {
@@ -668,7 +668,7 @@ public final class StickerWindowPreviewClipper {
         return out;
     }
 
-    private static boolean isNonDegenerateUv(List<UV> poly) {
+    static boolean isNonDegenerateUv(List<UV> poly) {
         int n = poly.size();
         if (n < 3) return false;
         double area2 = 0.0;

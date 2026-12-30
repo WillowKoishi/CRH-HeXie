@@ -58,16 +58,31 @@ public record StickerAttachmentPayload(
             float width,
             float height,
             float offsetU,
-            float offsetV
+            float offsetV,
+            WindowMotion motion
     ) {
+        public WindowParams(int frameColorRgb, int glassColorRgb, float glassAlpha, float frameThickness,
+                            float cornerRadius, float width, float height, float offsetU, float offsetV) {
+            this(frameColorRgb, glassColorRgb, glassAlpha, frameThickness, cornerRadius,
+                    width, height, offsetU, offsetV, WindowMotion.SEALED);
+        }
+
+        public WindowParams withMotion(WindowMotion next) {
+            return new WindowParams(frameColorRgb, glassColorRgb, glassAlpha, frameThickness,
+                    cornerRadius, width, height, offsetU, offsetV, next);
+        }
+
         public static final float MIN_SIZE = 1f / 16f;
         public static final float MAX_SIZE = StickerFootprint.MAX_SIZE;
         public static final float MAX_OFFSET = StickerFootprint.MAX_OFFSET;
 
+        // CN203246472U [0010] specifies 1134 x 1084 x 65 mm. The 65 mm dimension is depth.
+        // The visible front border spans about 31 of 646 units in fig. 1 (55 mm).
         public static final WindowParams DEFAULT = new WindowParams(
-                0x999999, 0x000000, 0.380f, 0.095f, 0.185f, 1.185f, 1.185f, -0.063f, -0.188f);
+                0x999999, 0x000000, 0.380f, 0.055f, 0.185f, 1.134f, 1.084f, -0.063f, -0.188f);
 
         public WindowParams {
+            Objects.requireNonNull(motion, "motion");
             frameColorRgb &= 0x00FFFFFF;
             glassColorRgb &= 0x00FFFFFF;
             glassAlpha = PayloadUtil.clampFinite(glassAlpha, 0f, 1f, 0f);
@@ -91,12 +106,12 @@ public record StickerAttachmentPayload(
 
         public WindowParams withOffset(float nextOffsetU, float nextOffsetV) {
             return new WindowParams(frameColorRgb, glassColorRgb, glassAlpha, frameThickness,
-                    cornerRadius, width, height, nextOffsetU, nextOffsetV);
+                    cornerRadius, width, height, nextOffsetU, nextOffsetV, motion);
         }
 
         public WindowParams withSize(float nextWidth, float nextHeight) {
             return new WindowParams(frameColorRgb, glassColorRgb, glassAlpha, frameThickness,
-                    cornerRadius, nextWidth, nextHeight, offsetU, offsetV);
+                    cornerRadius, nextWidth, nextHeight, offsetU, offsetV, motion);
         }
     }
 
@@ -258,7 +273,7 @@ public record StickerAttachmentPayload(
             float nextH = swappedAxes ? window.width() : window.height();
             WindowParams nextWin = new WindowParams(
                     window.frameColorRgb(), window.glassColorRgb(), window.glassAlpha(),
-                    window.frameThickness(), window.cornerRadius(), nextW, nextH, offU, offV);
+                    window.frameThickness(), window.cornerRadius(), nextW, nextH, offU, offV, window.motion());
             return new StickerAttachmentPayload(id, Kind.WINDOW, newFacing, targetAnchor, nextWin, decal, revision);
         }
 
@@ -274,7 +289,7 @@ public record StickerAttachmentPayload(
 
     @Override
     public int typeTag() {
-        if (fragment == null) return TAG_STICKER;
+        if (fragment == null) return WindowMotion.SEALED.equals(window.motion()) ? TAG_STICKER : TAG_WINDOW_MOTION;
         return fragment.layer() == 0 ? TAG_DECAL_FRAGMENT : TAG_LAYERED_DECAL_FRAGMENT;
     }
 }

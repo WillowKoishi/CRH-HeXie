@@ -106,6 +106,7 @@ import willow.train.hexie.mc.neoforge1211.render.HexieNeoForgeClientInit;
 import willow.train.hexie.mc.neoforge1211.render.HexieV3NeoForgeRenderConsumer;
 import willow.train.hexie.mc.neoforge1211.render.NeoForgeModelMeshCompiler;
 import willow.train.hexie.mc.neoforge1211.render.WindowModelParts;
+import willow.train.hexie.mc.neoforge1211.render.WindowTrackDepth;
 import willow.train.hexie.mc.neoforge1211.running.BogeyAttachmentStore;
 import willow.train.hexie.mc.neoforge1211.signage.PanelDisplayMount;
 import willow.train.hexie.mc.neoforge1211.signage.PassengerDisplayPanel;
@@ -175,6 +176,7 @@ public final class NeoForgeWorldRenderBridge {
     private final Map<Long, CachedWorldFpChunk> activeFpChunks = new LinkedHashMap<>();
     final PaintModelCache paintModels = new PaintModelCache();
     private final WorldDecals decals = new WorldDecals(paintModels);
+    private final WindowPanes windowPanes = new WindowPanes();
     private final Set<Long> dirtyFpChunks = new LinkedHashSet<>();
     private final Set<Long> submittedFpChunks = new HashSet<>();
     private final WorldVisualIndex visualIndex = new WorldVisualIndex();
@@ -404,6 +406,7 @@ public final class NeoForgeWorldRenderBridge {
             inst.renderConsumer.onWorldBlockChangedForCutClusters(pos);
         }
         inst.decals.blockChanged(pos);
+        if (inst.lastWindowAffectedPositions.contains(pos)) inst.windowPanes.worldChanged();
         if (inst.trackedBePositions.contains(pos.asLong()) || isHeXieBlock(newState) || isHeXieBlock(oldState)) {
             inst.pendingDirtyBlockPos.add(pos.immutable());
         }
@@ -445,6 +448,7 @@ public final class NeoForgeWorldRenderBridge {
             renderConsumer.onWorldBlockChangedForCutClusters(pos);
         }
         decals.blockChanged(pos);
+        if (lastWindowAffectedPositions.contains(pos)) windowPanes.worldChanged();
         var compiler = renderConsumer != null ? renderConsumer.compiler() : null;
         if (compiler != null) {
             boolean wasShell = compiler.isShellOwnerState(oldState);
@@ -620,6 +624,7 @@ public final class NeoForgeWorldRenderBridge {
             }
         }
         decals.clear(tickCounter, emitEmpty);
+        windowPanes.clear(tickCounter, emitEmpty);
         StaticWorldGeometricPickTarget.clearTargets();
         chunkBuckets.clear();
         loadedChunkKeys.clear();
@@ -700,6 +705,7 @@ public final class NeoForgeWorldRenderBridge {
 
     /** Reclassify painted cells at both ends of an edit or move. */
     public void updateWindowPositions(List<StickerEntry> windows) {
+        windowPanes.openingsPublished();
         for (BlockPos pos : lastWindowAffectedPositions) {
             if (trackedBePositions.contains(pos.asLong())) pendingDirtyBlockPos.add(pos);
         }
@@ -716,6 +722,7 @@ public final class NeoForgeWorldRenderBridge {
 
     /** Resolve terrain ownership and section openings in the same pass, including split windows. */
     public Set<Cell> updateShellWindows(List<StickerEntry> windows) {
+        if (windowHostsChanged) windowPanes.worldChanged();
         Map<BlockPos, List<StickerEntry>> next = new HashMap<>();
         Set<Cell> covered = new HashSet<>();
         if (!activeShellSections.isEmpty() && renderConsumer != null) {
@@ -831,6 +838,7 @@ public final class NeoForgeWorldRenderBridge {
         }
         StickerClientController.flushChunkWindows();
         if (windowHostsChanged && StickerClientController.hasAnyWorldWindows()) {
+            windowPanes.worldChanged();
             StickerClientController.syncFreePaintExternalOwnership();
         }
         windowHostsChanged = false;
@@ -1603,6 +1611,11 @@ public final class NeoForgeWorldRenderBridge {
         return cuts != null && cuts.isExternallyRenderedCut(pos);
     }
 
+    public static WindowTrackDepth windowTrackDepth(UUID car, UUID sticker) {
+        var bridge = activeInstance;
+        return bridge == null ? null : bridge.windowPanes.depth(car, sticker);
+    }
+
     /** Per-render-frame Sable plot pose &amp; live editor/sticker preview updates (world animations run at 20Hz). */
     private void onRenderFrame(long frameId, float partialTick) {
         Minecraft mc = Minecraft.getInstance();
@@ -1617,6 +1630,7 @@ public final class NeoForgeWorldRenderBridge {
             emitStickerPlacementPreview(mc.level);
         }
         sablePlotBridge.onRenderFrame(mc.level, frameId, pt);
+        if (renderConsumer != null) windowPanes.collect(mc.level, renderConsumer.compiler(), frameId);
     }
 
     private static List<WorldBogey> resolveHeadMountedBogey(Cell cell, BlockStateData stateData) {
@@ -1990,7 +2004,8 @@ public final class NeoForgeWorldRenderBridge {
         }
         imageTool.dismiss();
         StickerEntry preview = StickerClientController.activePreviewOrEditing();
-        if (preview == null || preview.mode() != StickerMode.WINDOW || StickerClientController.isFreeCamActive()) {
+        if (preview == null || preview.mode() != StickerMode.WINDOW || StickerClientController.isFreeCamActive()
+                || windowPanes.previewWorld(preview)) {
             lastStickerPreviewSig = Long.MIN_VALUE;
             clearPreviewIfNeeded();
             return;
@@ -2022,7 +2037,7 @@ public final class NeoForgeWorldRenderBridge {
             }
         }
         String geomId = dev.hexie.renderer.mc.RendererBackend.WINDOW_PREVIEW;
-        long rev = Math.max(1L, Objects.hash(
+        long rev = 1L + Integer.toUnsignedLong(Objects.hash(
                 preview.anchorCell(), preview.facing(), preview.window(),
                 surfaceQuads.size(), surfaceSig, Math.round(surfOff * 1000.0)));
         RenderPose placement = RenderPose.IDENTITY;
@@ -2053,7 +2068,7 @@ public final class NeoForgeWorldRenderBridge {
         List<GizmoOverlaySubmission.GizmoPrimitive> prims = new ArrayList<>();
         var w = preview.window();
         double hw = w.width() * 0.5, hh = w.height() * 0.5;
-        double rOut = Math.min(w.cornerRadius(), Math.min(hw, hh));
+        double rOut = Math.min(w.effectiveCornerRadius(), Math.min(hw, hh));
         var loop = StickerPlaneMath.sampleRoundedRect(w.offsetU(), w.offsetV(), hw, hh, rOut, rOut > 1e-4 ? 6 : 1);
         double lineBias = surfOff + 0.008;
         for (int i = 0; i < loop.size(); i++) {

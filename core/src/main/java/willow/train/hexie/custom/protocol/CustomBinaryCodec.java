@@ -1551,7 +1551,10 @@ public final class CustomBinaryCodec {
     /** Header-only validation avoids decoding image or scene data until the caller is authorized. */
     private static StickerHeader readStickerHeader(DataInput in) throws IOException {
         expectVersion(in);
-        CellPayloadBinaryCodec.expectTag(in, AttachmentPayload.TAG_STICKER, "StickerAttachmentPayload");
+        int tag = in.readUnsignedByte();
+        if (tag != AttachmentPayload.TAG_STICKER && tag != AttachmentPayload.TAG_WINDOW_MOTION) {
+            throw new IOException("Expected a sticker tool payload");
+        }
         UUID id = readUuid(in);
         StickerAttachmentPayload.Kind kind =
                 readEnumUnchecked(in, StickerAttachmentPayload.Kind.class, "StickerAttachmentPayload.Kind");

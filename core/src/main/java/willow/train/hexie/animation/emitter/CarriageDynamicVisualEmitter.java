@@ -2885,6 +2885,11 @@ public final class CarriageDynamicVisualEmitter {
         };
     }
 
+    /** Shared with the host's cutout sampler so both resolve the same authored panel. */
+    public static PaintModelCache.Key paintKey(BlockStateData state) {
+        return state.blockId().isHexie() ? paintKey(state, DynamicCellIndex.parseFace(state.properties().get("facing"))) : null;
+    }
+
     private static PaintModelCache.Key paintKey(BlockStateData b, Face facing) {
         return switch (b.blockId().path()) {
             case "free_paint_panel" -> new PaintModelCache.Key(facing,

@@ -332,7 +332,7 @@ public final class NeoForgeModelMeshCompiler implements PartTriangleSource {
     public CompiledMesh registerProceduralMesh(ProceduralMeshSpec spec) {
         if (spec == null || spec.geometryId() == null || spec.geometryId().isBlank()) return CompiledMesh.EMPTY;
         String gid = spec.geometryId();
-        if (!retirementCandidates.isEmpty() && gid.startsWith("hexie:projected/")) retirementCandidates.remove(gid);
+        if (!retirementCandidates.isEmpty() && transientAttachment(gid)) retirementCandidates.remove(gid);
         boolean cacheable = canCacheIndexedGeometry(spec);
         long rev = spec.revision();
         ExplicitMesh entry = explicitMeshes.get(gid);
@@ -567,14 +567,18 @@ public final class NeoForgeModelMeshCompiler implements PartTriangleSource {
         activePanels.clear();
     }
 
-    /** Stable images never require a scene walk. Reordered IDs are unmarked when registered below. */
+    private static boolean transientAttachment(String id) {
+        return id.startsWith("hexie:projected/") || id.startsWith("hexie:sash/");
+    }
+
+    /** Stable attachments never require a scene walk. Reordered IDs are unmarked when registered below. */
     void trackRemovedProjections(RenderSubmission previous, RenderSubmission next) {
         var before = previous.proceduralMeshes();
         var after = next.proceduralMeshes();
         for (int i = 0; i < before.size(); i++) {
             var old = before.get(i);
             if (i < after.size() && (old == after.get(i) || old.geometryId().equals(after.get(i).geometryId()))) continue;
-            if (old.geometryId().startsWith("hexie:projected/")) retirementCandidates.add(old.geometryId());
+            if (transientAttachment(old.geometryId())) retirementCandidates.add(old.geometryId());
         }
     }
 

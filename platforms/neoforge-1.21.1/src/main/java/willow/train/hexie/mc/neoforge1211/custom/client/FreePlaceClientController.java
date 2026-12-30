@@ -204,6 +204,7 @@ public final class FreePlaceClientController {
 
     private static void onRenderGui(RenderGuiEvent.Post event) {
         Minecraft mc = Minecraft.getInstance();
+        if (mc.options.hideGui || StickerClientController.isHoldingCustomSticker(mc.player)) return;
         // Occupancy and copied item data can change without a new tick or camera movement.
         PlacementPreview preview = activePreview();
         if (preview == null) {
@@ -213,12 +214,7 @@ public final class FreePlaceClientController {
         if (lastLabel == null || !lastLabel.preview().equals(preview.corePreview())) {
             lastLabel = hudLabel(preview.corePreview());
         }
-        var gui = event.getGuiGraphics();
-        int cx = mc.getWindow().getGuiScaledWidth() / 2;
-        int cy = mc.getWindow().getGuiScaledHeight() / 2;
-        int w = mc.font.width(lastLabel.text()) + 12;
-        gui.fill(cx - w / 2, cy + 16, cx + w / 2, cy + 32, lastLabel.background());
-        gui.drawCenteredString(mc.font, lastLabel.text(), cx, cy + 20, lastLabel.color());
+        CustomToolHud.draw(mc, event.getGuiGraphics(), lastLabel.background(), lastLabel.color(), lastLabel.text());
     }
 
     private static HudLabel hudLabel(FreePlacePlacementController.PlacementPreview preview) {

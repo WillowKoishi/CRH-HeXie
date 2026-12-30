@@ -38,6 +38,7 @@ import willow.train.hexie.custom.sticker.StickerData.StickerEntry;
 import willow.train.hexie.custom.sticker.StickerData.StickerMode;
 import willow.train.hexie.custom.sticker.StickerData.WindowParams;
 import willow.train.hexie.custom.sticker.StickerPlaneMath;
+import willow.train.hexie.custom.sticker.WindowEditMerge;
 import willow.train.hexie.mc.neoforge1211.base.HexieSeatEntity;
 import willow.train.hexie.mc.neoforge1211.custom.FreePaintServerStore;
 import willow.train.hexie.mc.neoforge1211.custom.NeoForgeCustomRegistries;
@@ -105,7 +106,7 @@ final class ITrainsLayoutEditor {
                 Batch batch = work.plan(request);
                 long bytes = batch.size();
                 check(bytes <= MAX_HISTORY_BYTES, "large");
-                work.commit(batch);
+                batch = work.commit(batch);
                 redo.removeIf(entry -> {
                     if (!Objects.equals(id, entry.carriage)) return false;
                     historyBytes -= entry.size();
@@ -200,7 +201,7 @@ final class ITrainsLayoutEditor {
                 }
                 var old = edit.beforeSticker();
                 if (old != null) {
-                    check(old.equals(live.get(old.id())), "stale");
+                    check(WindowEditMerge.sameStructure(old, live.get(old.id())), "stale");
                     if (old.fragment() == null) {
                         check(before.stickers.put(old.id(), old) == null, "overlap");
                     } else {
@@ -275,7 +276,27 @@ final class ITrainsLayoutEditor {
                     || config.modelId().equals(FreePlaceModel.ID_SOFT_SEAT);
         }
 
-        void commit(Batch batch) {
+        // Browsing a draft, undoing or redoing it must not close a sash a passenger just opened.
+        private Batch rebase(Batch original) {
+            Changes before = original.before;
+            Changes after = original.after;
+            for (var old : original.before.stickers.values()) {
+                StickerEntry current = live.get(old.id());
+                if (old.equals(current)) continue;
+                check(WindowEditMerge.sameStructure(old, current), "stale");
+                if (before == original.before) {
+                    before = new Changes(before.blocks, new LinkedHashMap<>(before.stickers));
+                    after = new Changes(after.blocks, new LinkedHashMap<>(after.stickers));
+                }
+                before.stickers.put(old.id(), current);
+                after.stickers.computeIfPresent(old.id(),
+                        (key, next) -> WindowEditMerge.mergeOpenings(old, current, next));
+            }
+            return new Batch(original.carriage, original.count, before, after);
+        }
+
+        Batch commit(Batch requested) {
+            Batch batch = rebase(requested);
             Map<Item, Integer> cost = new LinkedHashMap<>();
             validateBlocks(batch, cost);
             validateStickers(batch);
@@ -326,6 +347,7 @@ final class ITrainsLayoutEditor {
                 else FreePaintServerStore.releaseWorldSticker(level, old.id());
             }
             changed.forEach(StickerServerStore::syncChangedChunk);
+            return batch;
         }
 
         private void writeStatic(Batch batch, Set<LevelChunk> changed) {
@@ -437,7 +459,7 @@ final class ITrainsLayoutEditor {
             }
             Set<String> images = new HashSet<>();
             Set<Cell> checked = new HashSet<>();
-            Set<StickerMode> tools = new HashSet<>();
+            Set<Item> tools = new HashSet<>();
             Set<UUID> oldGroups = new HashSet<>();
             for (var entry : batch.before.stickers.values()) {
                 if (entry.fragment() != null) oldGroups.add(entry.fragment().placementId());
@@ -470,12 +492,18 @@ final class ITrainsLayoutEditor {
                     check(AssetHash.isValidHex(entry.decal().imageHash())
                             && StickerServerStore.hasImage(entry.decal().imageHash()), "image");
                 }
-                if (!player.getAbilities().instabuild && !batch.before.stickers.containsKey(entry.id())
-                        && !(fragment != null && oldGroups.contains(fragment.placementId())) && tools.add(entry.mode())) {
-                    var tool = entry.mode() == StickerMode.WINDOW
-                            ? NeoForgeCustomRegistries.WINDOW_STICKER.get() : NeoForgeCustomRegistries.CUSTOM_STICKER.get();
-                    check(player.getInventory().items.stream().anyMatch(stack -> stack.is(tool))
-                            || player.getOffhandItem().is(tool), "tool");
+                var old = batch.before.stickers.get(entry.id());
+                boolean changedType = old != null && entry.mode() == StickerMode.WINDOW
+                        && old.window().motion().style() != entry.window().motion().style();
+                if (!player.getAbilities().instabuild && (old == null || changedType)
+                        && !(fragment != null && oldGroups.contains(fragment.placementId()))) {
+                    Item tool = entry.mode() == StickerMode.WINDOW
+                            ? NeoForgeCustomRegistries.windowItem(entry.window().motion().style())
+                            : NeoForgeCustomRegistries.CUSTOM_STICKER.get();
+                    if (tools.add(tool)) {
+                        check(player.getInventory().items.stream().anyMatch(stack -> stack.is(tool))
+                                || player.getOffhandItem().is(tool), "tool");
+                    }
                 }
             }
         }

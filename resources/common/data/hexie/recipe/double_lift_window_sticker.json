@@ -1,0 +1,24 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "category": "misc",
+  "key": {
+    "N": {
+      "item": "minecraft:iron_nugget"
+    },
+    "G": {
+      "item": "minecraft:glass_pane"
+    },
+    "S": {
+      "item": "minecraft:slime_ball"
+    }
+  },
+  "pattern": [
+    "NGN",
+    "SGS",
+    "NGN"
+  ],
+  "result": {
+    "id": "hexie:double_lift_window_sticker",
+    "count": 1
+  }
+}

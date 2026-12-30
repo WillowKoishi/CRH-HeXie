@@ -256,7 +256,7 @@ record DynamicCellIndex(
         }
     }
 
-    private static Face parseFace(String raw) {
+    static Face parseFace(String raw) {
         if (raw == null) return Face.NORTH;
         return switch (raw.toLowerCase(Locale.ROOT)) {
             case "south" -> Face.SOUTH;

@@ -12,6 +12,7 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.TooltipFlag;
 import net.minecraft.world.item.context.UseOnContext;
 import net.minecraft.world.level.Level;
+import willow.train.hexie.base.space.payload.WindowMotion.Style;
 import willow.train.hexie.custom.sticker.StickerData.StickerMode;
 
 /**
@@ -21,10 +22,22 @@ import willow.train.hexie.custom.sticker.StickerData.StickerMode;
  */
 public class CustomStickerItem extends Item {
     private final StickerMode mode;
+    private final Style windowStyle;
 
     public CustomStickerItem(StickerMode mode, Properties properties) {
         super(properties);
         this.mode = mode == null ? StickerMode.WINDOW : mode;
+        this.windowStyle = this.mode == StickerMode.WINDOW ? Style.SEALED : null;
+    }
+
+    public CustomStickerItem(Style style, Properties properties) {
+        super(properties);
+        this.mode = StickerMode.WINDOW;
+        this.windowStyle = style;
+    }
+
+    public Style windowStyle() {
+        return windowStyle;
     }
 
     public StickerMode mode() {
@@ -83,5 +96,10 @@ public class CustomStickerItem extends Item {
                         ? "tooltip.hexie.sticker.window.edit_hint"
                         : "tooltip.hexie.sticker.decal.controls_hint")
                 .withStyle(ChatFormatting.GRAY));
+        if (windowStyle != null && windowStyle != Style.SEALED) {
+            tooltip.add(Component.translatable(windowStyle == Style.INWARD_TILT
+                    ? "tooltip.hexie.sticker.window.tilt" : "tooltip.hexie.sticker.window.lift")
+                    .withStyle(ChatFormatting.AQUA));
+        }
     }
 }

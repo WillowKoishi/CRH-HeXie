@@ -9,6 +9,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Consumer;
 import net.minecraft.Util;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.EditBox;
@@ -28,6 +29,10 @@ import willow.train.hexie.mc.neoforge1211.itrains.client.ITrainsProStage.View;
 import willow.train.hexie.mc.neoforge1211.itrains.client.pane.ITrainsCategoryPane;
 import willow.train.hexie.mc.neoforge1211.itrains.client.pane.ITrainsPaneContext;
 import willow.train.hexie.base.spatial.model.Cell;
+import willow.train.hexie.base.space.payload.WindowMotion;
+import willow.train.hexie.base.space.payload.WindowMotion.Style;
+import willow.train.hexie.custom.sticker.WindowMechanics;
+import willow.train.hexie.custom.sticker.WindowPreset;
 import willow.train.hexie.custom.freeplace.FreePlaceConfig;
 import willow.train.hexie.custom.sticker.StickerData.*;
 import willow.train.hexie.mc.neoforge1211.itrains.ITrainsLayout.Edit;
@@ -141,7 +146,10 @@ final class ITrainsProPane implements ITrainsCategoryPane, ITrainsProStage.Liste
             case "add" -> {
                 menu.add(label("hard"), () -> start(seatTemplate(false, alongX())));
                 menu.add(label("soft"), () -> start(seatTemplate(true, alongX())));
-                menu.add(label("window"), () -> start(stickerTemplate(null)));
+                menu.add(label("window"), () -> windowTypes(left, choice -> {
+                    start(windowTemplate(choice));
+                    draft().windowChoice = choice;
+                }));
                 menu.add(label("picture"), () -> pictures(false));
                 for (var item : recent) {
                     var title = name(item.sample().edit()).copy();
@@ -163,7 +171,7 @@ final class ITrainsProPane implements ITrainsCategoryPane, ITrainsProStage.Liste
 
     private boolean canArray() {
         Edit e = draft().selected;
-        return e != null && (!seat(e) || e.afterSeat().model().seat());
+        return e != null && !draft().windowBatch() && (!seat(e) || e.afterSeat().model().seat());
     }
 
     private void pattern(boolean mirror) {
@@ -181,7 +189,7 @@ final class ITrainsProPane implements ITrainsCategoryPane, ITrainsProStage.Liste
             return label(item.afterSeat().modelId().equals(FreePlaceConfig.MODEL_SOFT_SEAT) ? "soft" : "hard");
         }
         StickerEntry s = item.afterSticker() != null ? item.afterSticker() : item.beforeSticker();
-        if (s.mode() == StickerMode.WINDOW) return label("window");
+        if (s.mode() == StickerMode.WINDOW) return label(windowKey(s.window().motion()));
         var hash = s.decal().imageHash();
         return label("image").copy().append(" " + hash.substring(0, Math.min(7, hash.length())));
     }
@@ -213,7 +221,22 @@ final class ITrainsProPane implements ITrainsCategoryPane, ITrainsProStage.Liste
 
     private void tools() {
         var d = draft();
+        if (d.windowBatch()) {
+            menu.add(label("changeWindow"), this::changeWindow);
+            return;
+        }
+        if (!editing() && !placing() && layout != null) {
+            var windows = layout.objects.stream().filter(ProLayout::window).toList();
+            if (!windows.isEmpty()) {
+                menu.add(label("batchWindows"), () -> {
+                    Set<UUID> selected = new HashSet<>();
+                    windows.forEach(e -> selected.add(e.beforeSticker().id()));
+                    chooseWindows(windows, selected, null);
+                });
+            }
+        }
         if (canArray()) {
+            if (window(d.selected)) menu.add(label("changeWindow"), this::changeWindow);
             menu.add(label("array"), () -> pattern(false));
             menu.add(label("mirror"), () -> pattern(true));
             menu.add(label("sample"), this::sample);
@@ -236,6 +259,83 @@ final class ITrainsProPane implements ITrainsCategoryPane, ITrainsProStage.Liste
     }
 
     private boolean continuous;
+
+    private static String styleKey(Style style) { return "window." + style.name().toLowerCase(Locale.ROOT); }
+
+    static String windowKey(WindowMotion m) {
+        if (!m.reversed()) return styleKey(m.style());
+        return m.style() == Style.INWARD_TILT ? "window.rescue" : "window.upper";
+    }
+
+    private void windowTypes(int left, Consumer<WindowChoice> pick) {
+        menu = new ProMenu(screen, left, screen.contentY());
+        for (var style : Style.values()) menu.add(label(styleKey(style)), () -> pick.accept(new WindowChoice(style, null)));
+        menu.add(label("window.presets"), () -> windowPresets(left, pick));
+    }
+
+    private void windowPresets(int left, Consumer<WindowChoice> pick) {
+        menu = new ProMenu(screen, left, screen.contentY());
+        for (var p : WindowPreset.values()) {
+            var name = Component.translatable(p.key()).append("  " + Math.round(1000 * p.width()) + "×"
+                    + Math.round(1000 * p.height()) + " mm");
+            menu.add(name, () -> pick.accept(new WindowChoice(p.style(), p)));
+        }
+        menu.add(Component.translatable("gui.back"), () -> windowTypes(left, pick));
+    }
+
+    void changeWindow() {
+        windowTypes(screen.contentX() + viewportWidth - 75, this::applyChoice);
+    }
+
+    void changePreset() {
+        windowPresets(screen.contentX() + viewportWidth - 75, this::applyChoice);
+    }
+
+    private void applyChoice(WindowChoice choice) {
+        var d = draft();
+        if (!existing(d.selected) && choice.preset() == null) {
+            d.motion(m -> WindowMechanics.placementMotion(m, choice.style()).withReversed(false));
+        } else {
+            d.windows(choice::apply);
+        }
+        d.scroll = 0;
+        d.clearInput();
+        changed(true);
+    }
+
+    /** Select any subset. Preview and confirm as one history entry, like an array placement. */
+    private void chooseWindows(List<Edit> windows, Set<UUID> selected, ProMenu previous) {
+        var list = new ProMenu(screen, screen.contentX(), screen.contentY());
+        menu = list;
+        list.add(label("chooseWindowType", selected.size()), () -> {
+            if (selected.isEmpty()) { warn("select"); return; }
+            if (selected.size() > ITrainsLayout.MAX_EDITS) { warn("limit"); return; }
+            windowTypes(screen.contentX(), choice -> {
+                var d = draft();
+                var group = windows.stream().filter(e -> selected.contains(e.beforeSticker().id()))
+                        .map(e -> changeStyle(e, choice)).toList();
+                d.select(group.getFirst());
+                if (group.size() > 1) d.pasted = group;
+                changed(true);
+            });
+        });
+        list.add(label(selected.size() == windows.size() ? "clearWindows" : "allWindows"), () -> {
+            if (selected.size() == windows.size()) selected.clear();
+            else windows.forEach(e -> selected.add(e.beforeSticker().id()));
+            chooseWindows(windows, selected, list);
+        });
+        for (var e : windows) {
+            var cell = e.cell();
+            var id = e.beforeSticker().id();
+            var text = Component.literal(selected.contains(id) ? "✓  " : "    ").append(name(e))
+                    .append("  ·  " + cell.x() + ", " + cell.y() + ", " + cell.z());
+            list.add(text, () -> {
+                if (!selected.add(id)) selected.remove(id);
+                chooseWindows(windows, selected, list);
+            });
+        }
+        if (previous != null) list.keepPosition(previous);
+    }
     private void showObjects() { tool("objects", screen.contentX()); }
 
     private void seating() {
@@ -438,7 +538,8 @@ final class ITrainsProPane implements ITrainsCategoryPane, ITrainsProStage.Liste
                     if (old.array().total() != d.array.total()) return false;
                     Edit e = old.sample().edit();
                     return seat(e) && seat(item) && e.afterSeat().modelId().equals(item.afterSeat().modelId())
-                            || window(e) && window(item) || image(e) && image(item)
+                            || window(e) && window(item) && e.afterSticker().window().motion().style()
+                            == item.afterSticker().window().motion().style() || image(e) && image(item)
                             && e.afterSticker().decal().imageHash().equals(item.afterSticker().decal().imageHash());
                 });
                 recent.addFirst(new Recent(sample, d.array.copy()));
@@ -458,7 +559,8 @@ final class ITrainsProPane implements ITrainsCategoryPane, ITrainsProStage.Liste
 
     private Edit placement(Hit hit) {
         if (layout == null || hit == null) return null;
-        return layout.place(draft().brush, hit.cell(), hit.face(), hit.point(), Screen.hasControlDown());
+        return layout.place(draft().brush, hit.cell(), hit.face(), hit.point(), Screen.hasControlDown(),
+                draft().windowChoice);
     }
 
     @Override
@@ -678,7 +780,7 @@ final class ITrainsProPane implements ITrainsCategoryPane, ITrainsProStage.Liste
             confirm();
             return true;
         }
-        if (d.selected == null || d.deleting) return false;
+        if (d.selected == null || d.deleting || d.windowBatch()) return false;
         if (key == GLFW.GLFW_KEY_DELETE && existing(d.selected)) {
             remove();
             return true;

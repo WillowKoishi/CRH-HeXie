@@ -248,6 +248,20 @@ public final class CarriageBlockSpace implements BlockSpace, VehicleSyncTypes.Ca
         return Collections.unmodifiableCollection(attachmentsById.values());
     }
 
+    /** Updating only the travel of existing sashes leaves cell, attachment and collision topology intact. */
+    public boolean setWindowOpening(UUID id, float inner, float outer) {
+        var old = attachmentsById.get(id);
+        if (old == null || !(old.payload() instanceof StickerAttachmentPayload sticker)
+                || sticker.kind() != StickerAttachmentPayload.Kind.WINDOW) return false;
+        var window = sticker.window();
+        var motion = window.motion().withOpening(false, inner).withOpening(true, outer);
+        if (motion.equals(window.motion())) return false;
+        var updated = new StickerAttachmentPayload(id, sticker.kind(), sticker.faceDir(), sticker.anchorCell(),
+                window.withMotion(motion), sticker.decal(), sticker.revision());
+        attachmentsById.put(id, old.withPayload(updated));
+        return true;
+    }
+
     /** Imported vehicle images may be newer than this world's placement sequence. */
     public long highestDecalLayer() {
         return highestDecalLayer;

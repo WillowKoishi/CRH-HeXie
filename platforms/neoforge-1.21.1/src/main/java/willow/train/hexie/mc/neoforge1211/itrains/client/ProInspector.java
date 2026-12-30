@@ -10,8 +10,12 @@ import java.util.function.IntSupplier;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.components.Tooltip;
+import net.minecraft.network.chat.Component;
 import net.minecraft.util.Mth;
+import willow.train.hexie.base.space.payload.WindowMotion;
+import willow.train.hexie.base.space.payload.WindowMotion.Style;
 import willow.train.hexie.custom.sticker.StickerData.*;
+import willow.train.hexie.custom.sticker.WindowMechanics;
 import willow.train.hexie.mc.neoforge1211.base.client.AquaButton;
 import willow.train.hexie.mc.neoforge1211.base.client.AquaHexColorBox;
 import willow.train.hexie.mc.neoforge1211.base.client.AquaTheme;
@@ -42,9 +46,13 @@ final class ProInspector {
         this.w = w;
         this.h = h;
         visible = Math.max(1, (h - STEP * 2) / STEP);
-        int half = (w - 2) / 2;
-        toggle(x, y, half, "values", !d.pattern, () -> tab(false));
-        toggle(x + half + 2, y, w - half - 2, "array", d.pattern, () -> tab(true));
+        if (d.windowBatch()) {
+            toggle(x, y, w, "batchWindows", true, page::changeWindow);
+        } else {
+            int half = (w - 2) / 2;
+            toggle(x, y, half, "values", !d.pattern, () -> tab(false));
+            toggle(x + half + 2, y, w - half - 2, "array", d.pattern, () -> tab(true));
+        }
         if (d.pattern) arrayFields();
         else properties();
         int lastY = top() + h - 18;
@@ -101,7 +109,8 @@ final class ProInspector {
                 d.typed.getOrDefault(key, format(read.getAsDouble())), 12);
         fields.add(new Field(key, box, read));
         if (d.invalid.contains(key)) box.setTextColor(AquaTheme.AQUA_RED);
-        box.setTooltip(Tooltip.create(label(key).copy().append("  " + format(min) + " … " + format(max))));
+        box.setTooltip(Tooltip.create("hingeHeight".equals(key) ? label("hingeHint")
+                : label(key).copy().append("  " + format(min) + " … " + format(max))));
         box.setFilter(s -> s.matches("-?[0-9]*([.,][0-9]*)?"));
         box.setResponder(text -> {
             if (syncing) return;
@@ -110,6 +119,10 @@ final class ProInspector {
                     .parseDoubleSafe(text.replace(',', '.'), Double.NaN);
             boolean integer = key.equals("rows") || key.equals("cols") || key.equals("opposite");
             boolean valid = v >= min && v <= max && (!integer || v == Math.rint(v));
+            if ("hingeHeight".equals(key)) {
+                float net = WindowMechanics.netHeight(win());
+                valid &= net > 0 && v >= net * .1 - .00005 && v <= net * .9 + .00005;
+            }
             box.setTextColor(valid ? AquaTheme.TEXT_PRIMARY : AquaTheme.AQUA_RED);
             if (!valid) {
                 d.invalid.add(key);
@@ -186,6 +199,42 @@ final class ProInspector {
     }
 
     private WindowParams win() { return d.selected.afterSticker().window(); }
+    private WindowMotion motion() { return win().motion(); }
+
+    private void fixedCorners() {
+        int y = row();
+        if (y >= 0) screen.addWidget(AquaButton.silver(left(), y, w, 16,
+                Component.translatable("gui.hexie.sticker.window.fixedCorners"), b -> {})).active = false;
+    }
+
+    private void windowFields() {
+        var style = motion().style();
+        int y = row();
+        if (y >= 0) toggle(left(), y, w, ITrainsProPane.windowKey(motion()), true, page::changeWindow)
+                .withTooltip(Tooltip.create(label("changeWindow")));
+        y = row();
+        if (y >= 0) toggle(left(), y, w, "window.presets", false, page::changePreset);
+        if (style == Style.INWARD_TILT) {
+            field("hinge", () -> motion().hinge() * 100, 10, 90,
+                    v -> d.motion(m -> m.withHinge((float)(v / 100))));
+            if (!d.windowBatch()) {
+                field("hingeHeight", () -> motion().hinge() * WindowMechanics.netHeight(win()), 0, 16,
+                        v -> d.motion(m -> m.withHinge((float)(v / WindowMechanics.netHeight(win())))));
+            }
+        }
+        if (style != Style.SEALED) {
+            field(style == Style.DOUBLE_LIFT ? "inner" : "opening", () -> motion().inner() * 100, 0, 100,
+                    v -> d.motion(m -> m.withOpening(false, (float)(v / 100))));
+        }
+        if (style == Style.DOUBLE_LIFT) {
+            field("outer", () -> motion().outer() * 100, 0, 100,
+                    v -> d.motion(m -> m.withOpening(true, (float)(v / 100))));
+        }
+        if (style == Style.INWARD_TILT) {
+            option("resetHinge", false, () -> d.motion(m -> m.withHinge(WindowMotion.DEFAULT_HINGE)));
+        }
+        option("flipWindow", motion().inwardPositive(), () -> d.motion(m -> m.withInwardPositive(!m.inwardPositive())));
+    }
     private DecalParams decal() { return d.selected.afterSticker().decal(); }
     private double width() { return image(d.selected) ? decal().width() : win().width(); }
     private double height() { return image(d.selected) ? decal().height() : win().height(); }
@@ -216,6 +265,13 @@ final class ProInspector {
             return;
         }
         boolean pic = image(d.selected);
+        if (!pic) {
+            windowFields();
+            if (d.windowBatch()) {
+                if (motion().style() == Style.DOUBLE_LIFT) fixedCorners();
+                return;
+            }
+        }
         field("width", this::width, .0625, 16, v -> d.size((float)v,
                 (float)(pic && d.lock ? v * height() / width() : height())));
         field("height", this::height, .0625, 16, v -> d.size(
@@ -238,8 +294,12 @@ final class ProInspector {
         } else {
             field("frameWidth", () -> win().frameThickness(), 0, 8, v -> d.windowStyle(win().frameColorRgb(),
                     win().glassColorRgb(), win().glassAlpha(), (float)v, win().cornerRadius()));
-            field("radius", () -> win().cornerRadius(), 0, 8, v -> d.windowStyle(win().frameColorRgb(),
-                    win().glassColorRgb(), win().glassAlpha(), win().frameThickness(), (float)v));
+            if (motion().style() == Style.DOUBLE_LIFT) {
+                fixedCorners();
+            } else {
+                field("radius", () -> win().cornerRadius(), 0, 8, v -> d.windowStyle(win().frameColorRgb(),
+                        win().glassColorRgb(), win().glassAlpha(), win().frameThickness(), (float)v));
+            }
             field("alpha", () -> win().glassAlpha() * 100, 0, 100, v -> d.windowStyle(win().frameColorRgb(),
                     win().glassColorRgb(), (float)v / 100, win().frameThickness(), win().cornerRadius()));
             color("frame", () -> win().frameColorRgb(), rgb -> d.windowStyle(rgb,

@@ -8,9 +8,12 @@ import com.mojang.blaze3d.vertex.ByteBufferBuilder;
 import com.mojang.blaze3d.vertex.DefaultVertexFormat;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexFormat;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.renderer.GameRenderer;
@@ -28,8 +31,11 @@ import org.joml.Vector3f;
 import willow.train.hexie.HexieCore;
 import willow.train.hexie.base.math.Mat4;
 import willow.train.hexie.base.space.payload.BogeyAttachmentPayload;
+import willow.train.hexie.base.space.payload.WindowMotion;
 import willow.train.hexie.base.spatial.model.Cell;
 import willow.train.hexie.base.spatial.model.Vec;
+import willow.train.hexie.custom.sticker.StickerData.StickerEntry;
+import willow.train.hexie.custom.sticker.StickerData.StickerMode;
 import willow.train.hexie.itrains.ITrains3DStageState;
 import willow.train.hexie.itrains.ITrains3DStageState.CarriagePose;
 import willow.train.hexie.itrains.ITrains3DStageState.StageFrame;
@@ -50,6 +56,10 @@ final class ITrainsCarriagePreview implements AutoCloseable {
     private final Set<String> pendingDecals = new HashSet<>();
     private CarriageFlowRenderLayer interior, shell, rails;
     private CarriageFlowRenderLayer dynamicInterior, dynamicShell;
+    private final ITrainsWindowPanels panels = new ITrainsWindowPanels();
+    private final List<StickerEntry> windows;
+    private final Map<UUID, WindowMotion> travel = new HashMap<>();
+    private long lastSample;
     private ITrainsSignLayer interiorSigns, shellSigns;
     private long dynamicRevision = -1;
     private ITrainsProStage.Draft shown = ITrainsProStage.Draft.EMPTY;
@@ -57,6 +67,8 @@ final class ITrainsCarriagePreview implements AutoCloseable {
     ITrainsCarriagePreview(Cell origin, CarriagePreviewWorld world, List<CarriageFlowAssets.Cell> cells,
                            List<BogeyAttachmentPayload> bogeys, ITrains3DStageState state) {
         this.origin = origin;
+        windows = state.currentScene().stickers().stream().map(ITrains3DStageState.StageSticker::entry)
+                .filter(e -> e.mode() == StickerMode.WINDOW).toList();
         try {
             for (var cell : state.currentScene().cells()) {
                 if (cell.payload() != null) {
@@ -65,7 +77,7 @@ final class ITrainsCarriagePreview implements AutoCloseable {
             }
             pendingBodyAssets.removeIf(CustomClientAssetCache.manager()::hasCachedBlob);
             interior = CarriageFlowPreview.bakeBodyLayer(world, cells, bogeys, false);
-            shell = CarriageFlowPreview.bakeBodyLayer(world, cells, bogeys, true);
+            shell = CarriageFlowPreview.bakeBodyLayer(world, panels.capture(world, cells), bogeys, true);
             interiorSigns = ITrainsSignLayer.bake(state.signageSurfaces(false), origin);
             shellSigns = ITrainsSignLayer.bake(state.signageSurfaces(true), origin);
             if (state.hasBogeys()) {
@@ -125,14 +137,24 @@ final class ITrainsCarriagePreview implements AutoCloseable {
     }
 
     private void refreshDynamic(ITrains3DStageState state, ITrainsProStage.Draft draft) {
+        // Other players' opening deltas change only the dynamic layer, never the body fingerprint.
+        long now = System.nanoTime();
+        if (!windows.isEmpty() && (travel.isEmpty() || now - lastSample >= 50_000_000L)) {
+            lastSample = now;
+            var snap = state.currentScene().snapshot();
+            for (var entry : windows) {
+                var current = ITrainsDynamicLayer.travel(snap.running() ? snap.carriageId() : null, entry);
+                if (!current.equals(travel.put(entry.id(), current))) dynamicRevision = -1;
+            }
+        }
         if (dynamicRevision == state.dynamicRevision() && shown.equals(draft)) return;
         if (shown.edits().isEmpty() && draft.edits().isEmpty()
                 && !state.hasDraggableItems() && state.currentScene().stickers().isEmpty()) return;
         pendingDecals.clear();
-        CarriageFlowRenderLayer nextInterior = ITrainsDynamicLayer.bake(state, false, origin, pendingDecals, draft);
+        CarriageFlowRenderLayer nextInterior = ITrainsDynamicLayer.bake(state, false, origin, pendingDecals, draft, panels, travel);
         CarriageFlowRenderLayer nextShell;
         try {
-            nextShell = ITrainsDynamicLayer.bake(state, true, origin, pendingDecals, draft);
+            nextShell = ITrainsDynamicLayer.bake(state, true, origin, pendingDecals, draft, panels, travel);
         } catch (RuntimeException e) {
             nextInterior.close();
             throw e;
@@ -195,6 +217,7 @@ final class ITrainsCarriagePreview implements AutoCloseable {
             Matrix4f lifted = new Matrix4f(transform)
                     .translate(0, (1 - visibility) * (float) ITrains3DStageState.SHELL_LIFT_HEIGHT, 0);
             shell.drawNative(lifted);
+            panels.draw(lifted);
             shellSigns.draw(lifted);
             if (dynamicShell != null) dynamicShell.drawNative(lifted);
         });
@@ -228,6 +251,7 @@ final class ITrainsCarriagePreview implements AutoCloseable {
     }
 
     @Override public void close() {
+        panels.close();
         if (rails != null) rails.close();
         if (dynamicShell != null) dynamicShell.close();
         if (dynamicInterior != null) dynamicInterior.close();

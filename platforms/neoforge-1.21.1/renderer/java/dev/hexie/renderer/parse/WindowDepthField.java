@@ -148,7 +148,7 @@ record WindowDepthField(List<Cap> entries, List<Cap> exits, double minEntry, dou
         return fallback;
     }
 
-    private double entryDepthAt(UV p) {
+    double entryDepthAt(UV p) {
         double d = frontDepth(entries, p);
         return Double.isFinite(d) ? d
                 : nearestDepth(entries, p, Double.NEGATIVE_INFINITY, Double.POSITIVE_INFINITY, minEntry);

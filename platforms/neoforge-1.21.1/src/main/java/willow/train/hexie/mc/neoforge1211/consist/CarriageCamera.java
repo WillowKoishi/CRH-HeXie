@@ -58,12 +58,14 @@ public final class CarriageCamera {
     public static synchronized void install() {
         if (installed) return;
         installed = true;
+        WindowLeanCamera.install();
         NeoForge.EVENT_BUS.addListener(CarriageCamera::beforeFrame);
         NeoForge.EVENT_BUS.addListener(EventPriority.LOWEST, CarriageCamera::angles);
         NeoForge.EVENT_BUS.addListener(EventPriority.HIGHEST, CarriageCamera::afterCameraSetup);
     }
 
     public static void clear() {
+        WindowLeanCamera.clear();
         clearTrack();
         pendingCamera = null;
         standingOffset = Vec3.ZERO;
@@ -205,15 +207,18 @@ public final class CarriageCamera {
         Camera camera = event.getCamera();
         Entity entity = camera.getEntity();
         float partial = (float) event.getPartialTick();
+        if (rider != null && entity == rider && facing != null) {
+            event.setYaw(facing.yawDeg()); event.setPitch(facing.pitchDeg()); event.setRoll(facing.rollDeg());
+        }
         if (camera == event.getRenderer().getMainCamera()) {
             standingOffset = (entity instanceof Player player)
                     ? ClientCarriagePhysicsController.renderOffset(player, partial) : Vec3.ZERO;
-            pendingCamera = (!standingOffset.equals(Vec3.ZERO) || (entity == rider && cab != null && cabEye != null)) ? camera : null;
+            boolean leaning = WindowLeanCamera.angles(event);
+            pendingCamera = (leaning || !standingOffset.equals(Vec3.ZERO)
+                    || (entity == rider && cab != null && cabEye != null)) ? camera : null;
             panorama = pendingCamera != null && event.getRenderer().isPanoramicMode();
             if (panorama) event.getRenderer().setPanoramicMode(false);
         }
-        if (rider == null || entity != rider || facing == null) return;
-        event.setYaw(facing.yawDeg()); event.setPitch(facing.pitchDeg()); event.setRoll(facing.rollDeg());
     }
 
     private static void afterCameraSetup(ViewportEvent.ComputeFov event) {
@@ -224,8 +229,9 @@ public final class CarriageCamera {
         boolean wasSubmerged = hasFluidFov(camera);
         CameraAccessor accessor = (CameraAccessor) camera;
         if (!standingOffset.equals(Vec3.ZERO)) accessor.hexie$setPosition(camera.getPosition().add(standingOffset));
-        Vec3 cabAdjusted = position(camera.getEntity(), camera.isDetached(), camera.getPartialTickTime(), camera.getPosition());
-        if (!cabAdjusted.equals(camera.getPosition())) accessor.hexie$setPosition(cabAdjusted);
+        Vec3 eye = position(camera.getEntity(), camera.isDetached(), camera.getPartialTickTime(), camera.getPosition());
+        Vec3 adjusted = WindowLeanCamera.position(eye);
+        if (!adjusted.equals(camera.getPosition())) accessor.hexie$setPosition(adjusted);
         if (panorama) {
             event.setFOV(90.0);
         } else if (wasSubmerged != hasFluidFov(camera)) {

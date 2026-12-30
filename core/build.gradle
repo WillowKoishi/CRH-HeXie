@@ -29,3 +29,23 @@ tasks.withType(JavaCompile).configureEach {
 repositories {
     mavenCentral()
 }
+
+// Standalone Java 17 checks run without a game runtime or an external test framework.
+def windowChecks = tasks.register('windowChecks', JavaExec) {
+    group = 'verification'
+    description = 'Verify window persistence, tool edits, aperture geometry and passenger camera paths.'
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'willow.train.hexie.custom.sticker.WindowChecks'
+    // The JDK 17 Windows launcher corrupts a Unicode absolute classpath. Keep --release 17
+    // for compilation and run checks with the same JVM that runs the build.
+    javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.current() }
+    enableAssertions = true
+}
+tasks.named('test') {
+    // These have plain main entry points instead of JUnit annotations.
+    exclude 'willow/train/hexie/custom/sticker/WindowChecks.class',
+            'willow/train/hexie/custom/sticker/WindowLeanPathTest.class',
+            'willow/train/hexie/custom/sticker/WindowSashMeshTest.class'
+    dependsOn windowChecks
+}

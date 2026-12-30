@@ -241,7 +241,8 @@ public final class CellPayloadBinaryCodec {
         int tag = in.readUnsignedByte();
         try {
             return switch (tag) {
-                case AttachmentPayload.TAG_STICKER -> readStickerAttachment(in);
+                case AttachmentPayload.TAG_STICKER -> readStickerAttachment(in, false);
+                case AttachmentPayload.TAG_WINDOW_MOTION -> readStickerAttachment(in, true);
                 case AttachmentPayload.TAG_DECAL_FRAGMENT -> readFragment(in, false);
                 case AttachmentPayload.TAG_LAYERED_DECAL_FRAGMENT -> readFragment(in, true);
                 case AttachmentPayload.TAG_SIGNAGE -> readSignageAttachment(in);
@@ -1207,6 +1208,15 @@ public final class CellPayloadBinaryCodec {
         out.writeFloat(w.height());
         out.writeFloat(w.offsetU());
         out.writeFloat(w.offsetV());
+        if (s.typeTag() == AttachmentPayload.TAG_WINDOW_MOTION) {
+            WindowMotion m = w.motion();
+            out.writeByte(m.style().ordinal());
+            out.writeFloat(m.inner());
+            out.writeFloat(m.outer());
+            out.writeFloat(m.hinge());
+            out.writeBoolean(m.inwardPositive());
+            out.writeBoolean(m.reversed());
+        }
         DecalParams d = s.decal();
         writeUtf(out, d.imageHash(), 512);
         out.writeFloat(d.width());
@@ -1222,7 +1232,8 @@ public final class CellPayloadBinaryCodec {
         return switch (in.readUnsignedByte()) {
             case AttachmentPayload.TAG_DECAL_FRAGMENT -> readFragment(in, false);
             case AttachmentPayload.TAG_LAYERED_DECAL_FRAGMENT -> readFragment(in, true);
-            case AttachmentPayload.TAG_STICKER -> readStickerAttachment(in);
+            case AttachmentPayload.TAG_STICKER -> readStickerAttachment(in, false);
+            case AttachmentPayload.TAG_WINDOW_MOTION -> readStickerAttachment(in, true);
             default -> throw new IOException("Expected sticker payload");
         };
     }
@@ -1264,7 +1275,7 @@ public final class CellPayloadBinaryCodec {
                 WindowParams.DEFAULT, decal, revision, patch);
     }
 
-    private static StickerAttachmentPayload readStickerAttachment(DataInput in) throws IOException {
+    private static StickerAttachmentPayload readStickerAttachment(DataInput in, boolean hasMotion) throws IOException {
         UUID id = new UUID(in.readLong(), in.readLong());
         Kind kind = readEnumUnchecked(in, Kind.class, "StickerAttachmentPayload.Kind");
         Face faceDir = readEnumUnchecked(in, Face.class, "Face");
@@ -1272,6 +1283,10 @@ public final class CellPayloadBinaryCodec {
         WindowParams window = new WindowParams(
                 in.readInt(), in.readInt(), in.readFloat(), in.readFloat(), in.readFloat(),
                 in.readFloat(), in.readFloat(), in.readFloat(), in.readFloat());
+        if (hasMotion) {
+            window = window.withMotion(new WindowMotion(readEnumUnchecked(in, WindowMotion.Style.class, "WindowStyle"),
+                    in.readFloat(), in.readFloat(), in.readFloat(), in.readBoolean(), in.readBoolean()));
+        }
         DecalParams decal = new DecalParams(
                 readUtf(in, 512), in.readFloat(), in.readFloat(), in.readFloat(),
                 in.readFloat(), in.readFloat());
