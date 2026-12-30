@@ -183,7 +183,7 @@ final class CarriageFlowModels {
                 : "";
     }
 
-    private static Matrix4f toJoml(Mat4 mat) {
+    static Matrix4f toJoml(Mat4 mat) {
         double[] d = mat.toColumnMajor();
         return new Matrix4f(
                 (float) d[0],  (float) d[1],  (float) d[2],  (float) d[3],

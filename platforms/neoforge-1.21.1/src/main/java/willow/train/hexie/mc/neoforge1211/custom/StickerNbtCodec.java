@@ -11,6 +11,7 @@ import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.Tag;
 import net.minecraft.network.FriendlyByteBuf;
+import willow.train.hexie.base.space.payload.LayoutMember;
 import willow.train.hexie.base.space.payload.StickerAttachmentPayload;
 import willow.train.hexie.base.space.payload.WindowMotion;
 import willow.train.hexie.custom.protocol.CustomBinaryCodec;
@@ -117,6 +118,7 @@ public final class StickerNbtCodec {
         tag.put("Window", saveWindow(e.window()));
         tag.put("Decal", saveDecal(e.decal()));
         tag.putLong("Revision", e.revision());
+        if (e.member() != null) tag.putString("LayoutMember", e.member().encode());
         return tag;
     }
 
@@ -137,7 +139,8 @@ public final class StickerNbtCodec {
                 mode,
                 loadWindow(src.getCompound("Window")),
                 loadDecal(src.getCompound("Decal")),
-                src.getLong("Revision"));
+                src.getLong("Revision"), null,
+                mode == StickerMode.WINDOW ? LayoutMember.fromSave(src.getString("LayoutMember")) : null);
     }
 
     /** Encodes a Z0 SSOT {@link StickerAttachmentPayload} into the exact {@code StickerEntry} compound tag. */
@@ -206,6 +209,9 @@ public final class StickerNbtCodec {
         buf.writeFloat(d.offsetU());
         buf.writeFloat(d.offsetV());
         buf.writeVarLong(e.revision());
+        if (e.mode() == StickerMode.WINDOW) {
+            buf.writeUtf(e.member() == null ? "" : e.member().encode(), LayoutMember.MAX_ENCODED_LENGTH);
+        }
     }
 
     public static StickerEntry readBuf(FriendlyByteBuf buf) {
@@ -223,6 +229,7 @@ public final class StickerNbtCodec {
                 buf.readFloat(), buf.readFloat(), buf.readFloat());
         long rev = buf.readVarLong();
         return new StickerEntry(id, NeoForgeLevelBlockSpace.toCell(pos), NeoForgeLevelBlockSpace.toFace(dir),
-                mode, w, d, rev);
+                mode, w, d, rev, null,
+                mode == StickerMode.WINDOW ? LayoutMember.fromSave(buf.readUtf(LayoutMember.MAX_ENCODED_LENGTH)) : null);
     }
 }

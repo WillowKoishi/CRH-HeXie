@@ -8,6 +8,7 @@ import java.util.Set;
 import java.util.UUID;
 import willow.train.hexie.base.asset.AssetHash;
 import willow.train.hexie.base.space.payload.DecalFragment;
+import willow.train.hexie.base.space.payload.LayoutMember;
 import willow.train.hexie.base.space.payload.StickerAttachmentPayload;
 import willow.train.hexie.base.space.payload.WindowMotion;
 import willow.train.hexie.base.spatial.StickerFootprint;
@@ -246,8 +247,14 @@ public final class StickerData {
             WindowParams window,
             DecalParams decal,
             long revision,
-            DecalFragment fragment
+            DecalFragment fragment,
+            LayoutMember member
     ) {
+        public StickerEntry(UUID id, Cell anchorCell, Face facing, StickerMode mode, WindowParams window,
+                            DecalParams decal, long revision, DecalFragment fragment) {
+            this(id, anchorCell, facing, mode, window, decal, revision, fragment, null);
+        }
+
         public StickerEntry(UUID id, Cell anchorCell, Face facing, StickerMode mode, WindowParams window,
                             DecalParams decal, long revision) {
             this(id, anchorCell, facing, mode, window, decal, revision, null);
@@ -261,6 +268,12 @@ public final class StickerData {
             window = window == null ? WindowParams.DEFAULT : window;
             decal = decal == null ? DecalParams.DEFAULT : decal;
             if (fragment != null && mode != StickerMode.DECAL) throw new IllegalArgumentException("Fragment on window");
+            if (member != null && mode != StickerMode.WINDOW) throw new IllegalArgumentException("Layout member on decal");
+        }
+
+        public StickerEntry withMember(LayoutMember next) {
+            if (Objects.equals(member, next)) return this;
+            return new StickerEntry(id, anchorCell, facing, mode, window, decal, revision, fragment, next);
         }
 
         public AnchorKey anchorKey() {
@@ -268,7 +281,7 @@ public final class StickerData {
         }
 
         public StickerEntry withWindow(WindowParams next) {
-            return new StickerEntry(id, anchorCell, facing, StickerMode.WINDOW, next, decal, revision + 1L);
+            return new StickerEntry(id, anchorCell, facing, StickerMode.WINDOW, next, decal, revision + 1L, null, member);
         }
 
         public StickerEntry withDecal(DecalParams next) {
@@ -276,7 +289,7 @@ public final class StickerData {
         }
 
         public StickerEntry withAnchorCell(Cell nextAnchorCell) {
-            return new StickerEntry(id, nextAnchorCell, facing, mode, window, decal, revision, fragment);
+            return new StickerEntry(id, nextAnchorCell, facing, mode, window, decal, revision, fragment, member);
         }
 
         public StickerEntry withNewId(UUID nextId) {
@@ -284,7 +297,7 @@ public final class StickerData {
         }
 
         public StickerEntry withRevision(long nextRevision) {
-            return new StickerEntry(id, anchorCell, facing, mode, window, decal, nextRevision, fragment);
+            return new StickerEntry(id, anchorCell, facing, mode, window, decal, nextRevision, fragment, member);
         }
 
         /** Returns the decal image hash referenced by this entry when in {@link StickerMode#DECAL} mode. */
@@ -339,7 +352,7 @@ public final class StickerData {
                     anchorCell,
                     window.toPayload(),
                     decal.toPayload(),
-                    revision, fragment);
+                    revision, fragment, member);
         }
 
         /** Lossless conversion from Z0 {@link StickerAttachmentPayload}. */
@@ -352,7 +365,7 @@ public final class StickerData {
                     StickerMode.fromPayloadKind(payload.kind()),
                     WindowParams.fromPayload(payload.window()),
                     DecalParams.fromPayload(payload.decal()),
-                    payload.revision(), payload.fragment());
+                    payload.revision(), payload.fragment(), payload.member());
         }
 
         /** Maps this sticker directly into API-6 Channel F ({@link OpeningCutoutSubmission}). */

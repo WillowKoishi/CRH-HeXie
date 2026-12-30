@@ -49,6 +49,11 @@ public final class NeoForgeCustomRegistries {
             "free_place", () -> new FreePlaceBlock(BlockBehaviour.Properties.of()
                     .mapColor(MapColor.NONE).strength(1.5f, 3.0f).sound(SoundType.STONE).noOcclusion().dynamicShape().forceSolidOn()));
 
+    public static final DeferredBlock<FreePlaceBlock> FREE_PLACE_LUGGAGE_RACK = BLOCKS.register(
+            FreePlaceModel.LUGGAGE_RACK.blockId().path(), () -> new FreePlaceBlock(BlockBehaviour.Properties.of()
+                    .mapColor(MapColor.METAL).strength(1.5f, 3.0f).sound(SoundType.METAL),
+                    FreePlaceModel.ID_LUGGAGE_RACK));
+
     public static final DeferredBlock<FreePaintPanelBlock> FREE_PAINT_PANEL = BLOCKS.register(
             "free_paint_panel", () -> new FreePaintPanelBlock(BlockBehaviour.Properties.of()
                     .mapColor(MapColor.METAL).strength(1.5f, 3.0f).sound(SoundType.METAL).noOcclusion().dynamicShape().forceSolidOn()));
@@ -80,6 +85,10 @@ public final class NeoForgeCustomRegistries {
 
     public static final DeferredItem<FreePlaceItem> FREE_PLACE_SOFT_SEAT = ITEMS.register(
             "free_place_soft_seat", () -> new FreePlaceItem(FREE_PLACE.get(), FreePlaceModel.SOFT_SEAT, new Item.Properties()));
+
+    public static final DeferredItem<FreePlaceItem> FREE_PLACE_LUGGAGE_RACK_ITEM = ITEMS.register(
+            FreePlaceModel.LUGGAGE_RACK.itemId().path(),
+            () -> new FreePlaceItem(FREE_PLACE_LUGGAGE_RACK.get(), FreePlaceModel.LUGGAGE_RACK, new Item.Properties()));
 
     public static final DeferredItem<FreePaintPanelBlockItem> FREE_PAINT_PANEL_ITEM = ITEMS.register(
             "free_paint_panel", () -> new FreePaintPanelBlockItem(FREE_PAINT_PANEL.get(), new Item.Properties()));
@@ -135,6 +144,7 @@ public final class NeoForgeCustomRegistries {
     public static List<Block> freePlaceBlocks() {
         Set<Block> valid = new LinkedHashSet<>();
         valid.add(FREE_PLACE.get());
+        valid.add(FREE_PLACE_LUGGAGE_RACK.get());
         for (Supplier<? extends Block> s : EXTRA_FREE_PLACE_BLOCKS) {
             Block b = s.get();
             if (b != null) valid.add(b);
@@ -146,12 +156,7 @@ public final class NeoForgeCustomRegistries {
 
     public static final DeferredHolder<BlockEntityType<?>, BlockEntityType<FreePlaceBlockEntity>> FREE_PLACE_BE =
             BLOCK_ENTITIES.register("free_place", () -> {
-                Set<Block> valid = new LinkedHashSet<>();
-                valid.add(FREE_PLACE.get());
-                for (Supplier<? extends Block> s : EXTRA_FREE_PLACE_BLOCKS) {
-                    Block b = s.get();
-                    if (b != null) valid.add(b);
-                }
+                Set<Block> valid = new LinkedHashSet<>(freePlaceBlocks());
                 for (Block b : BuiltInRegistries.BLOCK) {
                     if (b instanceof FreePlaceBlock) {
                         valid.add(b);

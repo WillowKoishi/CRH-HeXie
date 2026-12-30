@@ -95,6 +95,10 @@ public record AttachmentData(UUID attachmentId, BlockId kind, AttachmentPayload 
     /** A copy gets fresh attachment ids and a single fresh id per original multi-owner decal. */
     public AttachmentData copy(java.util.Map<UUID, UUID> placements) {
         AttachmentData result = withId(UUID.randomUUID());
+        if (payload instanceof StickerAttachmentPayload original && original.member() != null) {
+            var sticker = (StickerAttachmentPayload) result.payload;
+            return result.withPayload(sticker.withMember(original.member().copy(placements)));
+        }
         if (result.payload instanceof StickerAttachmentPayload sticker && sticker.fragment() != null) {
             return result.withPayload(sticker.copyPlacement(placements));
         }

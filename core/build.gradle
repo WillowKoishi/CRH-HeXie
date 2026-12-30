@@ -10,6 +10,14 @@ sourceSets.main.java {
     exclude 'willow/train/hexie/world/blockinteract/CRH1CabDoorButton.java'
 }
 
+// Supply the authored Blockbench geometry to both the headless core and the client.
+// A change to the source model invalidates the mesh without a second hand-edited copy.
+tasks.named('processResources') {
+    from(rootProject.file('resources/core-generated/assets/hexie/models/block/lead_beyond/ceilin_shelf.json')) {
+        into 'willow/train/hexie/custom/freeplace'
+    }
+}
+
 java {
     toolchain {
         // Java 17 bytecode ensures compatibility with both MC 1.20.1 Forge and MC 1.21.1 NeoForge.
@@ -42,10 +50,23 @@ def windowChecks = tasks.register('windowChecks', JavaExec) {
     javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.current() }
     enableAssertions = true
 }
+def luggageRackChecks = tasks.register('luggageRackChecks', JavaExec) {
+    group = 'verification'
+    description = 'Verify rack placement, picking, live cell updates and cargo transfer.'
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'willow.train.hexie.custom.freeplace.LuggageRackChecks'
+    javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.current() }
+    enableAssertions = true
+}
 tasks.named('test') {
     // These have plain main entry points instead of JUnit annotations.
     exclude 'willow/train/hexie/custom/sticker/WindowChecks.class',
             'willow/train/hexie/custom/sticker/WindowLeanPathTest.class',
             'willow/train/hexie/custom/sticker/WindowSashMeshTest.class'
-    dependsOn windowChecks
+    exclude '**/LuggageRackChecks.class', '**/LuggageRackPlacementChecks.class',
+            '**/LuggageRackMeshChecks*.class',
+            '**/ITrainsRackLayoutTest.class', '**/RackCargoChecks.class',
+            '**/ITrainsCabinLayoutTest.class', '**/ITrainsCutawayChecks.class', '**/LayoutMemberChecks.class'
+    dependsOn windowChecks, luggageRackChecks
 }

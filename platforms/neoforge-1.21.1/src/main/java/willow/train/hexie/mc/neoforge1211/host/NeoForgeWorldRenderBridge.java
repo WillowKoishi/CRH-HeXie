@@ -62,6 +62,8 @@ import willow.train.hexie.base.spatial.model.Vec;
 import willow.train.hexie.custom.CustomSceneEmitter;
 import willow.train.hexie.custom.asset.CustomClientAssetManager.AssetChanges;
 import willow.train.hexie.custom.freeplace.FreePlaceConfig;
+import willow.train.hexie.custom.freeplace.FreePlaceModel;
+import willow.train.hexie.custom.freeplace.LuggageRackMesh;
 import willow.train.hexie.custom.paint.FreePaintConfigs.OmniConfig;
 import willow.train.hexie.custom.paint.FreePaintConfigs.PanelConfig;
 import willow.train.hexie.custom.paint.FreePaintConfigs.RoofConfig;
@@ -1863,8 +1865,16 @@ public final class NeoForgeWorldRenderBridge {
         RenderSubmission.Builder pb = RenderSubmission.builder(RenderSubmission.SOURCE_PREVIEW, tickCounter, 0.0f);
         FreePlaceConfig cfg = preview.config();
         long rev = Math.max(1L, Objects.hash(cfg, preview.placePos()));
+        String geometry = "block:" + cfg.model().blockId();
+        if (cfg.model() == FreePlaceModel.LUGGAGE_RACK) {
+            var mesh = LuggageRackMesh.of(cfg.rackProfile());
+            geometry = LuggageRackMesh.GHOST_ID;
+            rev = Integer.toUnsignedLong(Objects.hash(cfg, preview.placePos())) + 1;
+            long shape = Integer.toUnsignedLong(mesh.geometryId().hashCode()) + 1;
+            pb.addProceduralMesh(ProceduralMeshSpec.temporary(geometry, shape, mesh.triangles()));
+        }
         pb.addGroup(CustomSceneEmitter.buildFreePlaceGhostFrame(GROUP_GHOST_PREVIEW, rev,
-                preview.corePreview().placeCell(), cfg, "block:" + cfg.model().blockId()));
+                preview.corePreview().placeCell(), cfg, geometry));
         pb.addGizmoOverlay(preview.gridSnap()
                 ? FreePlaceClientController.buildGrid16Gizmo(GIZMO_FREEPLACE_GRID, preview)
                 : new GizmoOverlaySubmission(GIZMO_FREEPLACE_GRID, ActionGroupFrame.ROOT_PARENT, RenderPose.IDENTITY, List.of()));
@@ -1977,6 +1987,12 @@ public final class NeoForgeWorldRenderBridge {
         pb.addGizmoOverlay(new GizmoOverlaySubmission(GIZMO_FREEPLACE_GRID, ActionGroupFrame.ROOT_PARENT, RenderPose.IDENTITY, List.of()));
         HexieCore.renderer().submit(blockFrame(targetPos).attach(pb.build()));
         previewActive = true;
+    }
+
+    /** Real mesh contact in the supporting block's storage frame, including Sable plots. */
+    public static BlockHitResult pickRackSurface(Minecraft mc, float partial) {
+        var bridge = activeInstance;
+        return bridge == null || bridge.imageTool == null ? null : bridge.imageTool.pickRackSurface(mc, partial);
     }
 
     public static boolean confirmImageProjection() {

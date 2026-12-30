@@ -34,6 +34,7 @@ import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.SoundType;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.phys.Vec3;
 import net.neoforged.neoforge.common.NeoForge;
 import net.neoforged.neoforge.event.entity.player.PlayerEvent;
 import net.neoforged.neoforge.event.server.ServerStoppingEvent;
@@ -125,6 +126,7 @@ import willow.train.hexie.custom.sticker.StickerData.StickerMode;
 import willow.train.hexie.custom.sticker.StickerImageRecovery;
 import willow.train.hexie.custom.sticker.StickerImageValidation;
 import willow.train.hexie.custom.workbench.WorkbenchModels.SceneConfig;
+import willow.train.hexie.mc.neoforge1211.compat.SableCompatHooks;
 import willow.train.hexie.mc.neoforge1211.consist.NeoForgeConsistRuntimeBridge;
 import willow.train.hexie.mc.neoforge1211.network.PacketBuffers;
 import willow.train.hexie.mc.neoforge1211.world.NeoForgeHexieServerState;
@@ -1217,7 +1219,7 @@ public final class CustomNetworkHandlers {
 
         StickerUpsertMsg msg = decodeSafe(player, "STICKER_UPSERT_C2S", payload, CustomBinaryCodec::decodeStickerUpsert);
         if (msg == null) return;
-        StickerEntry entry = msg.entry();
+        StickerEntry entry = msg.entry().withMember(null);
         if (!hasWindowTool(player, entry)) return;
         if (entry.mode() == StickerMode.DECAL && entry.decal().hasImage()
                 && !StickerServerStore.hasImage(entry.decal().imageHash())) {
@@ -1523,7 +1525,7 @@ public final class CustomNetworkHandlers {
                 player, "CARRIAGE_STICKER_UPSERT_C2S", payload, CustomBinaryCodec::decodeCarriageStickerUpsert);
         if (msg == null) return;
 
-        StickerEntry entry = msg.entry();
+        StickerEntry entry = msg.entry().withMember(null);
         if (!hasWindowTool(player, entry)) return;
         if (entry.mode() == StickerMode.DECAL) {
             byte[] pngBytes = msg.optionalDecalPng();
@@ -1813,7 +1815,7 @@ public final class CustomNetworkHandlers {
         ServerLevel level = player.serverLevel();
         BlockPos pos = NeoForgeLevelBlockSpace.toBlockPos(cell);
         if (!level.isLoaded(pos) || !level.mayInteract(player, pos)) return false;
-        double distSq = player.distanceToSqr(pos.getX() + 0.5, pos.getY() + 0.5, pos.getZ() + 0.5);
+        double distSq = SableCompatHooks.logicalDistanceSquared(level, player.position(), pos, Vec3.atCenterOf(pos));
         return CustomNetOps.isWithinReachSq(distSq, maxReachSq);
     }
 

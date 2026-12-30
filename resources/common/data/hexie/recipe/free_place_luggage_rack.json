@@ -1,0 +1,9 @@
+{
+  "type": "minecraft:crafting_shapeless",
+  "category": "misc",
+  "ingredients": [
+    {"item": "minecraft:iron_bars"},
+    {"item": "minecraft:iron_ingot"}
+  ],
+  "result": {"id": "hexie:free_place_luggage_rack", "count": 1}
+}

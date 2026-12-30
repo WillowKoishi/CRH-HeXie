@@ -93,6 +93,12 @@ public final class ITrainsOverview3DStageAdapter implements AutoCloseable {
             ".......", "#######", ".#####.", "..###..", "...#...", ".......", ".#####."};
     private static final String[] ICON_RESET = {
             "..###..", ".#...#.", "#....#.", "#...###", "#....#.", ".#.....", "..###.."};
+    private static final String[] ICON_NEAR = {
+            "...###.", ".....#.", "..#..#.", ".....#.", ".##..#.", ".##..#.", "#######"};
+    private static final String[] ICON_OPPOSITE = {
+            "..#....", ".#####.", "..#...#", "#.....#", "#...#..", ".#####.", "....#.."};
+    private static final String[] ICON_RACK = {
+            ".......", ".##.##.", ".##.##.", "#######", "#.....#", ".......", "......."};
 
     private record RawCell(
             Cell cell,
@@ -339,6 +345,15 @@ public final class ITrainsOverview3DStageAdapter implements AutoCloseable {
             gui.renderTooltip(ctx.font(), Component.translatable(ITrains3DStageState.HINT_RESET_VIEW), mouseX, mouseY);
             return;
         }
+        if (ctrl >= 2) {
+            String key = switch (ctrl) {
+                case 2 -> pro.near() ? "view.outside" : "view.near";
+                case 3 -> "view.opposite";
+                default -> "layer.racks";
+            };
+            gui.renderTooltip(ctx.font(), Component.translatable("gui.hexie.itrains.pro." + key), mouseX, mouseY);
+            return;
+        }
 
         Optional<TooltipSpec> tipSpec = stageState.hoverTooltip();
         if (tipSpec.isPresent()) {
@@ -392,7 +407,7 @@ public final class ITrainsOverview3DStageAdapter implements AutoCloseable {
         int ctrl = controlAt(mouseX, mouseY);
         if (ctrl == 0) {
             if (stageState.hasShellBlocks()) {
-                stageState.toggleShellCutaway(nowSeconds());
+                pro.toggleShell(nowSeconds());
                 activePopup = null;
                 dragMovedPastSlop = false;
                 playClickSound();
@@ -401,6 +416,13 @@ public final class ITrainsOverview3DStageAdapter implements AutoCloseable {
         }
         if (ctrl == 1) {
             stageState.startResetCamera(nowSeconds());
+            playClickSound();
+            return true;
+        }
+        if (ctrl >= 2) {
+            if (ctrl == 2) pro.view(pro.near() ? ITrainsProStage.View.OUTSIDE : ITrainsProStage.View.NEAR);
+            else if (ctrl == 3) pro.view(ITrainsProStage.View.OPPOSITE);
+            else pro.toggle(ITrainsProStage.Layer.RACKS);
             playClickSound();
             return true;
         }
@@ -830,7 +852,7 @@ public final class ITrainsOverview3DStageAdapter implements AutoCloseable {
             finalCells.add(new StageCell(
                     pre.localCell(), pre.blockId(), pre.properties(), pre.rootCell(),
                     pre.payload(), shell, pre.localShapeBoxes(), pre.editableCategories(),
-                    pre.displayName(), pre.markingGeo()));
+                    pre.displayName(), pre.markingGeo(), PanelExtensionBridge.definitionOf(root.mcState()).extension()));
             if (!pre.isFreePlace()) {
                 bodyCells.add(new CarriageFlowAssets.Cell(relativePos(rc.cell(), origin), rc.mcState(), tags.get(rc.cell()), shell));
             }
@@ -879,6 +901,12 @@ public final class ITrainsOverview3DStageAdapter implements AutoCloseable {
 
         int resetBtnX = resetButtonX();
         drawMiniControl(gui, resetBtnX, btnY, hoveredCtrl == 1, false, true, ICON_RESET);
+        if (pro.enabled()) {
+            if (hasControl(2)) drawMiniControl(gui, extraX(2), btnY, hoveredCtrl == 2, pro.near(), true, ICON_NEAR);
+            if (hasControl(3)) drawMiniControl(gui, extraX(3), btnY, hoveredCtrl == 3, false, true, ICON_OPPOSITE);
+            if (hasControl(4)) drawMiniControl(gui, extraX(4), btnY, hoveredCtrl == 4,
+                    !pro.shown(ITrainsProStage.Layer.RACKS), true, ICON_RACK);
+        }
 
         String hudStr;
         int hudBg;
@@ -1054,6 +1082,9 @@ public final class ITrainsOverview3DStageAdapter implements AutoCloseable {
         return resetButtonX() - CTRL_SIZE - CTRL_GAP;
     }
 
+    private int extraX(int ctrl) { return resetButtonX() - ctrl * (CTRL_SIZE + CTRL_GAP); }
+    private boolean hasControl(int ctrl) { return extraX(ctrl) >= viewX + 4; }
+
     private int controlAt(double mx, double my) {
         int by = controlButtonY();
         if (my < by || my >= by + CTRL_SIZE) return -1;
@@ -1061,6 +1092,9 @@ public final class ITrainsOverview3DStageAdapter implements AutoCloseable {
         if (mx >= sx && mx < sx + CTRL_SIZE) return 0;
         int rx = resetButtonX();
         if (mx >= rx && mx < rx + CTRL_SIZE) return 1;
+        if (pro.enabled()) for (int i=2;i<=4;i++) {
+            if (hasControl(i) && mx >= extraX(i) && mx < extraX(i)+CTRL_SIZE) return i;
+        }
         return -1;
     }
 

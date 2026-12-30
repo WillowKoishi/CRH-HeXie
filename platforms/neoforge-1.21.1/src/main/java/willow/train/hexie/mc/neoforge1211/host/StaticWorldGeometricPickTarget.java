@@ -56,6 +56,8 @@ import willow.train.hexie.mc.neoforge1211.signage.PanelAttachmentSurface;
 import willow.train.hexie.mc.neoforge1211.signage.PanelDisplayMount;
 import willow.train.hexie.mc.neoforge1211.signage.PassengerDisplayPanel;
 import willow.train.hexie.mc.neoforge1211.world.NeoForgeLevelBlockSpace;
+import willow.train.hexie.mc.neoforge1211.custom.FreePlaceBlock;
+import willow.train.hexie.mc.neoforge1211.custom.FreePlaceItem;
 import willow.train.hexie.render.GizmoOverlaySubmission;
 import willow.train.hexie.render.RenderPose;
 import willow.train.hexie.traincontrol.cab.DrivingConsoleVisualEmitter.ConsoleKind;
@@ -124,7 +126,7 @@ public final class StaticWorldGeometricPickTarget implements PickableTarget {
             }
             return hitSq <= vanillaSq + 1.0e-4;
         }
-        if ((hit.part() != PickSubPart.DEFAULT || "coupler".equals(hit.kind()))
+        if ((hit.part() != PickSubPart.DEFAULT || "coupler".equals(hit.kind()) || "luggage_rack".equals(hit.kind()))
                 && vanilla instanceof BlockHitResult bhr
                 && bhr.getBlockPos().equals(hit.targetPos())) {
             return true;
@@ -218,23 +220,25 @@ public final class StaticWorldGeometricPickTarget implements PickableTarget {
                 && !level.dimension().location().toString().equals(query.dimensionId())) {
             return Optional.empty();
         }
-        // Client-driven placement tools (随心贴 / 随心放) must not be hijacked by oversized geometric picking.
-        if (mc.player != null && isClientDrivenPlacementTool(mc.player.getMainHandItem())) {
+        // A rack tool needs just the other racks, including ones shifted outside their owner cell.
+        boolean rackOnly = mc.player != null && FreePlaceItem.isLuggageRack(mc.player.getMainHandItem());
+        if (!rackOnly && mc.player != null && isClientDrivenPlacementTool(mc.player.getMainHandItem())) {
             return Optional.empty();
         }
 
+        double reach = rackOnly ? Math.min(maxDistance, mc.player.blockInteractionRange()) : maxDistance;
         Vec3 eye = new Vec3(query.eye().x(), query.eye().y(), query.eye().z());
         Vec3 dir = new Vec3(query.unitDirection().x(), query.unitDirection().y(), query.unitDirection().z());
         float partialTick = ClientRayPicker.partialTick(mc);
         boolean bogeyTool = ClientRayPicker.targetsBogey(false);
         boolean attachments = bogeyTool && BogeyAttachmentStore.hasClientEntries();
         Hit world = TARGETS.bounds() == null && !attachments ? null
-                : raycastRegion(level, eye, dir, maxDistance, partialTick, SableCompatHooks.WORLD_FRAME, bogeyTool);
+                : raycastRegion(level, eye, dir, reach, partialTick, SableCompatHooks.WORLD_FRAME, bogeyTool, rackOnly);
         if (!SableCompatHooks.hasClientPlotProvider() || PLOT_TARGETS.bounds() == null && !attachments) {
             return Optional.ofNullable(world);
         }
 
-        Vec3 end = eye.add(dir.scale(maxDistance));
+        Vec3 end = eye.add(dir.scale(reach));
         class Nearest implements Consumer<SableCompatHooks.Frame> {
             Hit best = world;
 
@@ -244,8 +248,8 @@ public final class StaticWorldGeometricPickTarget implements PickableTarget {
                 Vec3 delta = frame.toStorage(end).subtract(from);
                 double length = delta.length();
                 if (length == 0) return;
-                double limit = best == null ? length : length * (best.distance() / maxDistance);
-                Hit hit = raycastRegion(level, from, delta.scale(1.0 / length), limit, partialTick, frame, bogeyTool);
+                double limit = best == null ? length : length * (best.distance() / reach);
+                Hit hit = raycastRegion(level, from, delta.scale(1.0 / length), limit, partialTick, frame, bogeyTool, rackOnly);
                 if (hit == null || !(hit.payload() instanceof StaticHitPayload target)) return;
                 Vec3 point = frame.toWorld(target.hitLocation());
                 double distance = point.distanceTo(eye);
@@ -261,7 +265,7 @@ public final class StaticWorldGeometricPickTarget implements PickableTarget {
     }
 
     private Hit raycastRegion(ClientLevel level, Vec3 eye, Vec3 dir, double maxDistance,
-                              float partialTick, SableCompatHooks.Frame frame, boolean bogeyTool) {
+                              float partialTick, SableCompatHooks.Frame frame, boolean bogeyTool, boolean rackOnly) {
         var targets = frame == SableCompatHooks.WORLD_FRAME ? TARGETS : PLOT_TARGETS;
         SurfaceRay surfaceRay = new SurfaceRay(
                 new Vec(eye.x, eye.y, eye.z), new Vec(dir.x, dir.y, dir.z));
@@ -270,6 +274,7 @@ public final class StaticWorldGeometricPickTarget implements PickableTarget {
             if (!frame.contains(cursor)) return null;
             if (!NeoForgeRayPickBridge.isChunkLoaded(level, cursor)) return null;
             var state = level.getBlockState(cursor);
+            if (rackOnly && !(state.getBlock() instanceof FreePlaceBlock fp && fp.isLuggageRack())) return null;
             if (state.getBlock() instanceof StandaloneBogeyBlock) {
                 if (!bogeyTool || !(level.getBlockEntity(cursor) instanceof StandaloneBogeyBlockEntity be)) return null;
                 return pickBogey(cursor, be.bogeyData(),
@@ -412,7 +417,11 @@ public final class StaticWorldGeometricPickTarget implements PickableTarget {
             end = eye.add(dir.scale(limit));
 
             Block block = state.getBlock();
-            if (HeadNumberMenu.isCrh2aHeadBlock(state)) {
+            if (block instanceof FreePlaceBlock fp && fp.isLuggageRack()) {
+                // A rack can be shifted up to two cells away from its owner by the pose editor.
+                var hit = state.getShape(level, pos, CollisionContext.empty()).clip(eye, end, pos);
+                if (hit != null) accept(new StaticHitPayload(pos, hit.getDirection(), hit.getLocation(), "luggage_rack"));
+            } else if (HeadNumberMenu.isCrh2aHeadBlock(state)) {
                 pickHeadNumber();
             } else if (block instanceof UniversalCouplerBlock coupler) {
                 pickCoupler(coupler);
@@ -643,6 +652,7 @@ public final class StaticWorldGeometricPickTarget implements PickableTarget {
         if (state == null || state.isAir()) return false;
         return GEOMETRIC_CANDIDATE_CACHE.computeIfAbsent(state.getBlock(), block -> {
             if (block instanceof UniversalCouplerBlock
+                    || (block instanceof FreePlaceBlock fp && fp.isLuggageRack())
                     || block instanceof StandaloneBogeyBlock
                     || block instanceof PackEndFaceBlocks.EndFaceCouplerBlockBase
                     || block instanceof Crh1aAndSs7dHeadBlocks.Crh1aHeadBlock

@@ -1,0 +1,17 @@
+{
+  "parent": "minecraft:builtin/entity",
+  "textures": {"particle": "hexie:block/lead_beyond/ceilin_shelf"},
+  "display": {
+    "gui": {
+      "rotation": [38, 215, 0],
+      "translation": [0, 0, 0],
+      "scale": [0.69, 0.69, 0.69]
+    },
+    "ground": {"translation": [0, 3, 0], "scale": [0.4, 0.4, 0.4]},
+    "fixed": {"rotation": [20, 180, 0], "scale": [0.8, 0.8, 0.8]},
+    "thirdperson_righthand": {"rotation": [75, 45, 0], "scale": [0.35, 0.35, 0.35]},
+    "thirdperson_lefthand": {"rotation": [75, 45, 0], "scale": [0.35, 0.35, 0.35]},
+    "firstperson_righthand": {"rotation": [0, 45, 0], "scale": [0.4, 0.4, 0.4]},
+    "firstperson_lefthand": {"rotation": [0, 45, 0], "scale": [0.4, 0.4, 0.4]}
+  }
+}

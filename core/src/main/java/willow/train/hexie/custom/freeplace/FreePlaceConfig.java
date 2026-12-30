@@ -8,6 +8,7 @@ import willow.train.hexie.base.math.Quat;
 import willow.train.hexie.base.space.BlockId;
 import willow.train.hexie.base.space.BlockStateData;
 import willow.train.hexie.base.space.payload.FreePlaceCellData;
+import willow.train.hexie.base.space.payload.RackProfile;
 import willow.train.hexie.base.spatial.model.AABB;
 import willow.train.hexie.base.spatial.model.Cell;
 import willow.train.hexie.base.spatial.model.Face;
@@ -24,7 +25,8 @@ public record FreePlaceConfig(
         float roll,
         float offsetX,
         float offsetY,
-        float offsetZ
+        float offsetZ,
+        RackProfile rackProfile
 ) {
     public static final float MAX_OFFSET = FreePlaceCellData.MAX_OFFSET;
     private static final Cell ORIGIN = new Cell(0, 0, 0);
@@ -50,6 +52,11 @@ public record FreePlaceConfig(
 
     public enum MirrorMode { NONE, LEFT_RIGHT, FRONT_BACK }
 
+    public FreePlaceConfig(String modelId, float yaw, float pitch, float roll,
+                           float offsetX, float offsetY, float offsetZ) {
+        this(modelId, yaw, pitch, roll, offsetX, offsetY, offsetZ, RackProfile.STANDARD);
+    }
+
     public FreePlaceConfig {
         String trimmed = modelId == null ? null : modelId.trim();
         modelId = FreePlaceModel.fromId(trimmed).id();
@@ -59,6 +66,7 @@ public record FreePlaceConfig(
         offsetX = clampOffset(offsetX);
         offsetY = clampOffset(offsetY);
         offsetZ = clampOffset(offsetZ);
+        if (rackProfile == null || !FreePlaceModel.ID_LUGGAGE_RACK.equals(modelId)) rackProfile = RackProfile.STANDARD;
     }
 
     public FreePlaceModel model() {
@@ -66,25 +74,30 @@ public record FreePlaceConfig(
     }
 
     public FreePlaceConfig withModel(String nextModelId) {
-        return new FreePlaceConfig(nextModelId, yaw, pitch, roll, offsetX, offsetY, offsetZ);
+        return new FreePlaceConfig(nextModelId, yaw, pitch, roll, offsetX, offsetY, offsetZ, rackProfile);
+    }
+
+    public FreePlaceConfig withRackProfile(RackProfile next) {
+        if (rackProfile.equals(next)) return this;
+        return new FreePlaceConfig(modelId, yaw, pitch, roll, offsetX, offsetY, offsetZ, next);
     }
 
     public FreePlaceConfig withRotation(float nextYaw, float nextPitch, float nextRoll) {
-        return new FreePlaceConfig(modelId, nextYaw, nextPitch, nextRoll, offsetX, offsetY, offsetZ);
+        return new FreePlaceConfig(modelId, nextYaw, nextPitch, nextRoll, offsetX, offsetY, offsetZ, rackProfile);
     }
 
     public FreePlaceConfig withOffset(float nextX, float nextY, float nextZ) {
-        return new FreePlaceConfig(modelId, yaw, pitch, roll, nextX, nextY, nextZ);
+        return new FreePlaceConfig(modelId, yaw, pitch, roll, nextX, nextY, nextZ, rackProfile);
     }
 
     /** Resets rotation and offset to zero while preserving {@link #modelId()}. */
     public FreePlaceConfig resetPose() {
-        return new FreePlaceConfig(modelId, 0f, 0f, 0f, 0f, 0f, 0f);
+        return new FreePlaceConfig(modelId, 0f, 0f, 0f, 0f, 0f, 0f, rackProfile);
     }
 
     /** Converts seamlessly to the Z0 SSOT {@link FreePlaceCellData} payload. */
     public FreePlaceCellData toCellData() {
-        return new FreePlaceCellData(modelId, yaw, pitch, roll, offsetX, offsetY, offsetZ);
+        return new FreePlaceCellData(modelId, yaw, pitch, roll, offsetX, offsetY, offsetZ, "", "", null, rackProfile);
     }
 
     /** Converts seamlessly from a Z0 SSOT {@link FreePlaceCellData} payload. */
@@ -93,7 +106,7 @@ public record FreePlaceConfig(
             return DEFAULT;
         }
         return new FreePlaceConfig(data.modelId(), data.yaw(), data.pitch(), data.roll(),
-                data.offsetX(), data.offsetY(), data.offsetZ());
+                data.offsetX(), data.offsetY(), data.offsetZ(), data.rackProfile());
     }
 
     /** A missing fp_model decodes as a hard seat. Fixed equipment takes its model from the block. */
@@ -139,7 +152,7 @@ public record FreePlaceConfig(
             }
             default -> {}
         }
-        return new FreePlaceConfig(modelId, nextYaw, pitch, nextRoll, ox, offsetY, oz);
+        return new FreePlaceConfig(modelId, nextYaw, pitch, nextRoll, ox, offsetY, oz, rackProfile);
     }
 
     /** Transforms rotation &amp; sub-block offset using Z0 {@link FreePlaceCellData.MirrorMode}. */
@@ -262,9 +275,15 @@ public record FreePlaceConfig(
         return new AABB(minX, minY, minZ, maxX, maxY, maxZ);
     }
 
+    /** Unposed model bounds, including the current shelf depth and rise. */
+    public AABB bounds() {
+        var model = model();
+        return model == FreePlaceModel.LUGGAGE_RACK ? LuggageRack.bounds(rackProfile) : model.bounds();
+    }
+
     /** Full posed physical bounds of {@link #model()}. */
     public AABB transformedModelBounds() {
-        return transformedBounds(model().bounds());
+        return transformedBounds(bounds());
     }
 
     /**

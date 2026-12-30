@@ -96,17 +96,23 @@ public final class FreePlacePlacementController {
             return new FreePlaceSurfaceMath(surfacePatch, surfaceFace, hitPos);
         }
 
+        private Cell gridCell() {
+            if (config.model() != FreePlaceModel.LUGGAGE_RACK || surfaceFace.dy() != 0) return placeCell;
+            // At a curved eave the rack may be stored one cell below the visible grid.
+            return new Cell(placeCell.x(), (int) Math.floor(surface().center().y()), placeCell.z());
+        }
+
         /** Snapped horizontal 1/16 grid coordinate {@code su = round((u + 0.5) * 16)}. */
         public int gridU() {
             FreePlaceSurfaceMath surf = surface();
-            StickerPlaneMath.UV uv = surf.project(placeCell, surf.placementPoint(fineGrid));
+            StickerPlaneMath.UV uv = surf.project(gridCell(), surf.placementPoint(fineGrid));
             return (int) Math.round((uv.u() + 0.5) * GRID_STEPS);
         }
 
         /** Snapped vertical 1/16 grid coordinate {@code sv = round((v + 0.5) * 16)}. */
         public int gridV() {
             FreePlaceSurfaceMath surf = surface();
-            StickerPlaneMath.UV uv = surf.project(placeCell, surf.placementPoint(fineGrid));
+            StickerPlaneMath.UV uv = surf.project(gridCell(), surf.placementPoint(fineGrid));
             return (int) Math.round((uv.v() + 0.5) * GRID_STEPS);
         }
 
@@ -157,6 +163,58 @@ public final class FreePlacePlacementController {
      */
     public boolean shouldSuppressPreviewForEdit(boolean sneaking, boolean targetIsFreePlaceBlock) {
         return !sneaking && targetIsFreePlaceBlock;
+    }
+
+    /** Extend the selected half by one model width, even when the player hits the underside. */
+    public Optional<PlacementPreview> extendRack(Cell source, FreePlaceConfig pose, Face face, Vec hit,
+                                                 Predicate<Cell> replaceable) {
+        if (source == null || pose == null || pose.model() != FreePlaceModel.LUGGAGE_RACK
+                || face == null || !isFinite(hit) || replaceable == null) return Optional.empty();
+        Vec relative = hit.sub(new Vec(source.x(), source.y(), source.z()));
+        int side = LuggageRack.leftAt(pose, relative) ? 1 : -1;
+        Vec step = pose.rotationQuat().rotate(new Vec(side, 0, 0));
+        Face along = nearestOppositeFace(-step.x(), -step.y(), -step.z());
+        Cell target = offsetCell(source, along);
+        if (target == null || !replaceable.test(target)) return Optional.empty();
+        FreePlaceConfig next = joinedRack(pose, step, along);
+        if (next == null) return Optional.empty();
+        var patch = FreePlaceSurfaceMath.find(List.of(pose.selectionBounds()), source, face, hit);
+        return Optional.of(new PlacementPreview(target, face, hit, patch.bounds(), next, false));
+    }
+
+    /** Adjacent sections on the same wall inherit the closest rack's pose. Ctrl bypasses this. */
+    public FreePlaceConfig snapToAdjacentRack(PlacementPreview preview, Function<Cell, FreePlaceConfig> lookup) {
+        FreePlaceConfig initial = preview.config();
+        Face wall = preview.surfaceFace();
+        if (initial.model() != FreePlaceModel.LUGGAGE_RACK || preview.fineGrid() || wall.dy() != 0) return initial;
+        FreePlaceConfig best = initial;
+        double closest = .5 * .5 + BOX_CLIP_EPSILON;
+        for (int side = -1; side <= 1; side += 2) {
+            Face along = nearestOppositeFace(wall.dz() * side, 0, -wall.dx() * side);
+            Cell source = offsetCell(preview.placeCell(), along.opposite());
+            FreePlaceConfig pose = source == null ? null : lookup.apply(source);
+            if (pose == null || pose.model() != FreePlaceModel.LUGGAGE_RACK || pose.yaw() != initial.yaw()) continue;
+            Vec step = pose.rotationQuat().rotate(new Vec(side, 0, 0));
+            FreePlaceConfig next = joinedRack(pose, step, along);
+            if (next == null) continue;
+            double distance = new Vec(initial.offsetX() - next.offsetX(), initial.offsetY() - next.offsetY(),
+                    initial.offsetZ() - next.offsetZ()).lengthSquared();
+            if (distance < closest) {
+                closest = distance;
+                best = next;
+            }
+        }
+        return best;
+    }
+
+    private static FreePlaceConfig joinedRack(FreePlaceConfig pose, Vec step, Face along) {
+        // The owner moves by a whole cell. Keep the remainder of the rotated step in the offset.
+        float x = (float) (pose.offsetX() + step.x() - along.dx());
+        float y = (float) (pose.offsetY() + step.y() - along.dy());
+        float z = (float) (pose.offsetZ() + step.z() - along.dz());
+        if (Math.abs(x) > FreePlaceConfig.MAX_OFFSET || Math.abs(y) > FreePlaceConfig.MAX_OFFSET
+                || Math.abs(z) > FreePlaceConfig.MAX_OFFSET) return null;
+        return pose.withOffset(x, y, z);
     }
 
     /**
@@ -435,7 +493,7 @@ public final class FreePlacePlacementController {
         if (preview == null || !preview.fineGrid()) {
             return emptyGridOverlay(effectiveChannel);
         }
-        Cell refCell = preview.placeCell();
+        Cell refCell = preview.gridCell();
         FreePlaceSurfaceMath surface = preview.surface();
         AABB bounds = surface.bounds();
 

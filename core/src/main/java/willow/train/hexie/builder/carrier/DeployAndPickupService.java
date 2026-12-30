@@ -431,6 +431,14 @@ public final class DeployAndPickupService {
             BogeyRegistry bogeyRegistry,
             CouplerRegistry couplerRegistry,
             String dimensionId) throws IOException {
+        return deployOntoRail(media, targetRail, consistManager, assetStore, participants, bogeyRegistry,
+                couplerRegistry, dimensionId, RackCargo.EMPTY);
+    }
+
+    public static DeployResult deployOntoRail(
+            StorageMediaRef media, RailHit targetRail, ConsistManager consistManager, ContentAssetStore assetStore,
+            ArchiveParticipant.Registry participants, BogeyRegistry bogeyRegistry, CouplerRegistry couplerRegistry,
+            String dimensionId, RackCargo cargo) throws IOException {
         Objects.requireNonNull(media, "media");
         Objects.requireNonNull(targetRail, "targetRail");
         Objects.requireNonNull(consistManager, "consistManager");
@@ -466,7 +474,7 @@ public final class DeployAndPickupService {
             }
 
             ConsistTopology spawned = instantiate(archive, consistManager, participants, bogeyRegistry,
-                    couplerRegistry, effectiveDimension);
+                    couplerRegistry, effectiveDimension, cargo);
             return new DeployResult(true, spawned,
                     "Deployed " + spawned.orderedCarriages().size() + " carriage(s) standalone onto edge " + targetRail.edge().edgeId(),
                     archive.trainState());
@@ -484,7 +492,7 @@ public final class DeployAndPickupService {
                                                 BogeyRegistry bogeys, CouplerRegistry couplers) throws IOException {
         ConsistManager isolated = new ConsistManager();
         ConsistTopology topology = instantiate(archive, isolated, participants, bogeys, couplers,
-                ConsistTopology.DEFAULT_DIMENSION_ID);
+                ConsistTopology.DEFAULT_DIMENSION_ID, RackCargo.EMPTY);
         return new PreviewConsist(topology, topology.orderedCarriages().stream()
                 .map(id -> isolated.blockSpace(id).orElseThrow()).toList());
     }
@@ -497,7 +505,8 @@ public final class DeployAndPickupService {
 
     private static ConsistTopology instantiate(CrhArchive archive, ConsistManager consistManager,
                                                 ArchiveParticipant.Registry participants, BogeyRegistry bogeyRegistry,
-                                                CouplerRegistry couplerRegistry, String effectiveDimension) throws IOException {
+                                                CouplerRegistry couplerRegistry, String effectiveDimension,
+                                                RackCargo cargo) throws IOException {
         UUID freshTrainId = UUID.randomUUID();
         List<CrhArchive.CarriageEntry> carEntries = archive.carriages();
         List<UUID> orderedIds = new ArrayList<>(carEntries.size());
@@ -519,6 +528,11 @@ public final class DeployAndPickupService {
             if (!sections.isEmpty()) {
                 space.runBulkStructureEdit(() ->
                         participants.expandAll(ArchiveParticipant.ExpandContext.ofCanonical(space, copies), sections));
+            }
+            try {
+                cargo.restore(orderedIds.size() - 1, carEntries.size(), space, cell -> cell);
+            } catch (IllegalStateException invalid) {
+                throw new IOException(invalid.getMessage(), invalid);
             }
             spacesByCarriage.put(freshCarriageId, space);
 

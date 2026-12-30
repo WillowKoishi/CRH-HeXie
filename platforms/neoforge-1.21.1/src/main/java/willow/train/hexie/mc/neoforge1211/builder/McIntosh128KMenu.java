@@ -219,6 +219,7 @@ public final class McIntosh128KMenu extends MediaSlotMenu {
                 StorageMediaRef updated = BlueprintTableService.editMetadata(ref, title, author, trainName, store);
                 NeoForgeMediaItemCodec.writeSummary(next, updated);
                 if (!updated.archiveHash().equals(ref.archiveHash())) {
+                    MediaRackCargo.get(player.level()).rename(stack, ref, updated);
                     store.retain(updated.archiveHash());
                     store.release(ref.archiveHash());
                 }

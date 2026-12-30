@@ -5,6 +5,7 @@ import java.util.function.BiPredicate;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
 import net.minecraft.world.InteractionHand;
+import net.minecraft.world.InteractionResult;
 import net.minecraft.world.level.GameType;
 import net.neoforged.bus.api.EventPriority;
 import net.neoforged.neoforge.client.event.ClientPlayerNetworkEvent;
@@ -17,6 +18,7 @@ import org.lwjgl.glfw.GLFW;
 import willow.train.hexie.HexieCore;
 import willow.train.hexie.base.picking.CaptureSession;
 import willow.train.hexie.base.picking.ControlInputLayout.Device;
+import willow.train.hexie.mc.neoforge1211.custom.client.FreePlaceClientController;
 import willow.train.hexie.mc.neoforge1211.traincontrol.NeoForgeCabClientController;
 import willow.train.hexie.render.ActionGroupFrame;
 import willow.train.hexie.render.GizmoOverlaySubmission;
@@ -236,6 +238,11 @@ public final class NeoForgeRayPickClientHooks {
 
         InteractionHand hand = event.getHand();
         if (StaticWorldGeometricPickTarget.isClientDrivenPlacementTool(mc.player.getItemInHand(hand))) {
+            InteractionResult rack = FreePlaceClientController.usePickedRack(mc, hand);
+            if (rack != InteractionResult.PASS) {
+                event.setSwingHand(rack.shouldSwing());
+                event.setCanceled(true);
+            }
             return;
         }
 

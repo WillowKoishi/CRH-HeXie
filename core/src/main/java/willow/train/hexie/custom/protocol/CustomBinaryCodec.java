@@ -1552,7 +1552,8 @@ public final class CustomBinaryCodec {
     private static StickerHeader readStickerHeader(DataInput in) throws IOException {
         expectVersion(in);
         int tag = in.readUnsignedByte();
-        if (tag != AttachmentPayload.TAG_STICKER && tag != AttachmentPayload.TAG_WINDOW_MOTION) {
+        if (tag != AttachmentPayload.TAG_STICKER && tag != AttachmentPayload.TAG_WINDOW_MOTION
+                && tag != AttachmentPayload.TAG_LINKED_WINDOW) {
             throw new IOException("Expected a sticker tool payload");
         }
         UUID id = readUuid(in);

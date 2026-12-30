@@ -21,6 +21,10 @@ final class ProDraft {
     final Set<UUID> pastedFlipU = new HashSet<>(), pastedFlipV = new HashSet<>();
     Array array = new Array();
     Plan plan = Plan.EMPTY;
+    ProGroup group;
+    ProGroup.Changes diff;
+    boolean fixed, dissolve, detachedEdit, reflow;
+    String saving, pastedRecipe;
     boolean inspect, pattern, endPick, flipU, flipV, lock = true, deleting;
     boolean undo, redo;
     long sentAt;
@@ -42,6 +46,10 @@ final class ProDraft {
         pastedFlipV.clear();
         array = new Array();
         plan = Plan.EMPTY;
+        group = null;
+        diff = null;
+        saving = pastedRecipe = null;
+        fixed = dissolve = detachedEdit = reflow = false;
         inspect = pattern = endPick = flipU = flipV = deleting = false;
         scroll = 0;
         clearInput();
@@ -51,7 +59,7 @@ final class ProDraft {
         reset();
         brush = ProLayout.brush(template);
         if (saved != null) array = saved.copy();
-        else if (seat(template)) array.pitch = 1.25;
+        else if (seat(template)) array.pitch = rack(template) ? 1 : 1.25;
         flipU = u;
         flipV = v;
     }
@@ -63,12 +71,24 @@ final class ProDraft {
         inspect = true;
         if (restored != null) {
             array = restored;
-            pattern = array.total() > 1;
-        } else if (seat(e)) array.pitch = 1.25;
+            pattern = array.total() > 1 || array.joint();
+        } else if (seat(e)) array.pitch = rack(e) ? 1 : 1.25;
         if (image(e)) {
             baseWidth = e.afterSticker().decal().width();
             baseHeight = e.afterSticker().decal().height();
         }
+    }
+
+    List<Edit> operations() {
+        if (deleting) return group == null ? List.of(ProLayout.remove(selected))
+                : group.members().stream().map(ProLayout::remove).toList();
+        if (dissolve) return group.members();
+        return diff == null ? plan.edits() : diff.edits();
+    }
+
+    boolean linkResult() {
+        return !deleting && !dissolve && array.linked && plan.edits().size() > 1 && selected != null
+                && !image(selected) && (pasted.isEmpty() || fixed);
     }
 
     void endpoints(double distance) {
@@ -107,7 +127,11 @@ final class ProDraft {
 
     void nudge(int dx, int dy, boolean alongX) {
         float step = .0625f;
-        if (seat(selected)) {
+        if (rack(selected)) {
+            var c = selected.afterSeat();
+            seatConfig(c.withOffset(c.offsetX() + (alongX ? dx * step : 0),
+                    c.offsetY() + dy * step, c.offsetZ() + (alongX ? 0 : dx * step)));
+        } else if (seat(selected)) {
             var c = selected.afterSeat();
             seatConfig(c.withOffset(c.offsetX() + (alongX ? dy : dx) * step, c.offsetY(),
                     c.offsetZ() + (alongX ? dx : dy) * step));

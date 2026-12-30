@@ -37,6 +37,7 @@ import willow.train.hexie.base.spatial.model.Cell;
 import willow.train.hexie.base.spatial.model.Face;
 import willow.train.hexie.custom.CustomSceneEmitter;
 import willow.train.hexie.custom.asset.CustomClientAssetManager;
+import willow.train.hexie.custom.freeplace.FreePlaceModel;
 import willow.train.hexie.mc.neoforge1211.HexieNeoForgeMod;
 import willow.train.hexie.mc.neoforge1211.custom.FreePaintOmniBlock;
 import willow.train.hexie.mc.neoforge1211.custom.FreePaintOmniBlockEntity;
@@ -44,10 +45,13 @@ import willow.train.hexie.mc.neoforge1211.custom.FreePaintPanelBlock;
 import willow.train.hexie.mc.neoforge1211.custom.FreePaintPanelBlockEntity;
 import willow.train.hexie.mc.neoforge1211.custom.FreePaintRoofBlock;
 import willow.train.hexie.mc.neoforge1211.custom.FreePaintRoofBlockEntity;
+import willow.train.hexie.mc.neoforge1211.custom.FreePlaceBlockEntity;
 import willow.train.hexie.mc.neoforge1211.custom.ModelWorkbenchBlockEntity;
 import willow.train.hexie.mc.neoforge1211.custom.ModelWorkbenchColliderBlock;
 import willow.train.hexie.mc.neoforge1211.custom.ModelWorkbenchColliderBlockEntity;
 import willow.train.hexie.mc.neoforge1211.custom.client.CustomClientAssetCache;
+import willow.train.hexie.mc.neoforge1211.custom.client.LuggageRackRenderer;
+import willow.train.hexie.mc.neoforge1211.custom.client.LuggageRackVisual;
 import willow.train.hexie.mc.neoforge1211.world.NeoForgeLevelBlockSpace;
 import willow.train.hexie.render.DynamicTextureSpec;
 import willow.train.hexie.render.ProceduralMeshSpec;
@@ -220,6 +224,14 @@ public final class CarriageFlowPreview implements AutoCloseable {
         }
     }
 
+    /** Previews can partition shell vertices while retaining the normal model and entity renderers. */
+    public static void emitShell(CarriagePreviewWorld world, List<CarriageFlowAssets.Cell> cells,
+                                 MultiBufferSource destination) {
+        try (var bake = new BodyBake(world, cells, List.of(), true, Blocks.RAIL.defaultBlockState(), null, null)) {
+            bake.advance(Long.MAX_VALUE, destination);
+        }
+    }
+
     private static final class BodyBake implements AutoCloseable {
         private final CarriagePreviewWorld world;
         private final List<CarriageFlowAssets.Cell> cells;
@@ -247,6 +259,10 @@ public final class CarriageFlowPreview implements AutoCloseable {
         }
 
         boolean advance(long deadline) {
+            return advance(deadline, buffers);
+        }
+
+        private boolean advance(long deadline, MultiBufferSource buffers) {
             Minecraft mc = Minecraft.getInstance();
             while (index < cells.size()) {
                 var cell = cells.get(index++);
@@ -313,6 +329,20 @@ public final class CarriageFlowPreview implements AutoCloseable {
     private static boolean renderCustomProceduralBlockEntity(
             CarriageFlowAssets.Cell cell, BlockEntity entity, PoseStack pose, MultiBufferSource buffers,
             @Nullable BiConsumer<CarriageFlowAssets.Cell, ProceduralMeshSpec> pickTargets) {
+        if (entity instanceof FreePlaceBlockEntity rack && rack.config().model() == FreePlaceModel.LUGGAGE_RACK) {
+            var local = CustomSceneEmitter.computeFreePlacePose(new Cell(0, 0, 0), rack.config());
+            pose.pushPose();
+            try {
+                pose.mulPose(CarriageFlowModels.toJoml(local.toMat4()));
+                LuggageRackVisual.draw(rack.config().rackProfile(), pose, buffers,
+                        LightTexture.FULL_BRIGHT, OverlayTexture.NO_OVERLAY);
+                LuggageRackRenderer.renderContents(rack.rackData(), pose, buffers, LightTexture.FULL_BRIGHT,
+                        Minecraft.getInstance().level);
+            } finally {
+                pose.popPose();
+            }
+            return true;
+        }
         if (entity instanceof ModelWorkbenchBlockEntity wb) {
             CustomClientAssetManager assets = CustomClientAssetCache.manager();
             ProceduralMeshSpec mesh = CustomSceneEmitter.buildWorkbenchMesh(

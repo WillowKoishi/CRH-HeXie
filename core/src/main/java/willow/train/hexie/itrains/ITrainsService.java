@@ -805,8 +805,8 @@ public final class ITrainsService {
         }
         ITrainsDragOp.MoveSticker clamped = op.clamped();
         if (existing.mode() == StickerData.StickerMode.WINDOW) {
-            return Optional.of(existing.withWindow(
-                    existing.window().withOffset(clamped.offsetU(), clamped.offsetV())));
+            var moved = existing.window().withOffset(clamped.offsetU(), clamped.offsetV());
+            return Optional.of(moved.equals(existing.window()) ? existing : existing.withWindow(moved).withMember(null));
         }
         return Optional.of(existing.withDecal(
                 existing.decal().withOffset(clamped.offsetU(), clamped.offsetV())));
@@ -990,7 +990,8 @@ public final class ITrainsService {
     private static StickerAttachmentPayload updateStickerOffsets(
             StickerAttachmentPayload existing, float offsetU, float offsetV) {
         if (existing.kind() == StickerAttachmentPayload.Kind.WINDOW) {
-            return existing.withWindow(existing.window().withOffset(offsetU, offsetV));
+            var moved = existing.window().withOffset(offsetU, offsetV);
+            return moved.equals(existing.window()) ? existing : existing.withWindow(moved).withMember(null);
         }
         return existing.withDecal(existing.decal().withOffset(offsetU, offsetV));
     }
@@ -1021,15 +1022,10 @@ public final class ITrainsService {
         FreePlaceCellData base = existingOpt.orElseGet(
                 () -> new FreePlaceCellData(blockType.defaultModelId(), 0f, 0f, 0f, 0f, 0f, 0f));
         String lockedModelId = blockType != null ? blockType.resolveModelId(base.modelId()) : base.modelId();
-        FreePlaceCellData updated = new FreePlaceCellData(
-                lockedModelId,
-                base.yaw(),
-                base.pitch(),
-                base.roll(),
-                clampedOp.offsetX(),
-                clampedOp.offsetY(),
-                clampedOp.offsetZ());
-        return updated.equals(base) ? Optional.empty() : Optional.of(updated);
+        // Move the live model, including any luggage placed since the preview was opened.
+        FreePlaceCellData updated = base.withModelId(lockedModelId)
+                .withOffset(clampedOp.offsetX(), clampedOp.offsetY(), clampedOp.offsetZ());
+        return updated.equals(base) ? Optional.empty() : Optional.of(updated.withMember(null));
     }
 
     private static FreePlaceBlockType defaultFreePlaceBlockType(BlockId blockId) {

@@ -43,8 +43,11 @@ public sealed interface CellPayload permits
     int TAG_OPAQUE_NBT = 0x0D;
     int TAG_FREE_PAINT_OMNI = 0x0E;
     int TAG_OMNI_CONSOLE = 0x0F;
+    int TAG_LOADED_RACK = 0x10;
+    int TAG_LINKED_FREE_PLACE = 0x11;
+    int TAG_PROFILED_RACK = 0x12;
 
-    /** Binary wire/storage discriminant tag ({@code 0x01..0x0E}) for {@link CellPayloadBinaryCodec}. */
+    /** Binary wire/storage discriminant tag for {@link CellPayloadBinaryCodec}. */
     int typeTag();
 
     /**

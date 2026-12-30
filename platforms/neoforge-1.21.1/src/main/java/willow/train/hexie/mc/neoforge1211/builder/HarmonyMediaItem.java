@@ -299,12 +299,18 @@ public final class HarmonyMediaItem extends Item {
 
         if (ref.isEmpty()) {
             // Sole authorized manual pickup & derailment recovery path (via Z0 RayPickService)
+            if (MediaRackCargo.hasReceipt(stack)) {
+                player.displayClientMessage(Component.translatable("message.hexie.media.luggage_invalid")
+                        .withStyle(ChatFormatting.RED), true);
+                return InteractionResultHolder.fail(stack);
+            }
             Optional<PickableTarget.Hit> hitOpt = NeoForgeRayPickBridge.pickCarriageBody(player, CARRIAGE_PICKUP_REACH_M);
             if (hitOpt.isEmpty() || !(hitOpt.get().payload() instanceof ConsistPickTarget.HitPayload payload)) {
                 return InteractionResultHolder.pass(stack);
             }
             try {
                 String author = ref.author().isBlank() ? player.getGameProfile().getName() : ref.author();
+                var cargo = MediaRackCargo.get(level);
                 MediaTrainStateBridge.CapturedPickup captured = MediaTrainStateBridge.captureForPickup(
                         level.getServer(), payload.trainId(), payload.carriageId(), mediaKind);
                 DeployAndPickupService.PickupResult res = mediaKind == StorageMediaRef.MediaKind.FLOPPY
@@ -317,9 +323,10 @@ public final class HarmonyMediaItem extends Item {
                                 HexieCore.archives(), ref.title(), author,
                                 System.currentTimeMillis(), "3.0.0", captured.trainState());
                 if (res.success() && res.populatedMedia() != null) {
-                    captured.commit();
                     writeRef(stack, res.populatedMedia());
+                    cargo.store(stack, res.populatedMedia(), res.archive());
                     NeoForgeHexieServerState.markSavedDirty();
+                    captured.commit();
                     player.displayClientMessage(Component.literal(res.message()).withStyle(ChatFormatting.GREEN), true);
                     return InteractionResultHolder.success(stack);
                 }
@@ -340,18 +347,18 @@ public final class HarmonyMediaItem extends Item {
                     .withStyle(ChatFormatting.YELLOW), true);
             return InteractionResultHolder.pass(stack);
         }
-        try {
+        try (var claim = MediaRackCargo.get(level).reserve(stack, ref)) {
             DeployAndPickupService.DeployResult res = DeployAndPickupService.deployOntoRail(
                     ref, effectiveHit, sim.consists(), assetStore,
-                    HexieCore.archives(), HexieCore.bogeys(), HexieCore.couplers(), dimId);
+                    HexieCore.archives(), HexieCore.bogeys(), HexieCore.couplers(), dimId, claim.cargo);
             if (res.success() && res.spawnedConsist() != null) {
-                MediaTrainStateBridge.restoreOnDeploy(
-                        level.getServer(),
-                        res.spawnedConsist().trainId(),
-                        res.trainState(),
-                        player.getUUID(),
-                        player.getGameProfile().getName());
                 try {
+                    MediaTrainStateBridge.restoreOnDeploy(
+                            level.getServer(),
+                            res.spawnedConsist().trainId(),
+                            res.trainState(),
+                            player.getUUID(),
+                            player.getGameProfile().getName());
                     sim.attachConsistToTrack(res.spawnedConsist(), dimId,
                             network, effectiveHit.edge(), effectiveHit.arcOffsetMeters());
                 } catch (RuntimeException attachFailure) {
@@ -364,6 +371,7 @@ public final class HarmonyMediaItem extends Item {
                             .withStyle(ChatFormatting.RED), true);
                     return InteractionResultHolder.fail(stack);
                 }
+                claim.commit();
                 NeoForgeHexieServerState.markSavedDirty();
                 if (!prefabFloppy || !player.getAbilities().instabuild) {
                     writeRef(stack, StorageMediaRef.empty(mediaKind));
@@ -372,6 +380,10 @@ public final class HarmonyMediaItem extends Item {
                 return InteractionResultHolder.success(stack);
             }
             player.displayClientMessage(Component.literal(res.message()).withStyle(ChatFormatting.RED), true);
+            return InteractionResultHolder.fail(stack);
+        } catch (MediaRackCargo.InvalidReceipt ex) {
+            player.displayClientMessage(Component.translatable("message.hexie.media.luggage_invalid")
+                    .withStyle(ChatFormatting.RED), true);
             return InteractionResultHolder.fail(stack);
         } catch (IOException ex) {
             player.displayClientMessage(Component.literal("Deploy failed: " + ex.getMessage()).withStyle(ChatFormatting.RED), true);
@@ -387,6 +399,9 @@ public final class HarmonyMediaItem extends Item {
     @Override
     public void appendHoverText(ItemStack stack, TooltipContext ctx, List<Component> tooltip, TooltipFlag flag) {
         StorageMediaRef ref = readRef(stack);
+        if (MediaRackCargo.hasReceipt(stack)) {
+            tooltip.add(Component.translatable("tooltip.hexie.media.luggage").withStyle(ChatFormatting.GOLD));
+        }
         if (ref.isLoaded() || !ref.trainName().isBlank()) {
             tooltip.add(Component.translatable("tooltip.hexie.media.train_name", ref.trainName().isBlank()
                     ? Component.translatable("gui.hexie.media.unnamed_train") : ref.trainName()).withStyle(ChatFormatting.GREEN));

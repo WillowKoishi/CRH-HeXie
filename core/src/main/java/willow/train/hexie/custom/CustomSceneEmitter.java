@@ -27,6 +27,7 @@ import willow.train.hexie.base.spatial.model.Cell;
 import willow.train.hexie.base.spatial.model.Face;
 import willow.train.hexie.base.spatial.model.Vec;
 import willow.train.hexie.custom.freeplace.FreePlaceConfig;
+import willow.train.hexie.custom.freeplace.LuggageRackMesh;
 import willow.train.hexie.custom.freeplace.FreePlacePlacementController;
 import willow.train.hexie.custom.paint.FreePaintConfigs.OmniConfig;
 import willow.train.hexie.custom.paint.FreePaintConfigs.PanelConfig;
@@ -720,7 +721,9 @@ public final class CustomSceneEmitter {
         return new ActionGroupFrame(
                 groupId, parentGroupId, kind,
                 revision, computeFreePlacePose(cell, cfg), Optional.empty(),
-                List.of(ModelPartRef.of(blockGeometryId, "atlas:blocks")), effectiveParams);
+                List.of(ModelPartRef.of(blockGeometryId, blockGeometryId.startsWith(LuggageRackMesh.PREFIX)
+                        || blockGeometryId.equals(LuggageRackMesh.GHOST_ID) ? LuggageRackMesh.MATERIAL_ID : "atlas:blocks")),
+                effectiveParams);
     }
 
     /** Translucent ghost placement frame matching {@link FreePlacePlacementController#GHOST_TINT_ARGB}. */

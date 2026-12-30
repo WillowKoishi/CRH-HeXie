@@ -49,8 +49,8 @@ public final class NeoForgeNetworkChannel implements NetworkChannel {
     private final NetworkRegistry registry = new NetworkRegistry();
 
     public void onRegisterPayloads(RegisterPayloadHandlersEvent event) {
-        // Both peers must understand the fragment flag and the expanded collection codecs.
-        PayloadRegistrar registrar = event.registrar(HexieCore.PROTOCOL_VERSION + ".4");
+        // Linked seats, racks and windows use new payload tags and iTrains layout fields.
+        PayloadRegistrar registrar = event.registrar(HexieCore.PROTOCOL_VERSION + ".6");
         registrar.playBidirectional(RawEnvelope.TYPE, RawEnvelope.STREAM_CODEC, this::handleEnvelope);
     }
 

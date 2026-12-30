@@ -35,6 +35,7 @@ import willow.train.hexie.base.spatial.model.Vec;
 import willow.train.hexie.carbody.PartCatalog;
 import willow.train.hexie.carbody.geometry.HeadLayoutMath;
 import willow.train.hexie.custom.freeplace.FreePlaceConfig;
+import willow.train.hexie.custom.freeplace.LuggageRack;
 import willow.train.hexie.custom.sticker.StickerChunkIndex;
 import willow.train.hexie.custom.sticker.StickerData;
 import willow.train.hexie.custom.sticker.StickerData.StickerEntry;
@@ -151,8 +152,15 @@ public final class ITrains3DStageState {
             List<AABB> localShapeBoxes,
             List<ITrainsCategory> editableCategories,
             String displayName,
-            VehicleMarkingGeometry markingGeo
+            VehicleMarkingGeometry markingGeo,
+            PartCatalog.Extension extension
     ) {
+        public StageCell(Cell localCell, BlockId blockId, Map<String, String> properties, Cell rootCell,
+                         CellPayload payload, boolean shell, List<AABB> localShapeBoxes,
+                         List<ITrainsCategory> editableCategories, String displayName, VehicleMarkingGeometry markingGeo) {
+            this(localCell, blockId, properties, rootCell, payload, shell, localShapeBoxes, editableCategories,
+                    displayName, markingGeo, PartCatalog.Extension.NONE);
+        }
         public StageCell {
             Objects.requireNonNull(localCell, "localCell");
             Objects.requireNonNull(blockId, "blockId");
@@ -180,7 +188,7 @@ public final class ITrains3DStageState {
 
         public StageCell withPayload(CellPayload nextPayload) {
             return new StageCell(localCell, blockId, properties, rootCell, nextPayload,
-                    shell, localShapeBoxes, editableCategories, displayName, markingGeo);
+                    shell, localShapeBoxes, editableCategories, displayName, markingGeo, extension);
         }
     }
 
@@ -538,6 +546,7 @@ public final class ITrains3DStageState {
 
     // Shell wall+roof cutaway animation state
     private float shellVisibility = 1.0f;
+    private final ITrainsCutaway cutaway = new ITrainsCutaway();
     private float fromShell = 1.0f;
     private float targetShell = 1.0f;
     private double shellStartedAt = Double.NEGATIVE_INFINITY;
@@ -596,6 +605,7 @@ public final class ITrains3DStageState {
 
         this.currentScene = next;
         this.currentMetrics = nextMetrics;
+        cutaway.load(next, nextMetrics.cellsByPos());
         int snapMask = next.snapshot().visibleCategoryMask();
         this.visibleCategoryMask = snapMask != 0 ? snapMask : ITrainsCategory.ALL_MASK;
 
@@ -609,10 +619,13 @@ public final class ITrains3DStageState {
             resetCameraImmediate();
         }
         this.panTrack = MathClamp.clamp(this.panTrack, -maxTrackPan(), maxTrackPan());
+        cutaway.orbit(yaw, pitch);
     }
 
     /** Clears all scenes, animations, overrides, hover, and drag state. */
     public void clear() {
+        cutaway.load(null, Map.of());
+        cutaway.set(false, ITrainsCutaway.Layers.ALL);
         this.currentScene = null;
         this.currentMetrics = SceneMetrics.EMPTY;
         this.exitingScene = null;
@@ -636,6 +649,27 @@ public final class ITrains3DStageState {
 
     // ---- Camera & Cutaway Controls ----
 
+    public ITrainsCutaway cutaway() { return cutaway; }
+
+    public void setCutaway(boolean near, ITrainsCutaway.Layers layers) {
+        if (near == cutaway.near() && layers.equals(cutaway.layers())) return;
+        var previous = cutaway.layers();
+        if (layers.windows() != previous.windows() || layers.images() != previous.images()
+                || layers.cargo() != previous.cargo()) dynamicRevision++;
+        cutaway.set(near, layers);
+        cutaway.orbit(yaw, pitch);
+        cancelDrag();
+        clearHover();
+    }
+
+    public boolean visible(ITrainsCutaway.Part part) {
+        return (!part.exterior() || shellVisibility > .5f) && cutaway.enabled(part);
+    }
+
+    public boolean visible(StickerEntry entry) {
+        return cutaway.showSticker(entry) && visible(cutaway.sticker(entry));
+    }
+
     /** Smoothly toggles wall/roof shell cutaway over {@value #SHELL_ANIM_SECONDS}s (cancels active drag/hover). */
     public void toggleShellCutaway(double nowSec) {
         if (Double.isFinite(nowSec)) {
@@ -651,6 +685,12 @@ public final class ITrains3DStageState {
     /** Starts a smooth {@value #RESET_ANIM_SECONDS}s shortest-arc camera reset to default yaw/pitch/zoom/pan. */
     public void startResetCamera(double nowSec) {
         startCamera(nowSec, defaultYaw(), DEFAULT_PITCH, 1, null);
+    }
+
+    public void reverseCamera(double nowSec) {
+        startCamera(nowSec, yaw + 180, pitch > 78 ? DEFAULT_PITCH : pitch, zoom, null);
+        resetTargetPan = panTrack;
+        resetTargetFocus = focusOffset;
     }
 
     /** Frame a point in the original carriage coordinates, keeping track panning independent of focus. */
@@ -688,6 +728,7 @@ public final class ITrains3DStageState {
         this.focusOffset = Vec.ZERO;
         this.resettingView = false;
         this.cameraInitialized = true;
+        cutaway.orbit(yaw, pitch);
     }
 
     /** Right-drag free orbit rotation (exact {@code 0.65} yaw / {@code 0.55} pitch sensitivity, clamped pitch). */
@@ -696,6 +737,7 @@ public final class ITrains3DStageState {
         this.resettingView = false;
         this.yaw += dx * 0.65;
         this.pitch = MathClamp.clamp(this.pitch + dy * 0.55, MIN_PITCH, Math.max(MAX_PITCH, this.pitch));
+        cutaway.orbit(yaw, pitch);
         this.hoveredPick = PickResult.NONE;
     }
 
@@ -777,7 +819,7 @@ public final class ITrains3DStageState {
         var hit = firstShape(ray);
         if (hit == null) return null;
         PickBox box = pickBoxes.get(hit.part());
-        var plane = ray.intersect(box.box(), Double.POSITIVE_INFINITY);
+        var plane = ray.intersect(visibleBox(box), Double.POSITIVE_INFINITY);
         if (plane == null) return null;
         Face face = plane.face();
         if (currentScene.reversed() && face.dy() == 0) face = face.opposite();
@@ -929,6 +971,7 @@ public final class ITrains3DStageState {
         }
 
         this.currentMetrics = analyzeScene(this.currentScene);
+        cutaway.load(currentScene, currentMetrics.cellsByPos());
         this.sceneRevision++;
         this.dynamicRevision++;
         rebuildTargets(!finished.target.isSticker());
@@ -1220,6 +1263,7 @@ public final class ITrains3DStageState {
 
     /** Prefer the floor for seats, then adjacent support in the direction of the offset. */
     public static Face inferFreePlacePlaneNormal(Cell pos, FreePlaceConfig cfg, Map<Cell, StageCell> cellsByPos) {
+        if (ITrainsRackLayout.isRack(cfg)) return ITrainsRackLayout.front(cfg);
         if (cfg != null && cfg.model().seat()) {
             return Face.UP;
         }
@@ -1255,6 +1299,7 @@ public final class ITrains3DStageState {
     // ---- State Accessors ----
 
     public StageScene currentScene() { return currentScene; }
+    public StageCell currentCell(Cell cell) { return currentMetrics.cellsByPos().get(cell); }
     public long dynamicRevision() { return dynamicRevision; }
     public boolean isStickerShell(UUID id) { return currentMetrics.stickerShellById().getOrDefault(id, false); }
     public boolean shellFor(StickerEntry draft) {
@@ -1342,6 +1387,7 @@ public final class ITrains3DStageState {
             }
         }
 
+        cutaway.orbit(yaw, pitch);
         if (Double.isFinite(switchStartedAt)) {
             double raw = (nowSec - switchStartedAt) / SWITCH_ANIM_SECONDS;
             switchProgress = ease(raw);
@@ -1446,10 +1492,14 @@ public final class ITrains3DStageState {
 
     /** Sign artwork is baked once into each native layer alongside the block models. */
     public List<VectorTextSurface> signageSurfaces(boolean shell) {
+        return signageSurfaces(cell -> cell.shell() == shell);
+    }
+
+    public List<VectorTextSurface> signageSurfaces(Predicate<StageCell> filter) {
         List<VectorTextSurface> surfaces = new ArrayList<>();
-        long group = shell ? GROUP_CUR_SHELL : GROUP_CUR_INTERIOR;
         for (StageCell cell : currentScene.cells()) {
-            if (cell.shell() != shell || !PreviewSignage.hasArtwork(cell.blockId(), cell.payload())) continue;
+            if (!filter.test(cell) || !PreviewSignage.hasArtwork(cell.blockId(), cell.payload())) continue;
+            long group = cell.shell() ? GROUP_CUR_SHELL : GROUP_CUR_INTERIOR;
             Cell pos = cell.localCell();
             Face facing = parseFacing(cell.properties().get("facing"), Face.NORTH);
             String id = "itrains_" + pos.x() + "_" + pos.y() + "_" + pos.z();
@@ -1508,8 +1558,7 @@ public final class ITrains3DStageState {
                     }
                 }
             } else if (hoveredPick.hoveredCell() != null) {
-                boolean includeShell = shellVisibility > 0.5f;
-                appendRootOutlineBoxes(prims, hoveredPick.hoveredCell(), includeShell, COLOR_EDIT_OUTLINE);
+                appendRootOutlineBoxes(prims, hoveredPick.hoveredCell(), COLOR_EDIT_OUTLINE);
             }
         }
 
@@ -1517,7 +1566,7 @@ public final class ITrains3DStageState {
     }
 
     private void appendRootOutlineBoxes(
-            List<GizmoPrimitive> prims, StageCell hitCell, boolean includeShell, int argb) {
+            List<GizmoPrimitive> prims, StageCell hitCell, int argb) {
         Cell root = hitCell.rootCell();
         List<StageCell> siblings = currentMetrics.cellsByRoot().get(root);
         if (siblings == null || siblings.size() <= 1) {
@@ -1526,9 +1575,9 @@ public final class ITrains3DStageState {
         }
         int count = 0;
         for (StageCell sibling : siblings) {
-            if (sibling.shell() && !includeShell) continue;
+            int before = prims.size();
             appendCellShapeBoxes(prims, sibling, argb);
-            if (++count >= MAX_ROOT_OUTLINE_SIBLINGS) break;
+            if (prims.size() > before && ++count >= MAX_ROOT_OUTLINE_SIBLINGS) break;
         }
         if (count == 0) {
             appendCellShapeBoxes(prims, hitCell, argb);
@@ -1538,7 +1587,8 @@ public final class ITrains3DStageState {
     private void appendCellShapeBoxes(List<GizmoPrimitive> prims, StageCell cell, int argb) {
         List<AABB> boxes = cell.localShapeBoxes().isEmpty() ? List.of(FALLBACK_PICK_BOX) : cell.localShapeBoxes();
         for (AABB local : boxes) {
-            AABB worldBox = shiftBoxToCentered(local, cell.localCell());
+            AABB worldBox = visibleBox(new PickBox(cell, shiftBoxToCentered(local, cell.localCell()), -1));
+            if (worldBox == null) continue;
             prims.add(GizmoPrimitive.wireframeBox(worldBox.min(), worldBox.max(), argb, GIZMO_LINE_WIDTH, false));
         }
     }
@@ -1555,13 +1605,11 @@ public final class ITrains3DStageState {
     /** The guide and hit test must agree about the decal's rotation and window dimensions. */
     private final class StickerShape {
         final DragTarget target;
-        final boolean shell;
         final double surfaceOut, halfWidth, halfHeight, cos, sin;
 
         StickerShape(DragTarget target, double surfaceOut) {
             this.target = target;
             this.surfaceOut = surfaceOut;
-            this.shell = isStickerShell(target.stickerId());
             StickerEntry entry = target.sticker();
             boolean window = target.isWindowSticker();
             halfWidth = (window ? entry.window().width() : entry.decal().width()) * 0.5;
@@ -1584,11 +1632,19 @@ public final class ITrains3DStageState {
                     .add(target.axisV().scale(u * sin + v * cos));
         }
 
-        double distance(BoxRay ray, double limit) {
+        double distance(BoxRay ray, double limit, PickBox front, double hitDistance) {
             Vec normal = target.planeNormal();
             double denom = ray.direction().dot(normal);
             if (Math.abs(denom) < 1e-6) return Double.POSITIVE_INFINITY;
             double t = target.planeOrigin().subtract(ray.origin()).dot(normal) / denom;
+            // A through-window can be approached from the back of a thick panel. Use its actual
+            // hit face, never a larger generic priority epsilon (which would pick through seats).
+            if (denom > 0 && front != null && target.isWindowSticker() && t >= limit) {
+                Cell p = front.cell().localCell();
+                if (target.sticker().inAnchorLayer(p.x(), p.y(), p.z())
+                        && cutaway.part(p) == cutaway.sticker(target.sticker())
+                        && cutaway.part(p).wall()) t = hitDistance;
+            }
             if (!Double.isFinite(t) || t < 0.0 || t >= limit) return Double.POSITIVE_INFINITY;
             Vec rel = ray.point(t).subtract(target.planeOrigin());
             double du = rel.dot(target.axisU()) - offsetU(target.sticker());
@@ -1600,13 +1656,24 @@ public final class ITrains3DStageState {
         }
     }
 
-    private record PickBox(StageCell cell, AABB box, int dragIndex) {}
+    private record PickBox(StageCell cell, AABB box, int dragIndex, boolean cargo) {
+        PickBox(StageCell cell, AABB box, int dragIndex) { this(cell, box, dragIndex, false); }
+    }
+
+    private AABB visibleBox(PickBox candidate) {
+        if (candidate.cargo() && !cutaway.layers().cargo()) return null;
+        var part = cutaway.part(candidate.cell().localCell());
+        if (part.roof() && !candidate.cell().isFreePlace()) {
+            return shellVisibility <= .5f ? null : cutaway.clipRoof(candidate.box());
+        }
+        return visible(part) ? candidate.box() : null;
+    }
 
     private SpatialPicker.PartHit firstShape(BoxRay ray) {
         return SpatialPicker.pickParts(pickBounds, ray, Double.POSITIVE_INFINITY, (index, limit) -> {
             PickBox candidate = pickBoxes.get(index);
-            if (shellVisibility <= 0.5f && candidate.cell().shell()) return Double.POSITIVE_INFINITY;
-            return ray.entry(candidate.box(), limit);
+            AABB box = visibleBox(candidate);
+            return box == null ? Double.POSITIVE_INFINITY : ray.entry(box, limit);
         }).orElse(null);
     }
 
@@ -1621,7 +1688,6 @@ public final class ITrains3DStageState {
         if (rayUnit == null) {
             return PickResult.NONE;
         }
-        boolean includeShell = shellVisibility > 0.5f;
         BoxRay ray = new BoxRay(rayOrigin, rayUnit);
         var hit = firstShape(ray);
 
@@ -1630,8 +1696,9 @@ public final class ITrains3DStageState {
         int sticker = -1;
         for (int i = 0; i < stickerShapes.size(); i++) {
             StickerShape shape = stickerShapes.get(i);
-            if (shape.shell && !includeShell) continue;
-            double t = shape.distance(ray, limit);
+            if (!visible(shape.target.sticker())) continue;
+            double t = shape.distance(ray, limit, hit == null ? null : pickBoxes.get(hit.part()),
+                    hit == null ? Double.POSITIVE_INFINITY : hit.distance());
             if (t < limit) {
                 sticker = i;
                 limit = t;
@@ -1702,6 +1769,12 @@ public final class ITrains3DStageState {
                     cell.localCell().z() + 0.5 + cfg.offsetZ()));
             AABB box = freePlaceCenteredBox(cell.localCell(), cfg, cfg.offsetX(), cfg.offsetY(), cfg.offsetZ());
             boxes.add(new PickBox(cell, box, targets.size()));
+            if (ITrainsRackLayout.isRack(cfg) && fpData.hasCargo()) {
+                if (!fpData.leftCargo().isEmpty()) boxes.add(new PickBox(cell,
+                        shiftBoxToCentered(LuggageRack.itemBounds(cfg, true), cell.localCell()), targets.size(), true));
+                if (!fpData.rightCargo().isEmpty()) boxes.add(new PickBox(cell,
+                        shiftBoxToCentered(LuggageRack.itemBounds(cfg, false), cell.localCell()), targets.size(), true));
+            }
             targets.add(new DragTarget(
                     false, null, cell.localCell(), cell.displayName(),
                     center, normal, axisU, axisV, center,
@@ -1904,7 +1977,7 @@ public final class ITrains3DStageState {
                 ? new AABB(
                         SEAT_LOCAL_BOUNDS.minX() + ox, SEAT_LOCAL_BOUNDS.minY() + oy, SEAT_LOCAL_BOUNDS.minZ() + oz,
                         SEAT_LOCAL_BOUNDS.maxX() + ox, SEAT_LOCAL_BOUNDS.maxY() + oy, SEAT_LOCAL_BOUNDS.maxZ() + oz)
-                : liveCfg.transformedBounds(liveCfg.model().bounds());
+                : liveCfg.transformedModelBounds();
         return shiftBoxToCentered(localBox, cell);
     }
 

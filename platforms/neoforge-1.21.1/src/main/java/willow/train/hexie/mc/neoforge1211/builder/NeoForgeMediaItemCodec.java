@@ -76,6 +76,7 @@ public final class NeoForgeMediaItemCodec {
         root.remove(DRAFT);
         if (ref == null || ref.isEmpty()) {
             root.remove(TAG_KEY);
+            root.remove(MediaRackCargo.RECEIPT);
             if (ref != null && (!ref.title().isEmpty() || !ref.author().isEmpty() || !ref.trainName().isEmpty())) {
                 CompoundTag draft = new CompoundTag();
                 draft.putString("Title", ref.title());

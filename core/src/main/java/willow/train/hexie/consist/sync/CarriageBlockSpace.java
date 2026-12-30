@@ -257,7 +257,7 @@ public final class CarriageBlockSpace implements BlockSpace, VehicleSyncTypes.Ca
         var motion = window.motion().withOpening(false, inner).withOpening(true, outer);
         if (motion.equals(window.motion())) return false;
         var updated = new StickerAttachmentPayload(id, sticker.kind(), sticker.faceDir(), sticker.anchorCell(),
-                window.withMotion(motion), sticker.decal(), sticker.revision());
+                window.withMotion(motion), sticker.decal(), sticker.revision(), null, sticker.member());
         attachmentsById.put(id, old.withPayload(updated));
         return true;
     }

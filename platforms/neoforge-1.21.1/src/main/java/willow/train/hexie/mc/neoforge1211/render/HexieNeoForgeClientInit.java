@@ -105,8 +105,7 @@ import willow.train.hexie.traincontrol.cab.CabDmiClientState;
  * resource reload invalidation, unified zero-BER API-6 world/consist render feeds,
  * Z0 capture hooks, and menu screens.
  *
- * <p>ZERO {@code BlockEntityRenderer} registrations; ZERO {@code EntityModel} layer definitions;
- * all display capabilities flow strictly through API-6 into {@code dev.hexie.renderer.*}.
+ * <p>Vehicle geometry uses API-6. Native Minecraft item displays use the item renderer.
  */
 public final class HexieNeoForgeClientInit {
     private static HexieV3NeoForgeRenderConsumer consumer;
@@ -148,6 +147,7 @@ public final class HexieNeoForgeClientInit {
         modBus.addListener(SmoothShellNormals::register);
         modBus.addListener(net.neoforged.bus.api.EventPriority.LOW, consumer.compiler()::wrapStaticShellModels);
         CustomClientInit.install(modBus);
+        willow.train.hexie.mc.neoforge1211.custom.client.LuggageRackRenderer.install();
         modBus.addListener(willow.train.hexie.mc.neoforge1211.custom.client.ModelWorkbenchItemRenderer::registerClientExtensions);
         modBus.addListener(willow.train.hexie.mc.neoforge1211.custom.client.ModelWorkbenchItemRenderer::onModifyBakingResult);
         willow.train.hexie.mc.neoforge1211.custom.client.CustomClientAssetCache.manager().loadPaintIndexAsync();
@@ -212,6 +212,9 @@ public final class HexieNeoForgeClientInit {
     }
 
     private static void registerEntityRenderers(EntityRenderersEvent.RegisterRenderers event) {
+        event.registerBlockEntityRenderer(
+                willow.train.hexie.mc.neoforge1211.custom.NeoForgeCustomRegistries.FREE_PLACE_BE.get(),
+                context -> new willow.train.hexie.mc.neoforge1211.custom.client.LuggageRackRenderer());
         // Invisible entity shells: satisfy MC dispatcher cleanly; all carriage visuals render via API-6.
         event.registerEntityRenderer(NeoForgeBaseRegistries.SEAT_ENTITY.get(), NoopRenderer::new);
         event.registerEntityRenderer(NeoForgeConsistRegistries.CARRIAGE_ENTITY.get(), NoopRenderer::new);
@@ -281,6 +284,7 @@ public final class HexieNeoForgeClientInit {
     }
 
     private static void onModelsBaked(ModelEvent.BakingCompleted event) {
+        willow.train.hexie.mc.neoforge1211.custom.client.LuggageRackRenderer.clear();
         HexieClient.beginModelBake();
         if (consumer != null) {
             // Invalidate stale baked meshes BEFORE prewarming the newly baked model set so the trailing

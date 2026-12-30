@@ -19,6 +19,7 @@ import willow.train.hexie.base.spatial.model.Vec;
 import willow.train.hexie.builder.archive.CrhArchive;
 import willow.train.hexie.builder.archive.CrhArchiveCodec;
 import willow.train.hexie.builder.archive.MissingBlockMigration;
+import willow.train.hexie.builder.carrier.RackCargo;
 import willow.train.hexie.builder.carrier.StorageMediaRef;
 import willow.train.hexie.consist.model.TrainName;
 import willow.train.hexie.render.ActionGroupFrame;
@@ -407,6 +408,14 @@ public final class CarriageAssemblyBench {
             MissingBlockMigration.BlockCapabilities migrationCapabilities,
             boolean allowOverwrite,
             boolean allowMissingBlocks) throws IOException {
+        return insertAndExpand(floppy, worldSpace, assetStore, participants, migrationCapabilities,
+                allowOverwrite, allowMissingBlocks, RackCargo.EMPTY);
+    }
+
+    public ExpandResult insertAndExpand(
+            StorageMediaRef floppy, BlockSpace worldSpace, ContentAssetStore assetStore,
+            ArchiveParticipant.Registry participants, MissingBlockMigration.BlockCapabilities migrationCapabilities,
+            boolean allowOverwrite, boolean allowMissingBlocks, RackCargo cargo) throws IOException {
         Objects.requireNonNull(floppy, "floppy");
         Objects.requireNonNull(worldSpace, "worldSpace");
         Objects.requireNonNull(assetStore, "assetStore");
@@ -486,7 +495,7 @@ public final class CarriageAssemblyBench {
                 retainedAssets.add(entry.getKey());
             }
 
-            targets.install(worldSpace, participants, allowOverwrite);
+            targets.install(worldSpace, participants, allowOverwrite, cargo);
         } catch (Throwable failure) {
             try {
                 assetStore.releaseAll(retainedAssets);

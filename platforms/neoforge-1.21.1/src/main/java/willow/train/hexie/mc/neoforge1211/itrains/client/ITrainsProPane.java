@@ -11,6 +11,8 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.function.Consumer;
 import net.minecraft.Util;
+import net.minecraft.client.Minecraft;
+import net.minecraft.world.item.Item;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.components.Tooltip;
@@ -21,14 +23,18 @@ import willow.train.hexie.itrains.ITrains3DStageState.StageScene;
 import willow.train.hexie.mc.neoforge1211.base.client.AquaButton;
 import willow.train.hexie.mc.neoforge1211.base.client.AquaTheme;
 import willow.train.hexie.mc.neoforge1211.custom.client.StickerGallery;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.resources.ResourceLocation;
 import willow.train.hexie.mc.neoforge1211.itrains.ITrainsLayout;
 import willow.train.hexie.mc.neoforge1211.itrains.ITrainsLayout.Command;
 import willow.train.hexie.mc.neoforge1211.itrains.NeoForgeITrainsBridge;
 import willow.train.hexie.mc.neoforge1211.itrains.client.ITrainsProStage.Hit;
+import willow.train.hexie.mc.neoforge1211.itrains.client.ITrainsProStage.Layer;
 import willow.train.hexie.mc.neoforge1211.itrains.client.ITrainsProStage.View;
 import willow.train.hexie.mc.neoforge1211.itrains.client.pane.ITrainsCategoryPane;
 import willow.train.hexie.mc.neoforge1211.itrains.client.pane.ITrainsPaneContext;
 import willow.train.hexie.base.spatial.model.Cell;
+import willow.train.hexie.base.space.payload.FreePlaceCellData;
 import willow.train.hexie.base.space.payload.WindowMotion;
 import willow.train.hexie.base.space.payload.WindowMotion.Style;
 import willow.train.hexie.custom.sticker.WindowMechanics;
@@ -47,6 +53,10 @@ final class ITrainsProPane implements ITrainsCategoryPane, ITrainsProStage.Liste
     private record Recent(Sample sample, ProLayout.Array array) {}
     private final List<Recent> recent = new ArrayList<>();
     private ProLayout layout;
+    private ProLayout planning;
+    private ProGroup planningGroup;
+    private Map<UUID, ProGroup> groups = Map.of();
+    private boolean openGroupMenu, pendingChoice;
     private ProInspector inspector;
     private ProMenu menu;
     private StickerGallery gallery;
@@ -87,6 +97,9 @@ final class ITrainsProPane implements ITrainsCategoryPane, ITrainsProStage.Liste
         stage.pro().clear();
         drafts.clear();
         recent.clear();
+        groups = Map.of();
+        planning = null;
+        planningGroup = null;
         layout = null;
     }
 
@@ -109,6 +122,16 @@ final class ITrainsProPane implements ITrainsCategoryPane, ITrainsProStage.Liste
             inspector = new ProInspector(screen, this, d, usesSidebar() ? screen.leftPos() + 6 : x + w - dock,
                     y + 1, usesSidebar() ? 116 : dock - 3, ctx.contentH() - 4);
         }
+        if (draft().saving != null) {
+            var d = draft();
+            var field = screen.addHintBox(x, y - 17, w - 107, 16, d.saving, 42, label("patternName").getString());
+            field.setResponder(text -> d.saving = text);
+            screen.setFocused(field);
+            field.setHighlightPos(0);
+            screen.addWidget(AquaButton.primary(x + w - 104, y - 17, 52, 16, label("save"), b -> savePattern()));
+            screen.addWidget(AquaButton.silver(x + w - 50, y - 17, 50, 16, label("cancel"), b -> cancel()));
+            return;
+        }
         int left = x;
         String[] keys = w >= 410 ? new String[]{"add","view","objects","tools","array","mirror","inspect"}
                 : new String[]{"add","view","objects","tools","inspect"};
@@ -129,7 +152,7 @@ final class ITrainsProPane implements ITrainsCategoryPane, ITrainsProStage.Liste
     }
 
     private void tool(String key, int left) {
-        if (busy()) return;
+        if (busy() && !key.equals("view")) return;
         var d = draft();
         if (key.equals("inspect") && d.selected != null) {
             d.inspect = !d.inspect;
@@ -146,11 +169,13 @@ final class ITrainsProPane implements ITrainsCategoryPane, ITrainsProStage.Liste
             case "add" -> {
                 menu.add(label("hard"), () -> start(seatTemplate(false, alongX())));
                 menu.add(label("soft"), () -> start(seatTemplate(true, alongX())));
+                menu.add(name(rackTemplate()), () -> start(rackTemplate()));
                 menu.add(label("window"), () -> windowTypes(left, choice -> {
                     start(windowTemplate(choice));
                     draft().windowChoice = choice;
                 }));
                 menu.add(label("picture"), () -> pictures(false));
+                menu.add(label("loadPatterns"), this::presets);
                 for (var item : recent) {
                     var title = name(item.sample().edit()).copy();
                     if (item.array().total() > 1) title.append("  × " + item.array().total());
@@ -158,8 +183,10 @@ final class ITrainsProPane implements ITrainsCategoryPane, ITrainsProStage.Liste
                 }
             }
             case "view" -> {
+                menu.add(label("layers"), () -> layers(left));
                 for (View v : View.values()) {
-                    menu.add(label("view." + v.name().toLowerCase(Locale.ROOT)), () -> stage.pro().view(v));
+                    menu.add(label("view." + v.name().toLowerCase(Locale.ROOT)).copy()
+                            .append(stage.pro().mode() == v ? "  ✓" : ""), () -> stage.pro().view(v));
                 }
             }
             case "objects", "inspect" -> objects();
@@ -167,11 +194,26 @@ final class ITrainsProPane implements ITrainsCategoryPane, ITrainsProStage.Liste
         }
     }
 
+    private void layers(int left) {
+        menu = new ProMenu(screen, left, screen.contentY());
+        for (Layer layer : Layer.values()) {
+            menu.add(Component.literal(stage.pro().shown(layer) ? "✓  " : "    ")
+                    .append(label("layer." + layer.name().toLowerCase(Locale.ROOT))), () -> {
+                stage.pro().toggle(layer);
+                layers(left);
+            });
+        }
+        menu.add(label("showLayers"), () -> {
+            for (var layer : Layer.values()) if (!stage.pro().shown(layer)) stage.pro().toggle(layer);
+        });
+        menu.add(Component.translatable("gui.back"), () -> tool("view", left));
+    }
+
     private boolean alongX() { return layout != null && layout.scene.alongX(); }
 
     private boolean canArray() {
         Edit e = draft().selected;
-        return e != null && !draft().windowBatch() && (!seat(e) || e.afterSeat().model().seat());
+        return e != null && !draft().fixed && !draft().windowBatch() && (!seat(e) || furniture(e));
     }
 
     private void pattern(boolean mirror) {
@@ -199,12 +241,19 @@ final class ITrainsProPane implements ITrainsCategoryPane, ITrainsProStage.Liste
             menu.add(label("none"), () -> tool("add", screen.contentX()));
             return;
         }
+        int index = 0;
+        for (var g : groups.values()) {
+            menu.add(label("groupTitle", ++index, name(g.members().getFirst()), g.members().size()),
+                    () -> groupMenu(g, g.members().getFirst()));
+        }
         for (var item : layout.objects) {
             Cell c = item.cell();
             var line = name(item).copy().append("  ·  " + c.x() + ", " + c.y() + ", " + c.z());
             menu.add(line, () -> {
                 Edit selected = editable(item);
                 if (selected == null) { warn("noProjection"); return; }
+                var group = groupOf(selected);
+                if (group != null) { groupMenu(group, selected); return; }
                 select(selected);
                 stage.pro().configure(this, draft().plan.edits());
                 stage.pro().view(View.FOCUS);
@@ -221,8 +270,16 @@ final class ITrainsProPane implements ITrainsCategoryPane, ITrainsProStage.Liste
 
     private void tools() {
         var d = draft();
+        var linked = d.group != null ? d.group : groupOf(d.selected);
+        if (linked != null && !d.deleting && !d.dissolve) {
+            menu.add(label("groupTools"), () -> groupMenu(linked, d.selected));
+        }
+        if (canArray() && !image(d.selected)) menu.add(label("savePattern"), this::beginSave);
+        if (d.diff != null && d.diff.occupiedRack() != null)
+            menu.add(label("locateRack"), () -> locate(d.diff.occupiedRack()));
         if (d.windowBatch()) {
             menu.add(label("changeWindow"), this::changeWindow);
+            menu.add(label("fitExisting"), () -> { d.pattern = d.inspect = true; d.scroll = 0; changed(true); });
             return;
         }
         if (!editing() && !placing() && layout != null) {
@@ -237,15 +294,17 @@ final class ITrainsProPane implements ITrainsCategoryPane, ITrainsProStage.Liste
         }
         if (canArray()) {
             if (window(d.selected)) menu.add(label("changeWindow"), this::changeWindow);
+            if (window(d.selected) && existing(d.selected) && d.group == null)
+                menu.add(label("fitExisting"), () -> fitExisting(List.of(d.selected)));
             menu.add(label("array"), () -> pattern(false));
             menu.add(label("mirror"), () -> pattern(true));
             menu.add(label("sample"), this::sample);
-            if (seat(d.selected)) {
+            if (seat(d.selected) && !rack(d.selected)) {
                 menu.add(label("presets"), this::seating);
             } else if (image(d.selected)) {
                 menu.add(label("replace"), () -> pictures(true));
             }
-            if (existing(d.selected)) menu.add(label("delete"), this::remove);
+            if (existing(d.selected)) menu.add(label(d.group == null ? "delete" : "deleteGroup"), this::remove);
         }
         if (screen.allDrafts().length > 1 && layout != null) {
             if (editing()) menu.add(label("copySelection"), () -> destination(false));
@@ -307,6 +366,8 @@ final class ITrainsProPane implements ITrainsCategoryPane, ITrainsProStage.Liste
     private void chooseWindows(List<Edit> windows, Set<UUID> selected, ProMenu previous) {
         var list = new ProMenu(screen, screen.contentX(), screen.contentY());
         menu = list;
+        list.add(label("fitCount", selected.size()), () -> fitExisting(windows.stream()
+                .filter(e -> selected.contains(e.beforeSticker().id())).toList()));
         list.add(label("chooseWindowType", selected.size()), () -> {
             if (selected.isEmpty()) { warn("select"); return; }
             if (selected.size() > ITrainsLayout.MAX_EDITS) { warn("limit"); return; }
@@ -315,7 +376,12 @@ final class ITrainsProPane implements ITrainsCategoryPane, ITrainsProStage.Liste
                 var group = windows.stream().filter(e -> selected.contains(e.beforeSticker().id()))
                         .map(e -> changeStyle(e, choice)).toList();
                 d.select(group.getFirst());
-                if (group.size() > 1) d.pasted = group;
+                d.detachedEdit = group.stream().anyMatch(e -> groupOf(e) != null);
+                if (group.size() > 1) {
+                    d.pasted = group;
+                    d.fixed = true;
+                    d.array.linked = false;
+                }
                 changed(true);
             });
         });
@@ -337,6 +403,137 @@ final class ITrainsProPane implements ITrainsCategoryPane, ITrainsProStage.Liste
         if (previous != null) list.keepPosition(previous);
     }
     private void showObjects() { tool("objects", screen.contentX()); }
+
+    private ProGroup groupOf(Edit item) {
+        if (layout == null || item == null || !existing(item)) return null;
+        var mark = ProGroup.tag(layout, item);
+        return mark == null ? null : groups.get(mark.group());
+    }
+
+    private void fitExisting(List<Edit> windows) {
+        if (windows.isEmpty()) { warn("select"); return; }
+        if (windows.size() > ITrainsLayout.MAX_EDITS) { warn("limit"); return; }
+        var d = draft();
+        d.select(windows.getFirst());
+        d.fixed = d.pattern = true;
+        d.pasted = windows;
+        d.array.syncSeats = true;
+        d.detachedEdit = windows.stream().anyMatch(e -> groupOf(e) != null);
+        changed(true);
+    }
+
+    private void groupMenu(ProGroup group, Edit selected) {
+        menu = new ProMenu(screen, screen.contentX(), screen.contentY());
+        menu.add(label("editGroup", group.members().size()), () -> openGroup(group, false, false));
+        menu.add(label("editOne"), () -> {
+            select(selected);
+            draft().detachedEdit = true;
+            notify(label("unlinkNote"), false);
+            screen.requestRebuild();
+        });
+        if (!group.pattern().fixed()) {
+            menu.add(label("copyGroup"), () -> start(new Sample(group.members().getFirst(), false, false),
+                    group.restore(layout)));
+            menu.add(label("savePattern"), () -> {
+                openGroup(group, false, false);
+                beginSave();
+            });
+        }
+        if (screen.allDrafts().length > 1) menu.add(label("copySelection"), () -> {
+            if (loadGroup(group, false, false)) destination(false);
+        });
+        menu.add(label("dissolve"), () -> openGroup(group, true, false));
+        menu.add(label("deleteGroup"), () -> openGroup(group, false, true));
+    }
+
+    private void openGroup(ProGroup group, boolean dissolve, boolean deleting) {
+        if (loadGroup(group, dissolve, deleting)) screen.requestRebuild();
+    }
+
+    private boolean loadGroup(ProGroup group, boolean dissolve, boolean deleting) {
+        if (layout == null || !groups.containsKey(group.id())) { warn("server.stale"); return false; }
+        var d = draft();
+        d.select(group.members().getFirst());
+        d.group = group;
+        d.array = group.restore(layout);
+        d.fixed = group.pattern().fixed();
+        if (d.fixed) d.pasted = group.members().stream().filter(ProLayout::window).toList();
+        d.pattern = d.inspect = !dissolve && !deleting;
+        d.dissolve = dissolve;
+        d.deleting = deleting;
+        refreshPlan(d);
+        return true;
+    }
+
+    private void locate(Edit rack) {
+        if (rack == null) return;
+        stage.pro().configure(this, List.of(rack));
+        stage.pro().view(View.FOCUS);
+        var p = rack.cell();
+        notify(rackPosition(rack).copy().append(" · " + p.x() + ", " + p.y() + ", " + p.z()), true);
+    }
+
+    private boolean side(Edit e) {
+        var p = point(e);
+        return alongX() ? p.z() < layout.scene.centerZ() : p.x() < layout.scene.centerX();
+    }
+
+    private Component rackPosition(Edit target) {
+        var g = draft().group;
+        if (g == null || layout == null) {
+            var p = target.cell();
+            return label("rackHere", p.x(), p.y(), p.z());
+        }
+        boolean side = side(target);
+        int index = 0;
+        for (var e : g.members()) {
+            if (rack(e) && side(e) == side) index++;
+            if (e.cell().equals(target.cell()) && rack(e)) break;
+        }
+        return label("rackPosition", label(side == side(g.members().getFirst()) ? "sideA" : "sideB"), index);
+    }
+
+    private void beginSave() {
+        var d = draft();
+        if (!canArray() || image(d.selected) || !d.invalid.isEmpty() || !d.array.valid()) { warn("invalid"); return; }
+        d.saving = name(d.selected).getString() + " × " + d.array.rows();
+        screen.requestRebuild();
+    }
+
+    private void savePattern() {
+        var d = draft();
+        if (d.saving == null || d.saving.isBlank() || d.selected == null) { warn("invalid"); return; }
+        try {
+            ProPresets.save(d.saving, d.selected, d.array, alongX());
+            d.saving = null;
+            screen.requestRebuild();
+            notify(label("savedPattern"), false);
+        } catch (java.io.IOException ex) { warn("patternError"); }
+    }
+
+    private void presets() {
+        try {
+            var items = ProPresets.list();
+            if (items.isEmpty()) { notify(label("noPattern"), false); return; }
+            menu = new ProMenu(screen, screen.contentX(), screen.contentY());
+            for (var saved : items) {
+                menu.add(Component.literal(saved.title()), () -> {
+                    menu = new ProMenu(screen, screen.contentX(), screen.contentY());
+                    menu.add(label("placePattern"), () -> start(new Sample(saved.forAxis(alongX()), false, false),
+                            saved.array()));
+                    menu.add(label("forgetPattern"), () -> {
+                        menu = new ProMenu(screen, screen.contentX(), screen.contentY());
+                        menu.add(label("cancel"), this::presets);
+                        menu.add(label("deleteNamed", saved.title()), () -> {
+                            try { java.nio.file.Files.deleteIfExists(saved.file()); presets(); }
+                            catch (java.io.IOException failure) { warn("patternError"); }
+                        });
+                    });
+                    menu.add(Component.translatable("gui.back"), this::presets);
+                });
+            }
+        } catch (java.io.IOException failure) { warn("patternError"); }
+    }
 
     private void seating() {
         menu = new ProMenu(screen, screen.contentX() + 30, screen.contentY());
@@ -376,8 +573,8 @@ final class ITrainsProPane implements ITrainsCategoryPane, ITrainsProStage.Liste
         if (layout == null) { warn("empty"); return; }
         var d = draft();
         d.begin(sample.edit(), saved, sample.flipU(), sample.flipV());
-        if (seat(d.brush)) stage.pro().view(View.INSIDE);
-        else if (stage.stageState().isShellHidden()) stage.pro().view(View.OUTSIDE);
+        if (stage.pro().mode() == View.INSIDE && (!seat(d.brush) || rack(d.brush)))
+            stage.pro().view(View.NEAR);
         screen.requestRebuild();
     }
 
@@ -394,6 +591,16 @@ final class ITrainsProPane implements ITrainsCategoryPane, ITrainsProStage.Liste
     private void remove() {
         var d = draft();
         if (!existing(d.selected) || !canArray()) return;
+        if (d.group != null) {
+            var full = d.group.reconcile(layout, List.of()).occupiedRack();
+            if (full != null) { locate(full); return; }
+        } else if (rack(d.selected)) {
+            var cell = stage.stageState().currentCell(d.selected.cell());
+            if (cell != null && cell.payload() instanceof FreePlaceCellData data && data.hasCargo()) {
+                warn("server.rackFull");
+                return;
+            }
+        }
         d.deleting = true;
         d.inspect = false;
         screen.requestRebuild();
@@ -402,20 +609,34 @@ final class ITrainsProPane implements ITrainsCategoryPane, ITrainsProStage.Liste
     private void cancel() {
         var d = draft();
         if (d.sentAt != 0) return;
-        if (d.deleting) { d.deleting = false; d.inspect = true; }
+        if (d.saving != null) d.saving = null;
+        else if (d.deleting) { d.deleting = false; d.inspect = true; }
         else if (d.endPick) d.endPick = false;
         else d.reset();
         message = null;
+        openGroupMenu = pendingChoice = false;
         screen.requestRebuild();
     }
 
     void changed(boolean rebuild) {
         var d = draft();
-        if (layout != null) {
-            d.plan = d.pasted.isEmpty() ? layout.plan(d.selected, d.array)
-                    : layout.check(d.pasted, d.array.skip, d.pastedFlipU);
-        }
+        d.reflow = true;
+        refreshPlan(d);
         if (rebuild) screen.requestRebuild();
+    }
+
+    private void refreshPlan(ProDraft d) {
+        if (layout == null) return;
+        if (planning == null || planningGroup != d.group) {
+            planningGroup = d.group;
+            planning = d.group == null ? layout : layout.without(d.group.members());
+        }
+        if (d.group != null && !d.reflow) d.plan = planning.check(d.group.members(), false, Set.of());
+        else if (d.fixed) d.plan = planning.planWindows(d.pasted, d.array);
+        else if (!d.pasted.isEmpty()) d.plan = planning.check(d.pasted, d.array.skip, d.pastedFlipU);
+        else d.plan = planning.plan(d.selected, d.array);
+        d.diff = d.group == null || !d.reflow || d.plan.overLimit() ? null
+                : d.group.reconcile(layout, d.plan.edits());
     }
 
     /** Copy into another draft and let the user inspect it in the target carriage before confirming. */
@@ -425,7 +646,7 @@ final class ITrainsProPane implements ITrainsCategoryPane, ITrainsProStage.Liste
         var source = layout.scene;
         var items = new ArrayList<Sample>();
         for (var e : whole ? layout.objects : d.plan.edits()) {
-            if (seat(e) && !e.afterSeat().model().seat()) continue;
+            if (seat(e) && !furniture(e)) continue;
             Edit copy = whole ? editable(e) : e;
             if (copy == null) { warn("noProjection"); return; }
             boolean u = image(copy) && (whole ? stage.pro().flippedU(e.beforeSticker())
@@ -460,6 +681,9 @@ final class ITrainsProPane implements ITrainsCategoryPane, ITrainsProStage.Liste
                 }
                 other.pasted = List.copyOf(pasted);
                 other.plan = targetLayout.check(other.pasted, false, other.pastedFlipU);
+                if (!whole && d.linkResult()) {
+                    other.pastedRecipe = new ProPattern(d.array, d.fixed).encode();
+                }
                 screen.switchCarriage(index);
             });
         }
@@ -481,7 +705,12 @@ final class ITrainsProPane implements ITrainsCategoryPane, ITrainsProStage.Liste
 
     private void send(Command command, List<Edit> edits) {
         if (busy()) return;
-        if (NeoForgeITrainsBridge.sendLayout(screen.sessionId(), new ITrainsLayout.Request(id(), command, edits))) {
+        var d = draft();
+        var recipe = command != Command.APPLY ? "" : d.linkResult() ? new ProPattern(d.array, d.fixed).encode()
+                : d.pastedRecipe != null && edits.size() > 1 && edits.size() == d.pasted.size() ? d.pastedRecipe : "";
+        var previous = command == Command.APPLY && d.group != null ? d.group.id() : null;
+        if (NeoForgeITrainsBridge.sendLayout(screen.sessionId(),
+                new ITrainsLayout.Request(id(), command, edits, previous, recipe))) {
             draft().sentAt = Util.getMillis();
             screen.setFocused(null);
         } else warn("sendFailed");
@@ -490,15 +719,29 @@ final class ITrainsProPane implements ITrainsCategoryPane, ITrainsProStage.Liste
     private void confirm() {
         var d = draft();
         if (busy() || !editing() || layout == null || !Objects.equals(layout.scene.snapshot().carriageId(), id())) return;
-        if (d.deleting) {
-            send(Command.APPLY, List.of(ProLayout.remove(d.selected)));
+        if (d.saving != null) { savePattern(); return; }
+        if (d.group != null && !groups.containsKey(d.group.id())) { warn("server.stale"); return; }
+        if (d.deleting || d.dissolve) {
+            if (d.deleting && d.group != null) {
+                var full = d.group.reconcile(layout, List.of()).occupiedRack();
+                if (full != null) { locate(full); return; }
+            }
+            send(Command.APPLY, d.operations());
             return;
         }
-        if (!d.invalid.isEmpty()) { warn("invalid"); return; }
+        if (!d.invalid.isEmpty() || !d.array.valid()) { warn("invalid"); return; }
+        if (d.operations().size() > ITrainsLayout.MAX_EDITS) { warn("limit"); return; }
+        if (d.diff != null && d.diff.occupiedRack() != null) { locate(d.diff.occupiedRack()); return; }
+        if (d.diff != null && d.diff.incompatible()) { warn("blocked"); return; }
+        if (d.group != null && !d.reflow) { cancel(); return; }
         if (!d.plan.ready(d.array.skip)) { warn("blocked"); return; }
         List<Edit> changes = new ArrayList<>();
         Set<String> images = new HashSet<>();
-        for (var e : d.plan.edits()) {
+        for (var e : d.operations()) {
+            if (d.linkResult() || d.group != null) {
+                changes.add(e);
+                continue;
+            }
             if (seat(e) && e.afterSeat().equals(e.beforeSeat())) continue;
             var before = e.beforeSticker();
             if (before != null && stage.pro().flatten(before).equals(e.afterSticker())
@@ -525,14 +768,15 @@ final class ITrainsProPane implements ITrainsCategoryPane, ITrainsProStage.Liste
         var d = drafts.get(result.carriageId());
         if (d == null) return;
         boolean waiting = d.sentAt != 0;
+        boolean unlinked = waiting && result.success() && (d.dissolve || d.detachedEdit);
         d.sentAt = 0;
         d.undo = result.canUndo();
         d.redo = result.canRedo();
         if (result.success() && waiting) {
             Edit item = d.selected;
-            boolean again = continuous && item != null && !existing(item) && d.array.total() == 1;
+            boolean again = continuous && item != null && !existing(item) && d.plan.edits().size() == 1;
             var sample = new Sample(item, d.flipU, d.flipV);
-            if (item != null && !d.deleting && (!seat(item) || item.afterSeat().model().seat())
+            if (item != null && !d.deleting && !d.fixed && !d.dissolve && (!seat(item) || furniture(item))
                     && (!image(item) || StickerGallery.isMine(item.afterSticker().decal().imageHash()))) {
                 recent.removeIf(old -> {
                     if (old.array().total() != d.array.total()) return false;
@@ -545,12 +789,14 @@ final class ITrainsProPane implements ITrainsCategoryPane, ITrainsProStage.Liste
                 recent.addFirst(new Recent(sample, d.array.copy()));
                 if (recent.size() > 5) recent.removeLast();
             }
-            if (again) d.begin(item, null, sample.flipU(), sample.flipV());
-            else d.reset();
+            if (again) {
+                d.begin(item, null, sample.flipU(), sample.flipV());
+            } else d.reset();
             stage.markDirty();
         }
         if (Objects.equals(id(), result.carriageId())) {
-            notify(Component.translatable(result.messageKey(), result.count()), !result.success());
+            notify(unlinked ? label("previewDetach") : Component.translatable(result.messageKey(), result.count()), !result.success());
+            if (!result.success()) stage.markDirty();
             if (apply != null && result.success() && waiting) screen.requestRebuild();
         }
     }
@@ -574,19 +820,25 @@ final class ITrainsProPane implements ITrainsCategoryPane, ITrainsProStage.Liste
             var target = placement(hit);
             if (target == null) { warn("surface"); return; }
             select(target);
+            if (groupOf(target) != null) {
+                d.detachedEdit = true;
+                notify(label("unlinkNote"), false);
+            }
         } else if (hit.seat() != null) {
             select(Edit.seat(hit.cell(), hit.seat(), hit.seat()));
+            openGroupMenu = groupOf(d.selected) != null;
         } else if (hit.sticker() != null) {
             StickerEntry flat = stage.pro().flatten(hit.sticker());
             if (flat == null) { warn("noProjection"); return; }
             select(Edit.sticker(hit.sticker(), flat));
+            openGroupMenu = groupOf(d.selected) != null;
         } else return;
         rebuildAfterDrag = true;
     }
 
     @Override
     public void onTransform(Edit edit) {
-        if (busy() || !draft().pasted.isEmpty() || draft().deleting) return;
+        if (busy() || !draft().pasted.isEmpty() || draft().deleting || draft().dissolve || openGroupMenu) return;
         var d = draft();
         d.selected = edit;
         d.clearInput();
@@ -596,7 +848,8 @@ final class ITrainsProPane implements ITrainsCategoryPane, ITrainsProStage.Liste
 
     @Override public boolean handlesEnabled() {
         var d = draft();
-        return d.pasted.isEmpty() && !d.deleting && !busy() && !(d.array.skip && d.plan.conflicts() > 0);
+        return d.pasted.isEmpty() && !d.deleting && !d.dissolve && !busy() && !openGroupMenu
+                && !(d.array.skip && d.plan.conflicts() > 0);
     }
 
     @Override public boolean conflict(int index) { return draft().plan.blocked().contains(index); }
@@ -620,19 +873,62 @@ final class ITrainsProPane implements ITrainsCategoryPane, ITrainsProStage.Liste
         rebuildAfterDrag = true;
     }
 
+    private static void addCost(Map<Item,Integer> cost, FreePlaceConfig config, int quantity) {
+        if (config == null) return;
+        var id = config.model().itemId();
+        var item = BuiltInRegistries.ITEM.get(ResourceLocation.fromNamespaceAndPath(id.namespace(), id.path()));
+        cost.merge(item, quantity, Integer::sum);
+    }
+
+    /** A preview only. The server applies its own inventory check at commit time. */
+    private Component shortage(ProDraft d) {
+        var player = Minecraft.getInstance().player;
+        if (player == null || player.getAbilities().instabuild) return null;
+        Map<Item,Integer> cost = new java.util.LinkedHashMap<>();
+        for (var e : d.operations()) {
+            addCost(cost, e.beforeSeat(), -1);
+            addCost(cost, e.afterSeat(), 1);
+        }
+        for (var entry : cost.entrySet()) {
+            int shortfall = entry.getValue() - player.getInventory().countItem(entry.getKey());
+            if (shortfall > 0) return label("needMaterial", entry.getKey().getDescription(), shortfall);
+        }
+        return null;
+    }
+
     private Component status() {
         ProDraft d = draft();
         if (d.sentAt != 0) return label("sending");
+        if (openGroupMenu || pendingChoice) return label("pendingGroup");
         if (message != null && Util.getMillis() < messageUntil) return message;
-        if (d.deleting) return label("deleting");
+        if (d.deleting) return label(d.group != null ? "deletingGroup" : "deleting", d.operations().size());
+        if (d.dissolve) return label("keepParts");
+        if (d.group != null && !groups.containsKey(d.group.id())) return label("server.stale");
         if (!d.invalid.isEmpty()) return label("invalid");
         if (d.endPick) return label("pickEnd");
-        if (d.brush != null) return label(seat(d.brush) ? "pickFloor" : "pickFace", name(d.brush));
-        if (d.array.total() > ITrainsLayout.MAX_EDITS) return label("limit");
+        if (d.brush != null) return label(rack(d.brush) ? "pickRack" : seat(d.brush) ? "pickFloor" : "pickFace",
+                name(d.brush));
+        if (d.array.total() > ITrainsLayout.MAX_EDITS || d.plan.overLimit()
+                || d.operations().size() > ITrainsLayout.MAX_EDITS) return label("limit");
+        if (d.diff != null && d.diff.occupiedRack() != null) {
+            return rackPosition(d.diff.occupiedRack());
+        }
+        if (d.diff != null && d.diff.incompatible()) return label("blocked");
+        if (d.plan.conflicts() > 0 && !d.plan.reason().isBlank())
+            return label(d.array.skip ? "skippedWhy" : "blockedWhy", d.plan.conflicts(), label(d.plan.reason()));
         if (d.plan.conflicts() > 0) return label(d.array.skip ? "skipped" : "conflicts",
                 d.plan.conflicts(), d.plan.firstBlocked() + 1);
         if (editing()) {
             int n = d.plan.edits().size();
+            if (d.detachedEdit) return label("unlinkNote");
+            var missing = shortage(d);
+            if (missing != null) return missing;
+            if (d.array.joint() || d.plan.rackCount() > 0) {
+                var summary = label("summary", d.plan.windowCount(), d.plan.seatCount(), d.plan.seats(),
+                        d.plan.rackCount(), d.plan.rackCount() * 2);
+                if (!d.plan.warning().isEmpty()) return label(d.plan.warning()).copy().append(" · ").append(summary);
+                return summary;
+            }
             if (d.plan.seats() > 0) return label("capacity", n, d.plan.seats());
             return label("preview", n);
         }
@@ -660,8 +956,16 @@ final class ITrainsProPane implements ITrainsCategoryPane, ITrainsProStage.Liste
             var scene = stage.stageState().currentScene();
             if (layout == null || layout.scene != scene) {
                 layout = new ProLayout(scene);
+                groups = ProGroup.scan(layout);
+                planning = null;
                 d.hover = null;
-                changed(false);
+                refreshPlan(d);
+            }
+            var group = d.group != null ? d.group : groupOf(d.selected);
+            if ((openGroupMenu || pendingChoice && menu == null) && !rebuildAfterDrag) {
+                openGroupMenu = false;
+                pendingChoice = group != null;
+                if (pendingChoice) groupMenu(group, d.selected);
             }
             if (d.brush != null) {
                 var at = stage.isInsideViewport(mx, my) ? placement(stage.pro().pick(mx,my)) : null;
@@ -671,9 +975,10 @@ final class ITrainsProPane implements ITrainsCategoryPane, ITrainsProStage.Liste
                     d.plan = layout.plan(at, d.array);
                 }
             }
-            List<Edit> shown = d.plan.edits();
-            if (d.deleting) shown = List.of(ProLayout.remove(d.selected));
+            List<Edit> shown = d.operations();
             stage.pro().configure(this, shown, d.flipU, d.flipV, d.plan.flipped(), d.pastedFlipV);
+            stage.pro().highlight(group != null && !d.deleting && !d.dissolve && !d.detachedEdit
+                    ? (d.group != null && d.reflow ? d.plan.edits() : group.members()) : List.of());
             stage.render(gui, ctx, x, y, viewportWidth, height, mx, my);
         } else {
             layout = null;
@@ -685,9 +990,13 @@ final class ITrainsProPane implements ITrainsCategoryPane, ITrainsProStage.Liste
         boolean idle = !busy() && !editing() && !placing();
         undo.active = idle && d.undo;
         redo.active = idle && d.redo;
-        apply.active = ready && !busy() && !placing() && (d.deleting || d.invalid.isEmpty() && d.plan.ready(d.array.skip));
+        apply.active = ready && !busy() && !placing() && (d.group == null || groups.containsKey(d.group.id()))
+                && (d.deleting || d.dissolve || d.invalid.isEmpty() && d.plan.ready(d.array.skip)
+                && d.operations().size() <= ITrainsLayout.MAX_EDITS && (d.diff == null || !d.diff.incompatible()));
         cancel.active = d.sentAt == 0 && (editing() || placing());
-        apply.setMessage(d.deleting ? label("delete") : editing() ? label("apply", d.plan.edits().size()) : label("confirm"));
+        apply.setMessage(d.saving != null ? label("save") : d.deleting ? label("delete")
+                : d.dissolve ? label("dissolveShort") : d.diff != null && d.diff.occupiedRack() != null
+                ? label("locateRack") : editing() ? label("apply", d.plan.edits().size()) : label("confirm"));
     }
 
     @Override
@@ -713,18 +1022,26 @@ final class ITrainsProPane implements ITrainsCategoryPane, ITrainsProStage.Liste
         return stage.mouseScrolled(x, y, sy);
     }
 
+    private void chooseMenuAction(Runnable action) {
+        menu = null;
+        boolean selecting = pendingChoice;
+        pendingChoice = false;
+        if (action != null) action.run();
+        else if (selecting) cancel();
+    }
+
     @Override
     public boolean mouseClicked(ITrainsPaneContext ctx, double x, double y, int button) {
         if (gallery != null) { gallery.mouseClicked(x,y,button); return true; }
         if (menu != null) {
             Runnable action = button == 0 ? menu.click(x,y) : null;
-            menu = null;
-            if (action != null) action.run();
+            chooseMenuAction(action);
             return true;
         }
         if (stage.isInsideViewport(x, y)) {
             if (screen.getFocused() instanceof EditBox) screen.setFocused(null);
-            if (button == 0 && (busy() || !draft().pasted.isEmpty() || draft().deleting)) return true;
+            if (button == 0 && (busy() || !draft().pasted.isEmpty() || draft().deleting
+                    || draft().dissolve || draft().saving != null)) return true;
         }
         return stage.mouseClicked(ctx, x, y, button);
     }
@@ -747,12 +1064,17 @@ final class ITrainsProPane implements ITrainsCategoryPane, ITrainsProStage.Liste
 
     @Override
     public boolean keyPressed(ITrainsPaneContext ctx, int key, int scan, int mods) {
+        if (draft().saving != null) {
+            if (key == GLFW.GLFW_KEY_ESCAPE) { cancel(); return true; }
+            if (key == GLFW.GLFW_KEY_ENTER || key == GLFW.GLFW_KEY_KP_ENTER) { savePattern(); return true; }
+            return false;
+        }
         if (gallery != null) { gallery.keyPressed(key, scan, mods); return true; }
         if (menu != null) {
-            if (key == GLFW.GLFW_KEY_ESCAPE) menu = null;
+            if (key == GLFW.GLFW_KEY_ESCAPE) chooseMenuAction(null);
             else {
                 Runnable action = menu.key(key);
-                if (action != null) { menu = null; action.run(); }
+                if (action != null) chooseMenuAction(action);
             }
             return true;
         }
@@ -780,7 +1102,7 @@ final class ITrainsProPane implements ITrainsCategoryPane, ITrainsProStage.Liste
             confirm();
             return true;
         }
-        if (d.selected == null || d.deleting || d.windowBatch()) return false;
+        if (d.selected == null || d.deleting || d.dissolve || d.windowBatch()) return false;
         if (key == GLFW.GLFW_KEY_DELETE && existing(d.selected)) {
             remove();
             return true;

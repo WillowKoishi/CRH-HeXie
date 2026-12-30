@@ -12,7 +12,6 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.UUID;
 import net.minecraft.client.renderer.LightTexture;
 import net.minecraft.client.renderer.MultiBufferSource;
@@ -31,6 +30,7 @@ import willow.train.hexie.custom.sticker.StickerData.WindowParams;
 import willow.train.hexie.custom.sticker.StickerPlaneMath;
 import willow.train.hexie.itrains.ITrains3DStageState;
 import willow.train.hexie.itrains.ITrains3DStageState.StageSticker;
+import willow.train.hexie.itrains.ITrainsCutaway.Part;
 import willow.train.hexie.mc.neoforge1211.carbody.PanelExtensionBridge;
 import willow.train.hexie.mc.neoforge1211.custom.FreePaintPanelBlock;
 import willow.train.hexie.mc.neoforge1211.flow.CarriageFlowAssets;
@@ -40,6 +40,7 @@ import willow.train.hexie.mc.neoforge1211.flow.CarriagePreviewWorld;
 import willow.train.hexie.mc.neoforge1211.render.HexieNeoForgeClientInit;
 import willow.train.hexie.mc.neoforge1211.render.WindowModelParts;
 import willow.train.hexie.mc.neoforge1211.render.WindowTrackDepth;
+import willow.train.hexie.mc.neoforge1211.signage.VehicleMarkingSurface;
 
 /** A separately replaceable shell layer. Only a changed opening cuts panels, never slider motion. */
 final class ITrainsWindowPanels implements AutoCloseable {
@@ -79,18 +80,21 @@ final class ITrainsWindowPanels implements AutoCloseable {
 
     private static boolean plainPanel(BlockState state) {
         if (state.getBlock() instanceof FreePaintPanelBlock) return true;
-        if (state.hasBlockEntity() || WindowModelParts.supports(state)
+        // 25G and CRH side panels have a block entity for markings. Their wall is still
+        // a static mesh and signage already has its own preview layer. Leaving this mesh
+        // in the native body would hide the sash from inside, even in a cutaway view.
+        if (state.hasBlockEntity() && !(state.getBlock() instanceof VehicleMarkingSurface)) return false;
+        if (WindowModelParts.supports(state)
                 || PanelExtensionBridge.definitionOf(state).extension() != PartCatalog.Extension.SIDE) return false;
         return !WorldVisualEmitter.hasAnimatedModelParts(BuiltInRegistries.BLOCK.getKey(state.getBlock()).getPath());
     }
 
-    void update(ITrains3DStageState state, Cell origin, List<StageSticker> stickers, Set<UUID> additions) {
+    void update(ITrains3DStageState state, Cell origin, List<StageSticker> stickers, Part part) {
         if (panels.isEmpty()) return;
         var next = new ArrayList<Opening>();
         for (var item : stickers) {
             var entry = item.entry();
-            if (entry.mode() != StickerMode.WINDOW
-                    || !(additions.contains(entry.id()) ? state.shellFor(entry) : state.isStickerShell(entry.id()))) continue;
+            if (entry.mode() != StickerMode.WINDOW || state.cutaway().sticker(entry) != part) continue;
             var off = state.effectiveStickerOffset(entry);
             var source = entry.window();
             var w = new WindowParams(source.frameColorRgb(), 0, 0, source.frameThickness(), source.effectiveCornerRadius(),
@@ -100,6 +104,13 @@ final class ITrainsWindowPanels implements AutoCloseable {
             next.add(new Opening(entry.id(), anchor, entry.facing(), w, source.frameSide()));
         }
         if (shown.equals(next)) return;
+        if (next.isEmpty()) {
+            if (cut != null) cut.close();
+            cut = null;
+            tracks.clear();
+            shown = List.of();
+            return;
+        }
         var batch = new CoplanarLayerCutter.WindowBatch(panels);
         var frames = new ArrayList<CompiledMesh>();
         var depths = new HashMap<UUID, WindowTrackDepth>();

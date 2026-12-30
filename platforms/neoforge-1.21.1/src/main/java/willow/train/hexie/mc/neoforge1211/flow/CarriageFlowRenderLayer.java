@@ -6,6 +6,7 @@ import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.vertex.*;
 import java.util.*;
 import java.util.function.Consumer;
+import java.util.function.Function;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.*;
 import org.joml.Matrix4f;
@@ -97,6 +98,23 @@ public final class CarriageFlowRenderLayer implements AutoCloseable {
         try (var capture = new Capture()) {
             render.accept(capture);
             return capture.upload();
+        }
+    }
+
+    /** Route a single model pass into independently visible native batches, allocating on first use. */
+    public static <K> Map<K, CarriageFlowRenderLayer> captureGroups(
+            Consumer<Function<K, MultiBufferSource>> render) {
+        var captures = new LinkedHashMap<K, Capture>();
+        var layers = new LinkedHashMap<K, CarriageFlowRenderLayer>();
+        try {
+            render.accept(key -> captures.computeIfAbsent(key, ignored -> new Capture()));
+            captures.forEach((key, capture) -> layers.put(key, capture.upload()));
+            return layers;
+        } catch (RuntimeException | Error failure) {
+            layers.values().forEach(CarriageFlowRenderLayer::close);
+            throw failure;
+        } finally {
+            captures.values().forEach(Capture::close);
         }
     }
 

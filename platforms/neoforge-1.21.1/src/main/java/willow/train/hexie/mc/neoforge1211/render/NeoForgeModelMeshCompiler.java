@@ -568,7 +568,8 @@ public final class NeoForgeModelMeshCompiler implements PartTriangleSource {
     }
 
     private static boolean transientAttachment(String id) {
-        return id.startsWith("hexie:projected/") || id.startsWith("hexie:sash/");
+        return id.startsWith("hexie:projected/") || id.startsWith("hexie:sash/")
+                || id.startsWith(willow.train.hexie.custom.freeplace.LuggageRackMesh.PREFIX);
     }
 
     /** Stable attachments never require a scene walk. Reordered IDs are unmarked when registered below. */

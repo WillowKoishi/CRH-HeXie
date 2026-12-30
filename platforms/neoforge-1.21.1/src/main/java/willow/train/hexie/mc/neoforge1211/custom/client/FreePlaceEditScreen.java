@@ -35,6 +35,7 @@ public final class FreePlaceEditScreen extends Screen {
 
     private final BlockPos pos;
     private final FreePlaceEditSession session;
+    private final RackEditPanel rack;
 
     private EditBox yawBox, pitchBox, rollBox;
     private EditBox offXBox, offYBox, offZBox;
@@ -44,6 +45,8 @@ public final class FreePlaceEditScreen extends Screen {
                 FreePlaceEditSession.KEY_TITLE, FreePlaceEditSession.TITLE_DEFAULT));
         this.pos = pos.immutable();
         this.session = new FreePlaceEditSession(NeoForgeLevelBlockSpace.toCell(this.pos), initial);
+        this.rack = session.current().model() == willow.train.hexie.custom.freeplace.FreePlaceModel.LUGGAGE_RACK
+                ? new RackEditPanel(session, () -> syncCurrent(true)) : null;
     }
 
     @Override
@@ -54,6 +57,10 @@ public final class FreePlaceEditScreen extends Screen {
 
     private void rebuildPanelWidgets() {
         clearWidgets();
+        if (rack != null) {
+            rack.build(font, this::addRenderableWidget, this::onClose);
+            return;
+        }
         int px = session.panelX();
         int py = session.panelY();
         int y = py + FreePlaceEditSession.TITLE_H + 8;
@@ -152,6 +159,7 @@ public final class FreePlaceEditScreen extends Screen {
     }
 
     private void applyTextBoxesQuietly() {
+        if (rack != null) { rack.read(); return; }
         if (yawBox == null) return;
         session.applyTextInputs(
                 yawBox.getValue(), pitchBox.getValue(), rollBox.getValue(),
@@ -175,13 +183,14 @@ public final class FreePlaceEditScreen extends Screen {
             be.setConfig(next);
         }
         CustomNetworkHandlers.sendFreePlaceUpdate(pos, next);
-        if (rebuild) rebuildPanelWidgets();
+        if (rebuild || rack != null) rebuildPanelWidgets();
         else syncBoxesFromSession();
     }
 
     @Override
     public boolean mouseClicked(double mouseX, double mouseY, int button) {
         if (session.beginDrag(mouseX, mouseY, button)) {
+            if (rack != null) rack.read();
             return true;
         }
         return super.mouseClicked(mouseX, mouseY, button);
@@ -214,6 +223,7 @@ public final class FreePlaceEditScreen extends Screen {
 
     @Override
     public void renderBackground(GuiGraphics gui, int mouseX, int mouseY, float partialTick) {
+        if (rack != null) { rack.draw(gui, font); return; }
         // Intentionally skip full-screen blur/dim so the player sees the placed model live while editing.
         int px = session.panelX();
         int py = session.panelY();
@@ -228,6 +238,7 @@ public final class FreePlaceEditScreen extends Screen {
     @Override
     public void render(GuiGraphics gui, int mouseX, int mouseY, float partialTick) {
         super.render(gui, mouseX, mouseY, partialTick);
+        if (rack != null) return;
         int px = session.panelX();
         int py = session.panelY();
         gui.drawCenteredString(font, title, px + FreePlaceEditSession.PANEL_W / 2, py + 6,

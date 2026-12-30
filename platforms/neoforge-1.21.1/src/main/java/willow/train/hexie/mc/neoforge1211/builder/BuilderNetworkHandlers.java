@@ -851,6 +851,10 @@ public final class BuilderNetworkHandlers {
             if (menu == null) return;
             String fileName = in.readUTF();
             ItemStack mediaStack = menu.mediaStack();
+            if (MediaRackCargo.hasReceipt(mediaStack)) {
+                sendStatusKey(player, false, "message.hexie.media.luggage_occupied");
+                return;
+            }
             if (!(mediaStack.getItem() instanceof HarmonyMediaItem mediaItem)) {
                 sendStatusKey(player, false, "message.hexie.builder.insert_media");
                 return;
@@ -891,6 +895,11 @@ public final class BuilderNetworkHandlers {
             }
             // A new selection invalidates the old one even if this archive is already cached.
             cancelUpload(player.getUUID());
+            if (MediaRackCargo.hasReceipt(menu.mediaStack())) {
+                sendStatusKey(player, false, "message.hexie.media.luggage_occupied");
+                stopUpload(player, id);
+                return;
+            }
             if (!(menu.mediaStack().getItem() instanceof HarmonyMediaItem media)) {
                 sendStatusKey(player, false, "message.hexie.builder.insert_media");
                 stopUpload(player, id);

@@ -6,6 +6,7 @@ import java.util.Objects;
 import java.util.UUID;
 import net.minecraft.network.FriendlyByteBuf;
 import willow.train.hexie.base.network.NetworkChannel;
+import willow.train.hexie.base.space.payload.LayoutMember;
 import willow.train.hexie.base.spatial.model.Cell;
 import willow.train.hexie.custom.freeplace.FreePlaceConfig;
 import willow.train.hexie.custom.protocol.CustomBinaryCodec;
@@ -64,15 +65,24 @@ public final class ITrainsLayout {
                     buf.readNullable(b -> CustomBinaryCodec.decodeFreePlace(b.readByteArray(256))),
                     buf.readNullable(b -> CustomBinaryCodec.decodeFreePlace(b.readByteArray(256))),
                     buf.readNullable(b -> CustomBinaryCodec.decodeSticker(b.readByteArray(NetworkChannel.MAX_PAYLOAD_BYTES))),
-                    buf.readNullable(b -> CustomBinaryCodec.decodeSticker(b.readByteArray(1024))),
+                    buf.readNullable(b -> CustomBinaryCodec.decodeSticker(b.readByteArray(4096))),
                     buf.readNullable(b -> DecalPlacement.CODEC.decode(b.readByteArray(NetworkChannel.MAX_PAYLOAD_BYTES))));
         }
     }
 
-    public record Request(UUID carriageId, Command command, List<Edit> edits) {
+    /** The client describes the pattern, never allocates membership IDs or transfers inventory. */
+    public record Request(UUID carriageId, Command command, List<Edit> edits, UUID previous, String recipe) {
+        public Request(UUID carriageId, Command command, List<Edit> edits) {
+            this(carriageId, command, edits, null, "");
+        }
+
         public Request {
             Objects.requireNonNull(command);
             edits = List.copyOf(edits);
+            if (recipe.length() > LayoutMember.MAX_RECIPE_BYTES || !recipe.matches("[a-zA-Z0-9_=-]*")
+                    || command != Command.APPLY && (previous != null || !recipe.isEmpty())) {
+                throw new IllegalArgumentException("Invalid layout metadata");
+            }
             if (edits.size() > MAX_EDITS || (command == Command.APPLY) == edits.isEmpty()) {
                 throw new IllegalArgumentException("Invalid batch size");
             }
@@ -81,6 +91,8 @@ public final class ITrainsLayout {
         void write(FriendlyByteBuf buf) {
             buf.writeNullable(carriageId, (b, id) -> b.writeUUID(id));
             buf.writeEnum(command);
+            buf.writeNullable(previous, (b, id) -> b.writeUUID(id));
+            buf.writeUtf(recipe, LayoutMember.MAX_RECIPE_BYTES);
             buf.writeVarInt(edits.size());
             for (Edit edit : edits) {
                 edit.write(buf);
@@ -93,10 +105,12 @@ public final class ITrainsLayout {
         static Request read(FriendlyByteBuf buf) {
             UUID id = buf.readNullable(b -> b.readUUID());
             Command command = buf.readEnum(Command.class);
+            UUID previous = buf.readNullable(b -> b.readUUID());
+            String recipe = buf.readUtf(LayoutMember.MAX_RECIPE_BYTES);
             int n = PacketBuffers.readCount(buf, 0, MAX_EDITS);
             List<Edit> edits = new ArrayList<>(n);
             for (int i = 0; i < n; i++) edits.add(Edit.read(buf));
-            return new Request(id, command, edits);
+            return new Request(id, command, edits, previous, recipe);
         }
     }
 

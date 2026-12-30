@@ -1,0 +1,6 @@
+{
+  "type": "minecraft:crafting_shapeless",
+  "category": "misc",
+  "ingredients": [{"item": "hexie:ceilin_shelf"}],
+  "result": {"id": "hexie:free_place_luggage_rack", "count": 1}
+}

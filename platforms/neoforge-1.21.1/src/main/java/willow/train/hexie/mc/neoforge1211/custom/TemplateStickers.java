@@ -22,7 +22,9 @@ import net.minecraft.world.level.block.Mirror;
 import net.minecraft.world.level.block.Rotation;
 import net.minecraft.world.level.levelgen.structure.templatesystem.StructurePlaceSettings;
 import net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemplate;
+import willow.train.hexie.base.space.payload.FreePlaceCellData;
 import willow.train.hexie.base.spatial.model.Cell;
+import willow.train.hexie.custom.freeplace.FreePlaceModel;
 import willow.train.hexie.custom.sticker.StickerData;
 import willow.train.hexie.custom.sticker.StickerData.StickerEntry;
 import willow.train.hexie.custom.sticker.StickerData.StickerMode;
@@ -138,6 +140,31 @@ public final class TemplateStickers {
 
     public static void onPlaceInWorld(ServerLevelAccessor levelAccessor, List<StickerEntry> localEntries,
                                       Map<String, byte[]> images, BlockPos offset, StructurePlaceSettings settings) {
+        onPlaceInWorld(levelAccessor, localEntries, images, offset, settings, new LinkedHashMap<>());
+    }
+
+    /** Repeated placements of the same template must not share a layout or modify the source NBT. */
+    public static CompoundTag copyLayoutPart(CompoundTag original, StructurePlaceSettings settings,
+                                              Map<UUID, UUID> groups) {
+        var data = FreePlaceNbtCodec.readCellData(original);
+        var member = data.member();
+        if (member == null && !FreePlaceModel.ID_LUGGAGE_RACK.equals(data.modelId())) return original;
+        var mirror = switch (settings.getMirror()) {
+            case LEFT_RIGHT -> FreePlaceCellData.MirrorMode.LEFT_RIGHT;
+            case FRONT_BACK -> FreePlaceCellData.MirrorMode.FRONT_BACK;
+            default -> FreePlaceCellData.MirrorMode.NONE;
+        };
+        var placed = data.withCargo("", "")
+                .transform(mirror, toRotation90(settings.getRotation()).quarterTurns())
+                .withMember(member == null ? null : member.copy(groups));
+        var copy = original.copy();
+        FreePlaceNbtCodec.writeCellData(copy, placed);
+        return copy;
+    }
+
+    public static void onPlaceInWorld(ServerLevelAccessor levelAccessor, List<StickerEntry> localEntries,
+                                      Map<String, byte[]> images, BlockPos offset, StructurePlaceSettings settings,
+                                      Map<UUID, UUID> groups) {
         if (!(levelAccessor instanceof ServerLevel serverLevel)
                 || localEntries == null || localEntries.isEmpty() || offset == null || settings == null) {
             return;
@@ -155,7 +182,8 @@ public final class TemplateStickers {
             StickerEntry placed = new StickerEntry(
                     UUID.randomUUID(), e.anchorCell(), e.facing(), e.mode(), e.window(), e.decal(), 1L,
                     e.fragment() == null ? null : e.fragment().copy(copies.computeIfAbsent(
-                            e.fragment().placementId(), ignored -> UUID.randomUUID())));
+                            e.fragment().placementId(), ignored -> UUID.randomUUID())),
+                    e.member() == null ? null : e.member().copy(groups));
             StickerServerStore.upsert(serverLevel, placed);
         }
     }

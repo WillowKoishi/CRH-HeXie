@@ -40,6 +40,10 @@ import willow.train.hexie.custom.sticker.StickerPlaneMath;
 import willow.train.hexie.custom.sticker.WindowSashMesh;
 import willow.train.hexie.itrains.ITrains3DStageState;
 import willow.train.hexie.itrains.ITrains3DStageState.StageSticker;
+import willow.train.hexie.itrains.ITrainsCutaway.Part;
+import willow.train.hexie.itrains.ITrainsRackLayout;
+import willow.train.hexie.mc.neoforge1211.custom.client.LuggageRackRenderer;
+import willow.train.hexie.mc.neoforge1211.custom.client.LuggageRackVisual;
 import willow.train.hexie.mc.neoforge1211.custom.client.WindowInteractionClient;
 import willow.train.hexie.mc.neoforge1211.flow.CarriageFlowPreview;
 import willow.train.hexie.mc.neoforge1211.flow.CarriageFlowRenderLayer;
@@ -59,29 +63,36 @@ final class ITrainsDynamicLayer {
         return original.withOpening(false, live.inner()).withOpening(true, live.outer());
     }
 
-    static CarriageFlowRenderLayer bake(ITrains3DStageState state, boolean exterior, Cell origin,
-                                         Set<String> pendingDecals, ITrainsProStage.Draft draft, ITrainsWindowPanels panels,
-                                         Map<UUID, WindowMotion> travel) {
+    static Map<Part, CarriageFlowRenderLayer> bake(ITrains3DStageState state, Cell origin,
+            Set<String> pendingDecals, ITrainsProStage.Draft draft, Map<Part, ITrainsWindowPanels> panels,
+            Map<UUID, WindowMotion> travel) {
         var scene = state.currentScene();
-        return CarriageFlowRenderLayer.capture(buffers -> {
+        var cut = state.cutaway();
+        return CarriageFlowRenderLayer.captureGroups(groups -> {
             PoseStack pose = new PoseStack();
             Set<Cell> replacedSeats = new HashSet<>();
             Set<UUID> replacedImages = new HashSet<>();
             for (var edit : draft.edits()) {
+                var source = edit.beforeSeat() == null ? null : state.currentCell(edit.cell());
+                var contents = source != null && source.payload() instanceof FreePlaceCellData data ? data : null;
+                // The server rejects removal of occupied racks. They must remain visible for Locate.
+                if (edit.afterSeat() == null && contents != null && contents.hasCargo()) continue;
                 if (edit.beforeSeat() != null) replacedSeats.add(edit.cell());
                 if (edit.beforeSticker() != null) replacedImages.add(group(edit.beforeSticker()));
-                if (!exterior && edit.afterSeat() != null) {
+                if (edit.afterSeat() != null) {
                     var seat = edit.afterSeat();
-                    seat(buffers, pose, relativeTo(edit.cell(), origin), seat,
-                            seat.offsetX(), seat.offsetY(), seat.offsetZ());
+                    // A moved original keeps its live contents. A new, mirrored or copied rack is empty.
+                    seat(groups.apply(cut.furniture(edit.cell(), seat)), pose, relativeTo(edit.cell(), origin), seat,
+                            seat.offsetX(), seat.offsetY(), seat.offsetZ(), cut.layers().cargo() ? contents : null);
                 }
             }
             for (var cell : scene.cells()) {
-                if (cell.shell() != exterior || !(cell.payload() instanceof FreePlaceCellData data)) continue;
+                if (!(cell.payload() instanceof FreePlaceCellData data)) continue;
                 if (replacedSeats.contains(cell.localCell())) continue;
                 FreePlaceConfig cfg = FreePlaceConfig.fromCellData(cell.blockId(), data);
                 float[] off = state.effectiveFreePlaceOffset(cell.localCell(), cfg);
-                seat(buffers, pose, relativeTo(cell.localCell(), origin), cfg, off[0], off[1], off[2]);
+                seat(groups.apply(cut.part(cell.localCell())), pose, relativeTo(cell.localCell(), origin),
+                        cfg, off[0], off[1], off[2], cut.layers().cargo() ? data : null);
             }
 
             var poses = new FragmentPoses(scene);
@@ -104,14 +115,16 @@ final class ITrainsDynamicLayer {
                 stickers.add(new StageSticker(edit.afterSticker(), scene.snapshot().running()));
                 additions.add(edit.afterSticker().id());
             }
+            stickers.removeIf(s -> !cut.showSticker(s.entry()));
             stickers.sort(Comparator.comparingLong(s -> s.entry().fragment() == null
                     ? Long.MIN_VALUE : s.entry().fragment().drawLayer()));
-            if (exterior) panels.update(state, origin, stickers, additions);
+            panels.forEach((part, subset) -> subset.update(state, origin, stickers, part));
             var images = new ImageRuns();
             for (var sticker : stickers) {
                 StickerEntry entry = sticker.entry();
                 boolean preview = additions.contains(entry.id());
-                if ((preview ? state.shellFor(entry) : state.isStickerShell(entry.id())) != exterior) continue;
+                Part part = cut.sticker(entry);
+                var buffers = groups.apply(part);
                 if (entry.fragment() != null) {
                     if (windows == null) {
                         var openings = new ArrayList<StickerEntry>();
@@ -129,7 +142,8 @@ final class ITrainsDynamicLayer {
                     continue;
                 }
                 float[] off = state.effectiveStickerOffset(entry);
-                var track = exterior && entry.mode() == StickerMode.WINDOW ? panels.track(entry.id()) : null;
+                var track = panels.containsKey(part) && entry.mode() == StickerMode.WINDOW
+                        ? panels.get(part).track(entry.id()) : null;
                 double depth = track != null ? track.center() : preview ? state.surfaceFor(entry) : state.stickerSurfaceOut(entry.id());
                 Vec center = StickerPlaneMath.unproject(relativeTo(entry.anchorCell(), origin),
                         entry.facing(), off[0], off[1], depth);
@@ -155,7 +169,7 @@ final class ITrainsDynamicLayer {
     }
 
     private static void seat(MultiBufferSource buffers, PoseStack pose, Cell pos, FreePlaceConfig cfg,
-                             float x, float y, float z) {
+                             float x, float y, float z, FreePlaceCellData contents) {
         var dispatcher = Minecraft.getInstance().getBlockRenderer();
         var id = cfg.model().blockId();
         var target = BuiltInRegistries.BLOCK.get(
@@ -166,9 +180,17 @@ final class ITrainsDynamicLayer {
         pose.mulPose(new Quaternionf().rotationYXZ(
                 (float) Math.toRadians(-cfg.yaw()), (float) Math.toRadians(cfg.pitch()), (float) Math.toRadians(cfg.roll())));
         pose.translate(-0.5, -0.5, -0.5);
-        dispatcher.getModelRenderer().renderModel(pose.last(), buffers.getBuffer(RenderType.cutoutMipped()),
-                target, dispatcher.getBlockModel(target), 1f, 1f, 1f, LightTexture.FULL_BRIGHT,
-                OverlayTexture.NO_OVERLAY, ModelData.EMPTY, null);
+        if (ITrainsRackLayout.isRack(cfg)) {
+            LuggageRackVisual.draw(cfg.rackProfile(), pose, buffers, LightTexture.FULL_BRIGHT, OverlayTexture.NO_OVERLAY);
+        } else {
+            dispatcher.getModelRenderer().renderModel(pose.last(), buffers.getBuffer(RenderType.cutoutMipped()),
+                    target, dispatcher.getBlockModel(target), 1f, 1f, 1f, LightTexture.FULL_BRIGHT,
+                    OverlayTexture.NO_OVERLAY, ModelData.EMPTY, null);
+        }
+        if (contents != null && contents.hasCargo() && ITrainsRackLayout.isRack(cfg)) {
+            LuggageRackRenderer.renderContents(contents.withRackProfile(cfg.rackProfile()), pose, buffers, LightTexture.FULL_BRIGHT,
+                    Minecraft.getInstance().level);
+        }
         pose.popPose();
     }
 

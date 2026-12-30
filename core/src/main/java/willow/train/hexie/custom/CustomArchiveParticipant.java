@@ -298,6 +298,9 @@ public final class CustomArchiveParticipant implements ArchiveParticipant {
         StickerTransform.Rotation90 targetRot = StickerTransform.Rotation90.fromQuarterTurns(cwSteps);
         BlockSpace.WriteMode writeMode = context.writeMode();
         boolean mintNewIds = context.mintNewAttachmentIds();
+        // Layouts are local to one carriage. Expanding two copies in the same consist must
+        // allocate different groups, while seats, racks and windows in one copy share the map.
+        Map<UUID, UUID> layoutCopies = new LinkedHashMap<>();
 
         targetSpace.runBulkStructureEdit(() -> {
             for (Map.Entry<Cell, BlockStateData> entry : section.blocks().entrySet()) {
@@ -314,6 +317,9 @@ public final class CustomArchiveParticipant implements ArchiveParticipant {
                     continue;
                 }
                 BlockStateData targetState = rotateCustomBlockCW(canonicalState, cwSteps);
+                if (mintNewIds && targetState.payload().orElse(null) instanceof FreePlaceCellData f && f.member() != null) {
+                    targetState = targetState.withPayload(f.withMember(f.member().copy(layoutCopies)));
+                }
                 if (!targetState.equals(targetSpace.getBlock(dst))) {
                     targetSpace.setBlock(dst, targetState, writeMode);
                 }
@@ -331,7 +337,8 @@ public final class CustomArchiveParticipant implements ArchiveParticipant {
                     AttachmentData targetAtt = transformCustomAttachment(
                             att, targetRot, StickerTransform.MirrorAxis.NONE, dst);
                     if (mintNewIds) {
-                        targetAtt = context.copies().copy(targetAtt);
+                        targetAtt = targetAtt.payload() instanceof StickerAttachmentPayload s && s.member() != null
+                                ? targetAtt.copy(layoutCopies) : context.copies().copy(targetAtt);
                     }
                     targetSpace.putAttachment(dst, targetAtt);
                 }
