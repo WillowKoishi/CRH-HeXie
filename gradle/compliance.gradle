@@ -413,6 +413,12 @@ ext.hexieVerifyPlatformArtifacts = { Map cfg ->
         [
                 'META-INF/THIRD_PARTY_NOTICES.txt',
                 'META-INF/licenses/sign-fonts/OFL.txt',
+                'META-INF/licenses/sign-fonts/NotoSerif-OFL.txt',
+                'META-INF/licenses/sign-fonts/Barlow-OFL.txt',
+                'META-INF/licenses/sign-fonts/Liberation-OFL.txt',
+                'META-INF/licenses/sign-fonts/GUST-FONT-LICENSE.txt',
+                'META-INF/licenses/sign-fonts/LPPL-1.3c.txt',
+                'META-INF/licenses/tex-gyre/HEXIE-NOTICE.txt',
                 'META-INF/licenses/tex-gyre/tex-gyre-original.zip',
                 'assets/hexie/sign_fonts/noto_sans_cjk_sc_regular.otf',
                 descriptorPath

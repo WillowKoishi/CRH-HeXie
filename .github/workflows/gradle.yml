@@ -34,22 +34,58 @@ jobs:
     - name: Build main mod, font mod, and Create compat modules
       run: ./gradlew build1211
 
-    - name: Upload release jars
-      id: upload-jar
+    - name: Verify and stage the matching artwork sources
+      run: python3 .github/scripts/prepare_art_assets.py
+
+    # Publish sources first so a failed source upload blocks JAR distribution.
+    - name: Upload art_assets.zip (GPL-3.0-only artwork)
+      id: upload-art
       uses: actions/upload-artifact@v7
       with:
-        name: nightly-${{ github.sha }}
-        path: build/release/*.jar
+        path: build/art_assets.zip
+        archive: false
         if-no-files-found: error
         retention-days: 30
 
-    - name: Upload corresponding sources
+    - name: Upload code sources
+      id: upload-sources
       uses: actions/upload-artifact@v7
       with:
         name: nightly-sources-${{ github.sha }}
-        path: build/sources/*
+        path: build/sources/*-sources.jar
         if-no-files-found: error
         retention-days: 30
 
-    - name: Add download link to workflow summary
-      run: echo "Download the release JARs (HeXie, HeXie-Fonts, HeXie-Create, HeXie-Create-Migrate) from [this artifact](${{ steps.upload-jar.outputs.artifact-url }}). Corresponding sources are in the nightly-sources artifact." >> "$GITHUB_STEP_SUMMARY"
+    - name: Upload HeXie Fonts JAR
+      id: upload-fonts
+      uses: actions/upload-artifact@v7
+      with:
+        path: build/release/Hexie-Fonts-1.21.1-NeoForge-*.jar
+        archive: false
+        if-no-files-found: error
+        retention-days: 30
+
+    - name: Upload HeXie JAR
+      id: upload-jar
+      uses: actions/upload-artifact@v7
+      with:
+        path: build/release/Hexie-1.21.1-NeoForge-*.jar
+        archive: false
+        if-no-files-found: error
+        retention-days: 30
+
+    - name: Link downloads in the workflow summary
+      run: |
+        cat >> "$GITHUB_STEP_SUMMARY" <<'EOF'
+        ### HeXie · NeoForge 1.21.1 · ${{ github.sha }}
+
+        **客户端**下载两个 JAR，直接放进 `mods/`，无需解压。**专用服务端**只需主模组。
+
+        - [下载 HeXie 主模组 JAR](${{ steps.upload-jar.outputs.artifact-url }})
+        - [下载 HeXie Fonts 字体包 JAR](${{ steps.upload-fonts.outputs.artifact-url }})（OFL-1.1、GUST / LPPL-1.3c-or-later）
+
+        同一构建的源码（无需安装）
+
+        - [art_assets.zip](${{ steps.upload-art.outputs.artifact-url }})（GPL-3.0-only 美术源文件、导出工具和许可声明）
+        - [代码源码](${{ steps.upload-sources.outputs.artifact-url }})
+        EOF

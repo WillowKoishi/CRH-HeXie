@@ -91,10 +91,19 @@ servers only need the main mod. Existing `hexie:sign_fonts/...` resource IDs
 are preserved, including resource-pack overrides. Development runs continue
 to use the same font resources directly from the source tree.
 
-The code sources JAR and matching `-art-sources.zip` are generated in
-`build/sources/`. They are additional source artifacts, not installable mods.
-Publish them alongside the mod download. CI uploads the two installable JARs
-together and the corresponding sources as a separate artifact.
-The artwork archive contains the current `art_assets/` tree and its notices.
-Before publishing, verify that GPL-covered exports have their corresponding
-editable sources in that archive.
+### Nightly downloads
+
+Sign in to GitHub and open a successful [HeXie CI build](https://github.com/WillowKoishi/CRH-HeXie/actions/workflows/gradle.yml).
+Download the HeXie and HeXie Fonts JARs directly from the run summary.
+Put both files in the client's `mods/` directory without extracting them.
+Dedicated servers only need HeXie. Fonts retain their OFL and GUST/LPPL licenses.
+
+Each run also provides `art_assets.zip` and `nightly-sources-<sha>` (code sources).
+All four downloads are retained for 30 days. CI checks the tracked artwork and
+media generator inputs against the Gradle `build/sources/*-art-sources.zip`
+and uploads that archive unchanged as `art_assets.zip` before publishing the JARs.
+
+When distributing a build elsewhere, publish its matching source archives from
+`build/sources/` alongside the JARs. Check that every GPL-covered export has
+its editable source in the archive and keep the sources available for as long
+as you offer the build.
