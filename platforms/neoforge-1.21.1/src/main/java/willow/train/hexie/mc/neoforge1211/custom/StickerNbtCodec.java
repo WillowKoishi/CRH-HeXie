@@ -11,7 +11,9 @@ import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.Tag;
 import net.minecraft.network.FriendlyByteBuf;
+import willow.train.hexie.base.space.payload.LayoutMember;
 import willow.train.hexie.base.space.payload.StickerAttachmentPayload;
+import willow.train.hexie.base.space.payload.WindowMotion;
 import willow.train.hexie.custom.protocol.CustomBinaryCodec;
 import willow.train.hexie.custom.sticker.StickerData.DecalParams;
 import willow.train.hexie.custom.sticker.StickerData.StickerEntry;
@@ -40,12 +42,33 @@ public final class StickerNbtCodec {
         tag.putFloat("Height", p.height());
         tag.putFloat("OffsetU", p.offsetU());
         tag.putFloat("OffsetV", p.offsetV());
+        WindowMotion m = p.motion();
+        if (!m.equals(WindowMotion.SEALED)) {
+            tag.putString("Mechanism", m.style().name());
+            tag.putFloat("InnerOpen", m.inner());
+            tag.putFloat("OuterOpen", m.outer());
+            tag.putFloat("HingeHeight", m.hinge());
+            tag.putBoolean("InwardPositive", m.inwardPositive());
+            tag.putBoolean("ReverseSash", m.reversed());
+        }
         return tag;
     }
 
+    private static WindowMotion loadMotion(CompoundTag tag) {
+        if (!tag.contains("Mechanism")) return WindowMotion.SEALED;
+        try {
+            return new WindowMotion(WindowMotion.Style.valueOf(tag.getString("Mechanism")),
+                    tag.getFloat("InnerOpen"), tag.getFloat("OuterOpen"),
+                    tag.contains("HingeHeight") ? tag.getFloat("HingeHeight") : WindowMotion.DEFAULT_HINGE,
+                    tag.getBoolean("InwardPositive"), tag.getBoolean("ReverseSash"));
+        } catch (IllegalArgumentException unknownStyle) {
+            return WindowMotion.SEALED;
+        }
+    }
+
     public static WindowParams loadWindow(CompoundTag tag) {
-        if (tag == null || tag.isEmpty()) return WindowParams.DEFAULT;
-        WindowParams d = WindowParams.DEFAULT;
+        if (tag == null || tag.isEmpty()) return WindowParams.LEGACY;
+        WindowParams d = WindowParams.LEGACY;
         return new WindowParams(
                 tag.contains("FrameColor") ? tag.getInt("FrameColor") : d.frameColorRgb(),
                 tag.contains("GlassColor") ? tag.getInt("GlassColor") : d.glassColorRgb(),
@@ -55,7 +78,7 @@ public final class StickerNbtCodec {
                 tag.contains("Width") ? tag.getFloat("Width") : d.width(),
                 tag.contains("Height") ? tag.getFloat("Height") : d.height(),
                 tag.contains("OffsetU") ? tag.getFloat("OffsetU") : d.offsetU(),
-                tag.contains("OffsetV") ? tag.getFloat("OffsetV") : d.offsetV());
+                tag.contains("OffsetV") ? tag.getFloat("OffsetV") : d.offsetV(), loadMotion(tag));
     }
 
     public static CompoundTag saveDecal(DecalParams d) {
@@ -95,6 +118,7 @@ public final class StickerNbtCodec {
         tag.put("Window", saveWindow(e.window()));
         tag.put("Decal", saveDecal(e.decal()));
         tag.putLong("Revision", e.revision());
+        if (e.member() != null) tag.putString("LayoutMember", e.member().encode());
         return tag;
     }
 
@@ -115,7 +139,8 @@ public final class StickerNbtCodec {
                 mode,
                 loadWindow(src.getCompound("Window")),
                 loadDecal(src.getCompound("Decal")),
-                src.getLong("Revision"));
+                src.getLong("Revision"), null,
+                mode == StickerMode.WINDOW ? LayoutMember.fromSave(src.getString("LayoutMember")) : null);
     }
 
     /** Encodes a Z0 SSOT {@link StickerAttachmentPayload} into the exact {@code StickerEntry} compound tag. */
@@ -170,6 +195,12 @@ public final class StickerNbtCodec {
         buf.writeFloat(w.height());
         buf.writeFloat(w.offsetU());
         buf.writeFloat(w.offsetV());
+        buf.writeEnum(w.motion().style());
+        buf.writeFloat(w.motion().inner());
+        buf.writeFloat(w.motion().outer());
+        buf.writeFloat(w.motion().hinge());
+        buf.writeBoolean(w.motion().inwardPositive());
+        buf.writeBoolean(w.motion().reversed());
         DecalParams d = e.decal();
         buf.writeUtf(d.imageHash(), DecalParams.MAX_HASH_LENGTH);
         buf.writeFloat(d.width());
@@ -178,6 +209,9 @@ public final class StickerNbtCodec {
         buf.writeFloat(d.offsetU());
         buf.writeFloat(d.offsetV());
         buf.writeVarLong(e.revision());
+        if (e.mode() == StickerMode.WINDOW) {
+            buf.writeUtf(e.member() == null ? "" : e.member().encode(), LayoutMember.MAX_ENCODED_LENGTH);
+        }
     }
 
     public static StickerEntry readBuf(FriendlyByteBuf buf) {
@@ -187,12 +221,15 @@ public final class StickerNbtCodec {
         StickerMode mode = buf.readEnum(StickerMode.class);
         WindowParams w = new WindowParams(
                 buf.readInt(), buf.readInt(), buf.readFloat(), buf.readFloat(),
-                buf.readFloat(), buf.readFloat(), buf.readFloat(), buf.readFloat(), buf.readFloat());
+                buf.readFloat(), buf.readFloat(), buf.readFloat(), buf.readFloat(), buf.readFloat(),
+                new WindowMotion(buf.readEnum(WindowMotion.Style.class), buf.readFloat(), buf.readFloat(),
+                        buf.readFloat(), buf.readBoolean(), buf.readBoolean()));
         DecalParams d = new DecalParams(
                 buf.readUtf(DecalParams.MAX_HASH_LENGTH), buf.readFloat(), buf.readFloat(),
                 buf.readFloat(), buf.readFloat(), buf.readFloat());
         long rev = buf.readVarLong();
         return new StickerEntry(id, NeoForgeLevelBlockSpace.toCell(pos), NeoForgeLevelBlockSpace.toFace(dir),
-                mode, w, d, rev);
+                mode, w, d, rev, null,
+                mode == StickerMode.WINDOW ? LayoutMember.fromSave(buf.readUtf(LayoutMember.MAX_ENCODED_LENGTH)) : null);
     }
 }

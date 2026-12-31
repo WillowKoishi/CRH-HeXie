@@ -46,6 +46,9 @@ public final class FreePlaceOccupancyPolicy {
             "carriage_board",
             "custom_sticker",
             "window_sticker",
+            "double_lift_window_sticker",
+            "half_lift_window_sticker",
+            "inward_tilt_window_sticker",
             "crh2a_rescue_coupler",
             "harmony_floppy",
             "harmony_magneto_optical_disc"

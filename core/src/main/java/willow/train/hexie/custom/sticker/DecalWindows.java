@@ -13,7 +13,7 @@ import willow.train.hexie.custom.sticker.DecalProjection.Point;
 import willow.train.hexie.custom.sticker.StickerData.StickerEntry;
 import willow.train.hexie.custom.sticker.StickerData.StickerMode;
 
-/** Exclude the outer contour (including the frame) without modifying the real window or its host.
+/** Exclude the opening and any trim present on the painted side of the wall.
  * Clipping is done in triangle barycentric coordinates so UV and local position stay continuous. */
 public final class DecalWindows {
     private static final List<List<Point>> TRIANGLE = List.of(List.of(
@@ -22,7 +22,15 @@ public final class DecalWindows {
     private final List<Window> windows = new ArrayList<>();
     private final Cache cache;
 
-    private record Shape(Vec center, Face face, float width, float height, float radius) {}
+    private record Shape(Vec center, Face face, float width, float height, float radius, int frameSide, float inset) {
+        static Shape of(StickerEntry entry) {
+            var w = entry.window();
+            int side = w.frameThickness() > 1e-5 ? w.frameSide() : 0;
+            return new Shape(StickerPlaneMath.unproject(entry.anchorCell(), entry.facing(), w.offsetU(), w.offsetV(), 0),
+                    entry.facing(), w.width(), w.height(), w.effectiveCornerRadius(), side,
+                    side == 0 ? 0 : w.frameThickness());
+        }
+    }
     private record Key(Mesh mesh, Mat4 placement, List<Shape> shapes) {}
 
     /** Session-local bounded reuse across chunk unloads and carriage snapshot replacements.
@@ -52,19 +60,22 @@ public final class DecalWindows {
         }
     }
 
-    private record Window(Shape shape, Vec right, Vec up, Vec normal, double width, double height, Line[] edges) {
-        Window(StickerEntry entry) {
-            this(new Shape(StickerPlaneMath.unproject(entry.anchorCell(), entry.facing(), entry.window().offsetU(),
-                            entry.window().offsetV(), 0), entry.facing(), entry.window().width(), entry.window().height(),
-                            entry.window().cornerRadius()), StickerPlaneMath.axisU(entry.facing()),
-                    StickerPlaneMath.axisV(entry.facing()), StickerPlaneMath.outward(entry.facing()),
-                    entry.window().width() * .5, entry.window().height() * .5, outline(entry));
+    private record Window(Shape shape, Vec right, Vec up, Vec normal, double width, double height,
+                          Line[] outer, Line[] aperture) {
+        Window(Shape shape) {
+            this(shape, StickerPlaneMath.axisU(shape.face), StickerPlaneMath.axisV(shape.face),
+                    StickerPlaneMath.outward(shape.face), shape.width * .5, shape.height * .5,
+                    outline(shape, 0), shape.frameSide == 0 ? null : outline(shape, shape.inset));
         }
 
-        private static Line[] outline(StickerEntry entry) {
-            var w = entry.window();
-            double width = w.width() * .5, height = w.height() * .5;
-            double radius = Math.min(w.cornerRadius(), Math.min(width, height) - 1e-4);
+        private static Line[] outline(Shape shape, double inset) {
+            double width = shape.width * .5, height = shape.height * .5;
+            double limit = Math.min(width, height) - 1e-4;
+            inset = Math.min(inset, limit);
+            width -= inset;
+            height -= inset;
+            if (width <= 1e-4 || height <= 1e-4) return new Line[0];
+            double radius = Math.max(0, Math.min(shape.radius, limit) - inset);
             var loop = StickerPlaneMath.sampleRoundedRect(0, 0, width, height, radius, radius > 1e-6 ? CORNER_STEPS : 1);
             var edges = new ArrayList<Line>(loop.size());
             var prev = loop.get(loop.size() - 1);
@@ -86,7 +97,7 @@ public final class DecalWindows {
                     && Math.abs(v.dot(right)) <= radius + width;
         }
 
-        List<List<Point>> subtract(List<List<Point>> input, Vec p, Vec q, Vec r) {
+        List<List<Point>> subtract(List<List<Point>> input, Vec p, Vec q, Vec r, int winding) {
             Vec a = p.subtract(shape.center), b = q.subtract(shape.center), c = r.subtract(shape.center);
             // Same entry interval as WindowDepthField plus the small rendering bias.
             if (outside(a, b, c, normal, -1.06, .86) || outside(a, b, c, right, -width, width)
@@ -95,6 +106,9 @@ public final class DecalWindows {
             Vec n = e.cross(f);
             double facing = n.dot(normal);
             if (facing * facing < .0625 * n.lengthSquared()) return input;
+            // A mesh may cover both skins. Determine the painted side per triangle, even on thin panels.
+            Line[] edges = facing * winding * shape.frameSide < 0 ? aperture : outer;
+            if (edges.length == 0) return input;
             Line[] clip = new Line[edges.length + 2];
             Line depth = new Line(e.dot(normal), f.dot(normal), a.dot(normal));
             clip[0] = depth.above(-1.06);
@@ -114,7 +128,7 @@ public final class DecalWindows {
 
     public DecalWindows(List<StickerEntry> entries, Cache cache) {
         this.cache = cache;
-        for (var e : entries) if (e.mode() == StickerMode.WINDOW) windows.add(new Window(e));
+        for (var e : entries) if (e.mode() == StickerMode.WINDOW) windows.add(new Window(Shape.of(e)));
     }
 
     public boolean isEmpty() { return windows.isEmpty(); }
@@ -147,13 +161,15 @@ public final class DecalWindows {
     private static List<Mesh> clip(Mesh mesh, Mat4 toSpace, List<Window> nearby) {
         DecalFragment.Builder out = null;
         List<Mesh> completed = null;
+        // DecalProjection stores outward-facing triangles in owner-local space.
+        int winding = toSpace.determinant3x3() < 0 ? -1 : 1;
         for (int i = 0; i < mesh.indexCount(); i += 3) {
             int ia = mesh.index(i), ib = mesh.index(i + 1), ic = mesh.index(i + 2);
             Vec a = mesh.position(ia), b = mesh.position(ib), c = mesh.position(ic);
             Vec p = toSpace.transformPosition(a), q = toSpace.transformPosition(b), r = toSpace.transformPosition(c);
             var pieces = TRIANGLE;
             for (var w : nearby) {
-                pieces = w.subtract(pieces, p, q, r);
+                pieces = w.subtract(pieces, p, q, r, winding);
                 if (pieces.isEmpty()) break;
             }
             if (pieces == TRIANGLE && out == null) continue;

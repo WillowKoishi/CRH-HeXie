@@ -72,6 +72,8 @@ public final class CustomNetOps {
     public static final byte OP_STICKER_IMAGE_RESTORE   = 0x18;
     public static final byte OP_DECAL_PROJECTION        = 0x19;
     public static final byte OP_DECAL_ERASE             = 0x1A;
+    public static final byte OP_WINDOW_DRAG             = 0x1B;
+    public static final byte OP_WINDOW_OPENING          = 0x1C;
 
     // Group 3: FreePlace (2 ops)
     public static final byte OP_FREE_PLACE_PLACE        = 0x21;
@@ -130,6 +132,8 @@ public final class CustomNetOps {
     public static final PacketId STICKER_UPSERT_C2S             = PacketId.hexie("custom/sticker_upsert");
     public static final PacketId DECAL_PROJECTION_C2S           = PacketId.hexie("custom/decal_projection");
     public static final PacketId DECAL_ERASE_C2S                = PacketId.hexie("custom/decal_erase");
+    public static final PacketId WINDOW_DRAG_C2S                = PacketId.hexie("custom/window_drag");
+    public static final PacketId WINDOW_OPENING_S2C             = PacketId.hexie("custom/window_opening");
     public static final PacketId STICKER_REMOVE_C2S             = PacketId.hexie("custom/sticker_remove");
     public static final PacketId STICKER_CHUNK_SYNC_S2C         = PacketId.hexie("custom/sticker_chunk_sync");
     public static final PacketId STICKER_IMAGE_UP_C2S           = PacketId.hexie("custom/sticker_image_up");
@@ -324,6 +328,10 @@ public final class CustomNetOps {
                 DECAL_PROJECTION_C2S, PacketDirection.C2S, true, Double.POSITIVE_INFINITY);
         registerSpec(byOp, byId, OP_DECAL_ERASE, "OP_DECAL_ERASE",
                 DECAL_ERASE_C2S, PacketDirection.C2S, true, Double.POSITIVE_INFINITY);
+        registerSpec(byOp, byId, OP_WINDOW_DRAG, "OP_WINDOW_DRAG",
+                WINDOW_DRAG_C2S, PacketDirection.C2S, false, 36);
+        registerSpec(byOp, byId, OP_WINDOW_OPENING, "OP_WINDOW_OPENING",
+                WINDOW_OPENING_S2C, PacketDirection.S2C, false, Double.POSITIVE_INFINITY);
         registerSpec(byOp, byId, OP_STICKER_REMOVE, "OP_STICKER_REMOVE",
                 STICKER_REMOVE_C2S, PacketDirection.C2S, true, REACH_STICKER_EDIT_SQ);
         registerSpec(byOp, byId, OP_STICKER_CHUNK_SYNC, "OP_STICKER_CHUNK_SYNC",

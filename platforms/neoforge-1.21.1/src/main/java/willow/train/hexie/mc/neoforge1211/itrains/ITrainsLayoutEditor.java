@@ -25,6 +25,7 @@ import willow.train.hexie.base.space.BlockSpaceOps;
 import willow.train.hexie.base.space.BlockStateData;
 import willow.train.hexie.base.space.payload.DecalFragment;
 import willow.train.hexie.base.space.payload.FreePlaceCellData;
+import willow.train.hexie.base.space.payload.LayoutMember;
 import willow.train.hexie.base.space.payload.StickerAttachmentPayload;
 import willow.train.hexie.base.spatial.model.AABB;
 import willow.train.hexie.base.spatial.model.Cell;
@@ -38,6 +39,8 @@ import willow.train.hexie.custom.sticker.StickerData.StickerEntry;
 import willow.train.hexie.custom.sticker.StickerData.StickerMode;
 import willow.train.hexie.custom.sticker.StickerData.WindowParams;
 import willow.train.hexie.custom.sticker.StickerPlaneMath;
+import willow.train.hexie.custom.sticker.WindowEditMerge;
+import willow.train.hexie.itrains.ITrainsRackLayout;
 import willow.train.hexie.mc.neoforge1211.base.HexieSeatEntity;
 import willow.train.hexie.mc.neoforge1211.custom.FreePaintServerStore;
 import willow.train.hexie.mc.neoforge1211.custom.NeoForgeCustomRegistries;
@@ -56,6 +59,7 @@ final class ITrainsLayoutEditor {
     private static final int MAX_FRAGMENTS = 4096;
     private static final String PREFIX = "gui.hexie.itrains.pro.server.";
     private static final BlockId FREE_PLACE = BlockId.hexie("free_place");
+    private static final BlockId RACK = FreePlaceModel.LUGGAGE_RACK.blockId();
 
     private record Changes(Map<Cell, BlockStateData> blocks, Map<UUID, StickerEntry> stickers) {
         Changes() { this(new LinkedHashMap<>(), new LinkedHashMap<>()); }
@@ -105,7 +109,7 @@ final class ITrainsLayoutEditor {
                 Batch batch = work.plan(request);
                 long bytes = batch.size();
                 check(bytes <= MAX_HISTORY_BYTES, "large");
-                work.commit(batch);
+                batch = work.commit(batch);
                 redo.removeIf(entry -> {
                     if (!Objects.equals(id, entry.carriage)) return false;
                     historyBytes -= entry.size();
@@ -193,14 +197,35 @@ final class ITrainsLayoutEditor {
         Batch plan(Request request) {
             var before = new Changes();
             var after = new Changes();
+            int count = 0, index = 0;
+            UUID groupId = null;
+            if (!request.recipe().isEmpty()) {
+                groupId = UUID.randomUUID();
+                for (var edit : request.edits()) {
+                    check(edit.projectionAfter() == null, "denied");
+                    if (edit.afterSeat() != null) {
+                        check(isSeat(edit.afterSeat()) || ITrainsRackLayout.isRack(edit.afterSeat()), "denied");
+                        count++;
+                    } else if (edit.afterSticker() != null) {
+                        check(edit.afterSticker().mode() == StickerMode.WINDOW, "denied");
+                        count++;
+                    }
+                }
+                check(count >= 2, "denied");
+            }
             for (Edit edit : request.edits()) {
+                LayoutMember member = null;
+                if (groupId != null && (edit.afterSeat() != null || edit.afterSticker() != null)) {
+                    member = new LayoutMember(groupId, index, count, index == 0 ? request.recipe() : "");
+                    index++;
+                }
                 if (edit.beforeSeat() != null || edit.afterSeat() != null) {
-                    planBlock(edit, before, after);
+                    planBlock(edit, before, after, member);
                     continue;
                 }
                 var old = edit.beforeSticker();
                 if (old != null) {
-                    check(old.equals(live.get(old.id())), "stale");
+                    check(WindowEditMerge.sameStructure(old, live.get(old.id())), "stale");
                     if (old.fragment() == null) {
                         check(before.stickers.put(old.id(), old) == null, "overlap");
                     } else {
@@ -220,7 +245,7 @@ final class ITrainsLayoutEditor {
                     UUID id = old == null ? UUID.randomUUID() : old.id();
                     after.stickers.put(id, new StickerEntry(id, next.anchorCell(), next.facing(), next.mode(),
                             window ? next.window() : WindowParams.DEFAULT, window ? DecalParams.DEFAULT : next.decal(),
-                            old == null ? 1 : old.revision() + 1));
+                            old == null ? 1 : old.revision() + 1).withMember(member));
                 }
                 var placement = edit.projectionAfter();
                 if (placement != null) {
@@ -240,10 +265,26 @@ final class ITrainsLayoutEditor {
                     }
                 }
             }
+            // A member removed (or even replaced by an identical item) after preview must
+            // invalidate the entire edit. Only accept one complete version of the old group.
+            if (request.previous() != null) {
+                var previous = new ArrayList<LayoutMember>();
+                for (var block : before.blocks.values()) {
+                    if (!block.isAir()) previous.add(block.payloadAs(FreePlaceCellData.class)
+                            .map(FreePlaceCellData::member).orElse(null));
+                }
+                for (var sticker : before.stickers.values()) previous.add(sticker.member());
+                var seen = new HashSet<Integer>();
+                check(!previous.isEmpty(), "stale");
+                for (var m : previous) {
+                    check(m != null && m.group().equals(request.previous()) && m.count() == previous.size()
+                            && seen.add(m.index()), "stale");
+                }
+            }
             return new Batch(request.carriageId(), request.edits().size(), before, after);
         }
 
-        private void planBlock(Edit edit, Changes before, Changes after) {
+        private void planBlock(Edit edit, Changes before, Changes after, LayoutMember member) {
             Cell cell = edit.cell();
             checkCell(cell);
             var state = space.getBlock(cell);
@@ -252,13 +293,21 @@ final class ITrainsLayoutEditor {
             check(before.blocks.put(cell, state) == null, "overlap");
             if (old == null) {
                 check(state.isAir(), "overlap");
-                check(isSeat(next), "denied");
-                after.blocks.put(cell, new BlockStateData(FREE_PLACE).withPayload(next.toCellData()));
+                boolean rack = ITrainsRackLayout.isRack(next);
+                check(rack || isSeat(next), "denied");
+                after.blocks.put(cell, new BlockStateData(rack ? RACK : FREE_PLACE).withPayload(next.toCellData().withMember(member)));
                 return;
             }
             var data = state.payloadAs(FreePlaceCellData.class).orElse(null);
             check(data != null && FreePlaceModel.isKnownId(data.modelId())
                     && old.equals(FreePlaceConfig.fromCellData(state.id(), data)), "stale");
+            if (state.id().equals(RACK)) {
+                check(ITrainsRackLayout.isRack(old) && (next == null || ITrainsRackLayout.isRack(next)), "denied");
+                // Neither the packet nor undo history owns any items.
+                before.blocks.put(cell, state.withPayload(old.toCellData().withMember(data.member())));
+                after.blocks.put(cell, next == null ? BlockStateData.AIR : state.withPayload(next.toCellData().withMember(member)));
+                return;
+            }
             if (!state.id().equals(FREE_PLACE)) {
                 // Fixed AC units and roof vents may only be translated.
                 check(next != null && !old.model().seat() && state.id().equals(old.model().blockId())
@@ -266,8 +315,8 @@ final class ITrainsLayoutEditor {
                 after.blocks.put(cell, state.withPayload(data.withOffset(next.offsetX(), next.offsetY(), next.offsetZ())));
                 return;
             }
-            check(isSeat(old) && (next == null || old.modelId().equals(next.modelId())), "denied");
-            after.blocks.put(cell, next == null ? BlockStateData.AIR : state.withPayload(next.toCellData()));
+            check(isSeat(old) && (next == null || isSeat(next)), "denied");
+            after.blocks.put(cell, next == null ? BlockStateData.AIR : state.withPayload(next.toCellData().withMember(member)));
         }
 
         private static boolean isSeat(FreePlaceConfig config) {
@@ -275,7 +324,56 @@ final class ITrainsLayoutEditor {
                     || config.modelId().equals(FreePlaceModel.ID_SOFT_SEAT);
         }
 
-        void commit(Batch batch) {
+        // Browsing a draft, undoing or redoing it must not close a sash a passenger just opened.
+        private Batch rebase(Batch original) {
+            Changes before = original.before;
+            Changes after = original.after;
+            for (var old : original.before.stickers.values()) {
+                StickerEntry current = live.get(old.id());
+                if (old.equals(current)) continue;
+                check(WindowEditMerge.sameStructure(old, current), "stale");
+                if (before == original.before) {
+                    before = new Changes(before.blocks, new LinkedHashMap<>(before.stickers));
+                    after = new Changes(after.blocks, new LinkedHashMap<>(after.stickers));
+                }
+                before.stickers.put(old.id(), current);
+                after.stickers.computeIfPresent(old.id(),
+                        (key, next) -> WindowEditMerge.mergeOpenings(old, current, next));
+            }
+            return new Batch(original.carriage, original.count, before, after);
+        }
+
+        /** Apply, undo and redo transform only the rack. Take cargo from the live cell at commit
+         * time and keep it out of both history stacks, including when a placement is undone. */
+        private Batch withLiveCargo(Batch history) {
+            Changes before = history.before;
+            Changes after = history.after;
+            for (var entry : history.before.blocks.entrySet()) {
+                var old = entry.getValue();
+                if (!old.id().equals(RACK)) continue;
+                Cell cell = entry.getKey();
+                checkCell(cell);
+                var live = space.getBlock(cell);
+                check(live.id().equals(RACK), "stale");
+                var cargo = live.payloadAs(FreePlaceCellData.class).orElse(null);
+                if (cargo == null || !cargo.hasCargo()) continue;
+                var next = history.after.blocks.get(cell);
+                check(!next.isAir(), "rackFull");
+                if (before == history.before) {
+                    before = new Changes(new LinkedHashMap<>(before.blocks), before.stickers);
+                    after = new Changes(new LinkedHashMap<>(after.blocks), after.stickers);
+                }
+                var previousPose = old.payloadAs(FreePlaceCellData.class).orElseThrow();
+                var nextPose = next.payloadAs(FreePlaceCellData.class).orElseThrow();
+                before.blocks.put(cell, old.withPayload(previousPose.withCargoFrom(cargo)));
+                after.blocks.put(cell, next.withPayload(nextPose.withCargoFrom(cargo)));
+            }
+            return new Batch(history.carriage, history.count, before, after);
+        }
+
+        Batch commit(Batch requested) {
+            Batch history = rebase(requested);
+            Batch batch = withLiveCargo(history);
             Map<Item, Integer> cost = new LinkedHashMap<>();
             validateBlocks(batch, cost);
             validateStickers(batch);
@@ -326,6 +424,7 @@ final class ITrainsLayoutEditor {
                 else FreePaintServerStore.releaseWorldSticker(level, old.id());
             }
             changed.forEach(StickerServerStore::syncChangedChunk);
+            return history;
         }
 
         private void writeStatic(Batch batch, Set<LevelChunk> changed) {
@@ -353,13 +452,31 @@ final class ITrainsLayoutEditor {
                 if (original.isAir()) {
                     // Bench void helper cells and other special blocks can appear as air to a capture.
                     if (space.isStaticWorld()) check(level.isEmptyBlock(pos), "overlap");
-                    Cell floor = new Cell(cell.x(), cell.y() - 1, cell.z());
-                    checkCell(floor);
-                    var support = batch.after.blocks.getOrDefault(floor, space.getBlock(floor));
-                    check(!support.isAir() && !support.id().isWater() && !support.id().path().contains("door")
-                            && !support.id().equals(FREE_PLACE) && support.payloadAs(FreePlaceCellData.class).isEmpty(), "floor");
-                    cost.merge(seatItem(next), 1, Integer::sum);
+                    if (next.id().equals(RACK)) {
+                        check(ITrainsRackLayout.hasWall(cell, wall -> {
+                            if (!space.inBounds(wall) || !mayEdit.test(wall)) return false;
+                            var support = batch.after.blocks.getOrDefault(wall, space.getBlock(wall));
+                            return ITrainsRackLayout.support(support.id(), support.id().equals(FREE_PLACE)
+                                    || support.payloadAs(FreePlaceCellData.class).isPresent());
+                        }), "host");
+                    } else {
+                        Cell floor = new Cell(cell.x(), cell.y() - 1, cell.z());
+                        checkCell(floor);
+                        var support = batch.after.blocks.getOrDefault(floor, space.getBlock(floor));
+                        check(!support.isAir() && !support.id().isWater() && !support.id().path().contains("door")
+                                && !support.id().equals(FREE_PLACE) && support.payloadAs(FreePlaceCellData.class).isEmpty(), "floor");
+                    }
+                    cost.merge(furnitureItem(next), 1, Integer::sum);
                 } else if (original.id().equals(FREE_PLACE)) {
+                    if (!next.isAir()) {
+                        var oldData = original.payloadAs(FreePlaceCellData.class).orElseThrow();
+                        var newData = next.payloadAs(FreePlaceCellData.class).orElseThrow();
+                        if (oldData.withMember(null).equals(newData.withMember(null))) continue;
+                        if (!oldData.modelId().equals(newData.modelId())) {
+                            cost.merge(furnitureItem(original), -1, Integer::sum);
+                            cost.merge(furnitureItem(next), 1, Integer::sum);
+                        }
+                    }
                     Vec p = space.worldPose().transform(new Vec(cell.x() + .5, cell.y() + .5, cell.z() + .5));
                     var bounds = new net.minecraft.world.phys.AABB(p.x()-4, p.y()-4, p.z()-4, p.x()+4, p.y()+4, p.z()+4);
                     check(level.getEntitiesOfClass(HexieSeatEntity.class, bounds,
@@ -370,12 +487,13 @@ final class ITrainsLayoutEditor {
                     // A seat carrying an unrelated decal must not silently erase the decal.
                     check(space.attachmentsAt(cell).stream().allMatch(a -> batch.before.stickers.containsKey(a.attachmentId())),
                             "occupied");
-                    cost.merge(seatItem(original), -1, Integer::sum);
+                    cost.merge(furnitureItem(original), -1, Integer::sum);
                 }
             }
         }
 
-        private static Item seatItem(BlockStateData state) {
+        private static Item furnitureItem(BlockStateData state) {
+            if (state.id().equals(RACK)) return NeoForgeCustomRegistries.FREE_PLACE_LUGGAGE_RACK_ITEM.get();
             check(state.id().equals(FREE_PLACE), "denied");
             return switch (state.payloadAs(FreePlaceCellData.class).orElseThrow().modelId()) {
                 case FreePlaceModel.ID_HARD_SEAT -> NeoForgeCustomRegistries.FREE_PLACE_ITEM.get();
@@ -437,7 +555,7 @@ final class ITrainsLayoutEditor {
             }
             Set<String> images = new HashSet<>();
             Set<Cell> checked = new HashSet<>();
-            Set<StickerMode> tools = new HashSet<>();
+            Set<Item> tools = new HashSet<>();
             Set<UUID> oldGroups = new HashSet<>();
             for (var entry : batch.before.stickers.values()) {
                 if (entry.fragment() != null) oldGroups.add(entry.fragment().placementId());
@@ -470,12 +588,18 @@ final class ITrainsLayoutEditor {
                     check(AssetHash.isValidHex(entry.decal().imageHash())
                             && StickerServerStore.hasImage(entry.decal().imageHash()), "image");
                 }
-                if (!player.getAbilities().instabuild && !batch.before.stickers.containsKey(entry.id())
-                        && !(fragment != null && oldGroups.contains(fragment.placementId())) && tools.add(entry.mode())) {
-                    var tool = entry.mode() == StickerMode.WINDOW
-                            ? NeoForgeCustomRegistries.WINDOW_STICKER.get() : NeoForgeCustomRegistries.CUSTOM_STICKER.get();
-                    check(player.getInventory().items.stream().anyMatch(stack -> stack.is(tool))
-                            || player.getOffhandItem().is(tool), "tool");
+                var old = batch.before.stickers.get(entry.id());
+                boolean changedType = old != null && entry.mode() == StickerMode.WINDOW
+                        && old.window().motion().style() != entry.window().motion().style();
+                if (!player.getAbilities().instabuild && (old == null || changedType)
+                        && !(fragment != null && oldGroups.contains(fragment.placementId()))) {
+                    Item tool = entry.mode() == StickerMode.WINDOW
+                            ? NeoForgeCustomRegistries.windowItem(entry.window().motion().style())
+                            : NeoForgeCustomRegistries.CUSTOM_STICKER.get();
+                    if (tools.add(tool)) {
+                        check(player.getInventory().items.stream().anyMatch(stack -> stack.is(tool))
+                                || player.getOffhandItem().is(tool), "tool");
+                    }
                 }
             }
         }

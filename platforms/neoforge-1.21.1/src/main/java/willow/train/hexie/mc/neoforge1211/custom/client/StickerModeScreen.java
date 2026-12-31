@@ -16,90 +16,48 @@ import org.lwjgl.util.tinyfd.TinyFileDialogs;
 import willow.train.hexie.base.asset.AssetKind;
 import willow.train.hexie.custom.sticker.DecalProjection.Range;
 import willow.train.hexie.custom.sticker.StickerData.StickerMode;
-import willow.train.hexie.custom.sticker.StickerData.WindowParams;
 import willow.train.hexie.custom.sticker.StickerEditorController;
-import willow.train.hexie.custom.sticker.StickerEditorController.WindowField;
 import willow.train.hexie.custom.sticker.StickerToolState;
 import willow.train.hexie.custom.sticker.StickerToolState.ImageLoadResult;
 import willow.train.hexie.mc.neoforge1211.base.client.AquaIntSlider;
 import willow.train.hexie.mc.neoforge1211.custom.CustomNetworkHandlers;
 
 /**
- * Thin NeoForge 1.21.1 parameter dialog for the dedicated window (万象车窗) or image-decal (图片贴花) tool,
+ * Thin NeoForge 1.21.1 parameter dialog for the dedicated windows or image-decal (图片贴花) tool,
  * delegating all parameter parsing/stepping and local ARGB PNG image encoding/downscaling to
  * {@code :core} {@link StickerEditorController} and {@link StickerToolState}, keeping only MC widgets
  * and the OS TinyFileDialogs / AWT file picker here.
  */
-public final class StickerModeScreen extends Screen {
+public final class StickerModeScreen extends WindowPanelScreen {
     private static final int PANEL_W = StickerEditorController.MODE_PANEL_W;
     private static final int PANEL_H = StickerEditorController.MODE_PANEL_H;
     private static final int STEPS_PER_BLOCK = 16;
 
     private final StickerMode mode;
     private int left, top;
-    private EditBox frameColorBox, glassColorBox, glassAlphaBox, thicknessBox, radiusBox, widthBox, heightBox;
     private EditBox imagePathBox;
     private AquaIntSlider towardPlayer, inward;
     private StickerGallery gallery;
     private String statusMessage = "";
 
     public StickerModeScreen(StickerMode mode) {
-        super(Component.translatable(mode == StickerMode.WINDOW
-                ? StickerEditorController.KEY_WINDOW_TITLE
-                : StickerEditorController.KEY_DECAL_TITLE));
+        super(Component.translatable(mode == StickerMode.DECAL ? StickerEditorController.KEY_DECAL_TITLE
+                : StickerEditorController.KEY_WINDOW_TITLE), mode != StickerMode.DECAL, false);
         this.mode = mode == null ? StickerMode.WINDOW : mode;
     }
 
     @Override
     protected void init() {
+        if (mode == StickerMode.WINDOW) {
+            buildWindowPanel();
+            return;
+        }
         clearWidgets();
         left = (width - PANEL_W) / 2;
         top = (height - PANEL_H) / 2;
-
-        if (mode == StickerMode.WINDOW) {
-            initWindowControls();
-        } else {
-            initDecalControls();
-        }
-
+        initDecalControls();
         addRenderableWidget(Button.builder(Component.translatable(StickerEditorController.KEY_CONFIRM), b -> onClose())
                 .bounds(left + PANEL_W - 82, top + PANEL_H - 28, 70, 20).build());
-    }
-
-    private void initWindowControls() {
-        WindowParams p = StickerClientController.toolState().windowParams();
-        int y = top + 54;
-        frameColorBox = addColorRow(WindowField.FRAME_COLOR, p, y); y += 22;
-        glassColorBox = addColorRow(WindowField.GLASS_COLOR, p, y); y += 22;
-        glassAlphaBox = addNumericRow(WindowField.GLASS_ALPHA, p, y); y += 22;
-        thicknessBox = addNumericRow(WindowField.FRAME_THICKNESS, p, y); y += 22;
-        radiusBox = addNumericRow(WindowField.CORNER_RADIUS, p, y); y += 22;
-        widthBox = addNumericRow(WindowField.WIDTH, p, y); y += 22;
-        heightBox = addNumericRow(WindowField.HEIGHT, p, y);
-    }
-
-    private EditBox addColorRow(WindowField field, WindowParams params, int y) {
-        EditBox box = new EditBox(font, left + 112, y, 118, 18, Component.translatable(field.modeLabelKey()));
-        box.setValue(field.formatValue(params));
-        addRenderableWidget(box);
-        return box;
-    }
-
-    private EditBox addNumericRow(WindowField field, WindowParams params, int y) {
-        EditBox box = new EditBox(font, left + 112, y, 80, 18, Component.translatable(field.modeLabelKey()));
-        box.setValue(field.formatValue(params));
-        addRenderableWidget(box);
-        addRenderableWidget(Button.builder(Component.literal("-"), b -> stepWindowField(field, -1))
-                .bounds(left + 196, y, 22, 18).build());
-        addRenderableWidget(Button.builder(Component.literal("+"), b -> stepWindowField(field, 1))
-                .bounds(left + 220, y, 22, 18).build());
-        return box;
-    }
-
-    private void stepWindowField(WindowField field, int directionSign) {
-        applyWindowInputs();
-        StickerClientController.controller().stepModeWindowField(field, directionSign);
-        init();
     }
 
     private void initDecalControls() {
@@ -219,20 +177,12 @@ public final class StickerModeScreen extends Screen {
         }
     }
 
-    private void applyWindowInputs() {
-        if (mode != StickerMode.WINDOW || frameColorBox == null) return;
-        StickerClientController.controller().applyModeWindowInputs(
-                frameColorBox.getValue(),
-                glassColorBox.getValue(),
-                glassAlphaBox.getValue(),
-                thicknessBox.getValue(),
-                radiusBox.getValue(),
-                widthBox.getValue(),
-                heightBox.getValue());
-    }
-
     @Override
     public void renderBackground(GuiGraphics gui, int mouseX, int mouseY, float partialTick) {
+        if (mode == StickerMode.WINDOW) {
+            super.renderBackground(gui, mouseX, mouseY, partialTick);
+            return;
+        }
         this.renderTransparentBackground(gui);
         gui.fill(left, top, left + PANEL_W, top + PANEL_H, 0xCC181C24);
         gui.renderOutline(left, top, PANEL_W, PANEL_H, 0xFF5A6577);
@@ -241,32 +191,22 @@ public final class StickerModeScreen extends Screen {
     @Override
     public void render(GuiGraphics gui, int mouseX, int mouseY, float partialTick) {
         super.render(gui, gallery == null ? mouseX : -1, gallery == null ? mouseY : -1, partialTick);
+        if (mode == StickerMode.WINDOW) return;
         gui.drawCenteredString(font, title, left + PANEL_W / 2, top + 8, 0xFFFFFF);
-
-        if (mode == StickerMode.WINDOW) {
-            int y = top + 59;
-            for (WindowField field : WindowField.modeScreenFields()) {
-                gui.drawString(font, Component.translatable(field.modeLabelKey()), left + 16, y, 0xDCE3EC);
-                y += 22;
-            }
-            gui.drawString(font, Component.translatable("gui.hexie.sticker.precision_hint"),
-                    left + 14, top + PANEL_H - 22, 0x9BB4D0);
-        } else {
-            StickerToolState state = StickerClientController.toolState();
-            gui.drawString(font, Component.translatable("gui.hexie.sticker.local_image_path"),
-                    left + 14, top + 28, 0xDCE3EC);
-            String loaded = state.hasLocalImage()
-                    ? Component.translatable("gui.hexie.sticker.image_loaded", state.localImageName()).getString()
-                    : Component.translatable("gui.hexie.sticker.no_image").getString();
-            gui.drawString(font, font.plainSubstrByWidth(loaded, PANEL_W - 28), left + 14, top + 92, 0xA8E0B4);
-            if (!statusMessage.isEmpty()) {
-                gui.drawString(font, font.plainSubstrByWidth(statusMessage, PANEL_W - 28),
-                        left + 14, top + 105, 0xFFD27F);
-            }
-            gui.drawWordWrap(font, Component.translatable("gui.hexie.sticker.projection_controls"),
-                    left + 14, top + 174, PANEL_W - 28, 0x9BB4D0);
-            if (gallery != null) gallery.render(gui, mouseX, mouseY);
+        StickerToolState state = StickerClientController.toolState();
+        gui.drawString(font, Component.translatable("gui.hexie.sticker.local_image_path"),
+                left + 14, top + 28, 0xDCE3EC);
+        String loaded = state.hasLocalImage()
+                ? Component.translatable("gui.hexie.sticker.image_loaded", state.localImageName()).getString()
+                : Component.translatable("gui.hexie.sticker.no_image").getString();
+        gui.drawString(font, font.plainSubstrByWidth(loaded, PANEL_W - 28), left + 14, top + 92, 0xA8E0B4);
+        if (!statusMessage.isEmpty()) {
+            gui.drawString(font, font.plainSubstrByWidth(statusMessage, PANEL_W - 28),
+                    left + 14, top + 105, 0xFFD27F);
         }
+        gui.drawWordWrap(font, Component.translatable("gui.hexie.sticker.projection_controls"),
+                left + 14, top + 174, PANEL_W - 28, 0x9BB4D0);
+        if (gallery != null) gallery.render(gui, mouseX, mouseY);
     }
 
     @Override
@@ -301,9 +241,7 @@ public final class StickerModeScreen extends Screen {
     }
 
     private void applyCurrentInputs() {
-        if (mode == StickerMode.WINDOW) {
-            applyWindowInputs();
-        } else if (imagePathBox != null) {
+        if (imagePathBox != null) {
             String raw = imagePathBox.getValue().trim().replace("\"", "");
             StickerToolState state = StickerClientController.toolState();
             if (!raw.isEmpty() && (!state.hasLocalImage() || !raw.equals(state.lastLoadedPath()))) {

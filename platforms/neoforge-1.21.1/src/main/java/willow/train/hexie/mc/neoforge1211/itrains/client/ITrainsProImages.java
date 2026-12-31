@@ -58,7 +58,7 @@ final class ITrainsProImages {
         double nearest = limit;
         for (var p : pieces) {
             StickerEntry e = p.entry;
-            if (state.isShellHidden() && state.isStickerShell(e.id())) continue;
+            if (!state.visible(e)) continue;
             var local = new SurfaceRay(p.inverse.transformPosition(ray.origin()), p.inverse.transformDirection(ray.dir()));
             for (var visible : p.visible) {
                 double d = DecalMeshes.hit(local, visible, Math.min(limit, nearest + .004),

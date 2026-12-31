@@ -1343,7 +1343,8 @@ public final class OpeningCutoutController {
                 p.getOrDefault("glassColor", (double) 0x8EC5E8).intValue(),
                 alpha, thick, radius, w, h, face,
                 p.getOrDefault("offsetU", 0.0),
-                p.getOrDefault("offsetV", 0.0));
+                p.getOrDefault("offsetV", 0.0),
+                p.getOrDefault("frameSide", 0.0).intValue());
     }
 
     private static Direction toDirection(PlaneFrame.CardinalFace cf) {

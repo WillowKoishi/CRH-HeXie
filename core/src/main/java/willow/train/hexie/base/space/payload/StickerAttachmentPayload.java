@@ -23,8 +23,14 @@ public record StickerAttachmentPayload(
         WindowParams window,
         DecalParams decal,
         long revision,
-        DecalFragment fragment
+        DecalFragment fragment,
+        LayoutMember member
 ) implements AttachmentPayload {
+
+    public StickerAttachmentPayload(UUID id, Kind kind, Face faceDir, Cell anchorCell,
+                                    WindowParams window, DecalParams decal, long revision, DecalFragment fragment) {
+        this(id, kind, faceDir, anchorCell, window, decal, revision, fragment, null);
+    }
 
     public StickerAttachmentPayload(UUID id, Kind kind, Face faceDir, Cell anchorCell,
                                     WindowParams window, DecalParams decal, long revision) {
@@ -58,16 +64,31 @@ public record StickerAttachmentPayload(
             float width,
             float height,
             float offsetU,
-            float offsetV
+            float offsetV,
+            WindowMotion motion
     ) {
+        public WindowParams(int frameColorRgb, int glassColorRgb, float glassAlpha, float frameThickness,
+                            float cornerRadius, float width, float height, float offsetU, float offsetV) {
+            this(frameColorRgb, glassColorRgb, glassAlpha, frameThickness, cornerRadius,
+                    width, height, offsetU, offsetV, WindowMotion.SEALED);
+        }
+
+        public WindowParams withMotion(WindowMotion next) {
+            return new WindowParams(frameColorRgb, glassColorRgb, glassAlpha, frameThickness,
+                    cornerRadius, width, height, offsetU, offsetV, next);
+        }
+
         public static final float MIN_SIZE = 1f / 16f;
         public static final float MAX_SIZE = StickerFootprint.MAX_SIZE;
         public static final float MAX_OFFSET = StickerFootprint.MAX_OFFSET;
 
+        // CN203246472U [0010] specifies 1134 x 1084 x 65 mm. The 65 mm dimension is depth.
+        // The visible front border spans about 31 of 646 units in fig. 1 (55 mm).
         public static final WindowParams DEFAULT = new WindowParams(
-                0x999999, 0x000000, 0.380f, 0.095f, 0.185f, 1.185f, 1.185f, -0.063f, -0.188f);
+                0x999999, 0x000000, 0.380f, 0.055f, 0.185f, 1.134f, 1.084f, -0.063f, -0.188f);
 
         public WindowParams {
+            Objects.requireNonNull(motion, "motion");
             frameColorRgb &= 0x00FFFFFF;
             glassColorRgb &= 0x00FFFFFF;
             glassAlpha = PayloadUtil.clampFinite(glassAlpha, 0f, 1f, 0f);
@@ -91,12 +112,12 @@ public record StickerAttachmentPayload(
 
         public WindowParams withOffset(float nextOffsetU, float nextOffsetV) {
             return new WindowParams(frameColorRgb, glassColorRgb, glassAlpha, frameThickness,
-                    cornerRadius, width, height, nextOffsetU, nextOffsetV);
+                    cornerRadius, width, height, nextOffsetU, nextOffsetV, motion);
         }
 
         public WindowParams withSize(float nextWidth, float nextHeight) {
             return new WindowParams(frameColorRgb, glassColorRgb, glassAlpha, frameThickness,
-                    cornerRadius, nextWidth, nextHeight, offsetU, offsetV);
+                    cornerRadius, nextWidth, nextHeight, offsetU, offsetV, motion);
         }
     }
 
@@ -157,10 +178,16 @@ public record StickerAttachmentPayload(
         window = window == null ? WindowParams.DEFAULT : window;
         decal = decal == null ? DecalParams.DEFAULT : decal;
         if (fragment != null && kind != Kind.DECAL) throw new IllegalArgumentException("Fragment on window");
+        if (member != null && kind != Kind.WINDOW) throw new IllegalArgumentException("Layout member on decal");
+    }
+
+    public StickerAttachmentPayload withMember(LayoutMember next) {
+        if (Objects.equals(member, next)) return this;
+        return new StickerAttachmentPayload(id, kind, faceDir, anchorCell, window, decal, revision, fragment, next);
     }
 
     public StickerAttachmentPayload withWindow(WindowParams next) {
-        return new StickerAttachmentPayload(id, Kind.WINDOW, faceDir, anchorCell, next, decal, revision + 1L);
+        return new StickerAttachmentPayload(id, Kind.WINDOW, faceDir, anchorCell, next, decal, revision + 1L, null, member);
     }
 
     public StickerAttachmentPayload withDecal(DecalParams next) {
@@ -168,7 +195,7 @@ public record StickerAttachmentPayload(
     }
 
     public StickerAttachmentPayload withAnchorCell(Cell nextAnchorCell) {
-        return new StickerAttachmentPayload(id, kind, faceDir, nextAnchorCell, window, decal, revision, fragment);
+        return new StickerAttachmentPayload(id, kind, faceDir, nextAnchorCell, window, decal, revision, fragment, member);
     }
 
     public StickerAttachmentPayload withNewId(UUID nextId) {
@@ -203,7 +230,7 @@ public record StickerAttachmentPayload(
         float dv = (float) delta.dot(StickerFootprint.axisV(faceDir));
         if (kind == Kind.WINDOW) {
             return new StickerAttachmentPayload(id, kind, faceDir, target,
-                    window.withOffset(window.offsetU() + du, window.offsetV() + dv), decal, revision);
+                    window.withOffset(window.offsetU() + du, window.offsetV() + dv), decal, revision, null, member);
         }
         return new StickerAttachmentPayload(id, kind, faceDir, target, window,
                 decal.withOffset(decal.offsetU() + du, decal.offsetV() + dv), revision);
@@ -258,8 +285,8 @@ public record StickerAttachmentPayload(
             float nextH = swappedAxes ? window.width() : window.height();
             WindowParams nextWin = new WindowParams(
                     window.frameColorRgb(), window.glassColorRgb(), window.glassAlpha(),
-                    window.frameThickness(), window.cornerRadius(), nextW, nextH, offU, offV);
-            return new StickerAttachmentPayload(id, Kind.WINDOW, newFacing, targetAnchor, nextWin, decal, revision);
+                    window.frameThickness(), window.cornerRadius(), nextW, nextH, offU, offV, window.motion());
+            return new StickerAttachmentPayload(id, Kind.WINDOW, newFacing, targetAnchor, nextWin, decal, revision, null, member);
         }
 
         Vec disp = tU.scale(decal.offsetU()).add(tV.scale(decal.offsetV()));
@@ -274,7 +301,8 @@ public record StickerAttachmentPayload(
 
     @Override
     public int typeTag() {
-        if (fragment == null) return TAG_STICKER;
+        if (member != null) return TAG_LINKED_WINDOW;
+        if (fragment == null) return WindowMotion.SEALED.equals(window.motion()) ? TAG_STICKER : TAG_WINDOW_MOTION;
         return fragment.layer() == 0 ? TAG_DECAL_FRAGMENT : TAG_LAYERED_DECAL_FRAGMENT;
     }
 }

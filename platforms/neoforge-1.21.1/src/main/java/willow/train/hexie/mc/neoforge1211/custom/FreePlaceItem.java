@@ -49,6 +49,11 @@ public class FreePlaceItem extends BlockItem implements FreePlaceBlockType {
         return defaultModelId();
     }
 
+    public static boolean isLuggageRack(ItemStack stack) {
+        return !stack.isEmpty() && stack.getItem() instanceof FreePlaceItem item
+                && item.model == FreePlaceModel.LUGGAGE_RACK;
+    }
+
     public static Component displayComponent(FreePlaceModel model) {
         FreePlaceModel safe = model == null ? FreePlaceModel.HARD_SEAT : model;
         return Component.translatableWithFallback(safe.translationKey(), safe.displayName());
@@ -126,8 +131,13 @@ public class FreePlaceItem extends BlockItem implements FreePlaceBlockType {
     public void appendHoverText(ItemStack stack, TooltipContext context, List<Component> tooltip, TooltipFlag flag) {
         super.appendHoverText(stack, context, tooltip, flag);
         FreePlaceModel placedModel = FreePlaceModel.fromId(FreePlaceNbtCodec.readItemModelId(stack));
-        tooltip.add(Component.translatable("tooltip.hexie.free_place.model", displayComponent(placedModel))
-                .withStyle(ChatFormatting.AQUA));
+        if (placedModel == FreePlaceModel.LUGGAGE_RACK) {
+            tooltip.add(Component.translatable("tooltip.hexie.rack.use").withStyle(ChatFormatting.AQUA));
+            tooltip.add(Component.translatable("tooltip.hexie.rack.extend").withStyle(ChatFormatting.GRAY));
+        } else {
+            tooltip.add(Component.translatable("tooltip.hexie.free_place.model", displayComponent(placedModel))
+                    .withStyle(ChatFormatting.AQUA));
+        }
         tooltip.add(Component.translatable("tooltip.hexie.free_place.place_hint").withStyle(ChatFormatting.GRAY));
         tooltip.add(Component.translatable("tooltip.hexie.free_place.edit_hint").withStyle(ChatFormatting.GRAY));
     }

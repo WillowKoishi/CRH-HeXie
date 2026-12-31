@@ -19,13 +19,22 @@ public record ParametricWindowSpec(
         double height,
         CardinalFace facing,
         double offsetU,
-        double offsetV
+        double offsetV,
+        int frameSide
 ) {
     public static final double MIN_SIZE = 1.0 / 16.0;
     public static final int DEFAULT_CORNER_SEGMENTS = 6;
 
+    public ParametricWindowSpec(int frameColorRgb, int glassColorRgb, double glassAlpha, double frameThickness,
+                                double cornerRadius, double width, double height, CardinalFace facing,
+                                double offsetU, double offsetV) {
+        this(frameColorRgb, glassColorRgb, glassAlpha, frameThickness, cornerRadius, width, height,
+                facing, offsetU, offsetV, 0);
+    }
+
     public ParametricWindowSpec {
         Objects.requireNonNull(facing);
+        frameSide = Integer.signum(frameSide);
         frameColorRgb &= 0x00FFFFFF;
         glassColorRgb &= 0x00FFFFFF;
         if (!Double.isFinite(width) || width < MIN_SIZE) throw new IllegalArgumentException("width");
@@ -49,6 +58,11 @@ public record ParametricWindowSpec(
     }
 
     public int frameArgb() { return 0xFF000000 | frameColorRgb; }
+
+    /** Positive selects the entry face, negative the exit. Legacy frames trim both faces. */
+    public boolean hasTrim(boolean entry) {
+        return entry ? frameSide >= 0 : frameSide <= 0;
+    }
 
     public int glassArgb() {
         int a = Math.max(0, Math.min(255, (int) Math.round(glassAlpha * 255.0)));
@@ -118,6 +132,7 @@ public record ParametricWindowSpec(
         map.put("glassColor", (double) glassColorRgb);
         map.put("glassAlpha", glassAlpha);
         map.put("frameThickness", frameThickness);
+        if (frameSide != 0) map.put("frameSide", (double) frameSide);
         map.put("cornerRadius", cornerRadius);
         map.put("width", width);
         map.put("height", height);
@@ -139,6 +154,7 @@ public record ParametricWindowSpec(
                 p.getOrDefault("height", 0.875),
                 face,
                 p.getOrDefault("offsetU", 0.0),
-                p.getOrDefault("offsetV", 0.0));
+                p.getOrDefault("offsetV", 0.0),
+                p.getOrDefault("frameSide", 0.0).intValue());
     }
 }

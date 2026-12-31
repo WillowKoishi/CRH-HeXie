@@ -17,6 +17,7 @@ import willow.train.hexie.base.space.BlockSpaceOps;
 import willow.train.hexie.base.space.BlockStateData;
 import willow.train.hexie.base.spatial.model.Cell;
 import willow.train.hexie.builder.archive.CrhArchive.CarriageEntry;
+import willow.train.hexie.builder.carrier.RackCargo;
 
 /** Determines the final footprint before converting any untrusted local coordinate to world space. */
 final class BenchExpansion {
@@ -103,11 +104,14 @@ final class BenchExpansion {
             return volume.conflicts(space, all);
         }
 
-        void install(BlockSpace space, ArchiveParticipant.Registry participants, boolean overwrite) {
+        void install(BlockSpace space, ArchiveParticipant.Registry participants, boolean overwrite, RackCargo cargo) {
             BlockSpaceOps.runAtomic(space, BlockSpace.WriteMode.STRUCTURE_RAW, tx -> {
                 BlockSpace tracked = tx.trackedSpace();
                 if (overwrite) {
                     for (Cell cell : all.keySet()) {
+                        if (RackCargo.occupied(tracked.getBlock(cell))) {
+                            throw new IllegalStateException("Empty the luggage rack before overwriting it at " + cell);
+                        }
                         for (AttachmentData att : List.copyOf(tracked.attachmentsAt(cell))) {
                             tracked.removeAttachment(att.attachmentId());
                         }
@@ -119,6 +123,7 @@ final class BenchExpansion {
                             tracked, volume.origin, volume.steps, tx.mode(), true);
                     participants.expandAll(context, sections);
                 }
+                cargo.restore(0, 1, tracked, volume::world);
             });
         }
     }

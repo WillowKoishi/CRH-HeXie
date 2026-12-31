@@ -496,7 +496,7 @@ public final class NeoForgeLevelBlockSpace implements BlockSpace {
                     parsed.mode(),
                     parsed.window(),
                     parsed.decal(),
-                    parsed.revision() + 1L, parsed.fragment());
+                    parsed.revision() + 1L, parsed.fragment(), parsed.member());
 
             BlockPos prevAnchor = stickerAnchorIndex.put(id, pos.immutable());
             if (prevAnchor != null && !prevAnchor.equals(pos)) {

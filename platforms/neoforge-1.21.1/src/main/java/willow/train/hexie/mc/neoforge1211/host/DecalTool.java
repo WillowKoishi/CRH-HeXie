@@ -8,6 +8,9 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
 import net.minecraft.world.InteractionHand;
+import net.minecraft.world.phys.BlockHitResult;
+import net.minecraft.world.phys.HitResult;
+import net.minecraft.world.phys.Vec3;
 import net.neoforged.neoforge.client.event.InputEvent;
 import org.lwjgl.glfw.GLFW;
 import willow.train.hexie.HexieCore;
@@ -15,6 +18,7 @@ import willow.train.hexie.animation.emitter.DecalBatch;
 import willow.train.hexie.base.asset.AssetKind;
 import willow.train.hexie.base.math.Mat4;
 import willow.train.hexie.base.picking.SurfaceRay;
+import willow.train.hexie.custom.protocol.CustomNetOps;
 import willow.train.hexie.custom.protocol.DecalPlacement;
 import willow.train.hexie.custom.sticker.DecalMeshes;
 import willow.train.hexie.custom.sticker.DecalProjection.Plane;
@@ -53,6 +57,10 @@ final class DecalTool {
     private long retryDelay;
     private Request last;
     private record Request(SurfaceRay ray, DecalParams image, Range range, boolean filterSurfaces, long assets, long windows) {}
+    private record RackRay(SurfaceRay ray, double reach, long tick, long assets, BlockPos block, Vec3 hit) {}
+    private RackRay lastRack;
+    private BlockHitResult rackHit;
+    private float rackPartial;
 
     DecalTool(HexieV3NeoForgeRenderConsumer renderer, long group, String grid) {
         this.renderer = renderer;
@@ -63,12 +71,15 @@ final class DecalTool {
 
     void clear() {
         dismiss();
+        lastRack = null;
+        rackHit = null;
         filterSurfaces = true;
         textures.clear();
         index.clear();
     }
 
     void invalidate(BlockPos pos) {
+        lastRack = null; // A Sable plot's storage position can be far from the camera.
         if (last == null) return;
         var p = last.ray().origin();
         if (pos == null || pos.distToCenterSqr(p.x(), p.y(), p.z()) < 48 * 48) last = null;
@@ -130,6 +141,30 @@ final class DecalTool {
 
     private static SurfaceRay ray(Minecraft mc, float pt) {
         return NeoForgeRayPickBridge.toSurfaceRay(ClientRayPicker.eye(mc, pt), mc.player.getViewVector(pt));
+    }
+
+    /** The HUD, model preview and item use can query the same ray in one frame.
+     * Reuse the projection index and texture masks without building an image exposure. */
+    BlockHitResult pickRackSurface(Minecraft mc, float pt) {
+        if (mc == null || mc.level == null || mc.player == null) return null;
+        var ray = ray(mc, pt);
+        double reach = Math.min(mc.player.blockInteractionRange(), Math.sqrt(CustomNetOps.REACH_FREE_PLACE_PLACE_SQ));
+        if (ray == null || !(reach > 0)) return null;
+        var nativeHit = mc.hitResult;
+        var request = new RackRay(ray, reach, mc.level.getGameTime(), CustomClientAssetCache.generation(),
+                nativeHit instanceof BlockHitResult block ? block.getBlockPos() : null,
+                nativeHit == null || nativeHit.getType() == HitResult.Type.MISS ? null : nativeHit.getLocation());
+        if (request.equals(lastRack) && (Float.isNaN(rackPartial) || rackPartial == pt)) return rackHit;
+        try {
+            var scene = new DecalScene(mc.level, renderer, textures, index, ray, pt, 0, reach);
+            rackHit = scene.rackSurface(nativeHit);
+            rackPartial = scene.animated() ? pt : Float.NaN;
+        } catch (IllegalArgumentException tooComplex) {
+            rackHit = null;
+            rackPartial = pt;
+        }
+        lastRack = request;
+        return rackHit;
     }
 
     private DecalScene aim(Minecraft mc, SurfaceRay ray, float pt, DecalParams image, Range range) {

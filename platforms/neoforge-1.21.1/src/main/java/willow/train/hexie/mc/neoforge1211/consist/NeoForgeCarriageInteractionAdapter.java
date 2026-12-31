@@ -88,6 +88,7 @@ public final class NeoForgeCarriageInteractionAdapter {
                 isYz ? buildYzOccupied(player, seats) : null, -1, isFp ? buildFreePlaceSlots(st, msg.localCell(), seats) : List.of(),
                 player.serverLevel().getGameTime(), (dim, from, to) -> isObstructed(player, dim, from, to));
         InteractOutcome outcome = engineFor(sim).interact(req, (target, block) -> {
+            if (willow.train.hexie.mc.neoforge1211.custom.LuggageRackInteraction.useCarriage(player, target, msg, block)) return true;
             for (ExternalInteractionHandler handler : EXTERNAL_HANDLERS) {
                 if (handler.handle(player, sim, target, msg, block)) return true;
             }

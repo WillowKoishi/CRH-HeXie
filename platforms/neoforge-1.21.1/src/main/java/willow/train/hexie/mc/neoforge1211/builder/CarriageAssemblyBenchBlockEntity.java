@@ -33,6 +33,7 @@ import willow.train.hexie.base.spatial.model.Cell;
 import willow.train.hexie.base.spatial.model.Face;
 import willow.train.hexie.builder.archive.CrhArchiveCodec;
 import willow.train.hexie.builder.bench.CarriageAssemblyBench;
+import willow.train.hexie.builder.carrier.RackCargo;
 import willow.train.hexie.builder.carrier.StorageMediaRef;
 import willow.train.hexie.mc.neoforge1211.HexieNeoForgeMod;
 import willow.train.hexie.mc.neoforge1211.flow.CarriageFlowPrefabBridge;
@@ -648,14 +649,18 @@ public final class CarriageAssemblyBenchBlockEntity extends BlockEntity {
             // A converted schematic snapshots the original helper layer before temporarily resizing.
             if (proposal == null || proposal.conversion == null) snapshotVoidHelpersBeforeGeometryChange(level);
             boolean allowMissing = proposal == null || proposal.missingBlocksApproved();
-            var result = expand(ref, level, store, overwrite, allowMissing);
-            // Run the same non-destructive scan after the reply. Only the occupied cells
-            // shown by that specific prompt may be overwritten.
-            if (result.requiresOverwriteConfirm() && proposal != null
-                    && proposal.approved(level, result.conflictingWorldCells())) {
-                result = expand(ref, level, store, true, allowMissing);
+            CarriageAssemblyBench.ExpandResult result;
+            try (var claim = MediaRackCargo.get(level).reserve(stack, ref)) {
+                result = expand(ref, level, store, overwrite, allowMissing, claim.cargo);
+                // Run the same non-destructive scan after the reply. Only the occupied cells
+                // shown by that specific prompt may be overwritten.
+                if (result.requiresOverwriteConfirm() && proposal != null
+                        && proposal.approved(level, result.conflictingWorldCells())) {
+                    result = expand(ref, level, store, true, allowMissing, claim.cargo);
+                }
+                installed = result.success();
+                if (installed) claim.commit();
             }
-            installed = result.success();
             if (installed) {
                 insertedStack = shellOf(stack == null ? ItemStack.EMPTY : stack);
                 NeoForgeMediaItemCodec.write(insertedStack, bench.insertedFloppy().orElseThrow());
@@ -676,12 +681,12 @@ public final class CarriageAssemblyBenchBlockEntity extends BlockEntity {
     }
 
     private CarriageAssemblyBench.ExpandResult expand(StorageMediaRef ref, Level level, ContentAssetStore store,
-                                                       boolean overwrite, boolean allowMissingBlocks) throws IOException {
+                                                       boolean overwrite, boolean allowMissingBlocks, RackCargo cargo) throws IOException {
         var capabilities = LegacySnapshotMigrationHook.capabilitiesFor(
                 level.registryAccess().registryOrThrow(Registries.BLOCK));
         return BenchVoidHelperBlock.suppressingOnRemove(() -> bench.insertAndExpand(
                 ref, new NeoForgeLevelBlockSpace(level), store, HexieCore.archives(),
-                capabilities, overwrite, allowMissingBlocks));
+                capabilities, overwrite, allowMissingBlocks, cargo));
     }
 
     public FloppyOpResult extractFloppyStack(Level level, String authorName) {
@@ -695,6 +700,7 @@ public final class CarriageAssemblyBenchBlockEntity extends BlockEntity {
         if (storeOpt.isEmpty()) {
             return new FloppyOpResult(false, "Asset store unavailable", ItemStack.EMPTY);
         }
+        var cargo = MediaRackCargo.get(level);
         var res = BenchVoidHelperBlock.suppressingOnRemove(() -> bench.extractPackAndClear(
                 new NeoForgeLevelBlockSpace(level), storeOpt.get(), HexieCore.archives(), HexieCore.couplers(),
                 authorName, System.currentTimeMillis(), "3.0.0"));
@@ -706,6 +712,7 @@ public final class CarriageAssemblyBenchBlockEntity extends BlockEntity {
                 packed = StorageMediaRef.draft(previous.mediaKind(), bench.carriageTitle(), previous.author(), bench.trainName());
             }
             NeoForgeMediaItemCodec.write(out, packed);
+            cargo.store(out, packed, res.archive());
             insertedStack = ItemStack.EMPTY;
             reconcileVoidHelpers(level, false);
             syncToClients();

@@ -6,6 +6,7 @@ import willow.train.hexie.base.space.BlockStateData;
 import willow.train.hexie.base.space.payload.ConsoleCellData;
 import willow.train.hexie.base.space.payload.CouplerCellData;
 import willow.train.hexie.base.space.payload.DoorCellData;
+import willow.train.hexie.base.space.payload.FreePlaceCellData;
 import willow.train.hexie.base.space.payload.HeadCellData;
 import willow.train.hexie.base.space.payload.ModelWorkbenchCellData;
 import willow.train.hexie.base.space.payload.StationDeviceCellData;
@@ -47,6 +48,12 @@ final class AnimationChanges {
         }
         var path = old.blockId().path();
         boolean sameProps = old.properties().equals(next.properties());
+        // Slot contents are drawn separately. Keep the rigid body and collision bake when only cargo changes.
+        if (sameProps && "free_place_luggage_rack".equals(path)
+                && old.payload().orElse(null) instanceof FreePlaceCellData a
+                && next.payload().orElse(null) instanceof FreePlaceCellData b && a.withCargoFrom(b).equals(b)) {
+            return ANIMATION;
+        }
         if (willow.train.hexie.traincontrol.cab.DrivingConsoleVisualEmitter.isConsoleBlockPath(path)) {
             return sameProps && console(old) && console(next) ? ANIMATION : STRUCTURE;
         }

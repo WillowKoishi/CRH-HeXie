@@ -22,6 +22,21 @@
       "text": "hexie.handbook.entry.tools.window.page_3"
     },
     {
+      "type": "patchouli:spotlight",
+      "item": "hexie:double_lift_window_sticker",
+      "text": "hexie.handbook.entry.tools.window.page_lift"
+    },
+    {
+      "type": "patchouli:spotlight",
+      "item": "hexie:half_lift_window_sticker",
+      "text": "hexie.handbook.entry.tools.window.page_half"
+    },
+    {
+      "type": "patchouli:spotlight",
+      "item": "hexie:inward_tilt_window_sticker",
+      "text": "hexie.handbook.entry.tools.window.page_tilt"
+    },
+    {
       "type": "patchouli:relations",
       "entries": [
         "hexie:tools/decal",

@@ -2,6 +2,36 @@
   "entries": [
     {
       "item": "hexie:window_sticker",
+      "order": 7,
+      "category": "hexie:utility",
+      "gui_background": {
+        "texture": "hexie:textures/gui/item_backgrounds/elite_new.png",
+        "frames": 10,
+        "frame_time": 4
+      }
+    },
+    {
+      "item": "hexie:double_lift_window_sticker",
+      "order": 8,
+      "category": "hexie:utility",
+      "gui_background": {
+        "texture": "hexie:textures/gui/item_backgrounds/elite_new.png",
+        "frames": 10,
+        "frame_time": 4
+      }
+    },
+    {
+      "item": "hexie:half_lift_window_sticker",
+      "order": 9,
+      "category": "hexie:utility",
+      "gui_background": {
+        "texture": "hexie:textures/gui/item_backgrounds/elite_new.png",
+        "frames": 10,
+        "frame_time": 4
+      }
+    },
+    {
+      "item": "hexie:inward_tilt_window_sticker",
       "order": 10,
       "category": "hexie:utility",
       "gui_background": {
@@ -81,7 +111,7 @@
       }
     },
     {
-      "item": "hexie:model_workbench",
+      "item": "hexie:free_place_luggage_rack",
       "order": 18,
       "category": "hexie:utility",
       "gui_background": {
@@ -91,8 +121,18 @@
       }
     },
     {
-      "item": "hexie:omni_console",
+      "item": "hexie:model_workbench",
       "order": 19,
+      "category": "hexie:utility",
+      "gui_background": {
+        "texture": "hexie:textures/gui/item_backgrounds/elite_new.png",
+        "frames": 10,
+        "frame_time": 4
+      }
+    },
+    {
+      "item": "hexie:omni_console",
+      "order": 20,
       "category": "hexie:utility",
       "gui_background": {
         "texture": "hexie:textures/gui/item_backgrounds/elite_new.png",

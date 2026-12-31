@@ -8,9 +8,14 @@ import com.mojang.blaze3d.vertex.ByteBufferBuilder;
 import com.mojang.blaze3d.vertex.DefaultVertexFormat;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexFormat;
+import java.util.ArrayList;
+import java.util.EnumMap;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.renderer.GameRenderer;
@@ -28,11 +33,15 @@ import org.joml.Vector3f;
 import willow.train.hexie.HexieCore;
 import willow.train.hexie.base.math.Mat4;
 import willow.train.hexie.base.space.payload.BogeyAttachmentPayload;
+import willow.train.hexie.base.space.payload.WindowMotion;
 import willow.train.hexie.base.spatial.model.Cell;
 import willow.train.hexie.base.spatial.model.Vec;
+import willow.train.hexie.custom.sticker.StickerData.StickerEntry;
+import willow.train.hexie.custom.sticker.StickerData.StickerMode;
 import willow.train.hexie.itrains.ITrains3DStageState;
 import willow.train.hexie.itrains.ITrains3DStageState.CarriagePose;
 import willow.train.hexie.itrains.ITrains3DStageState.StageFrame;
+import willow.train.hexie.itrains.ITrainsCutaway.Part;
 import willow.train.hexie.mc.neoforge1211.HexieNeoForgeMod;
 import willow.train.hexie.mc.neoforge1211.custom.client.CustomClientAssetCache;
 import willow.train.hexie.mc.neoforge1211.flow.CarriageFlowAssets;
@@ -48,15 +57,27 @@ final class ITrainsCarriagePreview implements AutoCloseable {
     private final Cell origin;
     private final Set<String> pendingBodyAssets = new HashSet<>();
     private final Set<String> pendingDecals = new HashSet<>();
-    private CarriageFlowRenderLayer interior, shell, rails;
-    private CarriageFlowRenderLayer dynamicInterior, dynamicShell;
-    private ITrainsSignLayer interiorSigns, shellSigns;
+    private CarriageFlowRenderLayer rails;
+    private final Map<Part, CarriageFlowRenderLayer> body = new EnumMap<>(Part.class);
+    private final Map<Part, ITrainsSignLayer> signs = new EnumMap<>(Part.class);
+    private final Map<Part, ITrainsWindowPanels> panels = new EnumMap<>(Part.class);
+    private Map<Part, CarriageFlowRenderLayer> dynamic = Map.of();
+    private static final Part[] PARTS = Part.values();
+    private final float[] opacity = new float[PARTS.length];
+    private final float[] fadeFrom = new float[PARTS.length];
+    private final float[] fadeTarget = new float[PARTS.length];
+    private final long[] fadeStart = new long[PARTS.length];
+    private final List<StickerEntry> windows;
+    private final Map<UUID, WindowMotion> travel = new HashMap<>();
+    private long lastSample;
     private long dynamicRevision = -1;
     private ITrainsProStage.Draft shown = ITrainsProStage.Draft.EMPTY;
 
     ITrainsCarriagePreview(Cell origin, CarriagePreviewWorld world, List<CarriageFlowAssets.Cell> cells,
                            List<BogeyAttachmentPayload> bogeys, ITrains3DStageState state) {
         this.origin = origin;
+        windows = state.currentScene().stickers().stream().map(ITrains3DStageState.StageSticker::entry)
+                .filter(e -> e.mode() == StickerMode.WINDOW).toList();
         try {
             for (var cell : state.currentScene().cells()) {
                 if (cell.payload() != null) {
@@ -64,10 +85,10 @@ final class ITrainsCarriagePreview implements AutoCloseable {
                 }
             }
             pendingBodyAssets.removeIf(CustomClientAssetCache.manager()::hasCachedBlob);
-            interior = CarriageFlowPreview.bakeBodyLayer(world, cells, bogeys, false);
-            shell = CarriageFlowPreview.bakeBodyLayer(world, cells, bogeys, true);
-            interiorSigns = ITrainsSignLayer.bake(state.signageSurfaces(false), origin);
-            shellSigns = ITrainsSignLayer.bake(state.signageSurfaces(true), origin);
+            bakeBody(world, cells, bogeys, state);
+            for (var part : PARTS) {
+                opacity[part.ordinal()] = fadeTarget[part.ordinal()] = state.cutaway().enabled(part) ? 1 : 0;
+            }
             if (state.hasBogeys()) {
                 try {
                     rails = bakeRails(state.trackSpan());
@@ -79,6 +100,42 @@ final class ITrainsCarriagePreview implements AutoCloseable {
         } catch (RuntimeException e) {
             close();
             throw e;
+        }
+    }
+
+    private void bakeBody(CarriagePreviewWorld world, List<CarriageFlowAssets.Cell> cells,
+                          List<BogeyAttachmentPayload> bogeys, ITrains3DStageState state) {
+        var cut = state.cutaway();
+        Map<Part, List<CarriageFlowAssets.Cell>> groups = new EnumMap<>(Part.class);
+        if (!bogeys.isEmpty()) groups.put(Part.BASE, new ArrayList<>());
+        for (var cell : cells) {
+            var p = cell.pos();
+            var part = cut.part(new Cell(p.getX()+origin.x(), p.getY()+origin.y(), p.getZ()+origin.z()));
+            // One render pass splits native roof geometry, even if a mesh reaches across both sides.
+            var bucket = part.roof() ? Part.ROOF_CENTER : part;
+            groups.computeIfAbsent(bucket, ignored -> new ArrayList<>()).add(part.exterior() == cell.shell()
+                    ? cell : new CarriageFlowAssets.Cell(p, cell.state(), cell.data(), part.exterior()));
+        }
+        for (var entry : groups.entrySet()) {
+            Part part = entry.getKey();
+            var subset = entry.getValue();
+            if (part.roof()) {
+                var scene = state.currentScene();
+                float mid = (float) (scene.alongX() ? scene.centerZ() - origin.z() : scene.centerX() - origin.x());
+                body.putAll(ITrainsRoofSplit.bake(world, subset, scene.alongX(), mid));
+                continue;
+            }
+            if (part.wall() || part == Part.END) {
+                var window = new ITrainsWindowPanels();
+                panels.put(part, window);
+                subset = window.capture(world, subset);
+            }
+            body.put(part, CarriageFlowPreview.bakeBodyLayer(world, subset,
+                    part == Part.BASE ? bogeys : List.of(), part.exterior()));
+        }
+        for (Part part : PARTS) {
+            var artwork = state.signageSurfaces(cell -> cut.part(cell.localCell()) == part);
+            if (!artwork.isEmpty()) signs.put(part, ITrainsSignLayer.bake(artwork, origin));
         }
     }
 
@@ -125,22 +182,23 @@ final class ITrainsCarriagePreview implements AutoCloseable {
     }
 
     private void refreshDynamic(ITrains3DStageState state, ITrainsProStage.Draft draft) {
+        // Other players' opening deltas change only the dynamic layer, never the body fingerprint.
+        long now = System.nanoTime();
+        if (!windows.isEmpty() && (travel.isEmpty() || now - lastSample >= 50_000_000L)) {
+            lastSample = now;
+            var snap = state.currentScene().snapshot();
+            for (var entry : windows) {
+                var current = ITrainsDynamicLayer.travel(snap.running() ? snap.carriageId() : null, entry);
+                if (!current.equals(travel.put(entry.id(), current))) dynamicRevision = -1;
+            }
+        }
         if (dynamicRevision == state.dynamicRevision() && shown.equals(draft)) return;
         if (shown.edits().isEmpty() && draft.edits().isEmpty()
                 && !state.hasDraggableItems() && state.currentScene().stickers().isEmpty()) return;
         pendingDecals.clear();
-        CarriageFlowRenderLayer nextInterior = ITrainsDynamicLayer.bake(state, false, origin, pendingDecals, draft);
-        CarriageFlowRenderLayer nextShell;
-        try {
-            nextShell = ITrainsDynamicLayer.bake(state, true, origin, pendingDecals, draft);
-        } catch (RuntimeException e) {
-            nextInterior.close();
-            throw e;
-        }
-        if (dynamicInterior != null) dynamicInterior.close();
-        if (dynamicShell != null) dynamicShell.close();
-        dynamicInterior = nextInterior;
-        dynamicShell = nextShell;
+        var next = ITrainsDynamicLayer.bake(state, origin, pendingDecals, draft, panels, travel);
+        dynamic.values().forEach(CarriageFlowRenderLayer::close);
+        dynamic = next;
         dynamicRevision = state.dynamicRevision();
         shown = draft;
     }
@@ -148,6 +206,7 @@ final class ITrainsCarriagePreview implements AutoCloseable {
     void render(GuiGraphics gui, int x, int y, int w, int h, ITrains3DStageState state,
                 StageFrame frame, ITrainsCarriagePreview exiting, ITrainsProStage.Draft draft) {
         refreshDynamic(state, draft);
+        fadeLayers(state);
         float scale = (float) frame.scale();
         float yaw = (float) Math.toRadians(state.yaw());
         Vec look = frame.lookAt();
@@ -185,19 +244,55 @@ final class ITrainsCarriagePreview implements AutoCloseable {
         float[] local = new float[16];
         for (int i = 0; i < local.length; i++) local[i] = (float) m[i];
         Matrix4f transform = new Matrix4f(view).mul(new Matrix4f().set(local));
-        CarriageFlowRenderLayer.composite(pose.opacity(), () -> {
-            interior.drawNative(transform);
-            interiorSigns.draw(transform);
-            if (dynamicInterior != null) dynamicInterior.drawNative(transform);
-        });
+        drawLayers(transform, false, pose.opacity());
         float visibility = pose.shellVisibility();
-        CarriageFlowRenderLayer.composite(pose.opacity() * visibility, () -> {
-            Matrix4f lifted = new Matrix4f(transform)
-                    .translate(0, (1 - visibility) * (float) ITrains3DStageState.SHELL_LIFT_HEIGHT, 0);
-            shell.drawNative(lifted);
-            shellSigns.draw(lifted);
-            if (dynamicShell != null) dynamicShell.drawNative(lifted);
+        Matrix4f lifted = new Matrix4f(transform)
+                .translate(0, (1 - visibility) * (float) ITrains3DStageState.SHELL_LIFT_HEIGHT, 0);
+        drawLayers(lifted, true, pose.opacity() * visibility);
+    }
+
+    private void fadeLayers(ITrains3DStageState state) {
+        long now = System.nanoTime();
+        for (Part part : PARTS) {
+            int i = part.ordinal();
+            float next = state.cutaway().enabled(part) ? 1 : 0;
+            if (fadeTarget[i] != next) {
+                fadeFrom[i] = opacity[i];
+                fadeTarget[i] = next;
+                fadeStart[i] = now;
+            }
+            if (opacity[i] != next) {
+                double f = ITrains3DStageState.ease((now - fadeStart[i]) / 250_000_000.);
+                opacity[i] = (float) (fadeFrom[i] + f * (next - fadeFrom[i]));
+            }
+        }
+    }
+
+    /** Keep two composites per frame at rest. Only a side transition needs extra alpha passes. */
+    private void drawLayers(Matrix4f transform, boolean exterior, float alpha) {
+        if (alpha <= .001f) return;
+        CarriageFlowRenderLayer.composite(alpha, () -> {
+            for (Part part : PARTS) {
+                if (part.exterior() == exterior && opacity[part.ordinal()] >= .999f) drawPart(part, transform);
+            }
         });
+        for (Part part : PARTS) {
+            float value = opacity[part.ordinal()];
+            if (part.exterior() != exterior || value <= .001f || value >= .999f) continue;
+            if (!body.containsKey(part) && !dynamic.containsKey(part) && !signs.containsKey(part)) continue;
+            CarriageFlowRenderLayer.composite(alpha * value, () -> drawPart(part, transform));
+        }
+    }
+
+    private void drawPart(Part part, Matrix4f transform) {
+        var model = body.get(part);
+        if (model != null) model.drawNative(transform);
+        var wall = panels.get(part);
+        if (wall != null) wall.draw(transform);
+        var text = signs.get(part);
+        if (text != null) text.draw(transform);
+        var edit = dynamic.get(part);
+        if (edit != null) edit.drawNative(transform);
     }
 
     private static void drawGuides(Matrix4f view, List<GizmoPrimitive> guides) {
@@ -228,12 +323,10 @@ final class ITrainsCarriagePreview implements AutoCloseable {
     }
 
     @Override public void close() {
+        panels.values().forEach(ITrainsWindowPanels::close);
         if (rails != null) rails.close();
-        if (dynamicShell != null) dynamicShell.close();
-        if (dynamicInterior != null) dynamicInterior.close();
-        if (shellSigns != null) shellSigns.close();
-        if (interiorSigns != null) interiorSigns.close();
-        if (shell != null) shell.close();
-        if (interior != null) interior.close();
+        dynamic.values().forEach(CarriageFlowRenderLayer::close);
+        signs.values().forEach(ITrainsSignLayer::close);
+        body.values().forEach(CarriageFlowRenderLayer::close);
     }
 }

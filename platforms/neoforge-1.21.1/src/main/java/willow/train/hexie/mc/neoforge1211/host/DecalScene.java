@@ -12,9 +12,12 @@ import java.util.Set;
 import java.util.UUID;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import net.minecraft.world.level.block.DoorBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.LevelChunk;
+import net.minecraft.world.phys.BlockHitResult;
+import net.minecraft.world.phys.HitResult;
 import willow.train.hexie.animation.emitter.CarriageDynamicVisualEmitter;
 import willow.train.hexie.animation.emitter.DecalBatch;
 import willow.train.hexie.animation.emitter.MovingPartRay;
@@ -40,6 +43,7 @@ import willow.train.hexie.mc.neoforge1211.carbody.PartStructures;
 import willow.train.hexie.mc.neoforge1211.codec.BlockStateCodec;
 import willow.train.hexie.mc.neoforge1211.compat.SableCompatHooks;
 import willow.train.hexie.mc.neoforge1211.consist.NeoForgeConsistClientBridge;
+import willow.train.hexie.mc.neoforge1211.custom.FreePlaceBlockType;
 import willow.train.hexie.mc.neoforge1211.custom.client.StickerClientController;
 import willow.train.hexie.mc.neoforge1211.render.HexieV3NeoForgeRenderConsumer;
 import willow.train.hexie.mc.neoforge1211.render.ProjectionTextures;
@@ -61,6 +65,7 @@ public final class DecalScene {
     private final Map<Owner, Space> owners = new HashMap<>();
     private double closest = REACH;
     private Space aimed;
+    private Cell aimedBlock;
     private Vec normal;
     private DecalProjection projection;
     private Plane plane;
@@ -115,16 +120,22 @@ public final class DecalScene {
 
     DecalScene(ClientLevel level, HexieV3NeoForgeRenderConsumer renderer, ProjectionTextures textures, ProjectionIndex index,
                SurfaceRay ray, float partial, double extent) {
+        this(level, renderer, textures, index, ray, partial, extent, REACH);
+    }
+
+    DecalScene(ClientLevel level, HexieV3NeoForgeRenderConsumer renderer, ProjectionTextures textures, ProjectionIndex index,
+               SurfaceRay ray, float partial, double extent, double reach) {
         this.level = level;
         this.renderer = renderer;
         this.textures = textures;
         this.index = index;
         this.ray = ray;
         this.partial = partial;
+        this.closest = reach;
         textures.begin();
         spaces.add(new Space(null, SableCompatHooks.WORLD_FRAME, Mat4.IDENTITY));
         var from = NeoForgeRayPickBridge.toVec3(ray.origin());
-        var to = NeoForgeRayPickBridge.toVec3(ray.origin().add(ray.direction().scale(REACH)));
+        var to = NeoForgeRayPickBridge.toVec3(ray.origin().add(ray.direction().scale(reach)));
         SableCompatHooks.collectIntersectingPlots(level, from, to, extent + 2, partial, frame -> {
             var origin = BlockPos.containing(frame.toStorage(from));
             Mat4 transform = frame.poseAt(origin).toMat4().translated(-origin.getX(), -origin.getY(), -origin.getZ());
@@ -133,7 +144,7 @@ public final class DecalScene {
         for (var car : NeoForgeConsistClientBridge.allCurrentPoses()) {
             var p = car.bodyPose().position();
             UUID id = car.carriageId();
-            double range = REACH + extent + NeoForgeConsistClientBridge.carriageRadius(id) + 2;
+            double range = reach + extent + NeoForgeConsistClientBridge.carriageRadius(id) + 2;
             if (new Vec(p.x(), p.y(), p.z()).subtract(ray.origin()).lengthSquared() > range * range) continue;
             var pose = NeoForgeConsistClientBridge.interpolatedRenderPose(id, partial).orElse(null);
             if (pose != null) spaces.add(new Space(id, null, pose.toMat4()));
@@ -155,8 +166,46 @@ public final class DecalScene {
     }
 
     private void scanRay() {
-        var box = new Box(ray.origin().add(ray.direction().scale(REACH / 2)), abs(ray.direction().scale(REACH / 2)));
+        var half = ray.direction().scale(closest / 2);
+        var box = new Box(ray.origin().add(half), abs(half));
         for (var space : spaces) space.scan(box);
+    }
+
+    /** Only the nearest visible triangle may support the shelf. A moving part, train,
+     * existing furniture or the top of a panel still occludes a wall behind it. */
+    BlockHitResult rackSurface(HitResult nativeHit) {
+        scanRay();
+        if (aimed == null || aimed.car != null || aimedBlock == null) return null;
+        var owner = NeoForgeLevelBlockSpace.toBlockPos(aimedBlock);
+        var state = level.getBlockState(owner);
+        if (state.canBeReplaced() || state.getBlock() instanceof FreePlaceBlockType
+                || WindowModelParts.supports(state)) return null;
+        var n = aimed.inverse.transformNormal(normal);
+        // The 25G eave has 45-degree bevels. Resolve ties toward the side on both
+        // handed versions instead of depending on Direction's vertical-first order.
+        if (Math.max(Math.abs(n.x()), Math.abs(n.z())) + 1e-6 < Math.abs(n.y())) return null;
+        var side = Direction.getNearest(n.x(), 0, n.z());
+        // Preserve the original block layer normal to the face: a thin wall can sit
+        // outside its cell. Along the wall, prefer the actual multi-block member.
+        var local = aimed.inverse.transformPosition(ray.origin().add(ray.direction().scale(closest)));
+        var member = BlockPos.containing(side.getStepX() == 0 ? local.x() : owner.getX(), local.y(),
+                side.getStepZ() == 0 ? local.z() : owner.getZ());
+        var support = samePart(member, owner) ? member : owner;
+        // Entity and non-rendered block outlines are absent from the decal mesh scan.
+        // A larger outline of this same wall must not replace the real contact point.
+        if (nativeHit != null && nativeHit.getType() != HitResult.Type.MISS) {
+            var point = SableCompatHooks.renderHit(level, nativeHit, partial);
+            if (point.distanceTo(NeoForgeRayPickBridge.toVec3(ray.origin())) + 1e-4 < closest
+                    && (!(nativeHit instanceof BlockHitResult block) || !samePart(block.getBlockPos(), owner)))
+                return null;
+        }
+        return new BlockHitResult(NeoForgeRayPickBridge.toVec3(local), side, support, false);
+    }
+
+    private boolean samePart(BlockPos candidate, BlockPos owner) {
+        if (owner.equals(candidate)) return true;
+        var root = PartStructures.resolve(level, candidate);
+        return root != null && owner.equals(root.pos());
     }
 
     Exposure expose() {
@@ -505,6 +554,7 @@ public final class DecalScene {
                     normal = n.scale(1 / n.length());
                     closest = hit.distance();
                     aimed = this;
+                    aimedBlock = block != null && key.isEmpty() ? cell : null;
                 } else {
                     // Shared instances are already block-local. A compiled section instead tags
                     // its triangles with the source cell and stores positions in carriage space.

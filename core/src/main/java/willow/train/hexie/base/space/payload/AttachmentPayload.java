@@ -19,6 +19,8 @@ public sealed interface AttachmentPayload permits
     int TAG_BOGEY = 0x04;
     int TAG_DECAL_FRAGMENT = 0x05;
     int TAG_LAYERED_DECAL_FRAGMENT = 0x06;
+    int TAG_WINDOW_MOTION = 0x07;
+    int TAG_LINKED_WINDOW = 0x08;
 
     /** Binary discriminant tag for {@link CellPayloadBinaryCodec}. */
     int typeTag();

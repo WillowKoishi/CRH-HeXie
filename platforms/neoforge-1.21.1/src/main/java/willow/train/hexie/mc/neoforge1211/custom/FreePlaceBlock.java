@@ -36,6 +36,7 @@ import willow.train.hexie.base.spatial.model.Face;
 import willow.train.hexie.base.spatial.model.Vec;
 import willow.train.hexie.custom.freeplace.FreePlaceConfig;
 import willow.train.hexie.custom.freeplace.FreePlaceModel;
+import willow.train.hexie.custom.freeplace.LuggageRack;
 import willow.train.hexie.custom.freeplace.FreePlaceOccupancyPolicy;
 import willow.train.hexie.custom.freeplace.FreePlaceOccupancyPolicy.InteractionAction;
 import willow.train.hexie.custom.freeplace.FreePlaceOccupancyPolicy.SeatDecision;
@@ -123,10 +124,35 @@ public class FreePlaceBlock extends BaseEntityBlock implements FreePlaceBlockTyp
 
     @Override
     protected VoxelShape getShape(BlockState state, BlockGetter level, BlockPos pos, CollisionContext context) {
-        FreePlaceConfig cfg = level.getBlockEntity(pos) instanceof FreePlaceBlockEntity be
-                ? be.config()
-                : normalizeConfig(null);
-        return Shapes.create(toMcAabb(cfg.selectionBounds()));
+        if (!(level.getBlockEntity(pos) instanceof FreePlaceBlockEntity be)) {
+            return Shapes.create(toMcAabb(normalizeConfig(null).selectionBounds()));
+        }
+        var cfg = be.config();
+        VoxelShape shape = Shapes.create(toMcAabb(cfg.selectionBounds()));
+        if (isLuggageRack()) {
+            var data = be.rackData();
+            if (!data.leftCargo().isEmpty()) shape = Shapes.or(shape, Shapes.create(toMcAabb(LuggageRack.itemBounds(cfg, true))));
+            if (!data.rightCargo().isEmpty()) shape = Shapes.or(shape, Shapes.create(toMcAabb(LuggageRack.itemBounds(cfg, false))));
+        }
+        return shape;
+    }
+
+    public boolean isLuggageRack() {
+        return FreePlaceModel.LUGGAGE_RACK.id().equals(fixedModelId);
+    }
+
+    public static boolean reservedTool(ItemStack stack) {
+        return isEditTool(stack) || FreePlaceOccupancyPolicy.isCarriagePriorityToolId(itemIdOf(stack));
+    }
+
+    @Override
+    protected void onRemove(BlockState state, Level level, BlockPos pos, BlockState next, boolean moving) {
+        // Structure extraction removes the block entity before replacing the block.
+        if (isLuggageRack() && !state.is(next.getBlock()) && !level.isClientSide && !moving
+                && level.getBlockEntity(pos) instanceof FreePlaceBlockEntity be) {
+            LuggageRackInteraction.dropContents(level, pos, be);
+        }
+        super.onRemove(state, level, pos, next, moving);
     }
 
     @Override
@@ -164,6 +190,10 @@ public class FreePlaceBlock extends BaseEntityBlock implements FreePlaceBlockTyp
         if (stack.isEmpty()) {
             return ItemInteractionResult.PASS_TO_DEFAULT_BLOCK_INTERACTION;
         }
+        if (isLuggageRack() && !reservedTool(stack) && !player.isShiftKeyDown()) {
+            LuggageRackInteraction.useWorld(player, hand, pos, hit);
+            return ItemInteractionResult.sidedSuccess(level.isClientSide);
+        }
         InteractionAction action = FreePlaceOccupancyPolicy.classifyStaticInteraction(
                 itemIdOf(stack), FreePlaceBlockType.fromItem(stack) != null, player.isShiftKeyDown());
         return switch (action) {
@@ -186,6 +216,12 @@ public class FreePlaceBlock extends BaseEntityBlock implements FreePlaceBlockTyp
     @Override
     protected InteractionResult useWithoutItem(BlockState state, Level level, BlockPos pos,
                                                Player player, BlockHitResult hit) {
+        if (isLuggageRack()) {
+            // Vanilla can call useWithoutItem after a tool returned PASS with a non-empty hand.
+            if (!player.getMainHandItem().isEmpty() || player.isShiftKeyDown()) return InteractionResult.PASS;
+            LuggageRackInteraction.useWorld(player, InteractionHand.MAIN_HAND, pos, hit);
+            return InteractionResult.sidedSuccess(level.isClientSide);
+        }
         InteractionAction action = FreePlaceOccupancyPolicy.classifyStaticInteraction(
                 BlockId.AIR, false, player.isShiftKeyDown());
         return action == InteractionAction.TRY_SIT ? trySit(level, pos, player, hit) : InteractionResult.PASS;

@@ -13,6 +13,8 @@ import net.minecraft.world.item.component.CustomData;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 import willow.train.hexie.base.space.payload.FreePlaceCellData;
+import willow.train.hexie.base.space.payload.LayoutMember;
+import willow.train.hexie.base.space.payload.RackProfile;
 import willow.train.hexie.base.spatial.model.Cell;
 import willow.train.hexie.base.spatial.model.Vec;
 import willow.train.hexie.custom.freeplace.FreePlaceConfig;
@@ -26,6 +28,12 @@ import willow.train.hexie.mc.neoforge1211.world.NeoForgeLevelBlockSpace;
 public final class FreePlaceNbtCodec {
     public static final String ITEM_MODEL_TAG = FreePlaceConfig.ITEM_MODEL_TAG;
     public static final String COPIED_CONFIG_TAG = "FreePlaceCopy";
+    private static final String LEFT = "fp_rack_left";
+    private static final String RIGHT = "fp_rack_right";
+    private static final String MEMBER = "fp_layout_member";
+    private static final String DEPTH = "fp_rack_depth";
+    private static final String ANGLE = "fp_rack_angle";
+    private static final String BEND = "fp_rack_bend";
 
     private FreePlaceNbtCodec() {}
 
@@ -71,7 +79,7 @@ public final class FreePlaceNbtCodec {
             oy = copied.offsetY();
             oz = (float) (copied.offsetX() * sin + copied.offsetZ() * cos);
         }
-        return new FreePlaceConfig(copied.modelId(), placementYaw, copied.pitch(), copied.roll(), ox, oy, oz);
+        return copied.withRotation(placementYaw, copied.pitch(), copied.roll()).withOffset(ox, oy, oz);
     }
 
     public static void writeNbt(CompoundTag tag, FreePlaceConfig cfg) {
@@ -95,6 +103,35 @@ public final class FreePlaceNbtCodec {
         tag.putFloat("fp_ox", d.offsetX());
         tag.putFloat("fp_oy", d.offsetY());
         tag.putFloat("fp_oz", d.offsetZ());
+        // Writes also merge into existing tags on assembly and when emptying a rack.
+        stripCargo(tag);
+        if (!d.leftCargo().isEmpty()) tag.putString(LEFT, d.leftCargo());
+        if (!d.rightCargo().isEmpty()) tag.putString(RIGHT, d.rightCargo());
+        writeMember(tag, d.member());
+        var profile = d.rackProfile();
+        if (profile.equals(RackProfile.STANDARD)) {
+            tag.remove(DEPTH);
+            tag.remove(ANGLE);
+            tag.remove(BEND);
+        } else {
+            tag.putFloat(DEPTH, profile.depth());
+            tag.putFloat(ANGLE, profile.angle());
+            tag.putFloat(BEND, profile.bend());
+        }
+    }
+
+    public static void writeMember(CompoundTag tag, LayoutMember member) {
+        if (member == null) tag.remove(MEMBER);
+        else tag.putString(MEMBER, member.encode());
+    }
+
+    public static LayoutMember readMember(CompoundTag tag) {
+        return LayoutMember.fromSave(tag.getString(MEMBER));
+    }
+
+    public static void stripCargo(CompoundTag tag) {
+        tag.remove(LEFT);
+        tag.remove(RIGHT);
     }
 
     /** Reads a BlockEntity root tag with exact {@code fp_*} keys into Z0 SSOT {@link FreePlaceCellData}. */
@@ -104,7 +141,11 @@ public final class FreePlaceNbtCodec {
         return new FreePlaceCellData(
                 id,
                 tag.getFloat("fp_yaw"), tag.getFloat("fp_pitch"), tag.getFloat("fp_roll"),
-                tag.getFloat("fp_ox"), tag.getFloat("fp_oy"), tag.getFloat("fp_oz"));
+                tag.getFloat("fp_ox"), tag.getFloat("fp_oy"), tag.getFloat("fp_oz"),
+                tag.getString(LEFT), tag.getString(RIGHT), readMember(tag),
+                tag.contains(DEPTH) && tag.contains(ANGLE) && tag.contains(BEND)
+                        ? new RackProfile(tag.getFloat(DEPTH), tag.getFloat(ANGLE), tag.getFloat(BEND))
+                        : RackProfile.STANDARD);
     }
 
     public static void writeBuf(FriendlyByteBuf buf, FreePlaceConfig cfg) {
@@ -112,13 +153,20 @@ public final class FreePlaceNbtCodec {
         buf.writeUtf(c.modelId(), FreePlaceModel.MAX_MODEL_ID_LENGTH);
         buf.writeFloat(c.yaw()); buf.writeFloat(c.pitch()); buf.writeFloat(c.roll());
         buf.writeFloat(c.offsetX()); buf.writeFloat(c.offsetY()); buf.writeFloat(c.offsetZ());
+        if (c.model() == FreePlaceModel.LUGGAGE_RACK) {
+            buf.writeFloat(c.rackProfile().depth());
+            buf.writeFloat(c.rackProfile().angle());
+            buf.writeFloat(c.rackProfile().bend());
+        }
     }
 
     public static FreePlaceConfig readBuf(FriendlyByteBuf buf) {
-        return new FreePlaceConfig(
-                buf.readUtf(FreePlaceModel.MAX_MODEL_ID_LENGTH),
+        String id = buf.readUtf(FreePlaceModel.MAX_MODEL_ID_LENGTH);
+        return new FreePlaceConfig(id,
                 buf.readFloat(), buf.readFloat(), buf.readFloat(),
-                buf.readFloat(), buf.readFloat(), buf.readFloat());
+                buf.readFloat(), buf.readFloat(), buf.readFloat(),
+                FreePlaceModel.ID_LUGGAGE_RACK.equals(id)
+                        ? new RackProfile(buf.readFloat(), buf.readFloat(), buf.readFloat()) : RackProfile.STANDARD);
     }
 
     public static String readItemModelId(ItemStack stack) {
@@ -151,7 +199,7 @@ public final class FreePlaceNbtCodec {
     public static AABB transformedBounds(FreePlaceConfig cfg, FreePlaceModel model) {
         FreePlaceConfig c = cfg != null ? cfg : FreePlaceConfig.DEFAULT;
         FreePlaceModel m = model != null ? model : FreePlaceModel.HARD_SEAT;
-        willow.train.hexie.base.spatial.model.AABB b = c.transformedBounds(m.bounds());
+        var b = c.transformedBounds(m == c.model() ? c.bounds() : m.bounds());
         return new AABB(b.minX(), b.minY(), b.minZ(), b.maxX(), b.maxY(), b.maxZ());
     }
 

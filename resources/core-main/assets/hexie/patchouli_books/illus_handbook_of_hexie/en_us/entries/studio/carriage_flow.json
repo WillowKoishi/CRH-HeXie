@@ -21,6 +21,14 @@
       "text": "hexie.handbook.entry.studio.carriage_flow.page_3"
     },
     {
+      "type": "patchouli:text",
+      "text": "hexie.handbook.entry.studio.carriage_flow.page_4"
+    },
+    {
+      "type": "patchouli:text",
+      "text": "hexie.handbook.entry.studio.carriage_flow.page_5"
+    },
+    {
       "type": "patchouli:relations",
       "entries": [
         "hexie:studio/open",

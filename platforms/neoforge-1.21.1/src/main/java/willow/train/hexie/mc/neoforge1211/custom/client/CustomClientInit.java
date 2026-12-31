@@ -54,8 +54,7 @@ public final class CustomClientInit {
 
         StickerClientController.installInputHooks();
 
-        CustomClientHooks.setStickerModeOpener(mode ->
-                Minecraft.getInstance().setScreen(new StickerModeScreen(mode)));
+        CustomClientHooks.setStickerModeOpener(StickerClientController::openSettingsScreen);
 
         CustomClientHooks.setFreePlaceEditorOpener(pos -> {
             Minecraft mc = Minecraft.getInstance();
@@ -147,6 +146,7 @@ public final class CustomClientInit {
     }
 
     private static void registerClientExtensions(RegisterClientExtensionsEvent event) {
+        event.registerItem(new LuggageRackVisual(), NeoForgeCustomRegistries.FREE_PLACE_LUGGAGE_RACK_ITEM.get());
         event.registerItem(FreePaintItemClientExtensions.panelExtensions(),
                 NeoForgeCustomRegistries.FREE_PAINT_PANEL_ITEM.get());
         event.registerItem(FreePaintItemClientExtensions.roofExtensions(),

@@ -47,7 +47,7 @@ public final class BlockAttachmentTransfer {
         } else if (rotation != Rotation.NONE) {
             int turns = rotation.rotate(0, 4);
             if (source instanceof FreePlaceBlockEntity placed) {
-                FreePlaceNbtCodec.writeCellData(tag, placed.config().toCellData().rotateCW(turns));
+                FreePlaceNbtCodec.writeCellData(tag, placed.rackData().rotateCW(turns));
             } else if (source instanceof StandaloneBogeyBlockEntity bogey) {
                 boolean xAxis = source.getBlockState().getValue(StandaloneBogeyBlock.HORIZONTAL_AXIS) == Direction.Axis.X;
                 BlockEntityPayloadCodec.writeBogey(tag, bogey.bogeyData().rotateCW(turns, xAxis));

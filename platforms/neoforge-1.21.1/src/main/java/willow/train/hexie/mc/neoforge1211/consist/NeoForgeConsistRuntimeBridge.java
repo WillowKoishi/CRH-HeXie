@@ -370,6 +370,12 @@ public final class NeoForgeConsistRuntimeBridge {
         NeoForgeHexieServerState.markSavedDirty();
     }
 
+    /** Use the same audience for attachment deltas as for a full snapshot. */
+    public static boolean tracksCarriage(UUID playerId, UUID carriageId) {
+        var peer = SYNC_CLIENTS.get(playerId);
+        return peer != null && peer.client.tracks(carriageId);
+    }
+
     /** Broadcasts updated carriage attachments (e.g., window cutouts &amp; sticker decals) to tracking clients only. */
     public static void broadcastCarriageAttachments(CarriageBlockSpace space) {
         if (space == null) return;

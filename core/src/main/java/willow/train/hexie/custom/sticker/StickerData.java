@@ -8,7 +8,9 @@ import java.util.Set;
 import java.util.UUID;
 import willow.train.hexie.base.asset.AssetHash;
 import willow.train.hexie.base.space.payload.DecalFragment;
+import willow.train.hexie.base.space.payload.LayoutMember;
 import willow.train.hexie.base.space.payload.StickerAttachmentPayload;
+import willow.train.hexie.base.space.payload.WindowMotion;
 import willow.train.hexie.base.spatial.StickerFootprint;
 import willow.train.hexie.base.spatial.model.Cell;
 import willow.train.hexie.base.spatial.model.Face;
@@ -60,7 +62,7 @@ public final class StickerData {
                 return null;
             }
             String path = colon >= 0 ? itemId.substring(colon + 1) : itemId;
-            if ("window_sticker".equals(path)) return WINDOW;
+            if (WindowMechanics.style(path) != null) return WINDOW;
             if ("custom_sticker".equals(path)) return DECAL;
             return null;
         }
@@ -100,16 +102,31 @@ public final class StickerData {
             float width,
             float height,
             float offsetU,
-            float offsetV
+            float offsetV,
+            WindowMotion motion
     ) {
+        public WindowParams(int frameColorRgb, int glassColorRgb, float glassAlpha, float frameThickness,
+                            float cornerRadius, float width, float height, float offsetU, float offsetV) {
+            this(frameColorRgb, glassColorRgb, glassAlpha, frameThickness, cornerRadius,
+                    width, height, offsetU, offsetV, WindowMotion.SEALED);
+        }
+
+        public WindowParams withMotion(WindowMotion next) {
+            return new WindowParams(frameColorRgb, glassColorRgb, glassAlpha, frameThickness,
+                    cornerRadius, width, height, offsetU, offsetV, next);
+        }
+
         public static final float MIN_SIZE = 1f / 16f;
         public static final float MAX_SIZE = StickerFootprint.MAX_SIZE;
         public static final float MAX_OFFSET = StickerData.MAX_OFFSET;
 
-        public static final WindowParams DEFAULT = new WindowParams(
+        public static final WindowParams LEGACY = new WindowParams(
                 0x999999, 0x000000, 0.380f, 0.095f, 0.185f, 1.185f, 1.185f, -0.063f, -0.188f);
 
+        public static final WindowParams DEFAULT = WindowParams.fromPayload(StickerAttachmentPayload.WindowParams.DEFAULT);
+
         public WindowParams {
+            Objects.requireNonNull(motion, "motion");
             frameColorRgb &= 0x00FFFFFF;
             glassColorRgb &= 0x00FFFFFF;
             glassAlpha = clampFinite(glassAlpha, 0f, 1f, 0f);
@@ -122,6 +139,17 @@ public final class StickerData {
             offsetV = clampFinite(offsetV, -MAX_OFFSET, MAX_OFFSET, 0f);
         }
 
+        /** The YZ22 opening is square. Keep the authored radius for a later switch back. */
+        public float effectiveCornerRadius() {
+            return motion.style() == WindowMotion.Style.DOUBLE_LIFT ? 0 : cornerRadius;
+        }
+
+        /** Fixed trim on both faces (0), only the anchor face (+1) or only the opposite face (-1). */
+        public int frameSide() {
+            if (motion.style() != WindowMotion.Style.DOUBLE_LIFT) return 0;
+            return motion.inwardPositive() ? 1 : -1;
+        }
+
         public int frameArgb() { return 0xFF000000 | frameColorRgb; }
 
         public int glassArgb() {
@@ -130,18 +158,18 @@ public final class StickerData {
 
         public WindowParams withSize(float nextWidth, float nextHeight) {
             return new WindowParams(frameColorRgb, glassColorRgb, glassAlpha, frameThickness, cornerRadius,
-                    nextWidth, nextHeight, offsetU, offsetV);
+                    nextWidth, nextHeight, offsetU, offsetV, motion);
         }
 
         public WindowParams withOffset(float nextOffsetU, float nextOffsetV) {
             return new WindowParams(frameColorRgb, glassColorRgb, glassAlpha, frameThickness, cornerRadius,
-                    width, height, nextOffsetU, nextOffsetV);
+                    width, height, nextOffsetU, nextOffsetV, motion);
         }
 
         public StickerAttachmentPayload.WindowParams toPayload() {
             return new StickerAttachmentPayload.WindowParams(
                     frameColorRgb, glassColorRgb, glassAlpha, frameThickness, cornerRadius,
-                    width, height, offsetU, offsetV);
+                    width, height, offsetU, offsetV, motion);
         }
 
         public static WindowParams fromPayload(StickerAttachmentPayload.WindowParams payload) {
@@ -149,7 +177,7 @@ public final class StickerData {
             return new WindowParams(
                     payload.frameColorRgb(), payload.glassColorRgb(), payload.glassAlpha(),
                     payload.frameThickness(), payload.cornerRadius(),
-                    payload.width(), payload.height(), payload.offsetU(), payload.offsetV());
+                    payload.width(), payload.height(), payload.offsetU(), payload.offsetV(), payload.motion());
         }
     }
 
@@ -219,8 +247,14 @@ public final class StickerData {
             WindowParams window,
             DecalParams decal,
             long revision,
-            DecalFragment fragment
+            DecalFragment fragment,
+            LayoutMember member
     ) {
+        public StickerEntry(UUID id, Cell anchorCell, Face facing, StickerMode mode, WindowParams window,
+                            DecalParams decal, long revision, DecalFragment fragment) {
+            this(id, anchorCell, facing, mode, window, decal, revision, fragment, null);
+        }
+
         public StickerEntry(UUID id, Cell anchorCell, Face facing, StickerMode mode, WindowParams window,
                             DecalParams decal, long revision) {
             this(id, anchorCell, facing, mode, window, decal, revision, null);
@@ -234,6 +268,12 @@ public final class StickerData {
             window = window == null ? WindowParams.DEFAULT : window;
             decal = decal == null ? DecalParams.DEFAULT : decal;
             if (fragment != null && mode != StickerMode.DECAL) throw new IllegalArgumentException("Fragment on window");
+            if (member != null && mode != StickerMode.WINDOW) throw new IllegalArgumentException("Layout member on decal");
+        }
+
+        public StickerEntry withMember(LayoutMember next) {
+            if (Objects.equals(member, next)) return this;
+            return new StickerEntry(id, anchorCell, facing, mode, window, decal, revision, fragment, next);
         }
 
         public AnchorKey anchorKey() {
@@ -241,7 +281,7 @@ public final class StickerData {
         }
 
         public StickerEntry withWindow(WindowParams next) {
-            return new StickerEntry(id, anchorCell, facing, StickerMode.WINDOW, next, decal, revision + 1L);
+            return new StickerEntry(id, anchorCell, facing, StickerMode.WINDOW, next, decal, revision + 1L, null, member);
         }
 
         public StickerEntry withDecal(DecalParams next) {
@@ -249,7 +289,7 @@ public final class StickerData {
         }
 
         public StickerEntry withAnchorCell(Cell nextAnchorCell) {
-            return new StickerEntry(id, nextAnchorCell, facing, mode, window, decal, revision, fragment);
+            return new StickerEntry(id, nextAnchorCell, facing, mode, window, decal, revision, fragment, member);
         }
 
         public StickerEntry withNewId(UUID nextId) {
@@ -257,7 +297,7 @@ public final class StickerData {
         }
 
         public StickerEntry withRevision(long nextRevision) {
-            return new StickerEntry(id, anchorCell, facing, mode, window, decal, nextRevision, fragment);
+            return new StickerEntry(id, anchorCell, facing, mode, window, decal, nextRevision, fragment, member);
         }
 
         /** Returns the decal image hash referenced by this entry when in {@link StickerMode#DECAL} mode. */
@@ -312,7 +352,7 @@ public final class StickerData {
                     anchorCell,
                     window.toPayload(),
                     decal.toPayload(),
-                    revision, fragment);
+                    revision, fragment, member);
         }
 
         /** Lossless conversion from Z0 {@link StickerAttachmentPayload}. */
@@ -325,7 +365,7 @@ public final class StickerData {
                     StickerMode.fromPayloadKind(payload.kind()),
                     WindowParams.fromPayload(payload.window()),
                     DecalParams.fromPayload(payload.decal()),
-                    payload.revision(), payload.fragment());
+                    payload.revision(), payload.fragment(), payload.member());
         }
 
         /** Maps this sticker directly into API-6 Channel F ({@link OpeningCutoutSubmission}). */
@@ -347,9 +387,12 @@ public final class StickerData {
             if (mode == StickerMode.WINDOW) {
                 params.put("frameColor", (double) window.frameColorRgb());
                 params.put("glassColor", (double) window.glassColorRgb());
-                params.put("glassAlpha", (double) window.glassAlpha());
+                // Movable glass is submitted with the sashes. Only sealed windows have a fixed sheet.
+                params.put("glassAlpha", window.motion().style() == WindowMotion.Style.SEALED
+                        ? (double) window.glassAlpha() : 0d);
                 params.put("frameThickness", (double) window.frameThickness());
-                params.put("cornerRadius", (double) window.cornerRadius());
+                if (window.frameSide() != 0) params.put("frameSide", (double) window.frameSide());
+                params.put("cornerRadius", (double) window.effectiveCornerRadius());
                 params.put("width", (double) window.width());
                 params.put("height", (double) window.height());
                 params.put("offsetU", (double) window.offsetU());

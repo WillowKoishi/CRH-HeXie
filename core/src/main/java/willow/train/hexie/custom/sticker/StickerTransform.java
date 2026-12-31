@@ -464,8 +464,9 @@ public final class StickerTransform {
             float height = swappedAxes ? w.width() : w.height();
             WindowParams nextWin = new WindowParams(
                     w.frameColorRgb(), w.glassColorRgb(), w.glassAlpha(),
-                    w.frameThickness(), w.cornerRadius(), width, height, offU, offV);
-            return new StickerEntry(e.id(), targetAnchor, newFacing, StickerMode.WINDOW, nextWin, e.decal(), nextRevision);
+                    w.frameThickness(), w.cornerRadius(), width, height, offU, offV, w.motion());
+            return new StickerEntry(e.id(), targetAnchor, newFacing, StickerMode.WINDOW, nextWin, e.decal(),
+                    nextRevision, null, e.member());
         }
 
         DecalParams d = e.decal();

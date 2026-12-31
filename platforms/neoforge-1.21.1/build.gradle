@@ -129,8 +129,34 @@ sourceSets {
     }
 }
 
+def rackItemChecks = tasks.register('luggageRackItemChecks', JavaExec) {
+    group = 'verification'
+    description = 'Check rack transfers and full Minecraft item component round trips without starting a game.'
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'willow.train.hexie.mc.neoforge1211.custom.LuggageRackItemChecks'
+    javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(21) }
+    workingDir = layout.buildDirectory.get().asFile
+    enableAssertions = true
+}
+def layoutChecks = tasks.register('layoutChecks', JavaExec) {
+    group = 'verification'
+    description = 'Exercise linked layout planning, recipe persistence, editing and cargo protection.'
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'willow.train.hexie.mc.neoforge1211.itrains.client.ProLayoutChecks'
+    javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(21) }
+    workingDir = layout.buildDirectory.get().asFile
+    enableAssertions = true
+}
+tasks.named('test') {
+    exclude '**/LuggageRackItemChecks.class', '**/ProLayoutChecks.class', '**/ITrainsRoofSplitChecks*.class'
+    dependsOn rackItemChecks, layoutChecks
+}
+
 neoForge {
     version = neoforge_1_21_1_version
+    addModdingDependenciesTo(sourceSets.test)
 
     addModdingDependenciesTo(sourceSets.straightTrackCompat)
     addModdingDependenciesTo(sourceSets.createCompat)

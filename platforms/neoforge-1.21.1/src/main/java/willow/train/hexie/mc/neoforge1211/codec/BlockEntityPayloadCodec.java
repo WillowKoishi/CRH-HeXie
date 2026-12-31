@@ -60,6 +60,8 @@ import willow.train.hexie.mc.neoforge1211.custom.FreePaintNbtCodec;
 import willow.train.hexie.mc.neoforge1211.custom.FreePaintOmniBlockEntity;
 import willow.train.hexie.mc.neoforge1211.custom.FreePaintPanelBlockEntity;
 import willow.train.hexie.mc.neoforge1211.custom.FreePaintRoofBlockEntity;
+import willow.train.hexie.mc.neoforge1211.custom.FreePlaceBlock;
+import willow.train.hexie.mc.neoforge1211.custom.FreePlaceBlockEntity;
 import willow.train.hexie.mc.neoforge1211.custom.FreePlaceNbtCodec;
 import willow.train.hexie.mc.neoforge1211.custom.ModelWorkbenchBlockEntity;
 import willow.train.hexie.mc.neoforge1211.custom.WorkbenchNbtCodec;
@@ -236,6 +238,9 @@ public final class BlockEntityPayloadCodec {
         BlockId beId = beRl != null ? new BlockId(beRl.getNamespace(), beRl.getPath()) : null;
 
         // Direct O(1) fast paths avoiding per-sweep saveWithoutMetadata() + NBT round-trips
+        if (be instanceof FreePlaceBlockEntity placed) {
+            return Optional.of(placed.rackData());
+        }
         if (be instanceof FreePaintPanelBlockEntity fp) {
             return Optional.of(fp.config().toCellData());
         }
@@ -1117,6 +1122,7 @@ public final class BlockEntityPayloadCodec {
         registerBlockAlias(BlockId.hexie("crh2a_endface"), BE_COUPLER);
         registerBlockAlias(BlockId.hexie("crh1a_endface"), BE_COUPLER);
         registerBlockAlias(BlockId.hexie("carriage25g_ac_kld29"), BE_FREE_PLACE);
+        registerBlockAlias(BlockId.hexie("free_place_luggage_rack"), BE_FREE_PLACE);
         registerBlockAlias(BlockId.hexie("carriage25g_ac_kld40"), BE_FREE_PLACE);
         registerBlockAlias(BlockId.hexie("carriage25b_roof_vent_a"), BE_FREE_PLACE);
         registerBlockAlias(BlockId.hexie("carriage25b_roof_vent_b"), BE_FREE_PLACE);
@@ -1200,6 +1206,10 @@ public final class BlockEntityPayloadCodec {
 
     private static void prepareBlockTag(CompoundTag tag, @Nullable BlockId id, @Nullable BlockState state) {
         stripPositionKeys(tag);
+        // Rack contents are valid only on the typed payload path, never in opaque imported NBT.
+        if (BE_FREE_PLACE.equals(id) || (state != null && state.getBlock() instanceof FreePlaceBlock)) {
+            FreePlaceNbtCodec.stripCargo(tag);
+        }
         // Several different blocks share the same copycats:multistate_copycat entity type.
         if (tag.contains("material_data", Tag.TAG_COMPOUND))
             CopycatPanels.removeQueryPlaceholders(state != null ? blockIdOf(state) : id, tag);

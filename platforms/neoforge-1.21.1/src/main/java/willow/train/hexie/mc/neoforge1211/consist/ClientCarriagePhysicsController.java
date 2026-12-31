@@ -321,6 +321,7 @@ public final class ClientCarriagePhysicsController {
     /** Verbatim {@code CarriagePlayerSupport.worldTeleport}: real world teleport supersedes standing & handoffs. */
     public static void worldTeleport(Player player) {
         if (player == null || Minecraft.getInstance().player != player) return;
+        WindowLeanCamera.clear();
         localStanding = null;
         pendingRestore = null;
         pendingDismount = null;
@@ -371,6 +372,17 @@ public final class ClientCarriagePhysicsController {
         RemoteStanding rs = REMOTE_PLAYERS.get(player.getUUID());
         return rs != null && eligible(player)
                 ? rs.carriageId : null;
+    }
+
+    /** Camera clearance at the displayed pose. Window cutouts leave the host's solid collision intact. */
+    static boolean touchesOtherCarriage(UUID host, net.minecraft.world.phys.AABB sweep, float partial) {
+        AABB bounds = toHexieAabb(sweep);
+        for (ActiveCarriage car : ACTIVE_CARRIAGES.values()) {
+            if (car.carriageId.equals(host) || !car.queryWorldAabb.intersects(bounds)) continue;
+            var frame = NeoForgeConsistClientBridge.interpolatedSupportFrame(car.carriageId, partial);
+            if (car.volume.touches(bounds, frame.orElse(car.currFrame), SCRATCH)) return true;
+        }
+        return false;
     }
 
     public static boolean isRemotePlayerAttached(Player player) {

@@ -7,6 +7,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -24,6 +25,7 @@ import willow.train.hexie.animation.emitter.WorldVisualEmitter;
 import willow.train.hexie.base.math.Mat4;
 import willow.train.hexie.base.space.BlockStateData;
 import willow.train.hexie.base.space.payload.FreePlaceCellData;
+import willow.train.hexie.base.space.payload.WindowMotion;
 import willow.train.hexie.base.spatial.model.Cell;
 import willow.train.hexie.base.spatial.model.Vec;
 import willow.train.hexie.custom.freeplace.FreePlaceConfig;
@@ -35,39 +37,62 @@ import willow.train.hexie.custom.sticker.StickerData.StickerEntry;
 import willow.train.hexie.custom.sticker.StickerData.StickerMode;
 import willow.train.hexie.custom.sticker.StickerData.WindowParams;
 import willow.train.hexie.custom.sticker.StickerPlaneMath;
+import willow.train.hexie.custom.sticker.WindowSashMesh;
 import willow.train.hexie.itrains.ITrains3DStageState;
 import willow.train.hexie.itrains.ITrains3DStageState.StageSticker;
+import willow.train.hexie.itrains.ITrainsCutaway.Part;
+import willow.train.hexie.itrains.ITrainsRackLayout;
+import willow.train.hexie.mc.neoforge1211.custom.client.LuggageRackRenderer;
+import willow.train.hexie.mc.neoforge1211.custom.client.LuggageRackVisual;
+import willow.train.hexie.mc.neoforge1211.custom.client.WindowInteractionClient;
 import willow.train.hexie.mc.neoforge1211.flow.CarriageFlowPreview;
 import willow.train.hexie.mc.neoforge1211.flow.CarriageFlowRenderLayer;
 import willow.train.hexie.mc.neoforge1211.render.WindowModelParts;
+import willow.train.hexie.mc.neoforge1211.render.WindowTrackDepth;
 import willow.train.hexie.render.ProceduralMeshSpec;
 
 /** Native preview geometry that changes while dragging stickers and FreePlace models. */
 final class ITrainsDynamicLayer {
     private ITrainsDynamicLayer() {}
 
-    static CarriageFlowRenderLayer bake(ITrains3DStageState state, boolean exterior, Cell origin,
-                                         Set<String> pendingDecals, ITrainsProStage.Draft draft) {
+    /** Motion checks anchor, UUID and revision. Never copy geometry from the interaction cache. */
+    static WindowMotion travel(UUID carriage, StickerEntry entry) {
+        var original = entry.window().motion();
+        var live = WindowInteractionClient.motion(carriage, entry);
+        if (original.style() != live.style() || original.equals(live)) return original;
+        return original.withOpening(false, live.inner()).withOpening(true, live.outer());
+    }
+
+    static Map<Part, CarriageFlowRenderLayer> bake(ITrains3DStageState state, Cell origin,
+            Set<String> pendingDecals, ITrainsProStage.Draft draft, Map<Part, ITrainsWindowPanels> panels,
+            Map<UUID, WindowMotion> travel) {
         var scene = state.currentScene();
-        return CarriageFlowRenderLayer.capture(buffers -> {
+        var cut = state.cutaway();
+        return CarriageFlowRenderLayer.captureGroups(groups -> {
             PoseStack pose = new PoseStack();
             Set<Cell> replacedSeats = new HashSet<>();
             Set<UUID> replacedImages = new HashSet<>();
             for (var edit : draft.edits()) {
+                var source = edit.beforeSeat() == null ? null : state.currentCell(edit.cell());
+                var contents = source != null && source.payload() instanceof FreePlaceCellData data ? data : null;
+                // The server rejects removal of occupied racks. They must remain visible for Locate.
+                if (edit.afterSeat() == null && contents != null && contents.hasCargo()) continue;
                 if (edit.beforeSeat() != null) replacedSeats.add(edit.cell());
                 if (edit.beforeSticker() != null) replacedImages.add(group(edit.beforeSticker()));
-                if (!exterior && edit.afterSeat() != null) {
+                if (edit.afterSeat() != null) {
                     var seat = edit.afterSeat();
-                    seat(buffers, pose, relativeTo(edit.cell(), origin), seat,
-                            seat.offsetX(), seat.offsetY(), seat.offsetZ());
+                    // A moved original keeps its live contents. A new, mirrored or copied rack is empty.
+                    seat(groups.apply(cut.furniture(edit.cell(), seat)), pose, relativeTo(edit.cell(), origin), seat,
+                            seat.offsetX(), seat.offsetY(), seat.offsetZ(), cut.layers().cargo() ? contents : null);
                 }
             }
             for (var cell : scene.cells()) {
-                if (cell.shell() != exterior || !(cell.payload() instanceof FreePlaceCellData data)) continue;
+                if (!(cell.payload() instanceof FreePlaceCellData data)) continue;
                 if (replacedSeats.contains(cell.localCell())) continue;
                 FreePlaceConfig cfg = FreePlaceConfig.fromCellData(cell.blockId(), data);
                 float[] off = state.effectiveFreePlaceOffset(cell.localCell(), cfg);
-                seat(buffers, pose, relativeTo(cell.localCell(), origin), cfg, off[0], off[1], off[2]);
+                seat(groups.apply(cut.part(cell.localCell())), pose, relativeTo(cell.localCell(), origin),
+                        cfg, off[0], off[1], off[2], cut.layers().cargo() ? data : null);
             }
 
             var poses = new FragmentPoses(scene);
@@ -90,13 +115,16 @@ final class ITrainsDynamicLayer {
                 stickers.add(new StageSticker(edit.afterSticker(), scene.snapshot().running()));
                 additions.add(edit.afterSticker().id());
             }
+            stickers.removeIf(s -> !cut.showSticker(s.entry()));
             stickers.sort(Comparator.comparingLong(s -> s.entry().fragment() == null
                     ? Long.MIN_VALUE : s.entry().fragment().drawLayer()));
+            panels.forEach((part, subset) -> subset.update(state, origin, stickers, part));
             var images = new ImageRuns();
             for (var sticker : stickers) {
                 StickerEntry entry = sticker.entry();
                 boolean preview = additions.contains(entry.id());
-                if ((preview ? state.shellFor(entry) : state.isStickerShell(entry.id())) != exterior) continue;
+                Part part = cut.sticker(entry);
+                var buffers = groups.apply(part);
                 if (entry.fragment() != null) {
                     if (windows == null) {
                         var openings = new ArrayList<StickerEntry>();
@@ -114,8 +142,11 @@ final class ITrainsDynamicLayer {
                     continue;
                 }
                 float[] off = state.effectiveStickerOffset(entry);
+                var track = panels.containsKey(part) && entry.mode() == StickerMode.WINDOW
+                        ? panels.get(part).track(entry.id()) : null;
+                double depth = track != null ? track.center() : preview ? state.surfaceFor(entry) : state.stickerSurfaceOut(entry.id());
                 Vec center = StickerPlaneMath.unproject(relativeTo(entry.anchorCell(), origin),
-                        entry.facing(), off[0], off[1], preview ? state.surfaceFor(entry) : state.stickerSurfaceOut(entry.id()));
+                        entry.facing(), off[0], off[1], depth);
                 Vec u = StickerPlaneMath.axisU(entry.facing());
                 Vec v = StickerPlaneMath.axisV(entry.facing());
                 Vec normal = StickerPlaneMath.outward(entry.facing());
@@ -123,7 +154,11 @@ final class ITrainsDynamicLayer {
                     drawDecal(buffers, entry.decal(), center, u, v, normal, pendingDecals,
                             preview && draft.flipU(entry), preview && draft.flipV(entry));
                 } else {
-                    drawWindow(buffers, entry.window(), center, u, v, normal);
+                    var window = entry.window();
+                    // A draft owns its exact opening, including the fully closed position.
+                    if (!preview && travel.containsKey(entry.id())) window = window.withMotion(travel.get(entry.id()));
+                    if (track != null) drawSash(buffers, window, center, u, v, normal, track);
+                    else drawWindow(buffers, window, center, u, v, normal);
                 }
             }
         });
@@ -134,7 +169,7 @@ final class ITrainsDynamicLayer {
     }
 
     private static void seat(MultiBufferSource buffers, PoseStack pose, Cell pos, FreePlaceConfig cfg,
-                             float x, float y, float z) {
+                             float x, float y, float z, FreePlaceCellData contents) {
         var dispatcher = Minecraft.getInstance().getBlockRenderer();
         var id = cfg.model().blockId();
         var target = BuiltInRegistries.BLOCK.get(
@@ -145,9 +180,17 @@ final class ITrainsDynamicLayer {
         pose.mulPose(new Quaternionf().rotationYXZ(
                 (float) Math.toRadians(-cfg.yaw()), (float) Math.toRadians(cfg.pitch()), (float) Math.toRadians(cfg.roll())));
         pose.translate(-0.5, -0.5, -0.5);
-        dispatcher.getModelRenderer().renderModel(pose.last(), buffers.getBuffer(RenderType.cutoutMipped()),
-                target, dispatcher.getBlockModel(target), 1f, 1f, 1f, LightTexture.FULL_BRIGHT,
-                OverlayTexture.NO_OVERLAY, ModelData.EMPTY, null);
+        if (ITrainsRackLayout.isRack(cfg)) {
+            LuggageRackVisual.draw(cfg.rackProfile(), pose, buffers, LightTexture.FULL_BRIGHT, OverlayTexture.NO_OVERLAY);
+        } else {
+            dispatcher.getModelRenderer().renderModel(pose.last(), buffers.getBuffer(RenderType.cutoutMipped()),
+                    target, dispatcher.getBlockModel(target), 1f, 1f, 1f, LightTexture.FULL_BRIGHT,
+                    OverlayTexture.NO_OVERLAY, ModelData.EMPTY, null);
+        }
+        if (contents != null && contents.hasCargo() && ITrainsRackLayout.isRack(cfg)) {
+            LuggageRackRenderer.renderContents(contents.withRackProfile(cfg.rackProfile()), pose, buffers, LightTexture.FULL_BRIGHT,
+                    Minecraft.getInstance().level);
+        }
         pose.popPose();
     }
 
@@ -246,17 +289,17 @@ final class ITrainsDynamicLayer {
         VertexConsumer buf = buffers.getBuffer(RenderType.entityTranslucent(CarriageFlowPreview.ensureWhiteTexture()));
         double hw = window.width() * 0.5, hh = window.height() * 0.5;
         double thickness = window.frameThickness();
-        double radius = window.cornerRadius();
-        int steps = radius > 1e-4 ? 5 : 1;
+        double radius = window.effectiveCornerRadius();
+        int steps = radius > 1e-4 ? 6 : 1;
         Vec[] outer = contour(center, u, v, hw, hh, radius, steps);
         double innerW = hw - thickness, innerH = hh - thickness;
         if (innerW <= 1e-3 || innerH <= 1e-3) {
-            fill(buf, center, outer, normal, window.frameArgb());
+            if (window.frameSide() >= 0) fill(buf, center, outer, normal, window.frameArgb());
             return;
         }
 
         Vec[] inner = contour(center, u, v, innerW, innerH, Math.max(0, radius - thickness), steps);
-        if (thickness > 1e-4) {
+        if (thickness > 1e-4 && window.frameSide() >= 0) {
             for (int i = 0; i < outer.length; i++) {
                 int j = (i + 1) % outer.length;
                 vertex(buf, outer[i], 0, 0, normal, window.frameArgb());
@@ -265,10 +308,27 @@ final class ITrainsDynamicLayer {
                 vertex(buf, inner[i], 0, 1, normal, window.frameArgb());
             }
         }
-        if ((window.glassArgb() >>> 24) > 2) {
-            Vec inset = normal.scale(0.002);
-            for (int i = 0; i < inner.length; i++) inner[i] = inner[i].subtract(inset);
-            fill(buf, center.subtract(inset), inner, normal, window.glassArgb());
+        drawSash(buffers, window, center.add(normal.scale(.034)), u, v, normal, null);
+    }
+
+    private static void drawSash(MultiBufferSource buffers, WindowParams window, Vec center, Vec u,
+                                 Vec v, Vec normal, WindowTrackDepth track) {
+        var triangles = new ArrayList<ProceduralMeshSpec.Tri>();
+        WindowSashMesh.append(triangles, window, window.motion(), center, u, v, normal,
+                track == null ? WindowSashMesh.aperture(window, null) : track.aperture(), false);
+        var white = CarriageFlowPreview.ensureWhiteTexture();
+        var opaque = buffers.getBuffer(RenderType.entityCutoutNoCull(white));
+        var glass = buffers.getBuffer(RenderType.entityTranslucent(white));
+        for (var tri : triangles) {
+            Vec n = new Vec(tri.anx(), tri.any(), tri.anz());
+            // The native preview disables culling. One face suffices for zero-thickness glass.
+            if (tri.translucent() && n.dot(normal) < 0) continue;
+            var buf = tri.translucent() ? glass : opaque;
+            vertex(buf, new Vec(tri.ax(), tri.ay(), tri.az()), 0, 0, n, tri.argb());
+            vertex(buf, new Vec(tri.bx(), tri.by(), tri.bz()), 1, 0, n, tri.argb());
+            Vec c = new Vec(tri.cx(), tri.cy(), tri.cz());
+            vertex(buf, c, 1, 1, n, tri.argb());
+            vertex(buf, c, 1, 1, n, tri.argb());
         }
     }
 

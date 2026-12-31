@@ -47,6 +47,7 @@ import willow.train.hexie.base.space.BlockStateData;
 import willow.train.hexie.base.space.payload.AttachmentPayload;
 import willow.train.hexie.base.space.payload.CellPayload;
 import willow.train.hexie.base.space.payload.CellPayloadBinaryCodec;
+import willow.train.hexie.base.space.payload.FreePlaceCellData;
 import willow.train.hexie.base.space.payload.OpaqueAttachmentPayload;
 import willow.train.hexie.base.space.payload.OpaqueNbtFallback;
 import willow.train.hexie.base.spatial.model.Cell;
@@ -843,12 +844,19 @@ public final class CrhArchiveCodec {
         return new CrhArchive.RunningGear(bogeys, couplers);
     }
 
+    // Both the main palette and the custom participant's copy are reusable blueprints. Normalize
+    // before deduplication so neither item data nor slot occupancy changes the exported palette.
+    private static BlockStateData blueprintState(BlockStateData state) {
+        return state.payload().orElse(null) instanceof FreePlaceCellData rack && rack.hasCargo()
+                ? state.withPayload(rack.withCargo("", "")) : state;
+    }
+
     private static void writeBlockMapWithPalette(DataOutputStream out, Map<Cell, BlockStateData> blocks)
             throws IOException {
         List<BlockStateData> palette = new ArrayList<>(Math.min(blocks.size(), INITIAL_COLLECTION_CAP));
         Map<BlockStateData, Integer> paletteIndex = new LinkedHashMap<>(Math.min(blocks.size(), INITIAL_COLLECTION_CAP));
         for (BlockStateData state : blocks.values()) {
-            paletteIndex.computeIfAbsent(state, s -> {
+            paletteIndex.computeIfAbsent(blueprintState(state), s -> {
                 int idx = palette.size();
                 palette.add(s);
                 return idx;
@@ -876,7 +884,7 @@ public final class CrhArchiveCodec {
             out.writeInt(c.x());
             out.writeInt(c.y());
             out.writeInt(c.z());
-            out.writeInt(paletteIndex.get(e.getValue()));
+            out.writeInt(paletteIndex.get(blueprintState(e.getValue())));
         }
     }
 
@@ -973,7 +981,12 @@ public final class CrhArchiveCodec {
 
     private static Optional<CellPayload> readOptionalCellPayloadStrict(DataInputStream in) throws IOException {
         boolean present = readBooleanStrict(in, "CellPayload.present");
-        return present ? Optional.of(CellPayloadBinaryCodec.read(in)) : Optional.empty();
+        if (!present) return Optional.empty();
+        CellPayload payload = CellPayloadBinaryCodec.read(in);
+        if (payload instanceof FreePlaceCellData rack && rack.hasCargo()) {
+            throw new IOException("Blueprints cannot supply luggage rack contents");
+        }
+        return Optional.of(payload);
     }
 
     // -------------------------------------------------------------------------

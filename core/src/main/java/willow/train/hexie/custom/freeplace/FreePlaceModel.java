@@ -31,6 +31,7 @@ public record FreePlaceModel(
 
     public static final String ID_HARD_SEAT = "hard_seat";
     public static final String ID_SOFT_SEAT = "soft_seat";
+    public static final String ID_LUGGAGE_RACK = "hexie:free_place_luggage_rack";
     public static final String ID_AC_KLD29 = "hexie:carriage25g_ac_kld29";
     public static final String ID_AC_KLD40 = "hexie:carriage25g_ac_kld40";
 
@@ -65,6 +66,14 @@ public record FreePlaceModel(
             true,
             SEAT_BOUNDS,
             null
+    );
+
+    public static final FreePlaceModel LUGGAGE_RACK = register(
+            ID_LUGGAGE_RACK,
+            "随心放 · 行李架",
+            BlockId.parse(ID_LUGGAGE_RACK),
+            false,
+            CarriageCollisionShapeCatalog.LUGGAGE_RACK_BOUNDS
     );
 
     public static final FreePlaceModel AC_KLD29 = register(

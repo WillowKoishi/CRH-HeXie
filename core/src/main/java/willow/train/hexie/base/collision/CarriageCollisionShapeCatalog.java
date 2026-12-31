@@ -18,6 +18,7 @@ import willow.train.hexie.base.space.payload.FreePaintOmniCellData;
 import willow.train.hexie.base.space.payload.FreePaintPanelCellData;
 import willow.train.hexie.base.space.payload.FreePaintRoofCellData;
 import willow.train.hexie.base.space.payload.FreePlaceCellData;
+import willow.train.hexie.base.space.payload.RackProfile;
 import willow.train.hexie.base.space.payload.ModelWorkbenchCellData;
 import willow.train.hexie.base.space.payload.WorkbenchColliderCellData;
 import willow.train.hexie.base.spatial.FreePaintBounds;
@@ -311,6 +312,9 @@ public final class CarriageCollisionShapeCatalog {
     /** Verbatim KLD40 roof air-conditioner model bounds from {@code data/hexie/carriage25/carriage25g_ac_kld40.json}. */
     public static final AABB FREE_PLACE_AC_KLD40_BOUNDS =
             new AABB(-0.5562499999999999, 0.0, -1.0, 1.55625, 0.7015625, 2.0);
+
+    /** Bare luggage rack, with its mesh at y=8 and the mounting rail against the +Z face. */
+    public static final AABB LUGGAGE_RACK_BOUNDS = RackProfile.STANDARD.bounds();
 
     // Roof vents from carriage25b_all, centered at the base of each pipe in block-model pixels.
     public static final AABB ROOF_VENT_A_BOUNDS = boxPx(5, 0, 5, 11, 9, 11);
@@ -644,6 +648,8 @@ public final class CarriageCollisionShapeCatalog {
         return switch (path) {
             case "free_place", "free_place_soft_seat", "carriage25g_ac_kld29", "carriage25g_ac_kld40" ->
                     Optional.of(resolveFreePlaceCollision(state, cell, path));
+            case "free_place_luggage_rack" -> Optional.of(equipmentCollision(state, cell,
+                    state.payloadAs(FreePlaceCellData.class).orElse(FreePlaceCellData.DEFAULT).rackProfile().bounds()));
             case "carriage25b_roof_vent_a" -> Optional.of(equipmentCollision(state, cell, ROOF_VENT_A_BOUNDS));
             case "carriage25b_roof_vent_b" -> Optional.of(equipmentCollision(state, cell, ROOF_VENT_B_BOUNDS));
             case "carriage25b_roof_vent_c" -> Optional.of(equipmentCollision(state, cell, ROOF_VENT_C_BOUNDS));

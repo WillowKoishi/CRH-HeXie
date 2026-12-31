@@ -9,6 +9,7 @@ import java.util.Objects;
 import java.util.UUID;
 import willow.train.hexie.base.space.BlockSpaceOps.RegionSnapshot;
 import willow.train.hexie.base.space.payload.CellPayload;
+import willow.train.hexie.base.space.payload.FreePlaceCellData;
 import willow.train.hexie.base.spatial.model.Cell;
 
 /** One placement frame for blocks, their attachments and stickers anchored just outside a selection. */
@@ -55,8 +56,14 @@ public record RegionRotation(Cell source, Cell target, int turns) {
 
     public RegionSnapshot apply(RegionSnapshot region, StateRotation rotation, boolean mintNewIds) {
         if (region.isEmpty()) return RegionSnapshot.EMPTY;
-        var blocks = blocks(region.blocks(), rotation);
         Map<UUID, UUID> copies = mintNewIds ? new LinkedHashMap<>() : null;
+        var blocks = blocks(region.blocks(), (state, steps) -> {
+            var rotated = rotation.rotate(state, steps);
+            if (copies != null && rotated.payload().orElse(null) instanceof FreePlaceCellData f && f.member() != null) {
+                return rotated.withPayload(f.withMember(f.member().copy(copies)));
+            }
+            return rotated;
+        });
         var attachments = moveAttachments(region.attachments(), copies);
         // Outside stickers have already been re-anchored during capture. Their old anchors are
         // only used for rollback. Append to the new host without replacing its own attachments.

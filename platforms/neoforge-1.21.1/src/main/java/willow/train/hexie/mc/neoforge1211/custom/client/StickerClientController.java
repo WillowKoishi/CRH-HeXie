@@ -31,6 +31,7 @@ import net.neoforged.neoforge.common.NeoForge;
 import net.neoforged.neoforge.event.level.ChunkEvent;
 import net.neoforged.neoforge.event.level.LevelEvent;
 import willow.train.hexie.HexieCore;
+import willow.train.hexie.base.space.payload.WindowMotion.Style;
 import willow.train.hexie.base.spatial.model.Cell;
 import willow.train.hexie.base.spatial.model.Face;
 import willow.train.hexie.base.spatial.model.Vec;
@@ -42,6 +43,8 @@ import willow.train.hexie.custom.sticker.StickerEditorController.HudOverlayInfo;
 import willow.train.hexie.custom.sticker.StickerEditorController.InteractionOutcome;
 import willow.train.hexie.custom.sticker.StickerPlaneMath;
 import willow.train.hexie.custom.sticker.StickerToolState;
+import willow.train.hexie.custom.sticker.WindowMechanics;
+import willow.train.hexie.mc.neoforge1211.consist.NeoForgeConsistClientBridge;
 import willow.train.hexie.custom.sticker.StickerWindowPreviewClipper.SurfaceQuad;
 import willow.train.hexie.mc.neoforge1211.custom.CustomNetworkHandlers;
 import willow.train.hexie.mc.neoforge1211.custom.CustomStickerItem;
@@ -76,6 +79,7 @@ public final class StickerClientController {
     private static final Map<Long, Long> CHUNK_REVISIONS = new ConcurrentHashMap<>();
     private static volatile String activeDimensionId;
     private static boolean pendingChunkWindows;
+    private static CustomStickerItem selectedTool;
 
     private static volatile boolean hooksInstalled;
 
@@ -88,6 +92,7 @@ public final class StickerClientController {
     public static synchronized void installInputHooks() {
         if (hooksInstalled) return;
         hooksInstalled = true;
+        WindowInteractionClient.install();
         NeoForge.EVENT_BUS.addListener(StickerClientController::onMouseScroll);
         NeoForge.EVENT_BUS.addListener(StickerClientController::onRenderGui);
         NeoForge.EVENT_BUS.addListener(StickerClientController::onChunkUnload);
@@ -135,8 +140,21 @@ public final class StickerClientController {
         return null;
     }
 
+    /** Changing tools selects that item's mechanism. A selection made in settings stays active. */
+    static void selectWindowTool(Player player) {
+        if (player == null || CORE.state().isFreeCamActive()) return;
+        var item = player.getMainHandItem().getItem() instanceof CustomStickerItem main ? main
+                : player.getOffhandItem().getItem() instanceof CustomStickerItem off ? off : null;
+        if (selectedTool == item) return;
+        selectedTool = item;
+        if (item != null && item.mode() == StickerMode.WINDOW) {
+            CORE.state().setWindowParams(WindowMechanics.forTool(CORE.state().windowParams(), item.windowStyle()));
+        }
+    }
+
     public static void openSettingsScreen(StickerMode mode) {
         if (mode != null) {
+            selectWindowTool(Minecraft.getInstance().player);
             Minecraft.getInstance().setScreen(new StickerModeScreen(mode));
         }
     }
@@ -150,6 +168,18 @@ public final class StickerClientController {
         Vec hitVec = hitLocation != null
                 ? new Vec(hitLocation.x, hitLocation.y, hitLocation.z)
                 : StickerPlaneMath.faceCenter(cell, face);
+        if (mode == StickerMode.WINDOW) {
+            selectWindowTool(mc.player);
+            var existing = WindowInteractionClient.at(null, cell, face, hitVec);
+            if (existing == null) existing = CORE.findExact(cell, face).orElse(null);
+            if (existing != null && existing.mode() == StickerMode.WINDOW) {
+                existing = WindowMechanics.withMotion(existing, WindowInteractionClient.motion(null, existing));
+                var next = converted(existing);
+                if (next != existing) return dispatchOutcome(mc, new InteractionOutcome.PlaceWindow(next), null);
+                CORE.startFreeCam(existing);
+                return dispatchOutcome(mc, new InteractionOutcome.StartFreeCamEdit(existing), null);
+            }
+        }
         InteractionOutcome outcome = CORE.handleRightClickBlock(cell, face, hitVec, mode, Screen.hasControlDown());
         return dispatchOutcome(mc, outcome, null);
     }
@@ -166,8 +196,49 @@ public final class StickerClientController {
 
     public static boolean handleCarriagePlacement(UUID carriageId, Cell cell, Face face, Vec hit, StickerMode mode) {
         if (carriageId == null) return false;
+        if (mode == StickerMode.WINDOW) {
+            selectWindowTool(Minecraft.getInstance().player);
+            var existing = WindowInteractionClient.at(carriageId, cell, face, hit);
+            if (existing != null) {
+                var next = converted(existing);
+                if (next != existing) CustomNetworkHandlers.sendCarriageStickerUpsert(carriageId, next, null);
+                else Minecraft.getInstance().setScreen(new CarriageWindowScreen(carriageId, existing));
+                return true;
+            }
+        }
         var outcome = CORE.preparePlacement(cell, face, hit, mode, Screen.hasControlDown(), System.currentTimeMillis());
+        if (outcome instanceof InteractionOutcome.PlaceWindow pw) {
+            var volume = NeoForgeConsistClientBridge.collisionVolume(carriageId).orElse(null);
+            if (volume != null && volume.localEnvelope() != null) {
+                var w = pw.entry().window();
+                boolean inside = volume.localCenter().sub(StickerPlaneMath.faceCenter(cell, face))
+                        .dot(StickerPlaneMath.outward(face)) > 0;
+                outcome = new InteractionOutcome.PlaceWindow(WindowMechanics.withMotion(
+                        pw.entry(), w.motion().withInwardPositive(inside)));
+            }
+        }
         return dispatchOutcome(Minecraft.getInstance(), outcome, carriageId);
+    }
+
+    static StickerEntry converted(StickerEntry existing) {
+        var selected = CORE.state().windowParams().motion();
+        Style target = selected.style();
+        var w = existing.window();
+        if (w.motion().style() == target) return existing;
+        return existing.withWindow(w.withMotion(WindowMechanics.convert(w.motion(), target)
+                .withReversed(selected.reversed())));
+    }
+
+    /** Conversion ghost for the running carriage's existing attachment, in carriage coordinates. */
+    public static StickerEntry hoveredCarriageWindow(UUID car) {
+        var mc = Minecraft.getInstance();
+        if (car == null || mc.player == null || !mc.player.mayBuild() || mc.screen != null
+                || CORE.state().isFreeCamActive() || heldMode(mc.player) != StickerMode.WINDOW) return null;
+        var target = WindowInteractionClient.pointed(mc);
+        if (target == null || !car.equals(target.carriage())) return null;
+        selectWindowTool(mc.player);
+        var preview = converted(target.entry());
+        return preview == target.entry() ? null : preview;
     }
 
     private static boolean dispatchOutcome(Minecraft mc, InteractionOutcome outcome, UUID carriageId) {
@@ -214,6 +285,11 @@ public final class StickerClientController {
         if (mc.player == null || mc.level == null) return null;
         StickerMode mode = heldMode(mc.player);
         if (mode == null) return null;
+        if (mode == StickerMode.WINDOW && mc.screen == null) {
+            selectWindowTool(mc.player);
+            var target = WindowInteractionClient.pointed(mc);
+            if (target != null) return target.carriage() == null ? converted(target.entry()) : null;
+        }
         if (!(mc.hitResult instanceof BlockHitResult bhr) || bhr.getType() != HitResult.Type.BLOCK) return null;
         return CORE.activePreviewOrEditing(
                 mode,
@@ -362,6 +438,7 @@ public final class StickerClientController {
 
     public static void onChunkSync(ChunkPos cpos, List<StickerEntry> entries) {
         if (cpos == null) return;
+        WindowInteractionClient.forgetChunk(cpos);
         List<StickerEntry> previous = CORE.index().entriesInChunk(cpos.x, cpos.z);
         CORE.onChunkSync(cpos.x, cpos.z, entries);
         cancelUnreferencedDecals(previous);
@@ -428,6 +505,8 @@ public final class StickerClientController {
      * on disconnect / level unload (preserving locally selected decal preview and persistent disk caches).
      */
     public static void clearAll() {
+        WindowInteractionClient.clear();
+        selectedTool = null;
         synchronized (CHUNK_REVISIONS) {
             CHUNK_REVISIONS.clear();
             activeDimensionId = null;
@@ -582,7 +661,8 @@ public final class StickerClientController {
 
     private static void onRenderGui(RenderGuiEvent.Post event) {
         Minecraft mc = Minecraft.getInstance();
-        if (mc.screen != null || mc.player == null || mc.level == null) return;
+        if (mc.options.hideGui || mc.screen != null || mc.player == null || mc.level == null) return;
+        if (WindowInteractionClient.draw(mc, event.getGuiGraphics())) return;
         StickerMode mode = heldMode(mc.player);
         if (mode == null) return;
         HudOverlayInfo hud;
@@ -601,23 +681,16 @@ public final class StickerClientController {
         }
         if (hud == null) return;
         GuiGraphics gui = event.getGuiGraphics();
-        int cx = mc.getWindow().getGuiScaledWidth() / 2;
-        int cy = mc.getWindow().getGuiScaledHeight() / 2;
         if (mode == StickerMode.DECAL) {
             Component status = Component.translatable(imageFilterKey(NeoForgeWorldRenderBridge.imageSurfaceFilterEnabled()));
             Component header = Component.translatable("gui.hexie.sticker.projection_hud", hud.args().toArray())
                     .append("  ").append(status);
             Component controls = Component.translatable("gui.hexie.sticker.projection_controls");
-            int w = Math.max(mc.font.width(header), mc.font.width(controls)) + 12;
-            gui.fill(cx - w / 2, cy + 16, cx + w / 2, cy + 44, hud.backgroundArgb());
-            gui.drawCenteredString(mc.font, header, cx, cy + 20, hud.textArgb());
-            gui.drawCenteredString(mc.font, controls, cx, cy + 32, hud.textArgb());
+            CustomToolHud.draw(mc, gui, hud.backgroundArgb(), hud.textArgb(), header, controls);
             return;
         }
-        String text = Component.translatable(hud.messageKey(), hud.args().toArray()).getString();
-        int w = mc.font.width(text) + 12;
-        gui.fill(cx - w / 2, cy + 16, cx + w / 2, cy + 32, hud.backgroundArgb());
-        gui.drawCenteredString(mc.font, text, cx, cy + 20, hud.textArgb());
+        CustomToolHud.draw(mc, gui, hud.backgroundArgb(), hud.textArgb(),
+                Component.translatable(hud.messageKey(), hud.args().toArray()));
     }
 
     private static void onChunkUnload(ChunkEvent.Unload event) {
@@ -633,6 +706,7 @@ public final class StickerClientController {
             }
             CHUNK_REVISIONS.remove(ChunkPos.asLong(pos.x, pos.z));
         }
+        WindowInteractionClient.forgetChunk(pos);
         // Clean up client-side display state for unloaded chunk only; never touch persistent disk blobs.
         List<StickerEntry> previous = CORE.index().entriesInChunk(pos.x, pos.z);
         if (CORE.onChunkUnload(pos.x, pos.z)) {

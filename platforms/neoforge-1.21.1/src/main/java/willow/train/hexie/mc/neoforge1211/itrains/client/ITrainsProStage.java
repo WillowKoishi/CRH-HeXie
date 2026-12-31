@@ -1,9 +1,15 @@
 package willow.train.hexie.mc.neoforge1211.itrains.client;
 
 import com.mojang.math.Axis;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.EnumSet;
 import java.util.List;
+import java.util.Properties;
 import java.util.Set;
 import java.util.UUID;
+import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
 import org.jetbrains.annotations.Nullable;
 import willow.train.hexie.base.space.payload.FreePlaceCellData;
@@ -17,11 +23,14 @@ import willow.train.hexie.custom.sticker.StickerData.StickerMode;
 import willow.train.hexie.custom.sticker.StickerPlaneMath;
 import willow.train.hexie.itrains.ITrains3DStageState;
 import willow.train.hexie.itrains.ITrains3DStageState.StageScene;
+import willow.train.hexie.itrains.ITrainsCutaway;
+import willow.train.hexie.itrains.ITrainsRackLayout;
 import willow.train.hexie.mc.neoforge1211.itrains.ITrainsLayout.Edit;
 
 /** Modal editing on the same camera and geometry as Overview. No server writes during dragging. */
 public final class ITrainsProStage {
-    public enum View { TOP, LEFT, RIGHT, INSIDE, OUTSIDE, RESET, FOCUS }
+    public enum View { OUTSIDE, NEAR, INSIDE, OPPOSITE, TOP, LEFT, RIGHT, RESET, FOCUS }
+    public enum Layer { FAR_ROOF, WINDOWS, SEATS, RACKS, CARGO, IMAGES, INTERIOR }
 
     public interface Listener {
         void onPick(Hit hit);
@@ -55,6 +64,9 @@ public final class ITrainsProStage {
     private static final int GOLD = 0xffffcf54;
     private static final int ERROR = 0xffff4859;
     private final ITrains3DStageState stage;
+    private final EnumSet<Layer> hidden = EnumSet.noneOf(Layer.class);
+    private View preferred = View.OUTSIDE;
+    private List<Edit> highlighted = List.of();
     private ITrainsProImages images;
     private long imageRevision;
     private Listener listener;
@@ -68,6 +80,70 @@ public final class ITrainsProStage {
 
     ITrainsProStage(ITrains3DStageState stage) {
         this.stage = stage;
+        loadView();
+    }
+
+    private static Path viewFile() {
+        return Minecraft.getInstance().gameDirectory.toPath().resolve("config/hexie-itrains-preview.properties");
+    }
+
+    private void loadView() {
+        if (Minecraft.getInstance() == null) return;
+        try {
+            Path file = viewFile();
+            if (!Files.isRegularFile(file)) return;
+            var data = new Properties();
+            try (var input = Files.newInputStream(file)) { data.load(input); }
+            preferred = switch (data.getProperty("mode", "")) {
+                case "NEAR" -> View.NEAR;
+                case "INSIDE" -> View.INSIDE;
+                default -> View.OUTSIDE;
+            };
+            for (Layer layer : Layer.values()) if ("false".equals(data.getProperty(layer.name()))) hidden.add(layer);
+        } catch (IOException | IllegalArgumentException | SecurityException ignored) {
+            // A missing or invalid preference cannot block editing.
+        }
+    }
+
+    private void saveView() {
+        if (Minecraft.getInstance() == null) return;
+        var data = new Properties();
+        data.setProperty("mode", preferred.name());
+        for (Layer layer : hidden) data.setProperty(layer.name(), "false");
+        try {
+            Path file = viewFile();
+            Files.createDirectories(file.getParent());
+            try (var output = Files.newOutputStream(file)) { data.store(output, "iTrains preview"); }
+        } catch (IOException | SecurityException ignored) {
+            // Read-only game directory: keep the preference for this screen.
+        }
+    }
+
+    public boolean shown(Layer layer) { return !hidden.contains(layer); }
+    public boolean near() { return stage.cutaway().near(); }
+    public View mode() { return near() ? View.NEAR : stage.isShellHidden() ? View.INSIDE : View.OUTSIDE; }
+    public void highlight(List<Edit> members) { highlighted = List.copyOf(members); }
+
+    private void applyView(double now) {
+        if (stage.isShellHidden() != (preferred == View.INSIDE)) stage.toggleShellCutaway(now);
+        stage.setCutaway(preferred == View.NEAR, new ITrainsCutaway.Layers(shown(Layer.FAR_ROOF),
+                shown(Layer.WINDOWS), shown(Layer.SEATS), shown(Layer.RACKS), shown(Layer.CARGO),
+                shown(Layer.IMAGES), shown(Layer.INTERIOR)));
+    }
+
+    public void toggle(Layer layer) {
+        if (!hidden.remove(layer)) hidden.add(layer);
+        drag = null;
+        applyView(System.nanoTime() * 1e-9);
+        saveView();
+    }
+
+    void toggleShell(double now) {
+        if (!enabled()) { stage.toggleShellCutaway(now); return; }
+        preferred = stage.isShellHidden() ? View.OUTSIDE : View.INSIDE;
+        drag = null;
+        applyView(now);
+        saveView();
     }
 
     public void configure(Listener listener, List<Edit> preview) {
@@ -84,6 +160,7 @@ public final class ITrainsProStage {
 
     public void configure(Listener listener, List<Edit> preview, boolean flipU, boolean flipV,
                           Set<UUID> mirrored, Set<UUID> mirroredV) {
+        if (this.listener == null && listener != null) applyView(System.nanoTime() * 1e-9);
         this.listener = listener;
         Draft next = preview.isEmpty() ? Draft.EMPTY : new Draft(preview, flipU, flipV, mirrored, mirroredV);
         if (!next.equals(draft)) {
@@ -94,13 +171,17 @@ public final class ITrainsProStage {
     }
 
     public void clear() {
+        if (listener != null) stage.setCutaway(false, ITrainsCutaway.Layers.ALL);
         listener = null;
+        highlighted = List.of();
         draft = Draft.EMPTY;
         projected = null;
         drag = null;
     }
 
     void sceneChanged() {
+        if (enabled()) applyView(System.nanoTime() * 1e-9);
+        highlighted = List.of();
         images = null;
         projected = null;
         drag = null;
@@ -166,27 +247,51 @@ public final class ITrainsProStage {
         if (scene == null || stage.isSwitching()) return;
         drag = null;
         double now = System.nanoTime() * 1e-9;
-        if ((view == View.INSIDE || view == View.OUTSIDE)
-                && stage.hasShellBlocks() && stage.isShellHidden() != (view == View.INSIDE)) {
-            stage.toggleShellCutaway(now);
+        if (view == View.INSIDE || view == View.OUTSIDE || view == View.NEAR) {
+            preferred = view;
+            applyView(now);
+            saveView();
         }
         double left = scene.alongX() ? 180 : 90;
         switch (view) {
             case LEFT -> stage.startCamera(now, left, 0, 1, null);
             case RIGHT -> stage.startCamera(now, left + 180, 0, 1, null);
-            case TOP, INSIDE -> stage.startCamera(now, left, 90, 1, null);
+            case TOP -> stage.startCamera(now, left, 90, 1, null);
+            case OPPOSITE -> stage.reverseCamera(now);
             case RESET -> stage.startResetCamera(now);
-            case OUTSIDE -> {
-                if (stage.pitch() > 80) stage.startResetCamera(now);
-            }
+            case NEAR, INSIDE, OUTSIDE -> { /* Change layers without moving the camera. */ }
             case FOCUS -> {
                 if (draft.edits().isEmpty()) return;
                 Edit item = draft.edits().getFirst();
                 Vec focus = center(item);
                 if (focus == null) return;
-                boolean inside = item.afterSeat() != null;
-                if (stage.hasShellBlocks() && stage.isShellHidden() != inside) stage.toggleShellCutaway(now);
                 Face face = facing(item);
+                var part = item.afterSeat() != null ? stage.cutaway().furniture(item.cell(), item.afterSeat())
+                        : stage.cutaway().sticker(item.afterSticker());
+                // An explicit locate must reveal its target, even if the saved layer preset hides it.
+                // Keep this local to the editor. Only an explicit view change saves preferences.
+                if (item.afterSticker() != null) {
+                    hidden.remove(ProLayout.window(item) ? Layer.WINDOWS : Layer.IMAGES);
+                }
+                if (part.rack()) {
+                    hidden.remove(Layer.RACKS);
+                    hidden.remove(Layer.CARGO);
+                }
+                if (part == ITrainsCutaway.Part.SEATS) hidden.remove(Layer.SEATS);
+                if (part == ITrainsCutaway.Part.INTERIOR) hidden.remove(Layer.INTERIOR);
+                if (part.roof()) preferred = View.OUTSIDE;
+                else if (!part.exterior() && preferred == View.OUTSIDE) preferred = View.NEAR;
+                else if (part.wall()) {
+                    boolean interior = part.side() * (scene.alongX() ? face.dz() : face.dx()) < 0;
+                    if (interior) preferred = View.NEAR;
+                    else if (!ProLayout.window(item) || preferred == View.INSIDE) preferred = View.OUTSIDE;
+                } else if (part.exterior() && preferred == View.INSIDE) preferred = View.OUTSIDE;
+                applyView(now);
+                if (near() && face.dy() == 0) {
+                    int side = part.side();
+                    if (side != 0) face = scene.alongX() ? (side > 0 ? Face.NORTH : Face.SOUTH)
+                            : (side > 0 ? Face.WEST : Face.EAST);
+                }
                 if (scene.reversed() && face.dy() == 0) face = face.opposite();
                 double yaw = face.dy() == 0 ? Math.toDegrees(Math.atan2(-face.dx(), face.dz())) : left;
                 stage.startCamera(now, yaw, face.dy() * 90, ITrains3DStageState.MAX_ZOOM, focus);
@@ -212,6 +317,8 @@ public final class ITrainsProStage {
                     Vec plane = StickerPlaneMath.faceCenter(entry.anchorCell(), entry.facing())
                             .add(n.scale(stage.stickerSurfaceOut(entry.id())));
                     double distance = plane.subtract(ray.origin()).dot(n) / ray.dir().dot(n);
+                    if (face != null && entry.mode() == StickerMode.WINDOW && ray.dir().dot(n) > 0
+                            && distance > face.distance()) distance = face.distance();
                     if (Double.isFinite(distance) && distance > 0) {
                         sticker = new Hit(entry.anchorCell(), entry.facing(),
                                 ray.origin().add(ray.dir().scale(distance)), null, entry);
@@ -239,6 +346,7 @@ public final class ITrainsProStage {
     }
 
     private @Nullable Vec center(Edit edit) {
+        if (ProLayout.rack(edit)) return ProLayout.point(edit);
         if (edit.afterSeat() != null) {
             var cell = edit.cell();
             var cfg = edit.afterSeat();
@@ -257,6 +365,7 @@ public final class ITrainsProStage {
     }
 
     private static Face facing(Edit e) {
+        if (ProLayout.rack(e)) return ITrainsRackLayout.front(e.afterSeat());
         return e.afterSticker() == null ? Face.UP : e.afterSticker().facing();
     }
 
@@ -279,7 +388,8 @@ public final class ITrainsProStage {
         moved = false;
         lastExtension = 0;
         Vec mouse = new Vec(mx, my, 0);
-        if (listener.handlesEnabled() && !listener.placing() && !draft.edits().isEmpty()) {
+        if (listener.handlesEnabled() && !listener.placing() && !draft.edits().isEmpty()
+                && stage.isShellSettled() && !stage.isSwitching()) {
             Edit item = draft.edits().getFirst();
             Handle handle = handles(null, mouse);
             if (handle != null) {
@@ -347,8 +457,12 @@ public final class ITrainsProStage {
         double dv = u.cross(d).z() / det;
         if (edit.afterSeat() != null) {
             var cfg = edit.afterSeat();
+            Face plane = facing(edit);
+            Vec offset = StickerPlaneMath.axisU(plane).scale(snap(du, step))
+                    .add(StickerPlaneMath.axisV(plane).scale(snap(dv, step)));
             listener.onTransform(Edit.seat(edit.cell(), edit.beforeSeat(), cfg.withOffset(
-                    (float) (cfg.offsetX() + snap(du, step)), cfg.offsetY(), (float) (cfg.offsetZ() - snap(dv, step)))));
+                    (float) (cfg.offsetX() + offset.x()), (float) (cfg.offsetY() + offset.y()),
+                    (float) (cfg.offsetZ() + offset.z()))));
             return;
         }
         var e = edit.afterSticker();
@@ -404,34 +518,87 @@ public final class ITrainsProStage {
     }
 
     void drawHandles(GuiGraphics gui, int mx, int my) {
-        if (listener == null || draft.edits().isEmpty() || stage.isSwitching() || !stage.isShellSettled()) return;
+        if (listener == null || draft.edits().isEmpty() && highlighted.isEmpty()
+                || stage.isSwitching() || !stage.isShellSettled()) return;
         gui.enableScissor(x, y, x + width, y + height);
         try {
-            handles(gui, new Vec(mx, my, 0));
+            for (Edit edit : highlighted) if (visible(edit)) outlineMember(gui, edit);
+            if (!draft.edits().isEmpty()) handles(gui, new Vec(mx, my, 0));
         } finally {
             gui.disableScissor();
         }
     }
 
+    private boolean visible(Edit item) {
+        if (item.afterSeat() != null) return stage.visible(stage.cutaway().furniture(item.cell(), item.afterSeat()));
+        return item.afterSticker() != null && stage.visible(item.afterSticker());
+    }
+
+    private void outlineMember(GuiGraphics gui, Edit item) {
+        Vec p = center(item);
+        if (p == null) return;
+        var middle = screen(p);
+        if (middle.x() < x-48 || middle.x() > x+width+48 || middle.y() < y-48 || middle.y() > y+height+48) return;
+        int color = 0xa26edbff;
+        if (item.afterSeat() != null) {
+            var b = item.afterSeat().transformedModelBounds();
+            var c = item.cell();
+            var corners = new Vec[8];
+            for (int i=0;i<8;i++) {
+                corners[i] = screen(new Vec(c.x() + ((i&1)==0 ? b.minX() : b.maxX()),
+                        c.y() + ((i&2)==0 ? b.minY() : b.maxY()), c.z() + ((i&4)==0 ? b.minZ() : b.maxZ())));
+                for (int bit=1;bit<=4;bit*=2) if ((i&bit)!=0) line(gui,corners[i^bit],corners[i],color);
+            }
+        } else if (ProLayout.window(item)) {
+            var s = item.afterSticker();
+            var u = StickerPlaneMath.axisU(s.facing()).scale(s.window().width()*.5);
+            var v = StickerPlaneMath.axisV(s.facing()).scale(s.window().height()*.5);
+            Vec a = screen(p.add(u).add(v)), b = screen(p.subtract(u).add(v));
+            Vec c = screen(p.subtract(u).subtract(v)), d = screen(p.add(u).subtract(v));
+            line(gui,a,b,color); line(gui,b,c,color); line(gui,c,d,color); line(gui,d,a,color);
+        }
+    }
+
+    /** Only the visual handle changes side. The original first item remains the source of all deltas. */
+    private int handleOrigin(int count) {
+        var edits = draft.edits();
+        Edit first = edits.getFirst();
+        if (visible(first)) return 0;
+        if (!near() || count == 0 || !(ProLayout.window(first) || ProLayout.rack(first))) return -1;
+        Vec start = center(first);
+        for (int i = count; i+count <= edits.size(); ++i) {
+            Edit candidate = edits.get(i);
+            if (!visible(candidate) || facing(candidate) != facing(first).opposite()
+                    || ProLayout.window(candidate) != ProLayout.window(first)
+                    || ProLayout.rack(candidate) != ProLayout.rack(first)) continue;
+            Vec p = center(candidate);
+            if (p != null && Math.abs(p.subtract(start).dot(along())) < .001) return i;
+        }
+        return -1;
+    }
+
     /** The same screen geometry drives both drawing and pointer tests. */
     private @Nullable Handle handles(@Nullable GuiGraphics gui, Vec mouse) {
-        Edit first = draft.edits().getFirst();
-        Vec point = center(first);
-        if (point == null) return null;
-        Vec c = screen(point);
+        int count = Math.min(listener.arraySize(), draft.edits().size());
+        int origin = handleOrigin(count);
         boolean placing = listener.placing();
         if (gui != null) {
-            for (int i = 1; i < draft.edits().size(); ++i) {
+            for (int i = 0; i < draft.edits().size(); ++i) {
+                if (i == origin || !visible(draft.edits().get(i))) continue;
                 Vec p = center(draft.edits().get(i));
                 if (p != null) mark(gui, screen(p), listener.conflict(i), false, ACCENT);
             }
         }
+        if (origin < 0) return null;
+        Edit first = draft.edits().get(origin);
+        Vec point = center(first);
+        if (point == null) return null;
+        Vec c = screen(point);
         if (!listener.handlesEnabled()) {
-            if (gui != null) mark(gui, c, listener.conflict(0), false, ACCENT);
+            if (gui != null) mark(gui, c, listener.conflict(origin), false, ACCENT);
             return null;
         }
         Vec track = screen(point.add(along())).subtract(c);
-        int count = Math.min(listener.arraySize(), draft.edits().size());
         Handle hit = null;
         var sticker = first.afterSticker();
         double reach = .5;
@@ -450,7 +617,7 @@ public final class ITrainsProStage {
                 bottom = Math.max(bottom, corner.y());
             }
             if (gui != null) {
-                int color = listener.conflict(0) ? ERROR : placing ? GOLD : ACCENT;
+                int color = listener.conflict(origin) ? ERROR : placing || !highlighted.isEmpty() ? GOLD : ACCENT;
                 gui.renderOutline((int) Math.floor(left) - 1, (int) Math.floor(top) - 1,
                         (int) Math.ceil(right - left) + 3, (int) Math.ceil(bottom - top) + 3, color);
             }
@@ -474,8 +641,9 @@ public final class ITrainsProStage {
                 for (int sign : new int[]{-1,1}) {
                     var side = c.add(right.scale(sign));
                     var edge = c.add(up.scale(sign));
-                    line(gui, side.add(up), side.subtract(up));
-                    line(gui, edge.add(right), edge.subtract(right));
+                    int tint = listener.conflict(origin) ? ERROR : highlighted.isEmpty() ? ACCENT : GOLD;
+                    line(gui, side.add(up), side.subtract(up), tint);
+                    line(gui, edge.add(right), edge.subtract(right), tint);
                 }
             }
             if (image && !placing && Math.abs(right.cross(up).z()) > .5) {
@@ -499,13 +667,15 @@ public final class ITrainsProStage {
             }
         }
         if (hit == null && !placing) {
-            for (int i = 1; i < count; i++) {
+            for (int i = origin + 1; i < origin + count; i++) {
+                if (!visible(draft.edits().get(i))) continue;
                 Vec p = center(draft.edits().get(i));
                 if (p != null && screen(p).subtract(mouse).length() <= 4) hit = new Handle(Tool.MOVE, c);
             }
         }
         if (!placing && count > 0 && track.length() > 1) {
-            Vec last = center(draft.edits().get(count - 1));
+            Edit endpoint = draft.edits().get(origin + count - 1);
+            Vec last = visible(endpoint) ? center(endpoint) : null;
             if (last != null) {
                 Vec lastPoint = screen(last);
                 double sign = lastPoint.subtract(c).dot(track) < 0 ? -1 : 1;
@@ -514,7 +684,7 @@ public final class ITrainsProStage {
                 hit = handle(gui, mouse, hit, end, Tool.ARRAY);
             }
         }
-        if (gui != null) mark(gui, c, listener.conflict(0), true, placing ? GOLD : ACCENT);
+        if (gui != null) mark(gui, c, listener.conflict(origin), true, placing || !highlighted.isEmpty() ? GOLD : ACCENT);
         // At overview zoom the four corner targets of a small image can overlap its centre.
         double distance = mouse.subtract(c).length();
         if (!placing && distance < 5 && (hit == null || distance < hit.point().subtract(mouse).length())) {
@@ -544,7 +714,7 @@ public final class ITrainsProStage {
             boolean array = tool == Tool.ARRAY;
             int radius = array ? 4 : 2;
             dot(gui, p, radius + 1, 0xff143147);
-            dot(gui, p, radius, hovered ? 0xffffffff : tool == Tool.ROTATE ? GOLD : ACCENT);
+            dot(gui, p, radius, hovered ? 0xffffffff : array || tool == Tool.ROTATE ? GOLD : ACCENT);
             if (array) {
                 int x = (int)Math.round(p.x()), y = (int)Math.round(p.y());
                 gui.fill(x - 2, y, x + 3, y + 1, 0xff143147);
@@ -560,12 +730,16 @@ public final class ITrainsProStage {
     }
 
     private static void line(GuiGraphics gui, Vec a, Vec b) {
+        line(gui, a, b, ACCENT);
+    }
+
+    private static void line(GuiGraphics gui, Vec a, Vec b, int color) {
         Vec d = b.subtract(a);
         var pose = gui.pose();
         pose.pushPose();
         pose.translate(a.x(), a.y(), 0);
         pose.mulPose(Axis.ZP.rotation((float)Math.atan2(d.y(), d.x())));
-        gui.fill(0, 0, (int)Math.round(d.length()), 1, ACCENT);
+        gui.fill(0, 0, (int)Math.round(d.length()), 1, color);
         pose.popPose();
     }
 }

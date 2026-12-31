@@ -8,6 +8,8 @@ import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import willow.train.hexie.mc.neoforge1211.base.TextInputScreen;
 import willow.train.hexie.mc.neoforge1211.consist.CarriageCamera;
+import willow.train.hexie.mc.neoforge1211.consist.WindowLeanCamera;
+import willow.train.hexie.mc.neoforge1211.host.NeoForgeRayPickClientHooks;
 import willow.train.hexie.mc.neoforge1211.traincontrol.NeoForgeCabClientController;
 
 /**
@@ -25,7 +27,9 @@ public abstract class MixinDrivingConsoleLook {
                 ci.cancel();
                 return;
             }
-            if (NeoForgeCabClientController.shouldSuppressCameraTurn()) {
+            if (NeoForgeCabClientController.shouldSuppressCameraTurn()
+                    || WindowLeanCamera.turn(horizontal, vertical)
+                    || NeoForgeRayPickClientHooks.attachmentLook(horizontal, vertical)) {
                 ci.cancel();
                 return;
             }

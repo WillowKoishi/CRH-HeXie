@@ -589,6 +589,7 @@ public final class StickerModifiedModelCache {
             h.mixInt(s.glassColorRgb());
             h.mixDoubleAsFloat(s.glassAlpha());
             h.mixDoubleAsFloat(s.frameThickness());
+            h.mixInt(s.frameSide());
             h.mixDoubleAsFloat(s.cornerRadius());
             h.mixDoubleAsFloat(s.width());
             h.mixDoubleAsFloat(s.height());

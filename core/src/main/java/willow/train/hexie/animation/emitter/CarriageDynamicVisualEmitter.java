@@ -71,6 +71,7 @@ import willow.train.hexie.consist.sync.TrainComposition;
 import willow.train.hexie.custom.CustomSceneEmitter;
 import willow.train.hexie.custom.freeplace.FreePlaceConfig;
 import willow.train.hexie.custom.freeplace.FreePlaceModel;
+import willow.train.hexie.custom.freeplace.LuggageRackMesh;
 import willow.train.hexie.custom.paint.FreePaintConfigs.OmniConfig;
 import willow.train.hexie.custom.paint.FreePaintConfigs.PanelConfig;
 import willow.train.hexie.custom.paint.FreePaintConfigs.RoofConfig;
@@ -2617,13 +2618,14 @@ public final class CarriageDynamicVisualEmitter {
                 return;
             }
             FreePlaceConfig cfg = resolveFreePlaceConfig(b);
-            FreePlaceModel model = FreePlaceModel.fromId(cfg.modelId());
-            long rev = nextRev(gid, Objects.hash(cfg.modelId(), cfg.yaw(), cfg.pitch(), cfg.roll(),
+            String geometry = freePlaceGeometry(cfg, builder, assets);
+            String shape = cfg.model() == FreePlaceModel.LUGGAGE_RACK ? geometry : cfg.modelId();
+            long rev = nextRev(gid, Objects.hash(shape, cfg.yaw(), cfg.pitch(), cfg.roll(),
                     cfg.offsetX(), cfg.offsetY(), cfg.offsetZ()));
             ActionGroupFrame.GroupKind fplKind = attachmentKind();
             ActionGroupFrame frame = CustomSceneEmitter.buildFreePlaceFrame(
                     gid, bodyGid, fplKind, rev, cell, cfg,
-                    "block:" + model.blockId(), InstanceParams.DEFAULT);
+                    geometry, InstanceParams.DEFAULT);
             if (cached == null) {
                 cached = new CachedStaticAttachment();
                 staticAttachmentCache.put(gid, cached);
@@ -2883,6 +2885,11 @@ public final class CarriageDynamicVisualEmitter {
             case "free_paint_panel", "free_paint_roof", "free_paint_omni" -> true;
             default -> false;
         };
+    }
+
+    /** Shared with the host's cutout sampler so both resolve the same authored panel. */
+    public static PaintModelCache.Key paintKey(BlockStateData state) {
+        return state.blockId().isHexie() ? paintKey(state, DynamicCellIndex.parseFace(state.properties().get("facing"))) : null;
     }
 
     private static PaintModelCache.Key paintKey(BlockStateData b, Face facing) {
@@ -3148,10 +3155,11 @@ public final class CarriageDynamicVisualEmitter {
         }
 
         private void addFreePlace(Cell cell, FreePlaceConfig cfg) {
-            FreePlaceModel model = FreePlaceModel.fromId(cfg.modelId());
+            String geometry = freePlaceGeometry(cfg, builder, assets);
             RenderPose fpPose = CustomSceneEmitter.computeFreePlacePose(cell, cfg);
-            rigidParts.add(ModelPartRef.of("block:" + model.blockId(), "atlas:blocks", fpPose));
-            rigidSig = rigidSig * 31L + Objects.hash(cell, cfg.modelId(), cfg.yaw(), cfg.pitch(), cfg.roll(),
+            boolean rack = cfg.model() == FreePlaceModel.LUGGAGE_RACK;
+            rigidParts.add(ModelPartRef.of(geometry, rack ? LuggageRackMesh.MATERIAL_ID : "atlas:blocks", fpPose));
+            rigidSig = rigidSig * 31L + Objects.hash(cell, rack ? geometry : cfg.modelId(), cfg.yaw(), cfg.pitch(), cfg.roll(),
                     cfg.offsetX(), cfg.offsetY(), cfg.offsetZ());
         }
 
@@ -3748,6 +3756,19 @@ public final class CarriageDynamicVisualEmitter {
     }
 
     // ==================== FreePlace, Sticker & Asset Helpers ====================
+
+    private static String freePlaceGeometry(FreePlaceConfig cfg, RenderSubmission.Builder builder, AssetAvailability assets) {
+        if (cfg.model() != FreePlaceModel.LUGGAGE_RACK) return "block:" + cfg.model().blockId();
+        var mesh = LuggageRackMesh.of(cfg.rackProfile());
+        // Deduplicate within this submission only. No per-carriage history of every slider position.
+        if (!assets.hasCompiledGeometry(mesh.geometryId(), mesh.revision())) {
+            for (var existing : builder.proceduralMeshes()) {
+                if (existing.geometryId().equals(mesh.geometryId())) return mesh.geometryId();
+            }
+            builder.addProceduralMesh(mesh);
+        }
+        return mesh.geometryId();
+    }
 
     private static FreePlaceConfig resolveFreePlaceConfig(BlockStateData b) {
         return FreePlaceConfig.fromCellData(b.blockId(), b.payloadAs(FreePlaceCellData.class).orElse(null));

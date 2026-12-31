@@ -2,6 +2,7 @@ package willow.train.hexie.custom.freeplace;
 
 import java.util.Locale;
 import java.util.Objects;
+import willow.train.hexie.base.space.payload.RackProfile;
 import willow.train.hexie.base.spatial.model.Cell;
 
 /**
@@ -83,6 +84,11 @@ public final class FreePlaceEditSession {
     }
 
     public FreePlaceConfig current() {
+        return current;
+    }
+
+    public FreePlaceConfig setRackProfile(RackProfile profile) {
+        current = current.withRackProfile(profile);
         return current;
     }
 
@@ -192,7 +198,7 @@ public final class FreePlaceEditSession {
                 parseFloat(roll, current.roll()),
                 parseFloat(ox, current.offsetX()),
                 parseFloat(oy, current.offsetY()),
-                parseFloat(oz, current.offsetZ()));
+                parseFloat(oz, current.offsetZ()), current.rackProfile());
         return current;
     }
 

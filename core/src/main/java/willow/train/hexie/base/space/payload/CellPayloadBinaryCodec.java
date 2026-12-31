@@ -162,6 +162,14 @@ public final class CellPayloadBinaryCodec {
 
     /** Read the expected type without dispatching untrusted tags to an unrelated decoder. */
     public static <T extends CellPayload> T readExpected(DataInput in, int expectedTag, Class<T> type) throws IOException {
+        if (expectedTag == CellPayload.TAG_FREE_PLACE && type == FreePlaceCellData.class) {
+            int tag = in.readUnsignedByte();
+            if (tag != expectedTag && tag != CellPayload.TAG_LOADED_RACK
+                    && tag != CellPayload.TAG_LINKED_FREE_PLACE && tag != CellPayload.TAG_PROFILED_RACK) {
+                throw new IllegalArgumentException("Unexpected binary tag for FreePlaceCellData: " + tag);
+            }
+            return type.cast(readCellBody(in, tag, true));
+        }
         expectTag(in, expectedTag, type.getSimpleName());
         return type.cast(readCellBody(in, expectedTag, true));
     }
@@ -187,7 +195,8 @@ public final class CellPayloadBinaryCodec {
             case CellPayload.TAG_FREE_PAINT_PANEL -> readFreePaintPanel(in);
             case CellPayload.TAG_FREE_PAINT_ROOF -> readFreePaintRoof(in);
             case CellPayload.TAG_FREE_PAINT_OMNI -> readFreePaintOmni(in, strict);
-            case CellPayload.TAG_FREE_PLACE -> readFreePlace(in);
+            case CellPayload.TAG_FREE_PLACE, CellPayload.TAG_LOADED_RACK,
+                 CellPayload.TAG_LINKED_FREE_PLACE, CellPayload.TAG_PROFILED_RACK -> readFreePlace(in, tag);
             case CellPayload.TAG_MODEL_WORKBENCH -> readModelWorkbench(in);
             case CellPayload.TAG_WORKBENCH_COLLIDER -> readWorkbenchCollider(in);
             case CellPayload.TAG_STATION_DEVICE -> readStationDevice(in);
@@ -241,7 +250,9 @@ public final class CellPayloadBinaryCodec {
         int tag = in.readUnsignedByte();
         try {
             return switch (tag) {
-                case AttachmentPayload.TAG_STICKER -> readStickerAttachment(in);
+                case AttachmentPayload.TAG_STICKER -> readStickerAttachment(in, false);
+                case AttachmentPayload.TAG_WINDOW_MOTION -> readStickerAttachment(in, true);
+                case AttachmentPayload.TAG_LINKED_WINDOW -> readStickerAttachment(in, true).withMember(LayoutMember.read(in));
                 case AttachmentPayload.TAG_DECAL_FRAGMENT -> readFragment(in, false);
                 case AttachmentPayload.TAG_LAYERED_DECAL_FRAGMENT -> readFragment(in, true);
                 case AttachmentPayload.TAG_SIGNAGE -> readSignageAttachment(in);
@@ -827,7 +838,7 @@ public final class CellPayloadBinaryCodec {
     }
 
     // -------------------------------------------------------------------------
-    // 0x09 FreePlaceCellData
+    // 0x09 pose, 0x10 cargo, 0x11 layout + cargo, 0x12 custom shelf + optional layout + cargo
     // -------------------------------------------------------------------------
 
     private static void writeFreePlace(DataOutput out, FreePlaceCellData f) throws IOException {
@@ -838,13 +849,33 @@ public final class CellPayloadBinaryCodec {
         out.writeFloat(f.offsetX());
         out.writeFloat(f.offsetY());
         out.writeFloat(f.offsetZ());
+        int tag = f.typeTag();
+        if (tag == CellPayload.TAG_FREE_PLACE) return;
+        writeUtf(out, f.leftCargo(), FreePlaceCellData.MAX_CARGO_LENGTH);
+        writeUtf(out, f.rightCargo(), FreePlaceCellData.MAX_CARGO_LENGTH);
+        if (tag == CellPayload.TAG_PROFILED_RACK) {
+            out.writeFloat(f.rackProfile().depth());
+            out.writeFloat(f.rackProfile().angle());
+            out.writeFloat(f.rackProfile().bend());
+            out.writeBoolean(f.member() != null);
+        }
+        if (f.member() != null) f.member().write(out);
     }
 
-    private static FreePlaceCellData readFreePlace(DataInput in) throws IOException {
-        return new FreePlaceCellData(
+    private static FreePlaceCellData readFreePlace(DataInput in, int tag) throws IOException {
+        var data = new FreePlaceCellData(
                 readUtf(in, 256),
                 in.readFloat(), in.readFloat(), in.readFloat(),
                 in.readFloat(), in.readFloat(), in.readFloat());
+        if (tag == CellPayload.TAG_FREE_PLACE) return data;
+        data = data.withCargo(readUtf(in, FreePlaceCellData.MAX_CARGO_LENGTH),
+                readUtf(in, FreePlaceCellData.MAX_CARGO_LENGTH));
+        boolean linked = tag == CellPayload.TAG_LINKED_FREE_PLACE;
+        if (tag == CellPayload.TAG_PROFILED_RACK) {
+            data = data.withRackProfile(new RackProfile(in.readFloat(), in.readFloat(), in.readFloat()));
+            linked = in.readBoolean();
+        }
+        return linked ? data.withMember(LayoutMember.read(in)) : data;
     }
 
     // -------------------------------------------------------------------------
@@ -1207,6 +1238,15 @@ public final class CellPayloadBinaryCodec {
         out.writeFloat(w.height());
         out.writeFloat(w.offsetU());
         out.writeFloat(w.offsetV());
+        if (s.typeTag() == AttachmentPayload.TAG_WINDOW_MOTION || s.member() != null) {
+            WindowMotion m = w.motion();
+            out.writeByte(m.style().ordinal());
+            out.writeFloat(m.inner());
+            out.writeFloat(m.outer());
+            out.writeFloat(m.hinge());
+            out.writeBoolean(m.inwardPositive());
+            out.writeBoolean(m.reversed());
+        }
         DecalParams d = s.decal();
         writeUtf(out, d.imageHash(), 512);
         out.writeFloat(d.width());
@@ -1215,6 +1255,7 @@ public final class CellPayloadBinaryCodec {
         out.writeFloat(d.offsetU());
         out.writeFloat(d.offsetV());
         out.writeLong(s.revision());
+        if (s.member() != null) s.member().write(out);
     }
 
     /** Read a tagged network sticker. Reject other attachment types before decoding any fields. */
@@ -1222,7 +1263,9 @@ public final class CellPayloadBinaryCodec {
         return switch (in.readUnsignedByte()) {
             case AttachmentPayload.TAG_DECAL_FRAGMENT -> readFragment(in, false);
             case AttachmentPayload.TAG_LAYERED_DECAL_FRAGMENT -> readFragment(in, true);
-            case AttachmentPayload.TAG_STICKER -> readStickerAttachment(in);
+            case AttachmentPayload.TAG_STICKER -> readStickerAttachment(in, false);
+            case AttachmentPayload.TAG_WINDOW_MOTION -> readStickerAttachment(in, true);
+            case AttachmentPayload.TAG_LINKED_WINDOW -> readStickerAttachment(in, true).withMember(LayoutMember.read(in));
             default -> throw new IOException("Expected sticker payload");
         };
     }
@@ -1264,7 +1307,7 @@ public final class CellPayloadBinaryCodec {
                 WindowParams.DEFAULT, decal, revision, patch);
     }
 
-    private static StickerAttachmentPayload readStickerAttachment(DataInput in) throws IOException {
+    private static StickerAttachmentPayload readStickerAttachment(DataInput in, boolean hasMotion) throws IOException {
         UUID id = new UUID(in.readLong(), in.readLong());
         Kind kind = readEnumUnchecked(in, Kind.class, "StickerAttachmentPayload.Kind");
         Face faceDir = readEnumUnchecked(in, Face.class, "Face");
@@ -1272,6 +1315,10 @@ public final class CellPayloadBinaryCodec {
         WindowParams window = new WindowParams(
                 in.readInt(), in.readInt(), in.readFloat(), in.readFloat(), in.readFloat(),
                 in.readFloat(), in.readFloat(), in.readFloat(), in.readFloat());
+        if (hasMotion) {
+            window = window.withMotion(new WindowMotion(readEnumUnchecked(in, WindowMotion.Style.class, "WindowStyle"),
+                    in.readFloat(), in.readFloat(), in.readFloat(), in.readBoolean(), in.readBoolean()));
+        }
         DecalParams decal = new DecalParams(
                 readUtf(in, 512), in.readFloat(), in.readFloat(), in.readFloat(),
                 in.readFloat(), in.readFloat());

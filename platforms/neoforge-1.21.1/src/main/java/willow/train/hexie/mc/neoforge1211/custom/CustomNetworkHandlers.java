@@ -34,6 +34,7 @@ import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.SoundType;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.phys.Vec3;
 import net.neoforged.neoforge.common.NeoForge;
 import net.neoforged.neoforge.event.entity.player.PlayerEvent;
 import net.neoforged.neoforge.event.server.ServerStoppingEvent;
@@ -77,6 +78,7 @@ import willow.train.hexie.custom.protocol.CustomBinaryCodec;
 import willow.train.hexie.custom.protocol.CustomBinaryCodec.CarriageCellHeader;
 import willow.train.hexie.custom.protocol.CustomBinaryCodec.CarriageStickerHeader;
 import willow.train.hexie.custom.protocol.CustomBinaryCodec.StickerHeader;
+import willow.train.hexie.custom.protocol.WindowProtocol;
 import willow.train.hexie.custom.protocol.CustomNetOps;
 import willow.train.hexie.custom.protocol.DecalPlacement;
 import willow.train.hexie.mc.neoforge1211.signage.PanelAttachmentRemoval;
@@ -124,6 +126,7 @@ import willow.train.hexie.custom.sticker.StickerData.StickerMode;
 import willow.train.hexie.custom.sticker.StickerImageRecovery;
 import willow.train.hexie.custom.sticker.StickerImageValidation;
 import willow.train.hexie.custom.workbench.WorkbenchModels.SceneConfig;
+import willow.train.hexie.mc.neoforge1211.compat.SableCompatHooks;
 import willow.train.hexie.mc.neoforge1211.consist.NeoForgeConsistRuntimeBridge;
 import willow.train.hexie.mc.neoforge1211.network.PacketBuffers;
 import willow.train.hexie.mc.neoforge1211.world.NeoForgeHexieServerState;
@@ -238,6 +241,15 @@ public final class CustomNetworkHandlers {
     private static volatile BiConsumer<String, byte[]> clientStickerImageReceiver;
     private static volatile BiConsumer<ChunkPos, List<StickerEntry>> clientStickerChunkReceiver = (cp, l) -> {};
     private static volatile StickerChunkSyncReceiver clientStickerChunkSyncReceiver;
+    private static volatile Consumer<WindowProtocol.Opening> windowReceiver = ignored -> {};
+
+    public static void setWindowReceiver(Consumer<WindowProtocol.Opening> receiver) {
+        windowReceiver = receiver;
+    }
+
+    public static void sendWindowDrag(WindowProtocol.Drag drag) {
+        sendC2S(CustomNetOps.WINDOW_DRAG_C2S, WindowProtocol.DRAG.encode(drag));
+    }
     private static volatile BiPredicate<BlockPos, Direction> clientStickerTouchQuery = (p, f) -> false;
     private static volatile PaintManifestReceiver clientPaintManifestReceiver = (v, h, p) -> {};
     private static volatile PaintDeltaReceiver clientPaintDeltaReceiver = (v, a, r, u, d) -> {};
@@ -388,6 +400,10 @@ public final class CustomNetworkHandlers {
         registerC2S(CustomNetOps.PAINT_RESTORE_C2S, CustomNetworkHandlers::handlePaintRestore);
 
         // Group 2: FreeSticker world & image sync
+        registerC2S(CustomNetOps.WINDOW_DRAG_C2S, (player, bytes) -> {
+            var drag = decodeSafe(player, "WINDOW_DRAG", bytes, WindowProtocol.DRAG::decode);
+            if (drag != null) WindowOperationServer.handle(player, drag);
+        });
         registerAfterUploads(CustomNetOps.STICKER_UPSERT_C2S, CustomNetworkHandlers::handleStickerUpsert);
         registerC2S(CustomNetOps.DECAL_PROJECTION_C2S, CustomNetworkHandlers::handleProjection);
         registerAfterUploads(CustomNetOps.DECAL_ERASE_C2S, (player, bytes) -> {
@@ -431,6 +447,10 @@ public final class CustomNetworkHandlers {
         registerS2C(CustomNetOps.PAINT_BATCH_DATA_S2C, CustomNetworkHandlers::handlePaintBatchDataClient);
         registerS2C(CustomNetOps.PAINT_MISSING_S2C, CustomNetworkHandlers::handlePaintMissingClient);
         AttachmentSnapshots.listen(CustomNetOps.STICKER_CHUNK_SYNC_S2C, CustomNetworkHandlers::handleStickerChunkSyncClient);
+        registerS2C(CustomNetOps.WINDOW_OPENING_S2C, bytes -> {
+            var opening = decodeClientSafe("WINDOW_OPENING", bytes, WindowProtocol.OPENING::decode);
+            if (opening != null) windowReceiver.accept(opening);
+        });
         registerS2C(CustomNetOps.STICKER_IMAGE_SYNC_S2C, CustomNetworkHandlers::handleStickerImageSyncClient);
         registerS2C(CustomNetOps.STICKER_IMAGE_MISSING_S2C, CustomNetworkHandlers::handleStickerImageMissingClient);
         registerS2C(CustomNetOps.ASSET_CHUNK_DN_S2C, CustomNetworkHandlers::handleAssetChunkDownloadClient);
@@ -461,6 +481,7 @@ public final class CustomNetworkHandlers {
         });
         NeoForge.EVENT_BUS.addListener((ServerTickEvent.Post ev) -> {
             tickPaintLogins(ev.getServer());
+            WindowOperationServer.expire(ev.getServer().getTickCount());
             tickImageRecovery(ev.getServer());
             ImageTransfers.tickServer(ev.getServer());
         });
@@ -473,12 +494,14 @@ public final class CustomNetworkHandlers {
                 if (current != null && current.connection != player.connection) return;
             }
             PAINT_LOGINS.remove(playerId);
+            WindowOperationServer.logout(playerId);
             IMAGE_RECOVERY.onDisconnect(playerId);
             FreePaintServerStore.lifecycle().ifPresent(l -> l.onPlayerDisconnect(playerId));
             FreePaintServerStore.syncPolicy().onPlayerLogout(playerId);
         });
         NeoForge.EVENT_BUS.addListener((ServerStoppingEvent ev) -> {
             PAINT_LOGINS.clear();
+            WindowOperationServer.clear();
             ImageTransfers.stopServer();
             IMAGE_RECOVERY.clear();
             FreePaintServerStore.lifecycle().ifPresent(CustomAssetLifecyclePolicy::onServerStopping);
@@ -1196,7 +1219,8 @@ public final class CustomNetworkHandlers {
 
         StickerUpsertMsg msg = decodeSafe(player, "STICKER_UPSERT_C2S", payload, CustomBinaryCodec::decodeStickerUpsert);
         if (msg == null) return;
-        StickerEntry entry = msg.entry();
+        StickerEntry entry = msg.entry().withMember(null);
+        if (!hasWindowTool(player, entry)) return;
         if (entry.mode() == StickerMode.DECAL && entry.decal().hasImage()
                 && !StickerServerStore.hasImage(entry.decal().imageHash())) {
             requestStickerImageRecovery(player.serverLevel(), entry.decal().imageHash(), null);
@@ -1501,7 +1525,8 @@ public final class CustomNetworkHandlers {
                 player, "CARRIAGE_STICKER_UPSERT_C2S", payload, CustomBinaryCodec::decodeCarriageStickerUpsert);
         if (msg == null) return;
 
-        StickerEntry entry = msg.entry();
+        StickerEntry entry = msg.entry().withMember(null);
+        if (!hasWindowTool(player, entry)) return;
         if (entry.mode() == StickerMode.DECAL) {
             byte[] pngBytes = msg.optionalDecalPng();
             if (pngBytes != null && pngBytes.length > 0) {
@@ -1790,7 +1815,7 @@ public final class CustomNetworkHandlers {
         ServerLevel level = player.serverLevel();
         BlockPos pos = NeoForgeLevelBlockSpace.toBlockPos(cell);
         if (!level.isLoaded(pos) || !level.mayInteract(player, pos)) return false;
-        double distSq = player.distanceToSqr(pos.getX() + 0.5, pos.getY() + 0.5, pos.getZ() + 0.5);
+        double distSq = SableCompatHooks.logicalDistanceSquared(level, player.position(), pos, Vec3.atCenterOf(pos));
         return CustomNetOps.isWithinReachSq(distSq, maxReachSq);
     }
 
@@ -1821,6 +1846,13 @@ public final class CustomNetworkHandlers {
             return null;
         }
         return space;
+    }
+
+    private static boolean hasWindowTool(ServerPlayer player, StickerEntry entry) {
+        if (entry.mode() != StickerMode.WINDOW || player.isCreative()) return true;
+        var item = NeoForgeCustomRegistries.windowItem(entry.window().motion().style());
+        return player.getInventory().items.stream().anyMatch(stack -> stack.is(item))
+                || player.getOffhandItem().is(item);
     }
 
     private static boolean isHoldingStickerMode(ServerPlayer player, StickerMode mode) {
