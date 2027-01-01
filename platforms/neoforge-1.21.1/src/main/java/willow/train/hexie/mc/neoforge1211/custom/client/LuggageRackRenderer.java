@@ -1,20 +1,14 @@
 package willow.train.hexie.mc.neoforge1211.custom.client;
 
 import com.mojang.blaze3d.vertex.PoseStack;
-import com.mojang.math.Axis;
-import java.util.IdentityHashMap;
-import java.util.LinkedHashMap;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.LevelRenderer;
 import net.minecraft.client.renderer.MultiBufferSource;
 import net.minecraft.client.renderer.RenderType;
 import net.minecraft.client.renderer.blockentity.BlockEntityRenderer;
 import net.minecraft.client.renderer.texture.OverlayTexture;
-import net.minecraft.client.resources.model.BakedModel;
 import net.minecraft.core.BlockPos;
-import net.minecraft.core.Direction;
 import net.minecraft.network.chat.Component;
-import net.minecraft.util.RandomSource;
 import net.minecraft.world.item.ItemDisplayContext;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
@@ -38,17 +32,13 @@ import willow.train.hexie.mc.neoforge1211.compat.SableCompatHooks;
 import willow.train.hexie.mc.neoforge1211.consist.NeoForgeConsistClientBridge;
 import willow.train.hexie.mc.neoforge1211.custom.FreePlaceBlock;
 import willow.train.hexie.mc.neoforge1211.custom.FreePlaceBlockEntity;
-import willow.train.hexie.mc.neoforge1211.custom.LuggageRackStorage;
 import willow.train.hexie.mc.neoforge1211.host.ClientRayPicker;
 import willow.train.hexie.render.RenderPose;
 
-/** Only the cargo is dynamic. The rack mesh stays in the normal rigid free-place batch. */
+/** Retained items are part of the scene. Only native overrides, previews and HUD use this adapter. */
 public final class LuggageRackRenderer implements BlockEntityRenderer<FreePlaceBlockEntity> {
     private static final Cell ORIGIN = new Cell(0, 0, 0);
     private static final int RANGE = 32;
-    private static final LinkedHashMap<String, ItemStack> STACKS = new LinkedHashMap<>(64, .75f, true);
-    private static final IdentityHashMap<BakedModel, Fit> FITS = new IdentityHashMap<>();
-    private static Level cacheLevel;
 
     public static void install() {
         NeoForge.EVENT_BUS.addListener(LuggageRackRenderer::renderMoving);
@@ -57,28 +47,20 @@ public final class LuggageRackRenderer implements BlockEntityRenderer<FreePlaceB
     }
 
     public static void clear() {
-        STACKS.clear();
-        FITS.clear();
-        cacheLevel = null;
+        RackCargoAssets.clear();
     }
 
-    private static ItemStack stack(Level level, String value) {
-        if (value.isEmpty()) return ItemStack.EMPTY;
-        if (cacheLevel != level) {
-            clear();
-            cacheLevel = level;
-        }
-        var stack = STACKS.get(value);
-        if (stack != null) return stack;
-        try {
-            stack = LuggageRackStorage.decode(value, level.registryAccess());
-        } catch (IllegalArgumentException unavailable) {
-            // Missing registry entry on this client. Never modify the server's original slot.
-            stack = ItemStack.EMPTY;
-        }
-        if (STACKS.size() >= 256) STACKS.pollFirstEntry();
-        STACKS.put(value, stack);
-        return stack;
+    /** Per-instance check, including mixed native and retained slots. Never cache by BE type. */
+    public static boolean needsNative(FreePlaceBlockEntity be) {
+        return needsNative(be.rackData(), be.getLevel());
+    }
+
+    private static boolean needsNative(FreePlaceCellData data, Level level) {
+        return level != null && (nativeSlot(level, data.leftCargo()) || nativeSlot(level, data.rightCargo()));
+    }
+
+    private static boolean nativeSlot(Level level, String value) {
+        return !value.isEmpty() && RackCargoAssets.get(level, value).visual().display() == null;
     }
 
     @Override
@@ -88,7 +70,7 @@ public final class LuggageRackRenderer implements BlockEntityRenderer<FreePlaceB
 
     @Override
     public boolean shouldRender(FreePlaceBlockEntity be, Vec3 eye) {
-        return be.rackData().hasCargo() && BlockEntityRenderer.super.shouldRender(be, eye);
+        return BlockEntityRenderer.super.shouldRender(be, eye) && needsNative(be);
     }
 
     @Override
@@ -103,82 +85,49 @@ public final class LuggageRackRenderer implements BlockEntityRenderer<FreePlaceB
         pose.pushPose();
         try {
             apply(pose, CustomSceneEmitter.computeFreePlacePose(ORIGIN, be.config()), Vec3.ZERO);
-            renderContents(be.rackData(), pose, buffers, light, be.getLevel());
+            renderContents(be.rackData(), pose, buffers, light, be.getLevel(), false);
         } finally {
             pose.popPose();
         }
     }
 
-    /** Shared by the world, moving carriages, and the iTrains stage. Pose already includes the rack. */
+    /** Preview buffers are independent of the retained world and need both types of item. */
     public static void renderContents(FreePlaceCellData data, PoseStack pose, MultiBufferSource buffers,
                                       int light, Level level) {
+        renderContents(data, pose, buffers, light, level, true);
+    }
+
+    private static void renderContents(FreePlaceCellData data, PoseStack pose, MultiBufferSource buffers,
+                                       int light, Level level, boolean preview) {
         if (level == null || !data.hasCargo()) return;
         var slot = LuggageRack.slot(data.rackProfile());
-        renderSlot(stack(level, data.leftCargo()), true, slot, pose, buffers, light, level);
-        renderSlot(stack(level, data.rightCargo()), false, slot, pose, buffers, light, level);
+        renderSlot(data.leftCargo(), true, slot, pose, buffers, light, level, preview);
+        renderSlot(data.rightCargo(), false, slot, pose, buffers, light, level, preview);
     }
 
-    private static void renderSlot(ItemStack item, boolean left, LuggageRack.Slot slot, PoseStack pose, MultiBufferSource buffers,
-                                   int light, Level level) {
-        if (item.isEmpty()) return;
-        var renderer = Minecraft.getInstance().getItemRenderer();
-        var model = renderer.getModel(item, level, null, 0);
-        // FIXED selects the inventory geometry for tools with a separate in-hand model.
-        boolean inventory = item.is(Items.TRIDENT) || item.is(Items.SPYGLASS);
-        if (FITS.size() >= 512) FITS.clear();
-        Fit fit = inventory ? Fit.SPRITE : FITS.computeIfAbsent(model, Fit::measure);
+    private static void renderSlot(String value, boolean left, LuggageRack.Slot slot, PoseStack pose,
+                                   MultiBufferSource buffers, int light, Level level, boolean preview) {
+        if (value.isEmpty()) return;
+        var entry = RackCargoAssets.get(level, value);
+        var item = entry.stack();
+        var display = entry.visual().display();
+        if (item.isEmpty() || (!preview && display != null)) return;
         pose.pushPose();
         try {
-            pose.translate(LuggageRack.centerX(left), slot.y(), slot.z());
-            pose.mulPose(Axis.XP.rotation((float) slot.tilt()));
-            float scale = (float)(fit.size * slot.size() / LuggageRack.SIZE);
+            var local = entry.visual().fit().pose(slot, left);
+            apply(pose, local, Vec3.ZERO);
+            float scale = (float) local.scale().x();
             pose.scale(scale, scale, scale);
-            pose.translate(-fit.centerX, -fit.bottom, -fit.centerZ);
-            if (fit.flat) pose.mulPose(Axis.XP.rotationDegrees(Fit.TILT));
+            if (display != null) {
+                LuggageRackVisual.drawItem(display.mesh().triangles(), pose, buffers, light);
+                return;
+            }
+            var renderer = Minecraft.getInstance().getItemRenderer();
+            boolean inventory = item.is(Items.TRIDENT) || item.is(Items.SPYGLASS);
             renderer.render(item, inventory ? ItemDisplayContext.FIXED : ItemDisplayContext.NONE,
-                    false, pose, buffers, light, OverlayTexture.NO_OVERLAY, model);
+                    false, pose, buffers, light, OverlayTexture.NO_OVERLAY, renderer.getModel(item, level, null, 0));
         } finally {
             pose.popPose();
-        }
-    }
-
-    /** Align the lowest vertex with the net, including inset blocks, slabs and irregular sprites.
-     * Use the same quad seed as ItemRenderer and measure each baked model only once per reload. */
-    private record Fit(float size, boolean flat, double centerX, double bottom, double centerZ) {
-        static final float TILT = 78;
-        static final Fit SPRITE = new Fit((float) LuggageRack.SIZE, true, 0, -.135, 0);
-        static final Fit CUBE = new Fit((float) LuggageRack.SIZE, false, 0, -.5, 0);
-
-        static Fit measure(BakedModel model) {
-            if (model.isCustomRenderer()) return CUBE;
-            boolean flat = !model.isGui3d();
-            double c = flat ? Math.cos(Math.toRadians(TILT)) : 1;
-            double s = flat ? Math.sin(Math.toRadians(TILT)) : 0;
-            double x0 = Double.POSITIVE_INFINITY, y0 = x0, z0 = x0;
-            double x1 = -x0, y1 = -x0, z1 = -x0;
-            var random = RandomSource.create(42);
-            var faces = Direction.values();
-            for (int i = 0; i <= faces.length; i++) {
-                random.setSeed(42);
-                for (var quad : model.getQuads(null, i == faces.length ? null : faces[i], random)) {
-                    int[] vertices = quad.getVertices();
-                    int stride = vertices.length / 4;
-                    if (stride < 3) continue;
-                    for (int v = 0; v < 4; v++) {
-                        int at = v * stride;
-                        double x = Float.intBitsToFloat(vertices[at]) - .5;
-                        double sourceY = Float.intBitsToFloat(vertices[at + 1]) - .5;
-                        double sourceZ = Float.intBitsToFloat(vertices[at + 2]) - .5;
-                        double y = c * sourceY - s * sourceZ, z = s * sourceY + c * sourceZ;
-                        x0 = Math.min(x0, x); x1 = Math.max(x1, x);
-                        y0 = Math.min(y0, y); y1 = Math.max(y1, y);
-                        z0 = Math.min(z0, z); z1 = Math.max(z1, z);
-                    }
-                }
-            }
-            double extent = Math.max(x1 - x0, Math.max(y1 - y0, z1 - z0));
-            if (!(extent > 0) || !Double.isFinite(extent)) return flat ? SPRITE : CUBE;
-            return new Fit((float) (LuggageRack.SIZE / Math.max(1, extent)), flat, (x0 + x1) / 2, y0, (z0 + z1) / 2);
         }
     }
 
@@ -215,6 +164,7 @@ public final class LuggageRackRenderer implements BlockEntityRenderer<FreePlaceB
             for (var cell : racks) {
                 var state = body.cells().get(cell);
                 if (state == null || !(state.payload().orElse(null) instanceof FreePlaceCellData data) || !data.hasCargo()) continue;
+                if (!needsNative(data, mc.level)) continue;
                 var rack = world.compose(localPose(cell, data));
                 Vec p = rack.transformPoint(new Vec(.5, .65, 1 - data.rackProfile().depth() * .5));
                 if (eye.distanceToSqr(p.x(), p.y(), p.z()) > RANGE * RANGE
@@ -224,7 +174,7 @@ public final class LuggageRackRenderer implements BlockEntityRenderer<FreePlaceB
                 try {
                     apply(pose, rack, eye);
                     int light = LevelRenderer.getLightColor(mc.level, BlockPos.containing(p.x(), p.y(), p.z()));
-                    renderContents(data, pose, buffers, light, mc.level);
+                    renderContents(data, pose, buffers, light, mc.level, false);
                 } finally {
                     pose.popPose();
                 }
@@ -288,7 +238,7 @@ public final class LuggageRackRenderer implements BlockEntityRenderer<FreePlaceB
         if (target == null) return;
         var side = Component.translatable(target.left() ? "hud.hexie.rack.left" : "hud.hexie.rack.right");
         var held = mc.player.getMainHandItem();
-        var stored = stack(mc.level, target.contents());
+        var stored = RackCargoAssets.get(mc.level, target.contents()).stack();
         Component text;
         if (!target.contents().isEmpty() && stored.isEmpty()) text = Component.translatable("hud.hexie.rack.failed");
         else if (held.isEmpty()) text = stored.isEmpty() ? side

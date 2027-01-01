@@ -150,7 +150,8 @@ def layoutChecks = tasks.register('layoutChecks', JavaExec) {
     enableAssertions = true
 }
 tasks.named('test') {
-    exclude '**/LuggageRackItemChecks.class', '**/ProLayoutChecks.class', '**/ITrainsRoofSplitChecks*.class'
+    exclude '**/LuggageRackItemChecks.class', '**/ItemMeshChecks*.class',
+            '**/ProLayoutChecks.class', '**/ITrainsRoofSplitChecks*.class'
     dependsOn rackItemChecks, layoutChecks
 }
 

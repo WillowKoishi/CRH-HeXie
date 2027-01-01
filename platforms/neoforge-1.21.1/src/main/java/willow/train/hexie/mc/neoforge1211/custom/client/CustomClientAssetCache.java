@@ -533,6 +533,11 @@ public final class CustomClientAssetCache {
     private static AssetAvailability renderAssets(java.util.function.Consumer<String> onMissing,
                                                   java.util.function.LongSupplier revision, boolean train) {
         return new AssetAvailability() {
+            @Override public willow.train.hexie.custom.freeplace.LuggageRackDisplay rackItem(String cargo) {
+                return RackCargoAssets.display(cargo);
+            }
+            @Override public long itemModelGeneration() { return RackCargoAssets.generation(); }
+
             @Override public AssetAvailability trackMissing(java.util.function.Consumer<String> missing,
                                                             java.util.function.LongSupplier version) {
                 return renderAssets(missing, version, true);

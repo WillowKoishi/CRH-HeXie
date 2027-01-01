@@ -27,6 +27,7 @@ public final class LuggageRackChecks {
         if (!LuggageRackChecks.class.desiredAssertionStatus()) throw new AssertionError("Enable assertions");
         LuggageRackPlacementChecks.main(args);
         LuggageRackMeshChecks.run();
+        willow.train.hexie.animation.emitter.RackCargoEmitterChecks.run();
         ITrainsRackLayoutTest.main(args);
         willow.train.hexie.itrains.ITrainsCabinLayoutTest.main(args);
         willow.train.hexie.base.space.payload.LayoutMemberChecks.main(args);

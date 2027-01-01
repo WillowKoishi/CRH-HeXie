@@ -7,6 +7,8 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.BlockEntityWithoutLevelRenderer;
 import net.minecraft.client.renderer.MultiBufferSource;
 import net.minecraft.client.renderer.RenderType;
+import net.minecraft.client.renderer.Sheets;
+import net.minecraft.client.renderer.texture.OverlayTexture;
 import net.minecraft.client.resources.model.BakedModel;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.item.ItemDisplayContext;
@@ -76,6 +78,17 @@ public final class LuggageRackVisual implements IClientItemExtensions {
             var texture = first.materialId().equals(LuggageRackMesh.MATERIAL_ID) ? SHELF : texture(first.materialId());
             var type = first.translucent() ? RenderType.entityTranslucent(texture) : RenderType.entityCutoutNoCull(texture);
             emit(triangles, begin, end, buffers.getBuffer(type), pose.last(), light, overlay);
+        }
+    }
+
+    /** Feed the same centred atlas triangles to the native iTrains and carriage flow buffers. */
+    static void drawItem(List<Tri> triangles, PoseStack pose, MultiBufferSource buffers, int light) {
+        for (int begin = 0, end; begin < triangles.size(); begin = end) {
+            boolean translucent = triangles.get(begin).translucent();
+            end = begin + 1;
+            while (end < triangles.size() && triangles.get(end).translucent() == translucent) end++;
+            var layer = translucent ? Sheets.translucentItemSheet() : Sheets.cutoutBlockSheet();
+            emit(triangles, begin, end, buffers.getBuffer(layer), pose.last(), light, OverlayTexture.NO_OVERLAY);
         }
     }
 

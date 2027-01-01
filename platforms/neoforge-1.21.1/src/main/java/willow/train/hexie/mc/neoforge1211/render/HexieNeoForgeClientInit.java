@@ -119,7 +119,9 @@ public final class HexieNeoForgeClientInit {
         LargeBlockEntityUpdates.setClientLevel(() -> Minecraft.getInstance().level);
         NeoForgeSignMetricsProvider.install();
         consumer = new HexieV3NeoForgeRenderConsumer();
-        consumer.attachToRenderer();
+        consumer.attachToRenderer(be ->
+                be instanceof willow.train.hexie.mc.neoforge1211.custom.FreePlaceBlockEntity placed
+                        && willow.train.hexie.mc.neoforge1211.custom.client.LuggageRackRenderer.needsNative(placed));
         HexieCore.renderer().register(consumer);
 
         // Release temporary session and preview resources at logout, independent of chunk events.

@@ -65,7 +65,7 @@ tasks.named('test') {
             'willow/train/hexie/custom/sticker/WindowLeanPathTest.class',
             'willow/train/hexie/custom/sticker/WindowSashMeshTest.class'
     exclude '**/LuggageRackChecks.class', '**/LuggageRackPlacementChecks.class',
-            '**/LuggageRackMeshChecks*.class',
+            '**/LuggageRackMeshChecks*.class', '**/RackCargoEmitterChecks*.class',
             '**/ITrainsRackLayoutTest.class', '**/RackCargoChecks.class',
             '**/ITrainsCabinLayoutTest.class', '**/ITrainsCutawayChecks.class', '**/LayoutMemberChecks.class'
     dependsOn windowChecks, luggageRackChecks

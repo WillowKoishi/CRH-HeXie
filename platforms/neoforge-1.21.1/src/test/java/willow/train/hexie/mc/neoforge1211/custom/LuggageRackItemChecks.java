@@ -177,6 +177,7 @@ public final class LuggageRackItemChecks {
         Bootstrap.bootStrap();
         authoredRack();
         rackVertices();
+        willow.train.hexie.mc.neoforge1211.render.ItemMeshChecks.run();
         var registries = RegistryAccess.fromRegistryOfRegistries(BuiltInRegistries.REGISTRY);
         var sword = new ItemStack(Items.DIAMOND_SWORD);
         sword.set(DataComponents.CUSTOM_NAME, Component.literal("行李架 · 车票"));

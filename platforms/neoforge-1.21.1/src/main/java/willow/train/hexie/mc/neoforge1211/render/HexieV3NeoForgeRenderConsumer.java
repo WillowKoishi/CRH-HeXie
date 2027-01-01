@@ -475,14 +475,14 @@ public final class HexieV3NeoForgeRenderConsumer implements RenderConsumer, Part
      * dynamic ceiling-down lamp delivery, cut-aware shadow caster override, ceiling emitter check,
      * and Channel F block mesh callback.
      */
-    public void attachToRenderer() {
+    public void attachToRenderer(java.util.function.Predicate<Object> needsNativeRenderer) {
         OpeningCutoutController cutouts = HexieClient.cutoutController();
         if (cutouts != null) {
             cutouts.setBlockMeshProvider(compiler::compileSingleWorldBlock);
         }
-        // Wire Sodium BlockEntity fast-skip for all HeXie world BEs (rendered exclusively by HexieRenderEngine),
-        // restoring ~5.5% CPU savings lost when v3 omitted setWorldBlockEntitySkipCheck.
-        ClientRenderState.setWorldBlockEntitySkipCheck(HexieV3NeoForgeRenderConsumer::shouldSkipWorldBlockEntity);
+        // Test per-instance native rendering needs before applying the type-wide Sodium skip cache.
+        ClientRenderState.setWorldBlockEntitySkipCheck(be ->
+                !needsNativeRenderer.test(be) && shouldSkipWorldBlockEntity(be));
         // Unregister HexieClient's unordered vector-surface provider so collectHostFrame runs
         // vectorSurfaces().sync(engine, outPoses, liveGroups) deterministically AFTER all parent groups exist.
         ClientRenderState.unregisterHostProvider(HexieClient.VECTOR_SURFACE_PROVIDER_ID);

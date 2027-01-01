@@ -72,6 +72,7 @@ import willow.train.hexie.custom.CustomSceneEmitter;
 import willow.train.hexie.custom.freeplace.FreePlaceConfig;
 import willow.train.hexie.custom.freeplace.FreePlaceModel;
 import willow.train.hexie.custom.freeplace.LuggageRackMesh;
+import willow.train.hexie.custom.freeplace.LuggageRackDisplay;
 import willow.train.hexie.custom.paint.FreePaintConfigs.OmniConfig;
 import willow.train.hexie.custom.paint.FreePaintConfigs.PanelConfig;
 import willow.train.hexie.custom.paint.FreePaintConfigs.RoofConfig;
@@ -207,6 +208,10 @@ public final class CarriageDynamicVisualEmitter {
         WorkbenchMeshData meshForHash(String hash);
 
         long assetGeneration();
+
+        /** Opaque slot payload. Null leaves the slot to a platform-specific item renderer. */
+        default LuggageRackDisplay rackItem(String cargo) { return null; }
+        default long itemModelGeneration() { return assetGeneration(); }
 
         /** A train may retain its cached geometry until one of its own missing assets arrives. */
         default AssetAvailability trackMissing(java.util.function.Consumer<String> missing,
@@ -692,6 +697,7 @@ public final class CarriageDynamicVisualEmitter {
         final List<String> paintHashes;
         final List<String> wbHashes;
         final List<DynamicCellEntry> nonRigidCells;
+        final RackCargoEmitter cargo;
         private Map<String, DynamicTextureSpec> confirmedTextures;
 
         void queueTextures(AssetAvailability assets, Map<String, DynamicTextureSpec> sink, boolean live) {
@@ -740,6 +746,7 @@ public final class CarriageDynamicVisualEmitter {
             paintHashes = parts.paintReady == null ? List.of() : List.copyOf(parts.paintReady.keySet());
             wbHashes = parts.wbHashes == null ? List.of() : List.copyOf(parts.wbHashes);
             nonRigidCells = List.copyOf(parts.nonRigid);
+            cargo = parts.racks.isEmpty() ? null : new RackCargoEmitter(parts.racks);
         }
     }
 
@@ -1964,6 +1971,9 @@ public final class CarriageDynamicVisualEmitter {
             CachedCarriageRigidBundle rigid = resolveOrBuildRigidBundle(
                     carId, bodyGid, cellIndex, parsedAtt, assets, builder);
             rigid.queueTextures(assets, texSink, tickInterpEnabled);
+            if (rigid.cargo != null) {
+                emitCargo("rack:cargo", RenderPose.IDENTITY, rigid.cargo.carriage(ctx.cells(), assets, builder));
+            }
             if (rigid.stickeredPaintFrame != null) {
                 liveChildren.add(rigid.stickeredPaintGid);
                 builder.addGroup(rigid.stickeredPaintFrame);
@@ -2607,9 +2617,22 @@ public final class CarriageDynamicVisualEmitter {
                     !cfg.hasCustomModel());
         }
 
+        private void emitCargo(String key, RenderPose pose, List<ModelPartRef> parts) {
+            if (parts.isEmpty()) return;
+            long id = ActionGroupId.forMovingPart(carId, key);
+            liveChildren.add(id);
+            builder.addGroup(new ActionGroupFrame(id, bodyGid, attachmentKind(), nextRev(id, parts.hashCode()),
+                    pose, Optional.empty(), parts, InstanceParams.DEFAULT));
+        }
+
         private void emitFreePlace(DynamicCellEntry entry, BlockStateData b) {
             Cell cell = entry.cell();
             String cKey = entry.cellKey();
+            if (b.blockId().equals(FreePlaceModel.LUGGAGE_RACK.blockId())
+                    && b.payload().orElse(null) instanceof FreePlaceCellData data && data.hasCargo()) {
+                var cargo = RackCargoEmitter.world(data, assets, builder);
+                emitCargo("rack:cargo:" + cKey, CustomSceneEmitter.computeFreePlacePose(cell, resolveFreePlaceConfig(b)), cargo);
+            }
             long gid = ActionGroupId.forMovingPart(carId, "fpl:" + cKey);
             liveChildren.add(gid);
             CachedStaticAttachment cached = staticAttachmentCache.get(gid);
@@ -3065,6 +3088,7 @@ public final class CarriageDynamicVisualEmitter {
         private final RenderSubmission.Builder builder;
         private final List<ModelPartRef> rigidParts = new ArrayList<>(32);
         private final List<DynamicCellEntry> nonRigid = new ArrayList<>(12);
+        private final List<Cell> racks = new ArrayList<>();
         private long rigidSig = 17L;
 
         private Set<String> wbHashes;
@@ -3158,6 +3182,7 @@ public final class CarriageDynamicVisualEmitter {
             String geometry = freePlaceGeometry(cfg, builder, assets);
             RenderPose fpPose = CustomSceneEmitter.computeFreePlacePose(cell, cfg);
             boolean rack = cfg.model() == FreePlaceModel.LUGGAGE_RACK;
+            if (rack) racks.add(cell);
             rigidParts.add(ModelPartRef.of(geometry, rack ? LuggageRackMesh.MATERIAL_ID : "atlas:blocks", fpPose));
             rigidSig = rigidSig * 31L + Objects.hash(cell, rack ? geometry : cfg.modelId(), cfg.yaw(), cfg.pitch(), cfg.roll(),
                     cfg.offsetX(), cfg.offsetY(), cfg.offsetZ());
