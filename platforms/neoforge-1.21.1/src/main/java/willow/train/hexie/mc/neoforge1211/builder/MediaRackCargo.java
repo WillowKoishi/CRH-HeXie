@@ -51,7 +51,7 @@ final class MediaRackCargo extends SavedData {
 
     void store(ItemStack stack, StorageMediaRef ref, CrhArchive archive) {
         RackCargo cargo = RackCargo.capture(archive);
-        if (cargo.loads().isEmpty()) return;
+        if (cargo.isEmpty()) return;
         CompoundTag record = new CompoundTag();
         record.putString("Archive", ref.archiveHash().hex());
         ListTag slots = new ListTag();
@@ -66,6 +66,23 @@ final class MediaRackCargo extends SavedData {
             slots.add(slot);
         }
         record.put("Racks", slots);
+        if (!cargo.floorSuitcases().isEmpty()) {
+            ListTag suitcases = new ListTag();
+            for (var sc : cargo.floorSuitcases()) {
+                CompoundTag st = new CompoundTag();
+                st.putInt("Car", sc.carriage());
+                st.putInt("X", sc.cell().x());
+                st.putInt("Y", sc.cell().y());
+                st.putInt("Z", sc.cell().z());
+                st.putString("Style", sc.data().styleId());
+                st.putFloat("Yaw", sc.data().yawDeg());
+                st.putFloat("OffX", sc.data().offsetX());
+                st.putFloat("OffZ", sc.data().offsetZ());
+                st.putString("Item", sc.data().itemBase64());
+                suitcases.add(st);
+            }
+            record.put("FloorSuitcases", suitcases);
+        }
         UUID key = UUID.randomUUID();
         records.put(key.toString(), record);
         setDirty();
@@ -96,8 +113,10 @@ final class MediaRackCargo extends SavedData {
     Claim reserve(ItemStack stack, StorageMediaRef ref) throws IOException {
         if (!hasReceipt(stack)) return new Claim(null, RackCargo.EMPTY);
         String key = key(stack, ref);
-        var slots = records.getCompound(key).getList("Racks", Tag.TAG_COMPOUND);
-        if (slots.isEmpty()) throw new InvalidReceipt();
+        CompoundTag rec = records.getCompound(key);
+        var slots = rec.getList("Racks", Tag.TAG_COMPOUND);
+        var suitcasesTag = rec.getList("FloorSuitcases", Tag.TAG_COMPOUND);
+        if (slots.isEmpty() && suitcasesTag.isEmpty()) throw new InvalidReceipt();
         var loads = new ArrayList<RackCargo.Load>(slots.size());
         for (int i = 0; i < slots.size(); i++) {
             var slot = slots.getCompound(i);
@@ -110,8 +129,24 @@ final class MediaRackCargo extends SavedData {
             var cell = new Cell(slot.getInt("X"), slot.getInt("Y"), slot.getInt("Z"));
             loads.add(new RackCargo.Load(slot.getInt("Car"), cell, slot.getString("Left"), slot.getString("Right")));
         }
+        var floorSuitcases = new ArrayList<RackCargo.FloorSuitcase>(suitcasesTag.size());
+        for (int i = 0; i < suitcasesTag.size(); i++) {
+            var st = suitcasesTag.getCompound(i);
+            if (!st.contains("Car", Tag.TAG_INT) || !st.contains("X", Tag.TAG_INT)
+                    || !st.contains("Y", Tag.TAG_INT) || !st.contains("Z", Tag.TAG_INT)) {
+                throw new InvalidReceipt();
+            }
+            var cell = new Cell(st.getInt("X"), st.getInt("Y"), st.getInt("Z"));
+            var data = new willow.train.hexie.base.space.payload.SuitcaseCellData(
+                    st.getString("Style"),
+                    st.getFloat("Yaw"),
+                    st.getFloat("OffX"),
+                    st.getFloat("OffZ"),
+                    st.getString("Item"));
+            floorSuitcases.add(new RackCargo.FloorSuitcase(st.getInt("Car"), cell, data));
+        }
         reserved.add(key);
-        return new Claim(key, new RackCargo(loads));
+        return new Claim(key, new RackCargo(loads, floorSuitcases));
     }
 
     final class Claim implements AutoCloseable {

@@ -1,14 +1,33 @@
 package willow.train.hexie.custom.freeplace;
 
 import willow.train.hexie.base.math.Quat;
+import willow.train.hexie.base.space.payload.RackProfile;
 import willow.train.hexie.base.spatial.model.Vec;
+import willow.train.hexie.luggage.SuitcaseRackPose;
+import willow.train.hexie.luggage.SuitcaseStyle;
 import willow.train.hexie.render.ProceduralMeshSpec;
 import willow.train.hexie.render.RenderPose;
 
-/** Item vertices are centred on the inventory origin. Measure the actual rotated vertices,
- * not the corners of an enclosing box, so even irregular items rest on the shelf. */
-public record LuggageRackDisplay(ProceduralMeshSpec mesh, Fit fit) {
+/**
+ * Item display descriptor for a luggage rack slot.
+ *
+ * <p>Standard items compile into a {@link ProceduralMeshSpec} and fit via {@link Fit}; suitcases
+ * bypass the 0.359m cube cap and emit their HeXieRenderEngine {@code modelPath} directly in a
+ * flat-lying {@link SuitcaseRackPose} tailored to the shelf's {@link RackProfile}.</p>
+ */
+public record LuggageRackDisplay(
+        ProceduralMeshSpec mesh,
+        Fit fit,
+        String modelPath,
+        SuitcaseStyle suitcaseStyle,
+        SuitcaseRackPose suitcasePose
+) {
     private static final Quat LEAN = Quat.rotationX(Math.toRadians(55));
+
+    /** Backward-compatible 2-arg constructor for procedural item meshes. */
+    public LuggageRackDisplay(ProceduralMeshSpec mesh, Fit fit) {
+        this(mesh, fit, null, null, null);
+    }
 
     public record Fit(Quat rotation, Vec foot, double extent) {
         public RenderPose pose(LuggageRack.Slot slot, boolean left) {
@@ -31,6 +50,22 @@ public record LuggageRackDisplay(ProceduralMeshSpec mesh, Fit fit) {
             bounds.add(tri.cx(), tri.cy(), tri.cz());
         }
         return new LuggageRackDisplay(mesh, bounds.fit());
+    }
+
+    /** Creates a native HeXieRenderEngine model display for a flat-lying suitcase on a luggage rack. */
+    public static LuggageRackDisplay forSuitcase(SuitcaseStyle style, SuitcaseRackPose pose) {
+        return new LuggageRackDisplay(null, CUBE, style.rackFlatModelPath(), style, pose != null ? pose : SuitcaseRackPose.DEFAULT);
+    }
+
+    public boolean isSuitcaseModel() {
+        return modelPath != null && suitcaseStyle != null && suitcasePose != null;
+    }
+
+    public RenderPose resolvePose(RackProfile profile, LuggageRack.Slot slot, boolean left) {
+        if (isSuitcaseModel()) {
+            return suitcasePose.toRackPose(suitcaseStyle, profile != null ? profile : RackProfile.STANDARD, left);
+        }
+        return fit.pose(slot, left);
     }
 
     private static final class Bounds {

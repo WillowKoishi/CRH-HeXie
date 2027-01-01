@@ -84,13 +84,16 @@ public abstract class MixinStructureTemplateStickers {
         hexie$stickerImages = loaded.images();
     }
 
-    /** A repeatable template may copy the rack and its pose, never the inventory. */
+    /** A repeatable template may copy the rack and its pose, never the inventory or floor suitcases. */
     @Unique
     private void hexie$stripRackCargo() {
         for (var palette : palettes) {
             for (var block : palette.blocks()) {
                 if (block.nbt() != null && block.state().getBlock() instanceof FreePlaceBlock) {
                     FreePlaceNbtCodec.stripCargo(block.nbt());
+                } else if (block.nbt() != null
+                        && block.state().getBlock() instanceof willow.train.hexie.mc.neoforge1211.luggage.SuitcaseBlock) {
+                    block.nbt().remove(willow.train.hexie.mc.neoforge1211.luggage.SuitcaseBlockEntity.KEY_ITEM);
                 }
             }
         }

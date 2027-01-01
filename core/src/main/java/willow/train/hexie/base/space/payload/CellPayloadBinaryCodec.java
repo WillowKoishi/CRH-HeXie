@@ -143,6 +143,8 @@ public final class CellPayloadBinaryCodec {
             writeWorkbenchCollider(out, wc);
         } else if (payload instanceof StationDeviceCellData sd) {
             writeStationDevice(out, sd);
+        } else if (payload instanceof SuitcaseCellData sc) {
+            writeSuitcase(out, sc);
         } else if (payload instanceof OpaqueNbtFallback o) {
             writeOpaqueNbt(out, o);
         } else {
@@ -200,6 +202,7 @@ public final class CellPayloadBinaryCodec {
             case CellPayload.TAG_MODEL_WORKBENCH -> readModelWorkbench(in);
             case CellPayload.TAG_WORKBENCH_COLLIDER -> readWorkbenchCollider(in);
             case CellPayload.TAG_STATION_DEVICE -> readStationDevice(in);
+            case CellPayload.TAG_SUITCASE -> readSuitcase(in);
             case CellPayload.TAG_OPAQUE_NBT -> readOpaqueNbt(in);
             default -> throw new IOException("Unknown CellPayload tag: 0x" + Integer.toHexString(tag));
         };
@@ -1181,6 +1184,27 @@ public final class CellPayloadBinaryCodec {
         DeviceKind kind = readEnumUnchecked(in, DeviceKind.class, "DeviceKind");
         return new StationDeviceCellData(
                 kind, in.readInt(), in.readBoolean(), in.readBoolean(), in.readFloat(), readUtf(in, 1024));
+    }
+
+    // -------------------------------------------------------------------------
+    // 0x13 SuitcaseCellData
+    // -------------------------------------------------------------------------
+
+    private static void writeSuitcase(DataOutput out, SuitcaseCellData sc) throws IOException {
+        writeUtf(out, sc.styleId(), SuitcaseCellData.MAX_STYLE_ID_LENGTH);
+        out.writeFloat(sc.yawDeg());
+        out.writeFloat(sc.offsetX());
+        out.writeFloat(sc.offsetZ());
+        writeUtf(out, sc.itemBase64(), SuitcaseCellData.MAX_ITEM_LENGTH);
+    }
+
+    private static SuitcaseCellData readSuitcase(DataInput in) throws IOException {
+        String styleId = readUtf(in, SuitcaseCellData.MAX_STYLE_ID_LENGTH);
+        float yaw = in.readFloat();
+        float ox = in.readFloat();
+        float oz = in.readFloat();
+        String itemBase64 = readUtf(in, SuitcaseCellData.MAX_ITEM_LENGTH);
+        return new SuitcaseCellData(styleId, yaw, ox, oz, itemBase64);
     }
 
     // -------------------------------------------------------------------------

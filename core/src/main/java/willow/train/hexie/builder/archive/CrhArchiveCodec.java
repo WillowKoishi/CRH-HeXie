@@ -845,7 +845,11 @@ public final class CrhArchiveCodec {
     }
 
     // Both the main palette and the custom participant's copy are reusable blueprints. Normalize
-    // before deduplication so neither item data nor slot occupancy changes the exported palette.
+    // before deduplication so neither item data, slot occupancy, nor floor suitcases change the exported palette.
+    private static boolean strippedFromBlueprint(BlockStateData state) {
+        return state != null && willow.train.hexie.builder.carrier.RackCargo.isFloorSuitcase(state);
+    }
+
     private static BlockStateData blueprintState(BlockStateData state) {
         return state.payload().orElse(null) instanceof FreePlaceCellData rack && rack.hasCargo()
                 ? state.withPayload(rack.withCargo("", "")) : state;
@@ -855,7 +859,10 @@ public final class CrhArchiveCodec {
             throws IOException {
         List<BlockStateData> palette = new ArrayList<>(Math.min(blocks.size(), INITIAL_COLLECTION_CAP));
         Map<BlockStateData, Integer> paletteIndex = new LinkedHashMap<>(Math.min(blocks.size(), INITIAL_COLLECTION_CAP));
+        int keptCount = 0;
         for (BlockStateData state : blocks.values()) {
+            if (strippedFromBlueprint(state)) continue;
+            keptCount++;
             paletteIndex.computeIfAbsent(blueprintState(state), s -> {
                 int idx = palette.size();
                 palette.add(s);
@@ -878,8 +885,9 @@ public final class CrhArchiveCodec {
             CellPayloadBinaryCodec.writeOptional(out, s.payload());
         }
 
-        out.writeInt(blocks.size());
+        out.writeInt(keptCount);
         for (Map.Entry<Cell, BlockStateData> e : blocks.entrySet()) {
+            if (strippedFromBlueprint(e.getValue())) continue;
             Cell c = e.getKey();
             out.writeInt(c.x());
             out.writeInt(c.y());
@@ -985,6 +993,9 @@ public final class CrhArchiveCodec {
         CellPayload payload = CellPayloadBinaryCodec.read(in);
         if (payload instanceof FreePlaceCellData rack && rack.hasCargo()) {
             throw new IOException("Blueprints cannot supply luggage rack contents");
+        }
+        if (payload instanceof willow.train.hexie.base.space.payload.SuitcaseCellData) {
+            throw new IOException("Blueprints cannot supply floor suitcase contents");
         }
         return Optional.of(payload);
     }

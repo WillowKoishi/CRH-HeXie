@@ -274,6 +274,9 @@ public final class HexieNeoForgeClientInit {
         for (String modelPath : willow.train.hexie.traincontrol.omniconsole.OmniConsoleCatalog.allRequiredModelPaths()) {
             registerStandalonePath(modelPath);
         }
+        for (String modelPath : willow.train.hexie.luggage.SuitcaseCatalog.allRequiredModelPaths()) {
+            registerStandalonePath(modelPath);
+        }
         for (ResourceLocation loc : consumer.compiler().standaloneModels()) {
             event.register(ModelResourceLocation.standalone(loc));
         }

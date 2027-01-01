@@ -1,0 +1,88 @@
+{
+  "credit": "Adapted from lead_beyond/suitcase_0.json for HeXie Suitcase System",
+  "texture_size": [32, 32],
+  "textures": {
+    "0": "hexie:block/lead_beyond/suitcase_0_1",
+    "particle": "hexie:block/lead_beyond/suitcase_0_1"
+  },
+  "elements": [
+    {
+      "name": "body_shell",
+      "from": [4.5, 0.8, 6.2],
+      "to": [11.5, 9.2, 9.8],
+      "faces": {
+        "north": {"uv": [0, 0, 3.5, 4], "texture": "#0"},
+        "south": {"uv": [3.5, 0, 7, 4], "texture": "#0"},
+        "east": {"uv": [4, 4, 8, 5.5], "rotation": 90, "texture": "#0"},
+        "west": {"uv": [0, 4, 4, 5.5], "rotation": 270, "texture": "#0"},
+        "up": {"uv": [3.5, 5.5, 7, 7], "texture": "#0"},
+        "down": {"uv": [0, 5.5, 3.5, 7], "texture": "#0"}
+      }
+    },
+    {
+      "name": "top_carry_handle",
+      "from": [6.1, 9.2, 7.65],
+      "to": [9.9, 9.7, 8.35],
+      "faces": {
+        "north": {"uv": [0, 7, 2.375, 7.25], "texture": "#0"},
+        "south": {"uv": [7, 0, 9.375, 0.25], "texture": "#0"},
+        "east": {"uv": [3.5, 7, 3.75, 7.25], "texture": "#0"},
+        "west": {"uv": [7, 3.5, 7.25, 3.75], "texture": "#0"},
+        "up": {"uv": [9.375, 0.75, 7, 0.5], "texture": "#0"},
+        "down": {"uv": [9.375, 1, 7, 1.25], "texture": "#0"}
+      }
+    },
+    {
+      "name": "wheel_front_left",
+      "from": [4.6, 0.0, 6.3],
+      "to": [5.4, 0.8, 7.1],
+      "faces": {
+        "north": {"uv": [2.5, 7, 2.875, 7.25], "texture": "#0"},
+        "south": {"uv": [3, 7, 3.375, 7.25], "texture": "#0"},
+        "east": {"uv": [7, 2.5, 7.375, 2.75], "texture": "#0"},
+        "west": {"uv": [7, 3, 7.375, 3.25], "texture": "#0"},
+        "up": {"uv": [7.375, 1.875, 7, 1.5], "texture": "#0"},
+        "down": {"uv": [7.375, 2, 7, 2.375], "texture": "#0"}
+      }
+    },
+    {
+      "name": "wheel_front_right",
+      "from": [10.6, 0.0, 6.3],
+      "to": [11.4, 0.8, 7.1],
+      "faces": {
+        "north": {"uv": [2.5, 7, 2.875, 7.25], "texture": "#0"},
+        "south": {"uv": [3, 7, 3.375, 7.25], "texture": "#0"},
+        "east": {"uv": [7, 2.5, 7.375, 2.75], "texture": "#0"},
+        "west": {"uv": [7, 3, 7.375, 3.25], "texture": "#0"},
+        "up": {"uv": [7.375, 1.875, 7, 1.5], "texture": "#0"},
+        "down": {"uv": [7.375, 2, 7, 2.375], "texture": "#0"}
+      }
+    },
+    {
+      "name": "wheel_back_left",
+      "from": [4.6, 0.0, 8.9],
+      "to": [5.4, 0.8, 9.7],
+      "faces": {
+        "north": {"uv": [2.5, 7, 2.875, 7.25], "texture": "#0"},
+        "south": {"uv": [3, 7, 3.375, 7.25], "texture": "#0"},
+        "east": {"uv": [7, 2.5, 7.375, 2.75], "texture": "#0"},
+        "west": {"uv": [7, 3, 7.375, 3.25], "texture": "#0"},
+        "up": {"uv": [7.375, 1.875, 7, 1.5], "texture": "#0"},
+        "down": {"uv": [7.375, 2, 7, 2.375], "texture": "#0"}
+      }
+    },
+    {
+      "name": "wheel_back_right",
+      "from": [10.6, 0.0, 8.9],
+      "to": [11.4, 0.8, 9.7],
+      "faces": {
+        "north": {"uv": [2.5, 7, 2.875, 7.25], "texture": "#0"},
+        "south": {"uv": [3, 7, 3.375, 7.25], "texture": "#0"},
+        "east": {"uv": [7, 2.5, 7.375, 2.75], "texture": "#0"},
+        "west": {"uv": [7, 3, 7.375, 3.25], "texture": "#0"},
+        "up": {"uv": [7.375, 1.875, 7, 1.5], "texture": "#0"},
+        "down": {"uv": [7.375, 2, 7, 2.375], "texture": "#0"}
+      }
+    }
+  ]
+}

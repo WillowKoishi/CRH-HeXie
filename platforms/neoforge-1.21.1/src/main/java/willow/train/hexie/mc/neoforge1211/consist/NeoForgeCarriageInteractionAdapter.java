@@ -88,6 +88,7 @@ public final class NeoForgeCarriageInteractionAdapter {
                 isYz ? buildYzOccupied(player, seats) : null, -1, isFp ? buildFreePlaceSlots(st, msg.localCell(), seats) : List.of(),
                 player.serverLevel().getGameTime(), (dim, from, to) -> isObstructed(player, dim, from, to));
         InteractOutcome outcome = engineFor(sim).interact(req, (target, block) -> {
+            if (willow.train.hexie.mc.neoforge1211.luggage.SuitcaseCarriageInteraction.useCarriage(player, target, msg, block)) return true;
             if (willow.train.hexie.mc.neoforge1211.custom.LuggageRackInteraction.useCarriage(player, target, msg, block)) return true;
             for (ExternalInteractionHandler handler : EXTERNAL_HANDLERS) {
                 if (handler.handle(player, sim, target, msg, block)) return true;
@@ -97,7 +98,13 @@ public final class NeoForgeCarriageInteractionAdapter {
         applyOutcome(player, sim, space, msg, baseRev, preAdapter, outcome);
     }
     public static void onPlayerLoggedOut(UUID playerId) { if (engine != null) engine.clearPlayerState(playerId); }
-    public static void clearState() { MovingBlockInteractions.clear(); if (engine != null) engine.clearAll(); engine = null; boundWorld = null; }
+    public static void clearState() {
+        MovingBlockInteractions.clear();
+        willow.train.hexie.mc.neoforge1211.luggage.SuitcaseCarriageInteraction.clearState();
+        if (engine != null) engine.clearAll();
+        engine = null;
+        boundWorld = null;
+    }
     private static CarriageInteractionEngine engineFor(TrainSimulationWorld sim) {
         if (boundWorld == sim && engine != null) return engine;
         boundWorld = sim;

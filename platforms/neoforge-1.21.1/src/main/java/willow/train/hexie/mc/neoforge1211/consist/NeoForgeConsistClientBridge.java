@@ -450,7 +450,7 @@ public final class NeoForgeConsistClientBridge {
         var after = BODY_CACHE.body(carId).orElse(null);
         if (after == null || before == null || before.contentRevision() == after.contentRevision()) return;
         boolean sameLayout = before.layout() == after.layout();
-        boolean changedBlocks = !sameLayout && patch.changes().stream().anyMatch(change -> {
+        boolean changedBlocks = patch.changes().stream().anyMatch(change -> {
             var old = before.cells().get(change.cell());
             return old == null || change.block().isEmpty() || !old.blockId().equals(change.block().get().blockId());
         });
@@ -1576,6 +1576,7 @@ public final class NeoForgeConsistClientBridge {
                 || "free_place".equals(path)
                 || "free_place_soft_seat".equals(path)
                 || "free_place_luggage_rack".equals(path)
+                || "suitcase".equals(path)
                 || "original_color_window_25z_level".equals(path)) {
             return true;
         }

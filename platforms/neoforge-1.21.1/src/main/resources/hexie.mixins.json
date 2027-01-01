@@ -45,7 +45,9 @@
     "MixinSodiumChunkVertexConsumer",
     "MixinClientLevelChunkEvents",
     "MixinClientLevelBlockUpdate",
-    "MixinClientPacketListenerBeSync"
+    "MixinClientPacketListenerBeSync",
+    "MixinSuitcasePlayerModel",
+    "MixinSuitcaseItemInHandLayer"
   ],
   "injectors": {
     "defaultRequire": 1

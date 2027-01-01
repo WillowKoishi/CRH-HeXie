@@ -26,6 +26,7 @@ public sealed interface CellPayload permits
         ModelWorkbenchCellData,
         WorkbenchColliderCellData,
         StationDeviceCellData,
+        SuitcaseCellData,
         OpaqueNbtFallback {
 
     int TAG_BOGEY = 0x01;
@@ -46,6 +47,7 @@ public sealed interface CellPayload permits
     int TAG_LOADED_RACK = 0x10;
     int TAG_LINKED_FREE_PLACE = 0x11;
     int TAG_PROFILED_RACK = 0x12;
+    int TAG_SUITCASE = 0x13;
 
     /** Binary wire/storage discriminant tag for {@link CellPayloadBinaryCodec}. */
     int typeTag();

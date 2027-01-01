@@ -31,6 +31,9 @@ import willow.train.hexie.mc.neoforge1211.omniconsole.OmniConsoleBlock;
 import willow.train.hexie.mc.neoforge1211.omniconsole.OmniConsoleBlockEntity;
 import willow.train.hexie.mc.neoforge1211.omniconsole.OmniConsoleItem;
 import willow.train.hexie.mc.neoforge1211.itrains.ITrainsItem;
+import willow.train.hexie.mc.neoforge1211.luggage.SuitcaseBlock;
+import willow.train.hexie.mc.neoforge1211.luggage.SuitcaseBlockEntity;
+import willow.train.hexie.mc.neoforge1211.luggage.SuitcaseItem;
 
 /**
  * Pure-V3 MC 1.21.1 NeoForge registry for Z9 Custom (FreePaint, FreeSticker, FreePlace, ModelWorkbench)
@@ -78,6 +81,10 @@ public final class NeoForgeCustomRegistries {
             "omni_console", () -> new OmniConsoleBlock(BlockBehaviour.Properties.of()
                     .mapColor(MapColor.METAL).strength(2.0f, 6.0f).sound(SoundType.METAL).noOcclusion().dynamicShape().forceSolidOn()));
 
+    public static final DeferredBlock<SuitcaseBlock> SUITCASE = BLOCKS.register(
+            "suitcase", () -> new SuitcaseBlock(BlockBehaviour.Properties.of()
+                    .mapColor(MapColor.COLOR_BLUE).strength(0.8f, 2.0f).sound(SoundType.WOOD).noOcclusion().noCollission().dynamicShape()));
+
     // ---- Z9 + Z0-iTrains Items ----
 
     public static final DeferredItem<FreePlaceItem> FREE_PLACE_ITEM = ITEMS.register(
@@ -104,6 +111,9 @@ public final class NeoForgeCustomRegistries {
 
     public static final DeferredItem<OmniConsoleItem> OMNI_CONSOLE_ITEM = ITEMS.register(
             "omni_console", () -> new OmniConsoleItem(OMNI_CONSOLE.get(), new Item.Properties()));
+
+    public static final DeferredItem<SuitcaseItem> SUITCASE_ITEM = ITEMS.register(
+            "suitcase", () -> new SuitcaseItem(SUITCASE.get(), new Item.Properties().stacksTo(1)));
 
     public static final DeferredItem<FreePaintBrushItem> FREE_PAINT_BRUSH = ITEMS.register(
             "free_paint_brush", () -> new FreePaintBrushItem(new Item.Properties().stacksTo(1)));
@@ -188,6 +198,10 @@ public final class NeoForgeCustomRegistries {
     public static final DeferredHolder<BlockEntityType<?>, BlockEntityType<OmniConsoleBlockEntity>> OMNI_CONSOLE_BE =
             BLOCK_ENTITIES.register("omni_console", () -> BlockEntityType.Builder.of(
                     OmniConsoleBlockEntity::new, OMNI_CONSOLE.get()).build(null));
+
+    public static final DeferredHolder<BlockEntityType<?>, BlockEntityType<SuitcaseBlockEntity>> SUITCASE_BE =
+            BLOCK_ENTITIES.register("suitcase", () -> BlockEntityType.Builder.of(
+                    SuitcaseBlockEntity::new, SUITCASE.get()).build(null));
 
     private NeoForgeCustomRegistries() {}
 

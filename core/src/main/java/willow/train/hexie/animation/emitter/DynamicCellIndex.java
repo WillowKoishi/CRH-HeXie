@@ -212,7 +212,7 @@ record DynamicCellIndex(
                 || isObjEndFacePath(path) || isStandaloneCouplerPath(path) || EndFaceDeformEmitter.isSupportedEndFace(path)
                 || "crh1a_head".equals(path) || "cr200j_front".equals(path) || "ss7d_head".equals(path)
                 || willow.train.hexie.traincontrol.cab.DrivingConsoleVisualEmitter.isConsoleBlockPath(path) || "crh2a_head".equals(path) || "crh2a_physical_head".equals(path)
-                || "model_workbench".equals(path) || "articulated_seat".equals(path) || isPaint(path) || isFreePlaceBlock(state)
+                || "model_workbench".equals(path) || "articulated_seat".equals(path) || "suitcase".equals(path) || isPaint(path) || isFreePlaceBlock(state)
                 || "laquered_board_block".equals(path)
                 || "laquered_board".equals(path)
                 || path.contains("lacquered_board")

@@ -37,6 +37,7 @@ public final class CustomClientInit {
         installed = true;
 
         FreePaintBrush.install();
+        willow.train.hexie.mc.neoforge1211.luggage.client.SuitcaseHeldClientRenderer.install();
         installEditors();
         installITrains();
         installAssetReceivers();

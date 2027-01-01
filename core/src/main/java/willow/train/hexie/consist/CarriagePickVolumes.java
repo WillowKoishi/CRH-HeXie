@@ -18,6 +18,7 @@ import willow.train.hexie.base.space.payload.CouplerCellData;
 import willow.train.hexie.base.space.payload.DoorCellData;
 import willow.train.hexie.base.space.payload.FreePaintOmniCellData;
 import willow.train.hexie.base.space.payload.FreePlaceCellData;
+import willow.train.hexie.base.space.payload.SuitcaseCellData;
 import willow.train.hexie.custom.freeplace.FreePlaceConfig;
 import willow.train.hexie.custom.freeplace.LuggageRack;
 import willow.train.hexie.base.space.payload.ModelWorkbenchCellData;
@@ -437,6 +438,10 @@ public final class CarriagePickVolumes {
                     addTranslated(out, cell, PickSubPart.DEFAULT, pose.selectionBounds(), true);
                     if (!data.leftCargo().isEmpty()) addTranslated(out, cell, PickSubPart.DEFAULT, LuggageRack.itemBounds(pose, true), true);
                     if (!data.rightCargo().isEmpty()) addTranslated(out, cell, PickSubPart.DEFAULT, LuggageRack.itemBounds(pose, false), true);
+                }
+                case "suitcase" -> {
+                    SuitcaseCellData data = state.payloadAs(SuitcaseCellData.class).orElse(SuitcaseCellData.DEFAULT);
+                    addTranslated(out, cell, PickSubPart.DEFAULT, data.selectionBounds(), true);
                 }
                 case "free_paint_omni" -> {
                     // Selectable even with collision disabled.

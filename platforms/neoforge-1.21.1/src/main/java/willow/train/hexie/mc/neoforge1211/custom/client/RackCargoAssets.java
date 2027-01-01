@@ -75,6 +75,13 @@ final class RackCargoAssets {
     }
 
     private static Visual prepare(ItemStack stack, BakedModel model) {
+        if (willow.train.hexie.mc.neoforge1211.luggage.SuitcaseDataComponents.isSuitcase(stack)) {
+            var style = willow.train.hexie.mc.neoforge1211.luggage.SuitcaseDataComponents.style(stack);
+            var pose = willow.train.hexie.mc.neoforge1211.luggage.SuitcaseDataComponents.rackPose(stack)
+                    .orElse(willow.train.hexie.luggage.SuitcaseRackPose.DEFAULT);
+            var display = LuggageRackDisplay.forSuitcase(style, pose);
+            return new Visual(display, LuggageRackDisplay.CUBE);
+        }
         try {
             var compiled = NeoForgeItemMeshCompiler.compile(stack, model);
             if (compiled != null) {

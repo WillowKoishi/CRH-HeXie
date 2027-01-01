@@ -438,5 +438,9 @@
   "block.hexie.omni_console": "万象操作台",
   "item.hexie.omni_console": "万象操作台",
   "gui.hexie.omni_console.title": "万象操作台",
-  "gui.hexie.omni_console.create_freq.title": "机械动力无线频率"
+  "gui.hexie.omni_console.create_freq.title": "机械动力无线频率",
+  "block.hexie.suitcase": "拉杆行李箱",
+  "item.hexie.suitcase": "拉杆行李箱",
+  "tooltip.hexie.suitcase.slots": "已装入 %d / %d 格",
+  "tooltip.hexie.suitcase.hint": "Shift+右键地面/车厢放置后打开 · 对行李架右键平躺上架"
 }

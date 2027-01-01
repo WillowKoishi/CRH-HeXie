@@ -8,6 +8,7 @@ import java.util.function.Consumer;
 import willow.train.hexie.animation.emitter.CarriageDynamicVisualEmitter.AssetAvailability;
 import willow.train.hexie.base.space.BlockStateData;
 import willow.train.hexie.base.space.payload.FreePlaceCellData;
+import willow.train.hexie.base.space.payload.RackProfile;
 import willow.train.hexie.base.spatial.model.Cell;
 import willow.train.hexie.custom.CustomSceneEmitter;
 import willow.train.hexie.custom.freeplace.FreePlaceConfig;
@@ -64,18 +65,26 @@ final class RackCargoEmitter {
 
     private static void append(List<ModelPartRef> parts, FreePlaceCellData data, RenderPose pose,
                                AssetAvailability assets, Consumer<ProceduralMeshSpec> sink) {
-        var slot = LuggageRack.slot(data.rackProfile());
-        add(parts, data.leftCargo(), slot, true, pose, assets, sink);
-        add(parts, data.rightCargo(), slot, false, pose, assets, sink);
+        RackProfile profile = data.rackProfile();
+        var slot = LuggageRack.slot(profile);
+        add(parts, data.leftCargo(), profile, slot, true, pose, assets, sink);
+        add(parts, data.rightCargo(), profile, slot, false, pose, assets, sink);
     }
 
-    private static void add(List<ModelPartRef> parts, String cargo, LuggageRack.Slot slot, boolean left,
-                            RenderPose pose, AssetAvailability assets, Consumer<ProceduralMeshSpec> sink) {
+    private static void add(List<ModelPartRef> parts, String cargo, RackProfile profile, LuggageRack.Slot slot,
+                            boolean left, RenderPose pose, AssetAvailability assets,
+                            Consumer<ProceduralMeshSpec> sink) {
         if (cargo.isEmpty()) return;
         var display = assets.rackItem(cargo);
         if (display == null) return;
+        RenderPose localPose = display.resolvePose(profile, slot, left);
+        if (display.isSuitcaseModel()) {
+            parts.add(ModelPartRef.of(display.modelPath(), "cutout", pose.compose(localPose)));
+            return;
+        }
         var mesh = display.mesh();
-        parts.add(ModelPartRef.of(mesh.geometryId(), "atlas:blocks", pose.compose(display.fit().pose(slot, left))));
+        if (mesh == null) return;
+        parts.add(ModelPartRef.of(mesh.geometryId(), "atlas:blocks", pose.compose(localPose)));
         sink.accept(mesh);
     }
 

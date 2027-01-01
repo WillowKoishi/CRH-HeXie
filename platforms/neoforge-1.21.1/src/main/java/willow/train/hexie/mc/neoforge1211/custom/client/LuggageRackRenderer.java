@@ -112,6 +112,7 @@ public final class LuggageRackRenderer implements BlockEntityRenderer<FreePlaceB
         var item = entry.stack();
         var display = entry.visual().display();
         if (item.isEmpty() || (!preview && display != null)) return;
+        if (display != null && display.isSuitcaseModel()) return;
         pose.pushPose();
         try {
             var local = entry.visual().fit().pose(slot, left);
@@ -239,6 +240,10 @@ public final class LuggageRackRenderer implements BlockEntityRenderer<FreePlaceB
         var side = Component.translatable(target.left() ? "hud.hexie.rack.left" : "hud.hexie.rack.right");
         var held = mc.player.getMainHandItem();
         var stored = RackCargoAssets.get(mc.level, target.contents()).stack();
+        if (held.isEmpty() && stored.isEmpty()
+                && willow.train.hexie.mc.neoforge1211.luggage.SuitcaseDataComponents.isSuitcase(mc.player.getOffhandItem())) {
+            held = mc.player.getOffhandItem();
+        }
         Component text;
         if (!target.contents().isEmpty() && stored.isEmpty()) text = Component.translatable("hud.hexie.rack.failed");
         else if (held.isEmpty()) text = stored.isEmpty() ? side

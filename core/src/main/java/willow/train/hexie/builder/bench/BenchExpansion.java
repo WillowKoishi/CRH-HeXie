@@ -109,8 +109,9 @@ final class BenchExpansion {
                 BlockSpace tracked = tx.trackedSpace();
                 if (overwrite) {
                     for (Cell cell : all.keySet()) {
-                        if (RackCargo.occupied(tracked.getBlock(cell))) {
-                            throw new IllegalStateException("Empty the luggage rack before overwriting it at " + cell);
+                        if (RackCargo.occupied(tracked.getBlock(cell))
+                                || RackCargo.isFloorSuitcase(tracked.getBlock(cell))) {
+                            throw new IllegalStateException("Empty the luggage before overwriting it at " + cell);
                         }
                         for (AttachmentData att : List.copyOf(tracked.attachmentsAt(cell))) {
                             tracked.removeAttachment(att.attachmentId());
@@ -123,7 +124,7 @@ final class BenchExpansion {
                             tracked, volume.origin, volume.steps, tx.mode(), true);
                     participants.expandAll(context, sections);
                 }
-                cargo.restore(0, 1, tracked, volume::world);
+                cargo.restore(0, 1, tracked, volume::world, volume.steps);
             });
         }
     }

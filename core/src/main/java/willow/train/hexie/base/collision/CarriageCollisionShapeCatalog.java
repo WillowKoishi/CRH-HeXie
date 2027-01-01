@@ -655,7 +655,7 @@ public final class CarriageCollisionShapeCatalog {
             case "carriage25b_roof_vent_c" -> Optional.of(equipmentCollision(state, cell, ROOF_VENT_C_BOUNDS));
             case "model_workbench" -> Optional.of(resolveModelWorkbenchCollision(state, cell));
             case "model_workbench_collider" -> Optional.of(resolveWorkbenchColliderCollision(state, cell));
-            case "crh2a_physical_head_bogey" -> Optional.of(List.of());
+            case "crh2a_physical_head_bogey", "suitcase" -> Optional.of(List.of());
             default -> {
                 if (BOGEY_BLOCK_PATHS.contains(path)) yield Optional.of(resolveBogeyCollision(state, cell));
                 List<AABB> boxes = hexieBoxes(state, forPlayer);

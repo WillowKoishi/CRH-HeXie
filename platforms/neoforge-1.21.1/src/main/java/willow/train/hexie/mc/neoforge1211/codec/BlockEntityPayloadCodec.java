@@ -99,6 +99,7 @@ public final class BlockEntityPayloadCodec {
     public static final BlockId BE_DRIVING_CONSOLE = BlockId.hexie("driving_console");
     public static final BlockId BE_OMNI_CONSOLE = BlockId.hexie("omni_console");
     public static final BlockId BE_LEGACY_CUSTOM_DRIVING_CONSOLE = BlockId.hexie("custom_driving_console");
+    public static final BlockId BE_SUITCASE = BlockId.hexie("suitcase");
 
     public static final BlockId BE_CARRIAGE_TYPE_SIGN = BlockId.hexie("carriage_type_sign");
     public static final BlockId BE_CARRIAGE_NO_SIGN = BlockId.hexie("carriage_no_sign");
@@ -1012,6 +1013,41 @@ public final class BlockEntityPayloadCodec {
         registerSubCodec(BE_OMNI_CONSOLE, OmniConsoleCellData.class, omniConsoleCodec);
         registerSubCodec(BE_LEGACY_CUSTOM_DRIVING_CONSOLE, null, omniConsoleCodec);
 
+        registerSubCodec(BE_SUITCASE, willow.train.hexie.base.space.payload.SuitcaseCellData.class,
+                new PayloadSubCodec<>() {
+                    @Override
+                    public willow.train.hexie.base.space.payload.SuitcaseCellData readLive(
+                            BlockEntity entity, HolderLookup.Provider registries) {
+                        if (entity instanceof willow.train.hexie.mc.neoforge1211.luggage.SuitcaseBlockEntity sc) {
+                            return sc.cellData();
+                        }
+                        return PayloadSubCodec.super.readLive(entity, registries);
+                    }
+
+                    @Override
+                    public willow.train.hexie.base.space.payload.SuitcaseCellData read(
+                            CompoundTag tag, @Nullable BlockState state, @Nullable BlockPos pos) {
+                        return new willow.train.hexie.base.space.payload.SuitcaseCellData(
+                                tag.getString(willow.train.hexie.mc.neoforge1211.luggage.SuitcaseBlockEntity.KEY_STYLE),
+                                tag.getFloat(willow.train.hexie.mc.neoforge1211.luggage.SuitcaseBlockEntity.KEY_YAW),
+                                tag.getFloat(willow.train.hexie.mc.neoforge1211.luggage.SuitcaseBlockEntity.KEY_OX),
+                                tag.getFloat(willow.train.hexie.mc.neoforge1211.luggage.SuitcaseBlockEntity.KEY_OZ),
+                                tag.getString(willow.train.hexie.mc.neoforge1211.luggage.SuitcaseBlockEntity.KEY_ITEM));
+                    }
+
+                    @Override
+                    public void write(CompoundTag target, willow.train.hexie.base.space.payload.SuitcaseCellData payload,
+                                      @Nullable BlockState state, @Nullable BlockPos pos) {
+                        target.putString(willow.train.hexie.mc.neoforge1211.luggage.SuitcaseBlockEntity.KEY_STYLE, payload.styleId());
+                        target.putFloat(willow.train.hexie.mc.neoforge1211.luggage.SuitcaseBlockEntity.KEY_YAW, payload.yawDeg());
+                        target.putFloat(willow.train.hexie.mc.neoforge1211.luggage.SuitcaseBlockEntity.KEY_OX, payload.offsetX());
+                        target.putFloat(willow.train.hexie.mc.neoforge1211.luggage.SuitcaseBlockEntity.KEY_OZ, payload.offsetZ());
+                        if (!payload.itemBase64().isEmpty()) {
+                            target.putString(willow.train.hexie.mc.neoforge1211.luggage.SuitcaseBlockEntity.KEY_ITEM, payload.itemBase64());
+                        }
+                    }
+                });
+
         registerSubCodec(BE_CARRIAGE_TYPE_SIGN, SignageCellData.CarriageTypeSign.class,
                 new TagCodec<>(SignageNbtCodec::readCarriageTypeSignCellData, SignageNbtCodec::writeCarriageTypeSign));
         registerSubCodec(BE_CARRIAGE_NO_SIGN, SignageCellData.CarriageNoSign.class,
@@ -1114,6 +1150,7 @@ public final class BlockEntityPayloadCodec {
         registerBlockAlias(BlockId.hexie("crh2a_nonstandard_driving_console"), BE_DRIVING_CONSOLE);
         registerBlockAlias(BlockId.hexie("omni_console"), BE_OMNI_CONSOLE);
         registerBlockAlias(BlockId.hexie("custom_driving_console"), BE_OMNI_CONSOLE);
+        registerBlockAlias(BlockId.hexie("suitcase"), BE_SUITCASE);
         registerBlockAlias(BlockId.hexie("general_janney_coupler"), BE_COUPLER);
         registerBlockAlias(BlockId.hexie("scharfenberg_coupler"), BE_COUPLER);
         registerBlockAlias(BlockId.hexie("crh2a_auto_coupler"), BE_COUPLER);

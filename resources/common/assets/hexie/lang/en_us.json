@@ -438,5 +438,9 @@
   "block.hexie.omni_console": "Omni Console",
   "item.hexie.omni_console": "Omni Console",
   "gui.hexie.omni_console.title": "Omni Console",
-  "gui.hexie.omni_console.create_freq.title": "Create Wireless Frequency"
+  "gui.hexie.omni_console.create_freq.title": "Create Wireless Frequency",
+  "block.hexie.suitcase": "Rolling Suitcase",
+  "item.hexie.suitcase": "Rolling Suitcase",
+  "tooltip.hexie.suitcase.slots": "Contents: %d / %d slots",
+  "tooltip.hexie.suitcase.hint": "Shift+RMB floor/carriage to place and open · RMB luggage rack to stow flat"
 }

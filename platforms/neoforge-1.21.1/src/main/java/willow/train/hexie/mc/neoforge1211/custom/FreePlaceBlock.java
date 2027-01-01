@@ -190,7 +190,13 @@ public class FreePlaceBlock extends BaseEntityBlock implements FreePlaceBlockTyp
         if (stack.isEmpty()) {
             return ItemInteractionResult.PASS_TO_DEFAULT_BLOCK_INTERACTION;
         }
-        if (isLuggageRack() && !reservedTool(stack) && !player.isShiftKeyDown()) {
+        if (isLuggageRack() && !reservedTool(stack)) {
+            if (player.isShiftKeyDown()) {
+                if (LuggageRackInteraction.tryOpenWorldRackSuitcase(player, pos, hit)) {
+                    return ItemInteractionResult.sidedSuccess(level.isClientSide);
+                }
+                return ItemInteractionResult.PASS_TO_DEFAULT_BLOCK_INTERACTION;
+            }
             LuggageRackInteraction.useWorld(player, hand, pos, hit);
             return ItemInteractionResult.sidedSuccess(level.isClientSide);
         }
@@ -218,7 +224,11 @@ public class FreePlaceBlock extends BaseEntityBlock implements FreePlaceBlockTyp
                                                Player player, BlockHitResult hit) {
         if (isLuggageRack()) {
             // Vanilla can call useWithoutItem after a tool returned PASS with a non-empty hand.
-            if (!player.getMainHandItem().isEmpty() || player.isShiftKeyDown()) return InteractionResult.PASS;
+            if (!player.getMainHandItem().isEmpty()) return InteractionResult.PASS;
+            if (player.isShiftKeyDown()) {
+                return LuggageRackInteraction.tryOpenWorldRackSuitcase(player, pos, hit)
+                        ? InteractionResult.sidedSuccess(level.isClientSide) : InteractionResult.PASS;
+            }
             LuggageRackInteraction.useWorld(player, InteractionHand.MAIN_HAND, pos, hit);
             return InteractionResult.sidedSuccess(level.isClientSide);
         }

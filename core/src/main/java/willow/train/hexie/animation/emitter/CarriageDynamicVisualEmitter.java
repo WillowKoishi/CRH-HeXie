@@ -698,6 +698,7 @@ public final class CarriageDynamicVisualEmitter {
         final List<String> wbHashes;
         final List<DynamicCellEntry> nonRigidCells;
         final RackCargoEmitter cargo;
+        final SuitcaseVisualEmitter floorSuitcases = new SuitcaseVisualEmitter();
         private Map<String, DynamicTextureSpec> confirmedTextures;
 
         void queueTextures(AssetAvailability assets, Map<String, DynamicTextureSpec> sink, boolean live) {
@@ -936,6 +937,7 @@ public final class CarriageDynamicVisualEmitter {
         String p = b.blockId().path();
         return isPaint(p)
                 || isFreePlaceBlock(b)
+                || "suitcase".equals(p)
                 || "model_workbench".equals(p)
                 || isCustomRenderedDoorPath(p)
                 || isBlockStateDoor(p)
@@ -1974,6 +1976,7 @@ public final class CarriageDynamicVisualEmitter {
             if (rigid.cargo != null) {
                 emitCargo("rack:cargo", RenderPose.IDENTITY, rigid.cargo.carriage(ctx.cells(), assets, builder));
             }
+            emitCargo("suitcase:floor", RenderPose.IDENTITY, rigid.floorSuitcases.carriage(ctx.cells()));
             if (rigid.stickeredPaintFrame != null) {
                 liveChildren.add(rigid.stickeredPaintGid);
                 builder.addGroup(rigid.stickeredPaintFrame);
@@ -2024,6 +2027,8 @@ public final class CarriageDynamicVisualEmitter {
                 emitPaint(entry, b);
             } else if (isFreePlaceBlock(b)) {
                 emitFreePlace(entry, b);
+            } else if ("suitcase".equals(path)) {
+                emitSuitcase(entry, b);
             } else if ("model_workbench".equals(path)) {
                 emitWorkbench(entry, b);
             } else if ("ss7d_head".equals(path)) {
@@ -2625,6 +2630,21 @@ public final class CarriageDynamicVisualEmitter {
                     pose, Optional.empty(), parts, InstanceParams.DEFAULT));
         }
 
+        private void emitSuitcase(DynamicCellEntry entry, BlockStateData b) {
+            Cell cell = entry.cell();
+            String cKey = entry.cellKey();
+            long gid = ActionGroupId.forMovingPart(carId, "sc:" + cKey);
+            liveChildren.add(gid);
+            willow.train.hexie.base.space.payload.SuitcaseCellData data =
+                    b.payloadAs(willow.train.hexie.base.space.payload.SuitcaseCellData.class)
+                            .orElse(willow.train.hexie.base.space.payload.SuitcaseCellData.DEFAULT);
+            ModelPartRef part = SuitcaseVisualEmitter.standingPart(cell, data);
+            long rev = nextRev(gid, Objects.hash(data.styleId(), data.yawDeg(), data.offsetX(), data.offsetZ()));
+            builder.addGroup(new ActionGroupFrame(
+                    gid, bodyGid, attachmentKind(), rev,
+                    RenderPose.IDENTITY, Optional.empty(), List.of(part), InstanceParams.DEFAULT));
+        }
+
         private void emitFreePlace(DynamicCellEntry entry, BlockStateData b) {
             Cell cell = entry.cell();
             String cKey = entry.cellKey();
@@ -3137,6 +3157,8 @@ public final class CarriageDynamicVisualEmitter {
             Face facing = entry.facing();
             if (isStandaloneBogeyBlock(state)) {
                 addBogey(BogeyTop.standalone(state), cell);
+            } else if ("suitcase".equals(path)) {
+                return;
             } else if (isFreePlaceBlock(state)) {
                 addFreePlace(cell, resolveFreePlaceConfig(state));
             } else if (isPaint(path)) {

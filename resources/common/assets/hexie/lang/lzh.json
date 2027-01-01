@@ -406,5 +406,9 @@
   "block.hexie.omni_console": "萬象操作臺",
   "item.hexie.omni_console": "萬象操作臺",
   "gui.hexie.omni_console.title": "萬象操作臺",
-  "gui.hexie.omni_console.create_freq.title": "機械動力無線頻率"
+  "gui.hexie.omni_console.create_freq.title": "機械動力無線頻率",
+  "block.hexie.suitcase": "行囊拉箱",
+  "item.hexie.suitcase": "行囊拉箱",
+  "tooltip.hexie.suitcase.slots": "已納 %d / %d 格",
+  "tooltip.hexie.suitcase.hint": "蹲而右擊地或車廂置而啟之 · 右擊行李架臥而安之"
 }
