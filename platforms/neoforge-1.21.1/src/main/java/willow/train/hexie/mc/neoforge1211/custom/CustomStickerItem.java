@@ -96,10 +96,13 @@ public class CustomStickerItem extends Item {
                         ? "tooltip.hexie.sticker.window.edit_hint"
                         : "tooltip.hexie.sticker.decal.controls_hint")
                 .withStyle(ChatFormatting.GRAY));
-        if (windowStyle != null && windowStyle != Style.SEALED) {
-            tooltip.add(Component.translatable(windowStyle == Style.INWARD_TILT
-                    ? "tooltip.hexie.sticker.window.tilt" : "tooltip.hexie.sticker.window.lift")
-                    .withStyle(ChatFormatting.AQUA));
+        if (windowStyle != null) {
+            String key = switch (windowStyle) {
+                case SEALED -> "tooltip.hexie.sticker.window.sealed";
+                case INWARD_TILT -> "tooltip.hexie.sticker.window.tilt";
+                case HALF_LIFT, DOUBLE_LIFT -> "tooltip.hexie.sticker.window.lift";
+            };
+            tooltip.add(Component.translatable(key).withStyle(ChatFormatting.AQUA));
         }
     }
 }

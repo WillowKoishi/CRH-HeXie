@@ -22,6 +22,7 @@ import net.neoforged.neoforge.client.event.RenderHighlightEvent;
 import net.neoforged.neoforge.client.event.ViewportEvent;
 import net.neoforged.neoforge.client.gui.VanillaGuiLayers;
 import net.neoforged.neoforge.common.NeoForge;
+import org.lwjgl.glfw.GLFW;
 import willow.train.hexie.base.collision.CabViewRotation;
 import willow.train.hexie.base.collision.SeatDismountSolver;
 import willow.train.hexie.base.space.BlockStateData;
@@ -33,7 +34,6 @@ import willow.train.hexie.base.spatial.model.Vec;
 import willow.train.hexie.custom.sticker.StickerData.StickerEntry;
 import willow.train.hexie.custom.sticker.StickerPlaneMath;
 import willow.train.hexie.custom.sticker.WindowLeanPath;
-import willow.train.hexie.custom.sticker.WindowMechanics;
 import willow.train.hexie.mc.neoforge1211.base.HexieSeatEntity;
 import willow.train.hexie.mc.neoforge1211.codec.BlockStateCodec;
 import willow.train.hexie.mc.neoforge1211.host.ClientRayPicker;
@@ -45,9 +45,11 @@ import static willow.train.hexie.mc.neoforge1211.host.NeoForgeRayPickBridge.toVe
 
 /** Local passenger camera only. No body rotations, rider state, movement packets or collision changes. */
 public final class WindowLeanCamera {
+    public enum View { NONE, AGAINST, OUTSIDE }
     private static final double ENTER_MS = 410, EXIT_MS = 330;
     private static final double CLEARANCE = .085;
     private static Session session;
+    private static final WindowExitKey EXIT_KEY = new WindowExitKey();
 
     private WindowLeanCamera() {}
 
@@ -61,7 +63,8 @@ public final class WindowLeanCamera {
         StickerEntry entry;
         WindowTrackDepth track;
         WindowLeanPath path;
-        double previousDepth = .25, depth = .25;
+        int extensionSide;
+        double previousDepth, depth;
         long exiting = -1;
         double exitPhase;
         Frame frame;
@@ -74,7 +77,13 @@ public final class WindowLeanCamera {
             this.entry = entry;
             this.track = track;
             this.path = path;
+            previousDepth = depth = path.clampDepth(WindowLeanPath.DEFAULT_DEPTH);
             look.start(pose.rotation(), player.getYRot(), player.getXRot());
+            extensionSide = path.extensionSide(look.localYaw(), 0);
+        }
+
+        void retract() {
+            previousDepth = depth = path.minDepth();
         }
 
         double phase(long now) {
@@ -88,6 +97,7 @@ public final class WindowLeanCamera {
 
     static void install() {
         NeoForge.EVENT_BUS.addListener(EventPriority.LOWEST, WindowLeanCamera::movement);
+        NeoForge.EVENT_BUS.addListener(WindowLeanCamera::key);
         NeoForge.EVENT_BUS.addListener(EventPriority.HIGHEST, (InputEvent.InteractionKeyMappingTriggered e) -> {
             if (!active()) return;
             e.setSwingHand(false);
@@ -151,22 +161,33 @@ public final class WindowLeanCamera {
             double center = volume.localCenter().sub(mid).dot(normal);
             if (Math.abs(center) > .10) inward = center > 0;
         }
-        WindowLeanPath path = WindowLeanPath.fit(entry, eye, depth.front(), depth.back(), inward);
-        if (path == null) return null;
+        var path = WindowLeanPath.fit(entry, eye, depth.front(), depth.back(), inward);
+        if (path != null && clearAperture(entry, depth, path.inside())) {
+            return clearAperture(entry, depth, path.rest()) ? path : path.clearFrame();
+        }
+        var cabin = WindowLeanPath.against(entry, eye, depth.front(), depth.back(), inward);
+        if (cabin == null) return null;
+        var uv = StickerPlaneMath.project(entry.anchorCell(), entry.facing(), cabin.inside());
+        if (!depth.contains(uv.u() - entry.window().offsetU(), uv.v() - entry.window().offsetV())) return null;
+        return clearAperture(entry, depth, cabin.rest()) ? cabin : cabin.clearFrame();
+    }
+
+    private static boolean clearAperture(StickerEntry entry, WindowTrackDepth depth, Vec inside) {
         // The wall may only cover a part of the authored rectangle. Keep the lens inside the actual cut.
-        var uv = StickerPlaneMath.project(entry.anchorCell(), entry.facing(), path.inside());
+        var uv = StickerPlaneMath.project(entry.anchorCell(), entry.facing(), inside);
         double u = uv.u() - entry.window().offsetU(), v = uv.v() - entry.window().offsetV();
         for (int x = -1; x <= 1; x++) {
             for (int y = -1; y <= 1; y++) {
-                if (!depth.contains(u + x * CLEARANCE, v + y * CLEARANCE)) return null;
+                if (!depth.contains(u + x * CLEARANCE, v + y * CLEARANCE)) return false;
             }
         }
-        return path;
+        return true;
     }
 
     /** Sweep the lens outside the window every frame, including through a bend or past another train. */
     private static boolean blocked(Minecraft mc, UUID carriage, StickerEntry entry, WindowLeanPath path,
                                    Pose pose, double depth, float partial) {
+        if (!path.canExtend() || depth <= path.inside().sub(path.outside()).dot(path.outward())) return false;
         Vec3 end = toVec3(pose.transform(path.outside().add(path.outward().scale(depth))));
         AABB sweep = new AABB(toVec3(pose.transform(path.inside())), end).inflate(CLEARANCE);
         if (ClientCarriagePhysicsController.touchesOtherCarriage(carriage, sweep, partial)) return true;
@@ -183,7 +204,7 @@ public final class WindowLeanCamera {
 
     private static Session prepare(UUID carriage, StickerEntry entry) {
         Minecraft mc = Minecraft.getInstance();
-        if (session != null || entry == null || !WindowMechanics.canLean(entry.window()) || !eligible(mc, carriage)) {
+        if (session != null || entry == null || !eligible(mc, carriage)) {
             return null;
         }
         if (mc.player.getVehicle() instanceof HexieSeatEntity seat && driverChair(seat, carriage)) return null;
@@ -192,12 +213,16 @@ public final class WindowLeanCamera {
         if (pose == null) return null;
         var track = WindowTrackDepth.lookup(carriage, entry);
         var path = path(carriage, entry, local(pose, ClientRayPicker.eye(mc, partial)), track);
-        if (path == null || blocked(mc, carriage, entry, path, pose, .25, partial)) return null;
-        return new Session(mc, carriage, entry, pose, track, path);
+        if (path == null) return null;
+        var next = new Session(mc, carriage, entry, pose, track, path);
+        if (blocked(mc, carriage, entry, path, pose, next.depth, partial)) next.retract();
+        return next;
     }
 
-    public static boolean canBegin(UUID carriage, StickerEntry entry) {
-        return prepare(carriage, entry) != null;
+    public static View available(UUID carriage, StickerEntry entry) {
+        var next = prepare(carriage, entry);
+        if (next == null) return View.NONE;
+        return next.depth > 0 ? View.OUTSIDE : View.AGAINST;
     }
 
     /** Called on a short press only, after the ordinary input host resolved the nearest visible window. */
@@ -208,7 +233,8 @@ public final class WindowLeanCamera {
     }
 
     public static boolean active() { return session != null; }
-    public static boolean extendsLeft() { return session != null && session.path.side() < 0; }
+    public static boolean canExtend() { return session != null && session.path.canExtend(); }
+    public static boolean extendsLeft() { return session != null && session.extensionSide < 0; }
     public static void clear() { session = null; }
 
     public static void exit() {
@@ -230,8 +256,10 @@ public final class WindowLeanCamera {
         Minecraft mc = Minecraft.getInstance();
         if (!valid(mc, s)) { clear(); return; }
         var current = lookup.apply(s.carriage, s.entry);
-        if (current == null || !current.id().equals(s.entry.id()) || !current.anchorKey().equals(s.entry.anchorKey())
-                || !WindowMechanics.canLean(current.window())) { clear(); return; }
+        if (current == null || !current.id().equals(s.entry.id()) || !current.anchorKey().equals(s.entry.anchorKey())) {
+            clear();
+            return;
+        }
         float partial = ClientRayPicker.partialTick(mc);
         Pose pose = pose(s.carriage, partial);
         if (pose == null) { clear(); return; }
@@ -239,28 +267,59 @@ public final class WindowLeanCamera {
         var track = WindowTrackDepth.lookup(s.carriage, current);
         if (track != s.track || !current.window().equals(s.entry.window())) {
             var next = path(s.carriage, current, eye, track);
-            // Slide with a closing sash, but never jump across a fixed panel when a lower opening
-            // is replaced by an upper one, or follow a moved window to a different position.
-            if (next == null || next.outward().dot(s.path.outward()) < 0
-                    || next.inside().sub(s.path.inside()).lengthSquared() > .16 * .16) {
+            if (next == null || next.outward().dot(s.path.outward()) < 0) {
                 clear();
                 return;
             }
+            // A closing sash must never leave the lens outside. Reopening only unlocks A/D.
+            boolean retract = !next.canExtend() || s.depth <= s.path.minDepth()
+                    || next.inside().sub(s.path.inside()).lengthSquared() > .16 * .16;
             s.path = next;
+            if (retract) s.retract();
+            else {
+                s.previousDepth = next.clampDepth(s.previousDepth);
+                s.depth = next.clampDepth(s.depth);
+            }
             s.track = track;
             s.entry = current;
         }
         if (!s.path.reachable(eye)) clear();
     }
 
+    // Also catch taps shorter than one input tick. NeoForge delivers this after updating the mapping.
+    private static void key(InputEvent.Key event) {
+        Minecraft mc = Minecraft.getInstance();
+        if (!mc.options.keyShift.matches(event.getKey(), event.getScanCode())) return;
+        if (event.getAction() == GLFW.GLFW_RELEASE) {
+            EXIT_KEY.release();
+        } else if (event.getAction() == GLFW.GLFW_PRESS && EXIT_KEY.press(mc.screen == null && active())) {
+            exitFromSneak(mc);
+        }
+    }
+
+    private static void exitFromSneak(Minecraft mc) {
+        if (mc.options.toggleCrouch().get() && mc.options.keyShift.isDown()) {
+            mc.options.keyShift.setDown(true); // ToggleKeyMapping flips on a press, ignores false.
+        }
+        exit();
+    }
+
     private static void movement(MovementInputUpdateEvent event) {
+        Minecraft mc = Minecraft.getInstance();
+        if (event.getEntity() != mc.player) return;
         Session s = session;
-        if (s == null || event.getEntity() != s.player) return;
-        if (!valid(Minecraft.getInstance(), s)) { clear(); return; }
         var input = event.getInput();
+        // This flag feeds both vanilla dismount and the passenger input packet. A held key
+        // must stay consumed even after the return animation has destroyed the session.
+        if (EXIT_KEY.consume(s != null, input.shiftKeyDown)) {
+            input.shiftKeyDown = false;
+            exitFromSneak(mc);
+        }
+        if (s == null) return;
+        if (!valid(mc, s)) { clear(); return; }
         int direction = (input.right ? 1 : 0) - (input.left ? 1 : 0);
         s.previousDepth = s.depth;
-        if (s.exiting < 0) s.depth = Mth.clamp(s.depth + direction * s.path.side() * .025, .12, .45);
+        if (s.exiting < 0) s.depth = s.path.clampDepth(s.depth + direction * s.extensionSide * .025);
         input.leftImpulse = 0;
         input.left = input.right = false;
     }
@@ -269,7 +328,10 @@ public final class WindowLeanCamera {
         Session s = session;
         if (s == null) return false;
         if (!valid(Minecraft.getInstance(), s)) { clear(); return false; }
-        if (s.exiting < 0) s.look.turn(horizontal, vertical);
+        if (s.exiting < 0) {
+            s.look.turn(horizontal, vertical);
+            s.extensionSide = s.path.extensionSide(s.look.localYaw(), s.extensionSide);
+        }
         return true;
     }
 
@@ -281,9 +343,10 @@ public final class WindowLeanCamera {
         float partial = (float) event.getPartialTick();
         Pose pose = pose(s.carriage, partial);
         double depth = Mth.lerp(partial, s.previousDepth, s.depth);
-        if (pose == null || blocked(mc, s.carriage, s.entry, s.path, pose, depth, partial)) {
-            clear();
-            return false;
+        if (pose == null) { clear(); return false; }
+        if (blocked(mc, s.carriage, s.entry, s.path, pose, depth, partial)) {
+            s.retract();
+            depth = s.depth;
         }
         double phase = s.phase(Util.getMillis());
         s.frame = new Frame(pose, phase, depth);

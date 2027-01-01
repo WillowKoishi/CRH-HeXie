@@ -1,0 +1,28 @@
+name: Notify CRH Website on Release
+
+on:
+  release:
+    types: [published, edited, released]
+
+permissions:
+  contents: read
+
+jobs:
+  notify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Notify CRH website to refresh official releases
+        continue-on-error: true
+        env:
+          CRH_WEBHOOK_SECRET: ${{ secrets.CRH_WEBHOOK_SECRET }}
+        run: |
+          if [ -z "${CRH_WEBHOOK_SECRET}" ]; then
+            echo "CRH_WEBHOOK_SECRET not configured; skipping website refresh webhook."
+            exit 0
+          fi
+          curl -fsS --max-time 15 -X POST \
+            -H "Content-Type: application/json" \
+            -H "X-CRH-Webhook-Token: ${CRH_WEBHOOK_SECRET}" \
+            -d "{\"source\":\"github_actions\",\"event\":\"release\",\"tag\":\"${{ github.event.release.tag_name }}\"}" \
+            "https://crh.fairingstudio.com/api/v1/webhooks/github"
+          echo ""

@@ -91,8 +91,8 @@ public final class WindowInteractionClient implements NeoForgeRayPickClientHooks
             if (e != null && e.id().equals(entry.id()) && e.revision() == entry.revision()) result = e.window().motion();
         }
         Gesture g = gesture;
-        if (g != null && g.dragging && g.target.id().equals(entry.id()) && Objects.equals(car, g.target.carriage())
-                && entry.revision() == g.target.revision()) result = result.withOpening(g.outer, g.value);
+        if (g != null && g.target.id().equals(entry.id()) && Objects.equals(car, g.target.carriage())
+                && entry.revision() == g.target.revision()) result = g.drag.preview(result);
         return result;
     }
 
@@ -113,6 +113,7 @@ public final class WindowInteractionClient implements NeoForgeRayPickClientHooks
         var m = e.window().motion().withOpening(false, update.inner()).withOpening(true, update.outer());
         if (t.carriage() == null) WORLD.put(t.id(), new Delta(t.cell(), t.revision(), m));
         else idx.put(WindowMechanics.withMotion(e, m));
+        if (gesture != null && t.equals(gesture.target)) gesture.drag.received(m);
         if (update.busy() && gesture != null && t.equals(gesture.target) && update.sequence() >= gesture.firstSequence) {
             gesture = null;
             if (mc.player != null) mc.player.displayClientMessage(label("busy"), true);
@@ -179,15 +180,16 @@ public final class WindowInteractionClient implements NeoForgeRayPickClientHooks
             if (!ready(mc)) return true;
             var current = lookup(g.hit.carriage(), g.hit.entry());
             if (current == null || current.revision() != g.target.revision()) return true;
-            if (g.dragging) g.send(true);
-            else if (!g.held() && WindowMechanics.canLean(current.window())) {
-                WindowLeanCamera.begin(g.hit.carriage(), current);
-            }
+            if (g.drag.active) g.send(true);
+            else if (!g.held()) WindowLeanCamera.begin(g.hit.carriage(), current);
             return true;
         }
         if (!pressed || !ready(mc)) return false;
         Hit hit = pointed(mc);
-        if (hit == null || hit.entry().window().motion().style() == Style.SEALED) return false;
+        if (hit == null) return false;
+        // A fixed pane has no drag or server-side window operation.
+        if (hit.entry().window().motion().style() == Style.SEALED)
+            return WindowLeanCamera.begin(hit.carriage(), hit.entry());
         gesture = new Gesture(mc, hit);
         return true;
     }
@@ -196,18 +198,7 @@ public final class WindowInteractionClient implements NeoForgeRayPickClientHooks
         var g = gesture;
         if (g == null) return WindowLeanCamera.active();
         if (g.hit.entry().window().motion().style() == Style.DOUBLE_LIFT && delta != 0) {
-            long tick = Minecraft.getInstance().level.getGameTime();
-            if (tick == g.wheelTick) return true;
-            g.wheelTick = tick;
-            // Read both leaves before retargeting the local drag prediction.
-            var current = lookup(g.hit.carriage(), g.hit.entry());
-            if (current == null || current.revision() != g.target.revision()) { gesture = null; return true; }
-            if (g.dragging) g.send(true);
-            g.outer = !g.outer;
-            var m = current.window().motion();
-            g.value = g.outer ? m.outer() : m.inner();
-            g.dragging = true;
-            g.send(false);
+            g.switchSash(Minecraft.getInstance());
         }
         return true;
     }
@@ -218,13 +209,7 @@ public final class WindowInteractionClient implements NeoForgeRayPickClientHooks
         if (g == null) return false;
         var mc = Minecraft.getInstance();
         if (mc.options.invertYMouse().get()) vertical = -vertical;
-        if (!g.dragging) {
-            g.pending += vertical;
-            if (Math.abs(g.pending) < 4 && !g.held()) return true;
-            g.dragging = true;
-            vertical = g.pending;
-        }
-        g.value = Mth.clamp(g.value + (float) (vertical / 160 * (g.down ? 1 : -1)), 0, 1);
+        if (g.drag.move(horizontal, vertical, g.held())) g.switchSash(mc);
         return true;
     }
 
@@ -244,19 +229,17 @@ public final class WindowInteractionClient implements NeoForgeRayPickClientHooks
             gesture = null;
             return;
         }
-        if (g.held()) g.dragging = true;
-        if (g.dragging && (g.value != g.sent || ++g.idle >= 8)) g.send(false);
+        if (g.held()) g.drag.active = true;
+        if (g.drag.active && (g.drag.value != g.sent || ++g.idle >= 8)) g.send(false);
     }
 
     private static final class Gesture {
         final Hit hit;
         final Target target;
-        final boolean down;
+        final WindowDrag drag;
         final long start = Util.getMillis(), firstSequence = sequence + 1;
-        long wheelTick = Long.MIN_VALUE;
-        boolean outer, dragging;
-        double pending;
-        float value, sent = -1;
+        long switchTick = Long.MIN_VALUE;
+        float sent = -1;
         int idle;
 
         Gesture(Minecraft mc, Hit hit) {
@@ -265,12 +248,20 @@ public final class WindowInteractionClient implements NeoForgeRayPickClientHooks
             var m = e.window().motion();
             target = new Target(mc.level.dimension().location().toString(), hit.carriage(), e.id(),
                     e.anchorCell(), e.facing(), e.revision());
-            down = (m.style() == Style.INWARD_TILT) != m.reversed();
-            outer = WindowMechanics.pickOuter(e, hit.point());
-            value = outer ? m.outer() : m.inner();
+            drag = new WindowDrag(m, WindowMechanics.pickOuter(e, hit.point()));
         }
 
         boolean held() { return Util.getMillis() - start >= HOLD_MS; }
+
+        void switchSash(Minecraft mc) {
+            if (mc.level == null || switchTick == mc.level.getGameTime()) return;
+            var current = lookup(hit.carriage(), hit.entry());
+            if (current == null || current.revision() != target.revision()) { gesture = null; return; }
+            switchTick = mc.level.getGameTime();
+            if (drag.active) send(true);
+            drag.switchSash(current.window().motion());
+            send(false);
+        }
 
         boolean inReach(Minecraft mc) {
             float partial = ClientRayPicker.partialTick(mc);
@@ -284,9 +275,9 @@ public final class WindowInteractionClient implements NeoForgeRayPickClientHooks
         }
 
         void send(boolean release) {
-            sent = value;
+            sent = drag.value;
             idle = 0;
-            CustomNetworkHandlers.sendWindowDrag(new WindowProtocol.Drag(target, outer, value, hit.point(),
+            CustomNetworkHandlers.sendWindowDrag(new WindowProtocol.Drag(target, drag.outer, sent, hit.point(),
                     ++sequence, release));
         }
     }
@@ -298,12 +289,12 @@ public final class WindowInteractionClient implements NeoForgeRayPickClientHooks
     static boolean draw(Minecraft mc, GuiGraphics gui) {
         if (mc.options.hideGui || NeoForgeRayPickClientHooks.captureSession().isCapturing()) return false;
         if (WindowLeanCamera.active()) {
-            WindowHud.lean(mc, gui, WindowLeanCamera.extendsLeft());
+            WindowHud.lean(mc, gui, WindowLeanCamera.canExtend(), WindowLeanCamera.extendsLeft());
             return true;
         }
         Gesture g = gesture;
-        if (g != null && g.dragging) {
-            WindowHud.slider(mc, gui, g.hit.entry().window().motion(), g.outer, g.down, g.value);
+        if (g != null && g.drag.active) {
+            WindowHud.slider(mc, gui, motion(g.hit.carriage(), g.hit.entry()), g.drag.outer, g.drag.down);
             return true;
         }
         boolean tool = StickerClientController.heldMode(mc.player) == StickerMode.WINDOW;
@@ -316,8 +307,9 @@ public final class WindowInteractionClient implements NeoForgeRayPickClientHooks
             return true;
         }
         var m = hit.entry().window().motion();
-        if (m.style() == Style.SEALED) return false;
-        WindowHud.hover(mc, gui, m, WindowLeanCamera.canBegin(hit.carriage(), hit.entry()));
+        var view = WindowLeanCamera.available(hit.carriage(), hit.entry());
+        if (m.style() == Style.SEALED && view == WindowLeanCamera.View.NONE) return false;
+        WindowHud.hover(mc, gui, m, view);
         return true;
     }
 }

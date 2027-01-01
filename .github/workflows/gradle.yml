@@ -89,3 +89,20 @@ jobs:
         - [art_assets.zip](${{ steps.upload-art.outputs.artifact-url }})（GPL-3.0-only 美术源文件、导出工具和许可声明）
         - [代码源码](${{ steps.upload-sources.outputs.artifact-url }})
         EOF
+
+    - name: Notify CRH website to refresh downloads
+      if: success() && github.event_name == 'push' && github.ref == 'refs/heads/1.21.1main'
+      continue-on-error: true
+      env:
+        CRH_WEBHOOK_SECRET: ${{ secrets.CRH_WEBHOOK_SECRET }}
+      run: |
+        if [ -z "${CRH_WEBHOOK_SECRET}" ]; then
+          echo "CRH_WEBHOOK_SECRET not configured; skipping website refresh webhook."
+          exit 0
+        fi
+        curl -fsS --max-time 15 -X POST \
+          -H "Content-Type: application/json" \
+          -H "X-CRH-Webhook-Token: ${CRH_WEBHOOK_SECRET}" \
+          -d "{\"source\":\"github_actions\",\"event\":\"nightly_build\",\"run_id\":${{ github.run_id }},\"sha\":\"${{ github.sha }}\",\"branch\":\"${{ github.ref_name }}\"}" \
+          "https://crh.fairingstudio.com/api/v1/webhooks/github"
+        echo ""
