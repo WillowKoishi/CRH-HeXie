@@ -2,6 +2,7 @@ package willow.train.hexie.custom.sticker;
 
 import java.util.ArrayList;
 import java.util.UUID;
+import willow.train.hexie.base.collision.WindowLeanPath;
 import willow.train.hexie.base.space.payload.WindowMotion;
 import willow.train.hexie.base.space.payload.WindowMotion.Style;
 import willow.train.hexie.base.spatial.model.Cell;
@@ -28,8 +29,16 @@ public final class WindowLeanPathTest {
                 u + e.window().offsetU(), v + e.window().offsetV(), depth);
     }
 
+    private static WindowLeanPath fit(StickerEntry entry, Vec eye, double front, double back, boolean inward) {
+        return WindowLeanPath.solve(StickerWindowView.aperture(entry, front, back), eye, inward, true);
+    }
+
+    private static WindowLeanPath against(StickerEntry entry, Vec eye, double front, double back, boolean inward) {
+        return WindowLeanPath.solve(StickerWindowView.aperture(entry, front, back), eye, inward, false);
+    }
+
     private static boolean fits(StickerEntry e) {
-        return WindowLeanPath.fit(e, point(e, 0, 0, BACK - .5), FRONT, BACK, false) != null;
+        return fit(e, point(e, 0, 0, BACK - .5), FRONT, BACK, false) != null;
     }
 
     private static StickerEntry reversed(StickerEntry e) {
@@ -58,8 +67,8 @@ public final class WindowLeanPathTest {
         check(fits(reversed(window(Face.WEST, Style.HALF_LIFT, .64f, 0))), "upper sash threshold");
         var e = window(Face.WEST, Style.HALF_LIFT, 1, 0);
         check(!fits(e.withWindow(e.window().withSize(.64f, 1.25f))), "narrow opening");
-        check(WindowLeanPath.fit(e, point(e, 0, 0, BACK - 1.3), FRONT, BACK, false) == null, "too far");
-        check(WindowLeanPath.fit(e, point(e, 0, 0, FRONT + .3), FRONT, BACK, false) == null, "outside");
+        check(fit(e, point(e, 0, 0, BACK - 1.3), FRONT, BACK, false) == null, "too far");
+        check(fit(e, point(e, 0, 0, FRONT + .3), FRONT, BACK, false) == null, "outside");
     }
 
     private static void passenger(Face facing, boolean inward, double eyeHeight, boolean upperGap) {
@@ -67,14 +76,14 @@ public final class WindowLeanPathTest {
         if (upperGap) e = reversed(e);
         Vec normal = StickerPlaneMath.outward(facing).scale(inward ? -1 : 1);
         Vec eye = point(e, .48, eyeHeight, inward ? FRONT + .6 : BACK - .6);
-        var path = WindowLeanPath.fit(e, eye, FRONT, BACK, inward);
+        var path = fit(e, eye, FRONT, BACK, inward);
         check(path != null, "passenger at " + facing + " facing inward " + inward);
         near(normal, path.outward(), "direction");
         near(eye, path.position(eye, .25, 0), "no entry jump");
         near(path.outside().add(normal.scale(.25)), path.position(eye, .25, 1), "exterior depth");
         near(path.outside().add(normal.scale(.45)), path.position(eye, 9, 1), "maximum extension");
         var closed = e.withWindow(e.window().withMotion(e.window().motion().withOpening(false, 0)));
-        var rest = WindowLeanPath.against(closed, eye, FRONT, BACK, inward);
+        var rest = against(closed, eye, FRONT, BACK, inward);
         check(path.canExtend() && rest != null && !rest.canExtend(), "only open window permits A/D");
         near(rest.position(eye, .45, 1), path.position(eye, -9, 1), "same cabin position when retracted");
         check(Math.abs(path.minDepth() + FRONT - BACK + .07) < 1e-6, "retract through wall to cabin");
@@ -121,9 +130,9 @@ public final class WindowLeanPathTest {
         for (var e : new StickerEntry[] {sealed, half, reversed(half), tilt, reversed(tilt),
                 window(face, Style.DOUBLE_LIFT, 1, .25f), narrow.withWindow(narrow.window().withSize(.55f, 1))}) {
             Vec eye = point(e, .18, .1, inward ? FRONT + .65 : BACK - .65);
-            var path = WindowLeanPath.against(e, eye, FRONT, BACK, inward);
+            var path = against(e, eye, FRONT, BACK, inward);
             check(path != null && !path.canExtend(), "available from the cabin " + e.window().motion());
-            check(WindowLeanPath.fit(e, eye, FRONT, BACK, inward) == null, "cannot pass through glazing");
+            check(fit(e, eye, FRONT, BACK, inward) == null, "cannot pass through glazing");
             near(eye, path.position(eye, .25, 0), "start at eye");
             near(path.rest(), path.position(eye, 1, 1), "A/D cannot push through glass");
             double clearance = path.inside().sub(path.rest()).dot(path.outward());
@@ -138,9 +147,9 @@ public final class WindowLeanPathTest {
             }
         }
         var far = point(sealed, 0, 0, inward ? FRONT + 1.3 : BACK - 1.3);
-        check(WindowLeanPath.against(sealed, far, FRONT, BACK, inward) == null, "out of reach");
+        check(against(sealed, far, FRONT, BACK, inward) == null, "out of reach");
         var outside = point(sealed, 0, 0, inward ? BACK - .3 : FRONT + .3);
-        check(WindowLeanPath.against(sealed, outside, FRONT, BACK, inward) == null, "wrong side");
+        check(against(sealed, outside, FRONT, BACK, inward) == null, "wrong side");
     }
 
     private static void thinWall() {
@@ -156,14 +165,14 @@ public final class WindowLeanPathTest {
                             new Vec(0, 0, 1), WindowSashMesh.aperture(w, null), false);
                     for (boolean positive : new boolean[]{false, true}) {
                         Vec eye = point(e, 0, .25, positive ? .9 : -.9);
-                        var cabin = WindowLeanPath.against(e, eye, .01, -.01, positive);
+                        var cabin = against(e, eye, .01, -.01, positive);
                         double distance = .01 + cabin.inside().sub(cabin.rest()).dot(cabin.outward());
                         for (var t : mesh) {
                             double closest = positive ? Math.max(t.az(), Math.max(t.bz(), t.cz()))
                                     : -Math.min(t.az(), Math.min(t.bz(), t.cz()));
                             check(distance - closest >= .095 - 1e-6, "lens clears " + w.motion());
                         }
-                        var open = WindowLeanPath.fit(e, eye, .01, -.01, positive);
+                        var open = fit(e, eye, .01, -.01, positive);
                         if (open == null) continue;
                         near(cabin.rest(), open.position(eye, open.minDepth() + 1e-8, 1), "smooth thin-wall stop");
                         var aligned = open.position(eye, -.11, 1);
@@ -178,12 +187,12 @@ public final class WindowLeanPathTest {
         var e = window(Face.EAST, Style.HALF_LIFT, .8f, 0);
         var w = new WindowParams(0, 0, .3f, .125f, .625f, 1.25f, 1.25f, 0, 0, e.window().motion());
         e = e.withWindow(w);
-        var path = WindowLeanPath.fit(e, point(e, .5, -.6, BACK - .25), FRONT, BACK, false);
+        var path = fit(e, point(e, .5, -.6, BACK - .25), FRONT, BACK, false);
         check(path != null, "seated user can rise to clear the curved sill");
         var uv = StickerPlaneMath.project(e.anchorCell(), e.facing(), path.inside());
         check(Math.hypot(Math.abs(uv.u()) + .04, uv.v()) <= .340001, "rounded corner clearance");
         var square = e.withWindow(w.withMotion(WindowMechanics.convert(w.motion(), Style.DOUBLE_LIFT)));
-        var straight = WindowLeanPath.fit(square, point(square, .5, -.6, BACK - .25), FRONT, BACK, false);
+        var straight = fit(square, point(square, .5, -.6, BACK - .25), FRONT, BACK, false);
         check(straight != null, "square sill");
         near(point(square, .30, -.34, BACK), straight.inside(), "switching to square removes the arc constraint");
     }
@@ -192,7 +201,7 @@ public final class WindowLeanPathTest {
         var e = window(Face.EAST, Style.HALF_LIFT, 1, 0);
         var slide = e.withWindow(WindowPreset.UPPER_SLIDE.apply(e.window()));
         Vec seatedEye = point(slide, 0, -.4, BACK - .45);
-        var path = WindowLeanPath.fit(slide, seatedEye, FRONT, BACK, false);
+        var path = fit(slide, seatedEye, FRONT, BACK, false);
         check(path != null, "25G upper sash reachable from a seat");
         check(path.inside().y() > point(slide, 0, 0, BACK).y(), "25G gap above divider");
         for (var preset : new WindowPreset[]{WindowPreset.VENT, WindowPreset.RESCUE}) {

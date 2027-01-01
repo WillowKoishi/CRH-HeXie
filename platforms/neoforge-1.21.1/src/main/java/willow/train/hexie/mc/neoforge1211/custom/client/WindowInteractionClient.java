@@ -31,6 +31,7 @@ import willow.train.hexie.mc.neoforge1211.consist.WindowLeanCamera;
 import willow.train.hexie.mc.neoforge1211.custom.CustomNetworkHandlers;
 import willow.train.hexie.mc.neoforge1211.host.ClientRayPicker;
 import willow.train.hexie.mc.neoforge1211.host.NeoForgeRayPickClientHooks;
+import willow.train.hexie.mc.neoforge1211.host.PackPassengerWindow;
 import willow.train.hexie.mc.neoforge1211.world.NeoForgeLevelBlockSpace;
 
 /** Refines the host picker result. No additional mouse listener, body ray, or driving input session. */
@@ -43,6 +44,7 @@ public final class WindowInteractionClient implements NeoForgeRayPickClientHooks
     private static final long HOLD_MS = 180;
     private static long sequence;
     private static Gesture gesture;
+    private static PackPassengerWindow.Press packPress;
 
     private WindowInteractionClient() {}
 
@@ -56,6 +58,7 @@ public final class WindowInteractionClient implements NeoForgeRayPickClientHooks
         CARS.clear();
         WORLD.clear();
         gesture = null;
+        packPress = null;
         WindowLeanCamera.clear();
     }
 
@@ -165,7 +168,7 @@ public final class WindowInteractionClient implements NeoForgeRayPickClientHooks
                 && !mc.player.isSleeping() && mc.getCameraEntity() == mc.player;
     }
 
-    @Override public boolean active() { return gesture != null || WindowLeanCamera.active(); }
+    @Override public boolean active() { return gesture != null || packPress != null || WindowLeanCamera.active(); }
 
     @Override public boolean button(Minecraft mc, int button, boolean pressed) {
         if (WindowLeanCamera.active() && mc.screen == null) {
@@ -174,6 +177,10 @@ public final class WindowInteractionClient implements NeoForgeRayPickClientHooks
                     || button == GLFW.GLFW_MOUSE_BUTTON_MIDDLE;
         }
         if (button != GLFW.GLFW_MOUSE_BUTTON_RIGHT) return false;
+        if (packPress != null) {
+            if (!pressed) finishPackPress(mc, true);
+            return true;
+        }
         if (!pressed && gesture != null) {
             var g = gesture;
             gesture = null;
@@ -181,22 +188,41 @@ public final class WindowInteractionClient implements NeoForgeRayPickClientHooks
             var current = lookup(g.hit.carriage(), g.hit.entry());
             if (current == null || current.revision() != g.target.revision()) return true;
             if (g.drag.active) g.send(true);
-            else if (!g.held()) WindowLeanCamera.begin(g.hit.carriage(), current);
+            else if (!g.held()) WindowLeanCamera.begin(StickerPassengerWindow.of(g.hit.carriage(), current));
             return true;
         }
         if (!pressed || !ready(mc)) return false;
         Hit hit = pointed(mc);
-        if (hit == null) return false;
+        if (hit == null) {
+            var pack = PackPassengerWindow.pointed(mc);
+            if (pack == null) return false;
+            if (!pack.operable()) return WindowLeanCamera.begin(pack);
+            if (WindowLeanCamera.available(pack) == WindowLeanCamera.View.NONE) return false;
+            packPress = new PackPassengerWindow.Press(pack, mc.level, Util.getMillis() + HOLD_MS);
+            return true;
+        }
         // A fixed pane has no drag or server-side window operation.
         if (hit.entry().window().motion().style() == Style.SEALED)
-            return WindowLeanCamera.begin(hit.carriage(), hit.entry());
+            return WindowLeanCamera.begin(StickerPassengerWindow.of(hit.carriage(), hit.entry()));
         gesture = new Gesture(mc, hit);
         return true;
     }
 
+    private static void finishPackPress(Minecraft mc, boolean released) {
+        var press = packPress;
+        if (mc.level != press.level() || !ready(mc) || (!released &&
+                GLFW.glfwGetMouseButton(mc.getWindow().getWindow(), GLFW.GLFW_MOUSE_BUTTON_RIGHT) != GLFW.GLFW_PRESS)) {
+            packPress = null;
+            return;
+        }
+        if (!released && !press.held()) return;
+        packPress = null;
+        if (pointed(mc) == null) press.finish(mc);
+    }
+
     @Override public boolean scroll(double delta) {
         var g = gesture;
-        if (g == null) return WindowLeanCamera.active();
+        if (g == null) return packPress != null || WindowLeanCamera.active();
         if (g.hit.entry().window().motion().style() == Style.DOUBLE_LIFT && delta != 0) {
             g.switchSash(Minecraft.getInstance());
         }
@@ -214,7 +240,8 @@ public final class WindowInteractionClient implements NeoForgeRayPickClientHooks
     }
 
     private static void tick(Minecraft mc) {
-        WindowLeanCamera.tick(WindowInteractionClient::lookup);
+        WindowLeanCamera.tick();
+        if (packPress != null) finishPackPress(mc, false);
         if (mc.level == null || mc.player == null) return;
         StickerClientController.selectWindowTool(mc.player);
         if (!CARS.isEmpty() && mc.level.getGameTime() % 100 == 0) {
@@ -300,14 +327,24 @@ public final class WindowInteractionClient implements NeoForgeRayPickClientHooks
         boolean tool = StickerClientController.heldMode(mc.player) == StickerMode.WINDOW;
         if (!tool && !ready(mc)) return false;
         Hit hit = g == null ? pointed(mc) : g.hit;
-        if (hit == null) return false;
+        if (hit == null) {
+            if (tool) return false;
+            var pack = PackPassengerWindow.pointed(mc);
+            if (pack == null) return false;
+            var view = WindowLeanCamera.available(pack);
+            if (view == WindowLeanCamera.View.NONE) return false;
+            var line = label(view == WindowLeanCamera.View.OUTSIDE ? "lean" : "against").copy();
+            if (pack.operable()) line.append("   ·   ").append(label("toggle"));
+            WindowHud.hint(mc, gui, line);
+            return true;
+        }
         if (tool) {
             if (StickerClientController.converted(hit.entry()) == hit.entry()) return false;
             WindowHud.hint(mc, gui, label("change"));
             return true;
         }
         var m = hit.entry().window().motion();
-        var view = WindowLeanCamera.available(hit.carriage(), hit.entry());
+        var view = WindowLeanCamera.available(StickerPassengerWindow.of(hit.carriage(), hit.entry()));
         if (m.style() == Style.SEALED && view == WindowLeanCamera.View.NONE) return false;
         WindowHud.hover(mc, gui, m, view);
         return true;

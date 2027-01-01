@@ -3,7 +3,6 @@ package willow.train.hexie.mc.neoforge1211.consist;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
-import java.util.function.BiFunction;
 import net.minecraft.Util;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
@@ -25,20 +24,17 @@ import net.neoforged.neoforge.common.NeoForge;
 import org.lwjgl.glfw.GLFW;
 import willow.train.hexie.base.collision.CabViewRotation;
 import willow.train.hexie.base.collision.SeatDismountSolver;
+import willow.train.hexie.base.collision.WindowLeanPath;
 import willow.train.hexie.base.space.BlockStateData;
 import willow.train.hexie.base.spatial.SpatialPicker;
 import willow.train.hexie.base.spatial.model.Cell;
 import willow.train.hexie.base.spatial.model.Pose;
 import willow.train.hexie.base.spatial.model.Quat;
 import willow.train.hexie.base.spatial.model.Vec;
-import willow.train.hexie.custom.sticker.StickerData.StickerEntry;
-import willow.train.hexie.custom.sticker.StickerPlaneMath;
-import willow.train.hexie.custom.sticker.WindowLeanPath;
 import willow.train.hexie.mc.neoforge1211.base.HexieSeatEntity;
 import willow.train.hexie.mc.neoforge1211.codec.BlockStateCodec;
 import willow.train.hexie.mc.neoforge1211.host.ClientRayPicker;
 import willow.train.hexie.mc.neoforge1211.host.NeoForgeRayPickClientHooks;
-import willow.train.hexie.mc.neoforge1211.render.WindowTrackDepth;
 
 import static willow.train.hexie.mc.neoforge1211.host.NeoForgeRayPickBridge.toVec;
 import static willow.train.hexie.mc.neoforge1211.host.NeoForgeRayPickBridge.toVec3;
@@ -60,8 +56,7 @@ public final class WindowLeanCamera {
         final UUID carriage;
         final CabViewRotation look = new CabViewRotation();
         final long started = Util.getMillis();
-        StickerEntry entry;
-        WindowTrackDepth track;
+        PassengerWindow window;
         WindowLeanPath path;
         int extensionSide;
         double previousDepth, depth;
@@ -69,13 +64,12 @@ public final class WindowLeanCamera {
         double exitPhase;
         Frame frame;
 
-        Session(Minecraft mc, UUID carriage, StickerEntry entry, Pose pose, WindowTrackDepth track, WindowLeanPath path) {
+        Session(Minecraft mc, PassengerWindow window, Pose pose, WindowLeanPath path) {
             player = mc.player;
             level = mc.level;
             seat = player.getVehicle();
-            this.carriage = carriage;
-            this.entry = entry;
-            this.track = track;
+            carriage = window.carriage();
+            this.window = window;
             this.path = path;
             previousDepth = depth = path.clampDepth(WindowLeanPath.DEFAULT_DEPTH);
             look.start(pose.rotation(), player.getYRot(), player.getXRot());
@@ -150,42 +144,24 @@ public final class WindowLeanCamera {
         return new Quat(-q.x(), -q.y(), -q.z(), q.w()).rotate(toVec(world).sub(pose.position()));
     }
 
-    private static WindowLeanPath path(UUID carriage, StickerEntry entry, Vec eye, WindowTrackDepth depth) {
-        if (depth == null || depth.aperture() == null || depth.aperture().isEmpty()) return null;
-        Vec normal = StickerPlaneMath.outward(entry.facing());
-        Vec mid = StickerPlaneMath.faceCenter(entry.anchorCell(), entry.facing()).add(normal.scale(depth.center()));
-        // A static build has no enclosing carriage. The side from which the player approached is the cabin.
-        boolean inward = carriage == null ? eye.sub(mid).dot(normal) > 0 : entry.window().motion().inwardPositive();
-        var volume = NeoForgeConsistClientBridge.collisionVolume(carriage).orElse(null);
+    private static WindowLeanPath path(PassengerWindow window, Vec eye) {
+        var pane = window.pane();
+        boolean inward = window.inwardPositive(eye);
+        var volume = NeoForgeConsistClientBridge.collisionVolume(window.carriage()).orElse(null);
         if (volume != null && volume.localEnvelope() != null) {
-            double center = volume.localCenter().sub(mid).dot(normal);
+            double center = volume.localCenter().sub(pane.center()).dot(pane.normal());
             if (Math.abs(center) > .10) inward = center > 0;
         }
-        var path = WindowLeanPath.fit(entry, eye, depth.front(), depth.back(), inward);
-        if (path != null && clearAperture(entry, depth, path.inside())) {
-            return clearAperture(entry, depth, path.rest()) ? path : path.clearFrame();
+        var path = WindowLeanPath.solve(pane, eye, inward, true);
+        if (path == null || !window.clear(path.inside(), CLEARANCE)) {
+            path = WindowLeanPath.solve(pane, eye, inward, false);
+            if (path == null || !window.clear(path.inside(), 0)) return null;
         }
-        var cabin = WindowLeanPath.against(entry, eye, depth.front(), depth.back(), inward);
-        if (cabin == null) return null;
-        var uv = StickerPlaneMath.project(entry.anchorCell(), entry.facing(), cabin.inside());
-        if (!depth.contains(uv.u() - entry.window().offsetU(), uv.v() - entry.window().offsetV())) return null;
-        return clearAperture(entry, depth, cabin.rest()) ? cabin : cabin.clearFrame();
-    }
-
-    private static boolean clearAperture(StickerEntry entry, WindowTrackDepth depth, Vec inside) {
-        // The wall may only cover a part of the authored rectangle. Keep the lens inside the actual cut.
-        var uv = StickerPlaneMath.project(entry.anchorCell(), entry.facing(), inside);
-        double u = uv.u() - entry.window().offsetU(), v = uv.v() - entry.window().offsetV();
-        for (int x = -1; x <= 1; x++) {
-            for (int y = -1; y <= 1; y++) {
-                if (!depth.contains(u + x * CLEARANCE, v + y * CLEARANCE)) return false;
-            }
-        }
-        return true;
+        return window.clear(path.rest(), CLEARANCE) ? path : path.clearFrame();
     }
 
     /** Sweep the lens outside the window every frame, including through a bend or past another train. */
-    private static boolean blocked(Minecraft mc, UUID carriage, StickerEntry entry, WindowLeanPath path,
+    private static boolean blocked(Minecraft mc, UUID carriage, PassengerWindow window, WindowLeanPath path,
                                    Pose pose, double depth, float partial) {
         if (!path.canExtend() || depth <= path.inside().sub(path.outside()).dot(path.outward())) return false;
         Vec3 end = toVec3(pose.transform(path.outside().add(path.outward().scale(depth))));
@@ -193,7 +169,7 @@ public final class WindowLeanCamera {
         if (ClientCarriagePhysicsController.touchesOtherCarriage(carriage, sweep, partial)) return true;
         if (carriage == null) {
             // The static host cell is still solid. Test the exposed part beyond its exterior face.
-            var cell = entry.anchorCell();
+            var cell = window.anchor();
             Vec edge = new Vec(cell.x() + .5, cell.y() + .5, cell.z() + .5).add(path.outward().scale(.5));
             double skip = Math.max(0, edge.sub(path.outside()).dot(path.outward())) + CLEARANCE + .001;
             if (depth <= skip) return false;
@@ -202,33 +178,33 @@ public final class WindowLeanCamera {
         return mc.level.getBlockCollisions(mc.player, sweep).iterator().hasNext();
     }
 
-    private static Session prepare(UUID carriage, StickerEntry entry) {
+    private static Session prepare(PassengerWindow window) {
         Minecraft mc = Minecraft.getInstance();
-        if (session != null || entry == null || !eligible(mc, carriage)) {
+        if (session != null || window == null || !eligible(mc, window.carriage())) {
             return null;
         }
+        UUID carriage = window.carriage();
         if (mc.player.getVehicle() instanceof HexieSeatEntity seat && driverChair(seat, carriage)) return null;
         float partial = ClientRayPicker.partialTick(mc);
         Pose pose = pose(carriage, partial);
         if (pose == null) return null;
-        var track = WindowTrackDepth.lookup(carriage, entry);
-        var path = path(carriage, entry, local(pose, ClientRayPicker.eye(mc, partial)), track);
+        var path = path(window, local(pose, ClientRayPicker.eye(mc, partial)));
         if (path == null) return null;
-        var next = new Session(mc, carriage, entry, pose, track, path);
-        if (blocked(mc, carriage, entry, path, pose, next.depth, partial)) next.retract();
+        var next = new Session(mc, window, pose, path);
+        if (blocked(mc, carriage, window, path, pose, next.depth, partial)) next.retract();
         return next;
     }
 
-    public static View available(UUID carriage, StickerEntry entry) {
-        var next = prepare(carriage, entry);
+    public static View available(PassengerWindow window) {
+        var next = prepare(window);
         if (next == null) return View.NONE;
         return next.depth > 0 ? View.OUTSIDE : View.AGAINST;
     }
 
     /** Called on a short press only, after the ordinary input host resolved the nearest visible window. */
-    public static boolean begin(UUID carriage, StickerEntry entry) {
+    public static boolean begin(PassengerWindow window) {
         if (session != null) return false;
-        session = prepare(carriage, entry);
+        session = prepare(window);
         return session != null;
     }
 
@@ -249,14 +225,13 @@ public final class WindowLeanCamera {
                 && eligible(mc, s.carriage) && (s.exiting < 0 || s.phase(Util.getMillis()) > 0);
     }
 
-    /** The sticker controller supplies live data. The camera never owns or mutates the attachment store. */
-    public static void tick(BiFunction<UUID, StickerEntry, StickerEntry> lookup) {
+    public static void tick() {
         Session s = session;
         if (s == null) return;
         Minecraft mc = Minecraft.getInstance();
         if (!valid(mc, s)) { clear(); return; }
-        var current = lookup.apply(s.carriage, s.entry);
-        if (current == null || !current.id().equals(s.entry.id()) || !current.anchorKey().equals(s.entry.anchorKey())) {
+        var current = s.window.refresh();
+        if (current == null) {
             clear();
             return;
         }
@@ -264,9 +239,8 @@ public final class WindowLeanCamera {
         Pose pose = pose(s.carriage, partial);
         if (pose == null) { clear(); return; }
         Vec eye = local(pose, ClientRayPicker.eye(mc, partial));
-        var track = WindowTrackDepth.lookup(s.carriage, current);
-        if (track != s.track || !current.window().equals(s.entry.window())) {
-            var next = path(s.carriage, current, eye, track);
+        if (current != s.window) {
+            var next = path(current, eye);
             if (next == null || next.outward().dot(s.path.outward()) < 0) {
                 clear();
                 return;
@@ -280,8 +254,7 @@ public final class WindowLeanCamera {
                 s.previousDepth = next.clampDepth(s.previousDepth);
                 s.depth = next.clampDepth(s.depth);
             }
-            s.track = track;
-            s.entry = current;
+            s.window = current;
         }
         if (!s.path.reachable(eye)) clear();
     }
@@ -344,7 +317,7 @@ public final class WindowLeanCamera {
         Pose pose = pose(s.carriage, partial);
         double depth = Mth.lerp(partial, s.previousDepth, s.depth);
         if (pose == null) { clear(); return false; }
-        if (blocked(mc, s.carriage, s.entry, s.path, pose, depth, partial)) {
+        if (blocked(mc, s.carriage, s.window, s.path, pose, depth, partial)) {
             s.retract();
             depth = s.depth;
         }

@@ -451,6 +451,7 @@
   "hud.hexie.window.lift": "Hold right-click and pull up",
   "hud.hexie.window.lean": "Tap right-click to lean out",
   "hud.hexie.window.against": "Tap right-click to lean against the window",
+  "hud.hexie.window.toggle": "Hold right-click to open or close",
   "hud.hexie.window.exit": "Right-click or %s to exit",
   "hud.hexie.window.extend": "Lean out",
   "hud.hexie.window.retract": "Lean in",

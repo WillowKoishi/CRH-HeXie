@@ -1450,18 +1450,19 @@ public final class NeoForgeConsistClientBridge {
         if (localUse != null && hitCellData != null && !hitCellData.blockId().isHexie()) {
             hand = localUse.interact(mc.player, hand, bestHit, hitCellData);
         }
-        InteractMsg msg = new InteractMsg(
-                bestHit.trainId(), bestHit.carriageId(), bestHit.localCell(),
-                bestHit.hitFace(), bestHit.localPoint(),
-                NeoForgeRayPickBridge.couplerHand(mc.player, hand, bestHit.subPart()) == InteractionHand.OFF_HAND, sneaking,
-                bestHit.subPart());
-        HexieCore.network().sendToServer(
-                CarriageInteractionProtocol.INTERACT_C2S,
-                CarriageInteractionProtocol.INTERACT_CODEC.encode(msg));
+        sendCarriageUse(bestHit, NeoForgeRayPickBridge.couplerHand(mc.player, hand, bestHit.subPart()), sneaking);
         boolean bothHandsEmpty = held.isEmpty() && offhandItem.isEmpty();
         boolean plainNonInteractive = bestHit.subPart() == PickSubPart.DEFAULT && !emptyHandInteractive;
         event.setSwingHand(!(bothHandsEmpty && plainNonInteractive));
         event.setCanceled(true);
+    }
+
+    /** Continue an ordinary picked interaction after the host has distinguished a hold from a tap. */
+    public static void sendCarriageUse(ConsistPickTarget.HitPayload hit, InteractionHand hand, boolean sneaking) {
+        var msg = new InteractMsg(hit.trainId(), hit.carriageId(), hit.localCell(), hit.hitFace(),
+                hit.localPoint(), hand == InteractionHand.OFF_HAND, sneaking, hit.subPart());
+        HexieCore.network().sendToServer(CarriageInteractionProtocol.INTERACT_C2S,
+                CarriageInteractionProtocol.INTERACT_CODEC.encode(msg));
     }
 
     private static boolean editCarriage(Player player, InteractionHand hand,

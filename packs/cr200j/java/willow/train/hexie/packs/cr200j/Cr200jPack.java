@@ -1,5 +1,8 @@
 package willow.train.hexie.packs.cr200j;
 
+import willow.train.hexie.packs.WindowProfile;
+import willow.train.hexie.packs.WindowProfile.Mirror;
+
 import java.util.List;
 import willow.train.hexie.base.space.BlockId;
 import willow.train.hexie.carbody.CarbodyVariantRegistry;
@@ -10,6 +13,19 @@ import willow.train.hexie.running.bogey.BuiltinBogeyModel;
  * Built-in Z11 {@code cr200j} pack (Fuxing CR200J power-concentrated EMU).
  */
 public final class Cr200jPack implements RollingStockPack {
+    @Override
+    public WindowProfile windowProfile(String blockPath) {
+        return switch (blockPath) {
+            case "marshalled_window_cr200j_wide" ->
+                    new WindowProfile(0, 8, 16, 21, 14.6, 1, 2.4, Mirror.HALF, true, 0, 0, -6.5);
+            case "marshalled_window_cr200j_toilet" ->
+                    new WindowProfile(8, 8, 16, 8, 14, 1, 2.4, Mirror.NONE, true, 0, -4.5, -6.5);
+            case "marshalled_window_cr200j_sealed" -> WindowProfile.fixed(8, 8, 0, 8, 14, 1, 2.4, Mirror.NONE);
+            case "marshalled_window_cr200j_wide_sealed" -> WindowProfile.fixed(0, 8, 16, 21, 14.6, 1, 2.4, Mirror.HALF);
+            default -> null;
+        };
+    }
+
     public static final String PACK_ID = "cr200j";
 
     private static final List<BlockSpec> BLOCKS = List.of(

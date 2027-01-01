@@ -1,5 +1,8 @@
 package willow.train.hexie.packs.crh1a;
 
+import willow.train.hexie.packs.WindowProfile;
+import willow.train.hexie.packs.WindowProfile.Mirror;
+
 import java.util.List;
 import java.util.Optional;
 import willow.train.hexie.base.math.MathClamp;
@@ -31,6 +34,15 @@ import willow.train.hexie.traincontrol.cab.TrainControl;
  * </ul>
  */
 public final class Crh1aPack implements RollingStockPack {
+    @Override
+    public WindowProfile windowProfile(String blockPath) {
+        return switch (blockPath) {
+            case "crh1a_panel_small_window" -> WindowProfile.fixed(8, 18.85, .8, 13, 11.4, 1.8, 3.6, Mirror.NONE);
+            case "crh1a_panel_wide_window" -> WindowProfile.fixed(0, 18.85, .8, 21, 11.4, 1.8, 3.6, Mirror.HINGE);
+            default -> null;
+        };
+    }
+
     public static final String PACK_ID = "crh1a";
     public static final int HEAD_PARTS = HeadLayoutMath.HEAD6_PARTS;
     public static final int HEAD_ROOT_PART = HeadLayoutMath.HEAD6_ROOT_PART;

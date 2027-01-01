@@ -451,6 +451,7 @@
   "hud.hexie.window.lift": "按右鍵上引而啟",
   "hud.hexie.window.lean": "輕擊右鍵探首",
   "hud.hexie.window.against": "輕擊右鍵倚窗",
+  "hud.hexie.window.toggle": "長按右鍵啟閉窗扇",
   "hud.hexie.window.exit": "右擊或按 %s 以返",
   "hud.hexie.window.extend": "探出",
   "hud.hexie.window.retract": "收回",

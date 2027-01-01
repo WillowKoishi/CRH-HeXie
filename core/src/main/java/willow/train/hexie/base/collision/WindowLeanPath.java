@@ -1,10 +1,7 @@
-package willow.train.hexie.custom.sticker;
+package willow.train.hexie.base.collision;
 
 import willow.train.hexie.base.math.MathClamp;
-import willow.train.hexie.base.space.payload.WindowMotion.Style;
 import willow.train.hexie.base.spatial.model.Vec;
-import willow.train.hexie.custom.sticker.StickerData.StickerEntry;
-import willow.train.hexie.custom.sticker.StickerData.StickerMode;
 
 /** A camera path in the window's own space. The eye must clear both sashes and the curved sill. */
 public record WindowLeanPath(Vec inside, Vec outside, Vec outward, Vec rest, boolean canExtend) {
@@ -13,73 +10,57 @@ public record WindowLeanPath(Vec inside, Vec outside, Vec outward, Vec rest, boo
     private static final double HALF_WIDTH = .20;
     private static final double CABIN_GAP = .07;
     private static final double LENS_CLEARANCE = .095;
-    // From the track centre: fixed gasket, or the deeper of the lift guides and handle.
-    private static final double SEAL_REACH = .010;
-    private static final double SASH_REACH = .058;
     public static final double DEFAULT_DEPTH = .25;
     public static final double MAX_DEPTH = .45;
 
-    /** Front and back are signed depths along the sticker normal, measured from its anchor face. */
-    public static WindowLeanPath fit(StickerEntry window, Vec eye, double front, double back, boolean inwardPositive) {
-        return solve(window, eye, front, back, inwardPositive, true);
+    /** Heights are signed: a positive gap starts at the sill, a negative one at the lintel.
+     * The clear rectangle and both wall depths are relative to the centre of the glazing. */
+    public record Aperture(Vec center, Vec normal, double width, double height, double radius,
+                           double thickness, double opening, double frontReach, double backReach) {
+        private Vec tangent() { return new Vec(-normal.z(), 0, normal.x()); }
+
+        public boolean contains(Vec point) {
+            Vec delta = point.sub(center);
+            double u = Math.max(0, Math.abs(delta.dot(tangent())) - width * .5 + radius);
+            double v = Math.max(0, Math.abs(delta.y()) - height * .5 + radius);
+            return u * u + v * v <= radius * radius + 1e-10;
+        }
     }
 
-    /** The cabin view needs visible glazing, but never needs a head-sized opening. */
-    public static WindowLeanPath against(StickerEntry window, Vec eye, double front, double back, boolean inwardPositive) {
-        return solve(window, eye, front, back, inwardPositive, false);
-    }
-
-    private static WindowLeanPath solve(StickerEntry window, Vec eye, double front, double back,
-                                        boolean inwardPositive, boolean through) {
-        if (window.mode() != StickerMode.WINDOW || window.facing().dy() != 0
-                || (through && !WindowMechanics.canLean(window.window())) || !Double.isFinite(front)
-                || !Double.isFinite(back) || front < back) return null;
-        var w = window.window();
-        var uv = StickerPlaneMath.project(window.anchorCell(), window.facing(), eye);
-        double halfHeight = w.height() * .5 - w.frameThickness();
-        double halfWidth = w.width() * .5 - w.frameThickness();
+    public static WindowLeanPath solve(Aperture pane, Vec eye, boolean inwardPositive, boolean through) {
+        if (pane == null || pane.normal().y() != 0 || !Double.isFinite(pane.thickness()) || pane.thickness() < 0
+                || (through && (pane.width() < 2 * HALF_WIDTH - 1e-7
+                || Math.abs(pane.opening()) < 2 * HEAD_RADIUS - 1e-7))) return null;
+        Vec delta = eye.sub(pane.center());
+        double u = delta.dot(pane.tangent());
+        double halfHeight = pane.height() * .5, halfWidth = pane.width() * .5;
         if (halfHeight <= 0 || halfWidth <= 0) return null;
-        // Inset the rounded aperture by a head radius. At a curved sill a seated player may need to
-        // lift their eyes a little higher before the available width is sufficient, even at the centre.
-        double radius = Math.max(0, w.effectiveCornerRadius() - w.frameThickness() - HEAD_RADIUS);
+        double radius = Math.max(0, pane.radius() - HEAD_RADIUS);
         double inset = Math.max(0, radius - (halfWidth - HALF_WIDTH));
         double maxV = halfHeight - HEAD_RADIUS - radius + Math.sqrt(Math.max(0, radius * radius - inset * inset));
-        double high = Math.min(maxV, -halfHeight + WindowMechanics.openingHeight(w) - HEAD_RADIUS);
+        double high = Math.min(maxV, -halfHeight + Math.abs(pane.opening()) - HEAD_RADIUS);
         if (through && high < -maxV - 1.0e-6) return null;
-        double restV = MathClamp.clamp(uv.v() - w.offsetV(), -Math.max(0, maxV), Math.max(0, maxV));
-        // Early 25G upper sashes lower from the lintel. Mirror around the clear aperture's centre,
-        // keeping both the anchor offset and the passenger's actual height in the original space.
-        int direction = w.motion().style() == Style.HALF_LIFT && w.motion().reversed() ? -1 : 1;
+        double restV = MathClamp.clamp(delta.y(), -Math.max(0, maxV), Math.max(0, maxV));
+        int direction = pane.opening() < 0 ? -1 : 1;
         double v = through ? direction * MathClamp.clamp(direction * restV, -maxV, Math.max(-maxV, high)) : restV;
-        Vec plane = onPane(window, uv.u() - w.offsetU(), v, halfWidth, halfHeight, radius);
-        Vec normal = StickerPlaneMath.outward(window.facing());
-        Vec outward = inwardPositive ? normal.scale(-1) : normal;
-        Vec inside = plane.add(normal.scale(inwardPositive ? front : back));
-        Vec outside = plane.add(normal.scale(inwardPositive ? back : front));
-        Vec restPlane = v == restV ? plane : onPane(window, uv.u() - w.offsetU(), restV, halfWidth, halfHeight, radius);
-        var motion = w.motion();
-        double reach = motion.style() == Style.SEALED ? SEAL_REACH : SASH_REACH;
-        if (motion.style() == Style.INWARD_TILT && motion.inwardPositive() == inwardPositive) {
-            // The moving sash pivots at the centre of the wall, including the reversed rescue sash.
-            double length = 2 * halfHeight * (motion.reversed() ? motion.hinge() : 1 - motion.hinge());
-            double angle = Math.toRadians(motion.inner() * (motion.reversed() ? 140 : 30));
-            reach += length * Math.sin(angle);
-        }
-        // The wall already recesses the glazing by half its thickness. Keep the same stop
-        // for raised and lowered lift windows, including thin or single-sided walls.
-        double gap = Math.max(CABIN_GAP, LENS_CLEARANCE + reach - (front - back) * .5);
-        Vec rest = restPlane.add(normal.scale(inwardPositive ? front : back)).sub(outward.scale(gap));
+        Vec plane = onPane(pane, u, v, halfWidth, halfHeight, radius);
+        Vec outward = inwardPositive ? pane.normal().scale(-1) : pane.normal();
+        double halfWall = pane.thickness() * .5;
+        Vec inside = plane.sub(outward.scale(halfWall));
+        Vec outside = plane.add(outward.scale(halfWall));
+        Vec restPlane = v == restV ? plane : onPane(pane, u, restV, halfWidth, halfHeight, radius);
+        double reach = inwardPositive ? pane.frontReach() : pane.backReach();
+        double gap = Math.max(CABIN_GAP, LENS_CLEARANCE + reach - halfWall);
+        Vec rest = restPlane.sub(outward.scale(halfWall + gap));
         var path = new WindowLeanPath(inside, outside, outward, rest, through);
         return path.reachable(eye) ? path : null;
     }
 
-    private static Vec onPane(StickerEntry window, double u, double v, double halfWidth, double halfHeight, double radius) {
-        var w = window.window();
+    private static Vec onPane(Aperture pane, double u, double v, double halfWidth, double halfHeight, double radius) {
         double corner = Math.max(0, Math.abs(v) - (halfHeight - HEAD_RADIUS - radius));
         double limit = Math.max(0, halfWidth - HALF_WIDTH - radius
                 + Math.sqrt(Math.max(0, radius * radius - corner * corner)));
-        return StickerPlaneMath.unproject(window.anchorCell(), window.facing(),
-                w.offsetU() + MathClamp.clamp(u, -limit, limit), w.offsetV() + v, 0);
+        return pane.center().add(pane.tangent().scale(MathClamp.clamp(u, -limit, limit))).add(new Vec(0, v, 0));
     }
 
     public boolean reachable(Vec eye) {
@@ -114,7 +95,7 @@ public record WindowLeanPath(Vec inside, Vec outside, Vec outward, Vec rest, boo
             // On a thin wall the handle can project into the cabin. Align with the opening
             // before approaching it, even partway through an A/D adjustment.
             double halfWall = inside.sub(outside).dot(outward) * .5;
-            double alignAt = Math.max(0, SASH_REACH + .055 - halfWall);
+            double alignAt = Math.min(gap - .04, Math.max(0, .113 - halfWall));
             double blend = ease((toGlass - alignAt) / (gap - alignAt));
             Vec shift = rest.sub(approach).scale(blend);
             approach = approach.add(shift);

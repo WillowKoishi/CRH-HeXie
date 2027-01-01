@@ -98,6 +98,9 @@ public interface RollingStockPack {
 
     List<BlockSpec> blocks();
 
+    /** Only declared glass regions participate in passenger views. Ordinary panels return null. */
+    default WindowProfile windowProfile(String blockPath) { return null; }
+
     List<BlockId> primaryBogeys();
 
     void registerCoreContent(RegistrationContext ctx);
@@ -106,6 +109,7 @@ public interface RollingStockPack {
     final class Registry {
         private final Map<String, RollingStockPack> packs = new LinkedHashMap<>();
         private final Map<BlockId, BlockSpec> blocksById = new LinkedHashMap<>();
+        private final Map<BlockId, WindowProfile> windows = new LinkedHashMap<>();
         private final Map<BlockId, String> blockOwnerPack = new LinkedHashMap<>();
 
         public synchronized void register(RollingStockPack pack, RegistrationContext ctx) {
@@ -124,12 +128,18 @@ public interface RollingStockPack {
             packs.put(pack.packId(), pack);
             for (BlockSpec spec : pack.blocks()) {
                 blocksById.put(spec.id(), spec);
+                WindowProfile profile = pack.windowProfile(spec.id().path());
+                if (profile != null) windows.put(spec.id(), profile);
                 blockOwnerPack.put(spec.id(), pack.packId());
             }
         }
 
         public synchronized Optional<RollingStockPack> find(String packId) {
             return Optional.ofNullable(packs.get(packId));
+        }
+
+        public synchronized Optional<WindowProfile> windowProfile(BlockId id) {
+            return Optional.ofNullable(windows.get(id));
         }
 
         public synchronized Collection<RollingStockPack> allPacks() {

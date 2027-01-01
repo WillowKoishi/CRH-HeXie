@@ -1490,9 +1490,11 @@ public final class CarriageInteractionEngine {
                 return updateCell(req, space, localCell, state.withProperty("type", Integer.toString(nextType)));
             }
             if (!req.msg().offhand() && isEmptyItem(req.mainHandItem()) && !req.msg().sneaking()
-                    && state.properties().containsKey("mirror")) {
-                BlockStateData next = toggle(state, "mirror");
-                String sound = next.booleanProperty("mirror", false) ? SOUND_WOODEN_DOOR_OPEN : SOUND_WOODEN_DOOR_CLOSE;
+                    && (state.properties().containsKey("open") || state.properties().containsKey("mirror"))) {
+                // Today's 25Z calls the constant MIRROR but serializes it as "open".
+                String key = state.properties().containsKey("open") ? "open" : "mirror";
+                BlockStateData next = toggle(state, key);
+                String sound = next.booleanProperty(key, false) ? SOUND_WOODEN_DOOR_OPEN : SOUND_WOODEN_DOOR_CLOSE;
                 return updateCell(req, space, localCell, next, sound);
             }
             return InteractOutcome.NoOp.PASS;

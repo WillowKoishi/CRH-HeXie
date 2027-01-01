@@ -182,6 +182,7 @@ public final class WindowChecks {
             persistence(w.withMotion(w.motion().withOpening(false, .8f).withHinge(.33f)));
         }
         WindowLeanPathTest.main(args);
+        willow.train.hexie.packs.WindowProfileChecks.run();
         WindowSashMeshTest.main(args);
         System.out.println("Window checks passed: legacy and current codecs, variants, live edits, meshes and camera.");
     }

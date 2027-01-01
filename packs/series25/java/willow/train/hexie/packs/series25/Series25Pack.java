@@ -1,5 +1,8 @@
 package willow.train.hexie.packs.series25;
 
+import willow.train.hexie.packs.WindowProfile;
+import willow.train.hexie.packs.WindowProfile.Mirror;
+
 import java.util.ArrayList;
 import java.util.List;
 import willow.train.hexie.base.math.Point3;
@@ -15,6 +18,58 @@ import willow.train.hexie.running.bogey.BuiltinBogeyModel;
  * and the Janney coupler using {@code hexie:knuckle}.
  */
 public final class Series25Pack implements RollingStockPack {
+    @Override
+    public WindowProfile windowProfile(String blockPath) {
+        return switch (blockPath) {
+            // Sliding sashes. Heights stop at the underside of the raised lower rail.
+            case "original_color_window_25b" -> lift(8, 14.6, 7);
+            case "original_color_window_25b_wide" -> lift(0, 14.6, 6.5);
+            case "original_color_window_25b_small", "original_color_window_25g_small_2" -> lift(8, 8.2, 6.6);
+            case "original_color_window_25_sealed", "original_color_window_25t_sealed_blue" ->
+                    WindowProfile.fixed(8, 8, 16, 14.6, 14.6, 1, 2.4, Mirror.NONE);
+            case "original_color_window_25g_sealed_small", "original_color_window_25k_sealed_small" ->
+                    WindowProfile.fixed(8, 8, 0, 8, 14.6, 1, 2.4, Mirror.NONE);
+            case "original_color_window_25t_sealed_small", "original_color_window_25t_sealed_small_blue",
+                    "original_color_window_bsp25t_sealed_small_blue" ->
+                    WindowProfile.fixed(8, 8, 16, 8, 14.6, 1, 2.4, Mirror.NONE);
+            case "original_color_window_25b_wide_sealed", "original_color_window_25g_wide_sealed",
+                    "original_color_window_25k_wide_sealed", "original_color_window_25t_wide_sealed",
+                    "original_color_window_25t_wide_sealed_blue" ->
+                    WindowProfile.fixed(0, 8, 0, 14.6, 14.6, 1, 2.4, Mirror.HINGE);
+            case "original_color_window_bsp25t_wide_sealed_blue" ->
+                    WindowProfile.fixed(0, 8, 0, 21, 14.6, 1, 2.4, Mirror.HINGE);
+            case "original_color_window_25z_level" ->
+                    new WindowProfile(0, 8, 0, 14.6, 14.6, 1, 2.6, Mirror.HINGE, true, 0, 0, 6.5);
+            case "original_color_window_25", "original_color_window_25t_blue" -> tilt(8, 14.6);
+            case "original_color_window_25g_wide", "original_color_window_25k_wide",
+                    "original_color_window_25t_wide", "original_color_window_25t_wide_blue",
+                    "original_color_window_25z_wide" -> tilt(0, 14.6);
+            case "original_color_window_bsp25t_wide_blue" -> tilt(0, 21);
+            case "original_color_window_25b_toilet", "original_color_window_25g_toilet",
+                    "original_color_window_25k_toilet", "original_color_window_25t_toilet",
+                    "original_color_window_25t_toilet_blue", "original_color_window_bsp25t_toilet_blue",
+                    "original_color_window_25z_toilet" ->
+                    new WindowProfile(8, 8, 16, 8, 14, 1, 2.4, Mirror.NONE, true, 0, -4.5, -6.5);
+            case "original_color_window_25g_small", "original_color_window_25k_small",
+                    "original_color_window_25t_small", "original_color_window_25t_small_blue",
+                    "original_color_window_bsp25t_small_blue", "original_color_window_25z",
+                    "original_color_window_25z_small2" -> tilt(8, 8);
+            case "panel_25_marshalled_window", "panel_25b_marshalled_window", "panel_25b_original_window",
+                    "panel_25g_original_window", "panel_25k_original_window", "panel_25t_original_window" ->
+                    WindowProfile.fixed(8, 8, 0, 14, 14, 1, 2, Mirror.NONE);
+            case "widepanel_bsp25t_original_mid" -> WindowProfile.fixed(8, 8, 0, 21, 14, 1, 2, Mirror.NONE);
+            default -> null;
+        };
+    }
+
+    private static WindowProfile lift(int x, double width, double gap) {
+        return new WindowProfile(x, 8, 16, width, 14.6, 1, 2.4, x == 0 ? Mirror.HALF : Mirror.NONE, true, gap, 0, 0);
+    }
+
+    private static WindowProfile tilt(int x, double width) {
+        return new WindowProfile(x, 8, 16, width, 14.6, 1, 2.4, x == 0 ? Mirror.HALF : Mirror.NONE, true, 0, 0, -6.5);
+    }
+
     public static final String PACK_ID = "series25";
     public static final BlockId GENERAL_JANNEY_COUPLER_ID = BlockId.hexie("general_janney_coupler");
     /** Block-only 25B/G isolation trapdoor. */

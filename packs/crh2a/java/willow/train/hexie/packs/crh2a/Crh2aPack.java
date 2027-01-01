@@ -1,5 +1,8 @@
 package willow.train.hexie.packs.crh2a;
 
+import willow.train.hexie.packs.WindowProfile;
+import willow.train.hexie.packs.WindowProfile.Mirror;
+
 import java.util.List;
 import java.util.Optional;
 import willow.train.hexie.base.math.Point3;
@@ -23,6 +26,15 @@ import willow.train.hexie.signage.SignTypography;
  * </ul>
  */
 public final class Crh2aPack implements RollingStockPack {
+    @Override
+    public WindowProfile windowProfile(String blockPath) {
+        return switch (blockPath) {
+            case "crh2a_panel_small_window" -> WindowProfile.fixed(8, 18.5, 1.8, 11, 10, 1.8, 2.4, Mirror.NONE);
+            case "crh2a_panel_wide_window" -> WindowProfile.fixed(0, 18.5, 1.8, 21, 10, 1.8, 2.4, Mirror.HINGE);
+            default -> null;
+        };
+    }
+
     public static final String PACK_ID = "crh2a";
     public static final int HEAD_PARTS = HeadLayoutMath.HEAD45_PARTS;
     public static final int HEAD_ROOT_PART = HeadLayoutMath.HEAD45_ROOT_PART;

@@ -63,6 +63,7 @@ tasks.named('test') {
     // These have plain main entry points instead of JUnit annotations.
     exclude 'willow/train/hexie/custom/sticker/WindowChecks.class',
             'willow/train/hexie/custom/sticker/WindowLeanPathTest.class',
+            'willow/train/hexie/packs/WindowProfileChecks.class',
             'willow/train/hexie/custom/sticker/WindowSashMeshTest.class'
     exclude '**/LuggageRackChecks.class', '**/LuggageRackPlacementChecks.class',
             '**/LuggageRackMeshChecks*.class', '**/RackCargoEmitterChecks*.class',
