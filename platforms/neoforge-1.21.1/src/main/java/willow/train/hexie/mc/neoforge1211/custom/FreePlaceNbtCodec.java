@@ -19,6 +19,7 @@ import willow.train.hexie.base.spatial.model.Cell;
 import willow.train.hexie.base.spatial.model.Vec;
 import willow.train.hexie.custom.freeplace.FreePlaceConfig;
 import willow.train.hexie.custom.freeplace.FreePlaceModel;
+import willow.train.hexie.custom.freeplace.RackMount;
 import willow.train.hexie.mc.neoforge1211.world.NeoForgeLevelBlockSpace;
 
 /**
@@ -65,6 +66,10 @@ public final class FreePlaceNbtCodec {
                                                               boolean preserveGridOffset) {
         if (copied == null) {
             return new FreePlaceConfig(FreePlaceModel.HARD_SEAT.id(), placementYaw, 0f, 0f, fallbackOx, fallbackOy, fallbackOz);
+        }
+        if (copied.model() == FreePlaceModel.LUGGAGE_RACK && !preserveGridOffset
+                && Math.abs(placementYaw - copied.yaw()) == 180f) {
+            return RackMount.mirrorAcrossAisle(copied);
         }
         float ox, oy, oz;
         if (preserveGridOffset) {

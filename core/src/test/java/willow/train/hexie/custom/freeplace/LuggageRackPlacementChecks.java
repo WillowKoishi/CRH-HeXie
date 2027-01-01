@@ -29,7 +29,47 @@ public final class LuggageRackPlacementChecks {
             verifyWall(face);
             verifyModel(face);
         }
+        verifyMirroredRun();
         System.out.println("Luggage rack placement checks passed");
+    }
+
+    private static void verifyMirroredRun() {
+        var original = FreePlaceConfig.DEFAULT.withModel(RACK.id()).withRotation(90, 0, 0)
+                .withOffset(.125f, .1f, .30f).withRackProfile(RackProfile.DUPLEX);
+        var mirrored = original.transform(FreePlaceConfig.MirrorMode.FRONT_BACK, 0);
+        var wall = new Cell(1, 0, 0);
+        var source = new Cell(0, 0, 1);
+        var preview = RackMount.place(wall, Face.WEST, new Vec(1, .6, .31), false, List.of(), true).orElseThrow();
+        var target = preview.placeCell();
+        var snap = PLACER.snapToAdjacentRack(preview, c -> c.equals(source) ? mirrored : null,
+                () -> { throw new AssertionError("a join must bypass copied offsets and wall fit"); });
+        check(snap.equals(mirrored), "wall gap consumed the in-plane snap range");
+        var direct = PLACER.extendRack(source, mirrored, Face.DOWN, new Vec(.8, .6, 1.55), target::equals).orElseThrow();
+        check(direct.config().equals(snap), "direct and assisted joins disagree");
+        near(RackMount.rear(target, snap), new Vec(.875, .6, .8), "270 degree wall clearance");
+        for (int dy : new int[] {-1, 1}) {
+            var shifted = new Cell(0, dy, 1);
+            var stored = mirrored.withOffset(-.125f, .1f - dy, .30f);
+            var cross = PLACER.snapToAdjacentRack(preview, c -> c.equals(shifted) ? stored : null);
+            near(RackMount.rear(target, cross), RackMount.rear(target, snap), "different storage level");
+        }
+        var farOwner = new Cell(0, 0, 2);
+        var shifted = mirrored.withOffset(-.125f, .1f, -.70f);
+        var cross = PLACER.snapToAdjacentRack(preview, c -> c.equals(farOwner) ? shifted : null);
+        near(RackMount.rear(target, cross), RackMount.rear(target, snap), "different storage column");
+        var nearEdge = RackMount.place(wall, Face.WEST, new Vec(1, .6, .90), false, List.of(), true).orElseThrow();
+        var row = mirrored.withOffset(-.125f, .1f, -.30f);
+        check(PLACER.snapToAdjacentRack(nearEdge, c -> c.equals(source) || c.equals(farOwner) ? row : null)
+                == nearEdge.config(), "cannot extend the second rack onto its neighbour");
+        for (var other : List.of(original, mirrored.withOffset(-.125f, .8f, .30f),
+                mirrored.withOffset(-1.5f, .1f, .30f), mirrored.withOffset(-.125f, .1f, .40f))) {
+            check(PLACER.snapToAdjacentRack(preview, c -> c.equals(source) ? other : null) == preview.config(),
+                    "unrelated row captured the preview");
+        }
+        var closer = mirrored.withOffset(-.125f, .1f, -.18f);
+        var best = PLACER.snapToAdjacentRack(preview, c -> c.equals(source) ? mirrored :
+                c.equals(new Cell(0,0,-1)) ? closer : null);
+        check(best.equals(closer), "closest continuation should win");
     }
 
     private static void verifyModel(Face face) {

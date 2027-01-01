@@ -17,6 +17,7 @@ import willow.train.hexie.base.spatial.model.Face;
 import willow.train.hexie.base.spatial.model.Vec;
 import willow.train.hexie.carbody.geometry.PackShapeCatalog;
 import willow.train.hexie.custom.freeplace.FreePlaceModel;
+import willow.train.hexie.custom.sticker.StickerWindowPreviewClipper.SurfaceQuad;
 import willow.train.hexie.custom.sticker.WindowPreset;
 import willow.train.hexie.itrains.ITrains3DStageState.StageCell;
 import willow.train.hexie.itrains.ITrains3DStageState.StageScene;
@@ -120,7 +121,42 @@ public final class ProLayoutChecks {
         draft.array.linked = false;
         assert !draft.linkResult();
         rackProfiles(layout, seed, a);
+        mirroredRackJoins();
         System.out.println("Pro layout, derived seats, racks, cargo, windows and membership checks passed");
+    }
+
+    private static List<SurfaceQuad> panel(Cell wall, Face normal) {
+        double z = wall.z() + (normal == Face.SOUTH ? 1 : 0);
+        double x = wall.x() + (normal == Face.SOUTH ? 0 : 1);
+        double end = x + normal.dz();
+        return List.of(new SurfaceQuad(new Vec(x, 2, z), new Vec(end, 2, z),
+                new Vec(end, 3, z), new Vec(x, 3, z), new Vec(0, 0, normal.dz()), 0));
+    }
+
+    private static void mirroredRackJoins() {
+        var layout = new ProLayout(cabin(), ProLayoutChecks::panel);
+        var brush = rackTemplate();
+        var start = Edit.seat(new Cell(2,2,1), null, brush.afterSeat().withRotation(180,0,0)
+                .withOffset(.30f,.10f,.125f).withRackProfile(RackProfile.DUPLEX));
+        var array = new Array();
+        array.mirror = true;
+        var plan = layout.plan(start, array);
+        assert plan.ready(false) && plan.rackCount() == 2;
+        var opposite = plan.edits().getLast();
+        assert opposite.cell().equals(new Cell(2,2,3)) && opposite.afterSeat().offsetZ() == -.125f;
+        var installed = installed(plan.edits(), new ProPattern(array, false).encode());
+        var editor = new ProLayout(installed.scene, ProLayoutChecks::panel);
+        var direct = editor.place(brush, opposite.cell(), Face.DOWN, new Vec(3.05,2.6,3.8), false, null);
+        var wall = new Cell(3,2,4);
+        var aim = new Vec(3.31,2.6,4);
+        var assisted = editor.place(brush, wall, Face.NORTH, aim, false, null);
+        assert direct != null && direct.cell().equals(new Cell(3,2,3)) : direct;
+        assert assisted != null : "missing interior screen hit";
+        assert direct.cell().equals(assisted.cell()) && assisted.afterSeat().equals(direct.afterSeat());
+        assert direct.afterSeat().equals(opposite.afterSeat()) : "resampling the panel lost the gap";
+        var fine = editor.place(brush, wall, Face.NORTH, aim, true, null);
+        assert fine != null && fine.afterSeat().offsetZ() == 0 && fine.afterSeat().offsetX() == -.1875f;
+        assert fine.afterSeat().rackProfile().equals(brush.afterSeat().rackProfile());
     }
 
     private static void rackProfiles(ProLayout layout, Edit window, Array base) {

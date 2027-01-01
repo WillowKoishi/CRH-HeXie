@@ -12,6 +12,7 @@ import willow.train.hexie.custom.freeplace.FreePlaceConfig;
 import willow.train.hexie.custom.freeplace.FreePlaceModel;
 import willow.train.hexie.custom.freeplace.FreePlacePlacementController;
 import willow.train.hexie.custom.freeplace.FreePlacePlacementController.PlacementPreview;
+import willow.train.hexie.custom.freeplace.RackMount;
 import willow.train.hexie.custom.sticker.StickerPlaneMath;
 
 /** Wall placement in the carriage's own coordinates, independent of the preview camera. */
@@ -26,7 +27,7 @@ public final class ITrainsRackLayout {
     }
 
     public static Face front(FreePlaceConfig cfg) {
-        return HORIZONTAL.get(Math.floorMod(Math.round(cfg.yaw() / 90f), 4));
+        return RackMount.front(cfg);
     }
 
     public static boolean support(BlockId id, boolean freePlace) {

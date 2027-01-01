@@ -185,14 +185,8 @@ public final class FreePlaceClientController {
                     fallbackFace == null ? null : NeoForgeLevelBlockSpace.toFace(fallbackFace),
                     new Vec(hitLocation.x, hitLocation.y, hitLocation.z),
                     cell -> mc.level.getBlockState(NeoForgeLevelBlockSpace.toBlockPos(cell)).canBeReplaced())
-                    .map(p -> {
-                        var owner = NeoForgeLevelBlockSpace.toBlockPos(p.placeCell());
-                        var front = Direction.fromYRot(p.config().yaw() + 180);
-                        var face = NeoForgeLevelBlockSpace.toFace(front);
-                        var fitted = RackMount.fit(p.placeCell(), face, p.config(),
-                                rackFaces(mc, owner.relative(front.getOpposite()), face));
-                        return new PlacementPreview(clickedPos.immutable(), fallbackFace, owner, withPose(p, fitted));
-                    })
+                    .map(p -> new PlacementPreview(clickedPos.immutable(), fallbackFace,
+                            NeoForgeLevelBlockSpace.toBlockPos(p.placeCell()), p))
                     .orElse(null);
         }
         if (clickedPos == null || hitLocation == null) return null;
@@ -305,17 +299,19 @@ public final class FreePlaceClientController {
             if (p == null) return null;
             owner = NeoForgeLevelBlockSpace.toBlockPos(p.placeCell());
         }
-        var copy = FreePlaceNbtCodec.readCopiedConfig(held);
-        var cfg = p.config();
-        if (copy.isPresent()) {
-            cfg = FreePlaceNbtCodec.applyCopiedPoseForPlacement(copy.get().withModel(cfg.modelId()),
-                    cfg.yaw(), cfg.offsetX(), cfg.offsetY(), cfg.offsetZ(), ctrl);
-        } else {
-            cfg = CORE_CONTROLLER.snapToAdjacentRack(p, cell ->
-                    mc.level.getBlockEntity(NeoForgeLevelBlockSpace.toBlockPos(cell)) instanceof FreePlaceBlockEntity be
-                            ? be.config() : null);
-        }
-        if (cfg != p.config()) cfg = RackMount.fit(p.placeCell(), face, cfg, ctrl ? faces : rackFaces(mc, pos, face));
+        var mount = p;
+        var cfg = CORE_CONTROLLER.snapToAdjacentRack(mount, cell -> {
+            var candidate = NeoForgeLevelBlockSpace.toBlockPos(cell);
+            return mc.level.isLoaded(candidate) && mc.level.getBlockEntity(candidate) instanceof FreePlaceBlockEntity be
+                    ? be.config() : null;
+        }, () -> {
+            var initial = mount.config();
+            var copy = FreePlaceNbtCodec.readCopiedConfig(held);
+            if (copy.isEmpty()) return initial;
+            var placed = FreePlaceNbtCodec.applyCopiedPoseForPlacement(copy.get().withModel(initial.modelId()),
+                    initial.yaw(), initial.offsetX(), initial.offsetY(), initial.offsetZ(), ctrl);
+            return RackMount.fit(mount.placeCell(), face, placed, ctrl ? faces : rackFaces(mc, pos, face));
+        });
         return new PlacementPreview(pos, hit.getDirection(), owner, withPose(p, cfg));
     }
 

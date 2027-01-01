@@ -7,6 +7,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.function.Function;
 import java.util.function.Predicate;
+import java.util.function.Supplier;
 import willow.train.hexie.base.spatial.model.AABB;
 import willow.train.hexie.base.spatial.model.Cell;
 import willow.train.hexie.base.spatial.model.Face;
@@ -35,6 +36,7 @@ public final class FreePlacePlacementController {
     /** Exact selection ray extension past block interaction range ({@code FreePlaceClientController:138}). */
     public static final double RAY_EXTEND_EPSILON = 1e-3;
     private static final double BOX_CLIP_EPSILON = 1e-7;
+    private static final int[] RACK_LEVELS = {0, -1, 1};
     // Minecraft allows 64 blocks. Include the rounding error in the float view vector.
     private static final double MAX_ROOF_SEGMENT = 64.0 + RAY_EXTEND_EPSILON;
 
@@ -176,42 +178,69 @@ public final class FreePlacePlacementController {
         Face along = nearestOppositeFace(-step.x(), -step.y(), -step.z());
         Cell target = offsetCell(source, along);
         if (target == null || !replaceable.test(target)) return Optional.empty();
-        FreePlaceConfig next = joinedRack(pose, step, along);
+        FreePlaceConfig next = joinedRack(source, pose, step, target);
         if (next == null) return Optional.empty();
         var patch = FreePlaceSurfaceMath.find(List.of(pose.selectionBounds()), source, face, hit);
         return Optional.of(new PlacementPreview(target, face, hit, patch.bounds(), next, false));
     }
 
-    /** Adjacent sections on the same wall inherit the closest rack's pose. Ctrl bypasses this. */
     public FreePlaceConfig snapToAdjacentRack(PlacementPreview preview, Function<Cell, FreePlaceConfig> lookup) {
-        FreePlaceConfig initial = preview.config();
-        Face wall = preview.surfaceFace();
-        if (initial.model() != FreePlaceModel.LUGGAGE_RACK || preview.fineGrid() || wall.dy() != 0) return initial;
-        FreePlaceConfig best = initial;
-        double closest = .5 * .5 + BOX_CLIP_EPSILON;
-        for (int side = -1; side <= 1; side += 2) {
-            Face along = nearestOppositeFace(wall.dz() * side, 0, -wall.dx() * side);
-            Cell source = offsetCell(preview.placeCell(), along.opposite());
-            FreePlaceConfig pose = source == null ? null : lookup.apply(source);
-            if (pose == null || pose.model() != FreePlaceModel.LUGGAGE_RACK || pose.yaw() != initial.yaw()) continue;
-            Vec step = pose.rotationQuat().rotate(new Vec(side, 0, 0));
-            FreePlaceConfig next = joinedRack(pose, step, along);
-            if (next == null) continue;
-            double distance = new Vec(initial.offsetX() - next.offsetX(), initial.offsetY() - next.offsetY(),
-                    initial.offsetZ() - next.offsetZ()).lengthSquared();
-            if (distance < closest) {
-                closest = distance;
-                best = next;
-            }
-        }
-        return best;
+        return snapToAdjacentRack(preview, lookup, preview::config);
     }
 
-    private static FreePlaceConfig joinedRack(FreePlaceConfig pose, Vec step, Face along) {
-        // The owner moves by a whole cell. Keep the remainder of the rotated step in the offset.
-        float x = (float) (pose.offsetX() + step.x() - along.dx());
-        float y = (float) (pose.offsetY() + step.y() - along.dy());
-        float z = (float) (pose.offsetZ() + step.z() - along.dz());
+    /** A joined rail already has its final pose. Only fit a loose placement to the wall
+     * (including a copied item), otherwise the fit would erase the row's wall clearance. */
+    public FreePlaceConfig snapToAdjacentRack(PlacementPreview preview, Function<Cell, FreePlaceConfig> lookup,
+                                               Supplier<FreePlaceConfig> loosePlacement) {
+        FreePlaceConfig initial = preview.config();
+        Face wall = preview.surfaceFace();
+        if (initial.model() != FreePlaceModel.LUGGAGE_RACK || preview.fineGrid() || wall.dy() != 0)
+            return loosePlacement.get();
+        Cell target = preview.placeCell();
+        Vec aim = RackMount.rear(target, initial);
+        FreePlaceConfig best = null;
+        double closest = Double.POSITIVE_INFINITY;
+        // A fractional station can cross a cell boundary. Pro and eaves can also
+        // store a rail one level above or below its neighbour. Stay in the wall column.
+        for (int side = -1; side <= 1; side += 2) {
+            Face towardSource = nearestOppositeFace(-wall.dz() * side, 0, wall.dx() * side);
+            Cell column = target;
+            for (int span = 1; span <= 2; span++) {
+                column = offsetCell(column, towardSource);
+                if (column == null) break;
+                boolean rowPresent = false;
+                for (int dy : RACK_LEVELS) {
+                    Cell source = dy == 0 ? column : offsetCell(column, dy < 0 ? Face.DOWN : Face.UP);
+                    FreePlaceConfig pose = source == null ? null : lookup.apply(source);
+                    if (pose == null || pose.model() != FreePlaceModel.LUGGAGE_RACK
+                            || RackMount.front(pose) != wall) continue;
+                    Vec step = pose.rotationQuat().rotate(new Vec(side, 0, 0));
+                    Vec delta = RackMount.rear(source, pose).add(step).sub(aim);
+                    // The cursor is on the skin. A deliberate gap (up to Pro's 1 m)
+                    // must not consume the half-section snap radius in the wall plane.
+                    double depth = delta.x() * wall.dx() + delta.z() * wall.dz();
+                    double along = delta.x() * wall.dz() - delta.z() * wall.dx();
+                    if (Math.abs(depth) > 1 + BOX_CLIP_EPSILON || Math.abs(delta.y()) > .5 + BOX_CLIP_EPSILON) continue;
+                    rowPresent = true;
+                    double distance = along * along + delta.y() * delta.y();
+                    if (distance > .25 + BOX_CLIP_EPSILON || distance >= closest) continue;
+                    FreePlaceConfig next = joinedRack(source, pose, step, target);
+                    if (next == null) continue;
+                    closest = distance;
+                    best = next;
+                }
+                // A farther member of the same row would extend back onto this one.
+                if (rowPresent) break;
+            }
+        }
+        return best != null ? best : loosePlacement.get();
+    }
+
+    private static FreePlaceConfig joinedRack(Cell source, FreePlaceConfig pose, Vec step, Cell target) {
+        // Advance by one rotated model width and express that pose in the actual target cell.
+        float x = (float) (pose.offsetX() + step.x() + (source.x() - target.x()));
+        float y = (float) (pose.offsetY() + step.y() + (source.y() - target.y()));
+        float z = (float) (pose.offsetZ() + step.z() + (source.z() - target.z()));
         if (Math.abs(x) > FreePlaceConfig.MAX_OFFSET || Math.abs(y) > FreePlaceConfig.MAX_OFFSET
                 || Math.abs(z) > FreePlaceConfig.MAX_OFFSET) return null;
         return pose.withOffset(x, y, z);

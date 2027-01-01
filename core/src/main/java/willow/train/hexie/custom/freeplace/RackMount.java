@@ -17,6 +17,28 @@ import willow.train.hexie.custom.sticker.StickerWindowPreviewClipper.SurfaceQuad
 public final class RackMount {
     private RackMount() {}
 
+    public static Face front(FreePlaceConfig pose) {
+        return switch (Math.round(pose.yaw() / 90f) % 4) {
+            case 1 -> Face.EAST;
+            case 2 -> Face.SOUTH;
+            case 3 -> Face.WEST;
+            default -> Face.NORTH;
+        };
+    }
+
+    static Vec rear(Cell owner, FreePlaceConfig pose) {
+        return new Vec(owner.x() + .5 + pose.offsetX(), owner.y() + .5 + pose.offsetY(),
+                owner.z() + .5 + pose.offsetZ()).add(pose.rotationQuat().rotate(new Vec(0, 0, .5)));
+    }
+
+    /** Copying to the opposite wall mirrors across the aisle, just like a Pro array.
+     * A half-turn would reverse the offset along the carriage as well. */
+    public static FreePlaceConfig mirrorAcrossAisle(FreePlaceConfig source) {
+        Face from = front(source);
+        var mirror = from.dx() == 0 ? FreePlaceConfig.MirrorMode.LEFT_RIGHT : FreePlaceConfig.MirrorMode.FRONT_BACK;
+        return source.transform(mirror, 0);
+    }
+
     /** Cast from the aisle at the actual mounting height. A triangle's centroid or
      * the maximum depth of the whole side panel is wrong under a curved roof. */
     public static Vec contact(Cell wall, Face front, Vec at, List<SurfaceQuad> faces) {
@@ -92,14 +114,12 @@ public final class RackMount {
         return Optional.empty();
     }
 
-    /** Preserve copied / joined height, pitch and lengthwise offset, changing only
-     * the depth of the attachment. Explicit offsets in the editor are never refit. */
+    /** Project a loose placement onto the skin. Joined rails keep their own depth. */
     public static FreePlaceConfig fit(Cell owner, Face front, FreePlaceConfig pose, List<SurfaceQuad> faces) {
         if (faces.isEmpty() || front.dy() != 0 || pose.model() != FreePlaceModel.LUGGAGE_RACK) return pose;
         var wall = new Cell(owner.x()-front.dx(), owner.y(), owner.z()-front.dz());
-        Vec center = new Vec(owner.x()+.5, owner.y()+.5, owner.z()+.5);
         Vec offset = new Vec(pose.offsetX(), pose.offsetY(), pose.offsetZ());
-        Vec rear = center.add(offset).add(pose.rotationQuat().rotate(new Vec(0, 0, .5)));
+        Vec rear = rear(owner, pose);
         Vec point = contact(wall, front, rear, faces);
         if (point == null) return pose;
         Vec adjusted = offset.add(point.sub(rear));

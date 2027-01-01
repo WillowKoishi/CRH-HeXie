@@ -7,6 +7,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.BiFunction;
 import willow.train.hexie.base.space.payload.FreePlaceCellData;
 import willow.train.hexie.base.space.payload.RackProfile;
 import willow.train.hexie.base.space.payload.WindowMotion.Style;
@@ -17,11 +18,11 @@ import willow.train.hexie.carbody.PartCatalog;
 import willow.train.hexie.custom.freeplace.FreePlaceConfig;
 import willow.train.hexie.custom.freeplace.FreePlaceModel;
 import willow.train.hexie.custom.freeplace.FreePlacePlacementController;
-import willow.train.hexie.custom.freeplace.FreePlacePlacementController.PlacementPreview;
 import willow.train.hexie.custom.freeplace.RackMount;
 import willow.train.hexie.custom.sticker.StickerData.*;
 import willow.train.hexie.custom.sticker.StickerPlaneMath;
 import willow.train.hexie.custom.sticker.StickerTransform;
+import willow.train.hexie.custom.sticker.StickerWindowPreviewClipper.SurfaceQuad;
 import willow.train.hexie.custom.sticker.WindowMechanics;
 import willow.train.hexie.custom.sticker.WindowPreset;
 import willow.train.hexie.itrains.CabinPattern;
@@ -190,7 +191,7 @@ final class ProLayout {
     private final Map<AnchorKey, StickerEntry> occupied = new HashMap<>();
     private final List<StickerEntry> windows = new ArrayList<>();
     private ITrainsCabinLayout cabin;
-    private final ITrainsRackSurfaces rackSurfaces;
+    private final BiFunction<Cell, Face, List<SurfaceQuad>> rackSurfaces;
     final List<Edit> objects = new ArrayList<>();
     final int capacity;
     private int minX = Integer.MAX_VALUE, minY = Integer.MAX_VALUE, minZ = Integer.MAX_VALUE;
@@ -200,7 +201,7 @@ final class ProLayout {
         this(scene, new ITrainsRackSurfaces(scene));
     }
 
-    private ProLayout(StageScene scene, ITrainsRackSurfaces surfaces) {
+    ProLayout(StageScene scene, BiFunction<Cell, Face, List<SurfaceQuad>> surfaces) {
         this.scene = scene;
         this.rackSurfaces = surfaces;
         int seats = 0;
@@ -307,7 +308,7 @@ final class ProLayout {
             var original = rackPose(target);
             if (original != null) {
                 return PLACER.extendRack(target, original, face, hit, cell -> !cells.containsKey(cell))
-                        .map(p -> Edit.seat(p.placeCell(), null, fitRack(p.placeCell(), p.config()))).orElse(null);
+                        .map(p -> Edit.seat(p.placeCell(), null, p.config())).orElse(null);
             }
             if (!rackWall(target)) return null;
             var cfg = template.afterSeat();
@@ -324,13 +325,12 @@ final class ProLayout {
             }
             return mount
                     .map(p -> {
-                        var placed = p.config().withRackProfile(cfg.rackProfile());
-                        if (cfg.pitch() == 0 && cfg.roll() == 0) {
-                            var preview = new PlacementPreview(p.placeCell(), p.surfaceFace(), p.hitPos(),
-                                    p.surfacePatch(), placed, p.fineGrid());
-                            placed = PLACER.snapToAdjacentRack(preview, this::rackPose);
-                        } else placed = placed.withRotation(placed.yaw(), cfg.pitch(), cfg.roll());
-                        return Edit.seat(p.placeCell(), null, RackMount.fit(p.placeCell(), inner, placed, faces));
+                        var placed = PLACER.snapToAdjacentRack(p, this::rackPose, () -> {
+                            var loose = p.config().withRackProfile(cfg.rackProfile())
+                                    .withRotation(p.config().yaw(), cfg.pitch(), cfg.roll());
+                            return RackMount.fit(p.placeCell(), inner, loose, faces);
+                        });
+                        return Edit.seat(p.placeCell(), null, placed);
                     })
                     .orElse(null);
         }

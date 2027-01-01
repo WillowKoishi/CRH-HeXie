@@ -202,6 +202,15 @@ public final class LuggageRackItemChecks {
         FreePlaceNbtCodec.writeCopiedConfig(clone, profile);
         var copiedProfile = FreePlaceNbtCodec.readCopiedConfig(clone).orElseThrow();
         assert copiedProfile.equals(profile) && copiedProfile.toCellData().member() == null;
+        var offset = copiedProfile.withOffset(.125f, .1f, .30f).withRotation(90, 3, 6);
+        var opposite = FreePlaceNbtCodec.applyCopiedPoseForPlacement(offset, 270, 0, 0, 0, false);
+        assert opposite.equals(offset.transform(FreePlaceConfig.MirrorMode.FRONT_BACK, 0));
+        var transverse = offset.withRotation(0, 3, 6);
+        assert FreePlaceNbtCodec.applyCopiedPoseForPlacement(transverse, 180, 0, 0, 0, false)
+                .equals(transverse.transform(FreePlaceConfig.MirrorMode.LEFT_RIGHT, 0));
+        assert FreePlaceNbtCodec.applyCopiedPoseForPlacement(offset, 270, 0, .125f, -.25f, true)
+                .equals(offset.withRotation(270, 3, 6).withOffset(0, .125f, -.25f));
+        assert FreePlaceNbtCodec.applyCopiedPoseForPlacement(offset, 180, 0, 0, 0, false).equals(offset.rotateCW(1));
         for (boolean fine : List.of(false, true)) {
             var adjusted = FreePlaceNbtCodec.applyCopiedPoseForPlacement(copiedProfile, 180, 0, .125f, 0, fine);
             assert adjusted.rackProfile().equals(RackProfile.DUPLEX);
