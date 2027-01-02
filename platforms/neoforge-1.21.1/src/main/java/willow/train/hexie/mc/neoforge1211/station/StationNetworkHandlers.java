@@ -21,6 +21,7 @@ import willow.train.hexie.station.sign.GroundStationSignService;
 public final class StationNetworkHandlers {
     private static final Logger LOGGER = LoggerFactory.getLogger("HeXie-Station-Net");
 
+    private static final PacketId LIFT = PacketId.hexie("station/noodle_lift");
     public static final PacketId GROUND_STATION_SIGN_UPDATE = GroundStationSignProtocol.UPDATE_C2S;
 
     private static volatile boolean registered;
@@ -31,6 +32,9 @@ public final class StationNetworkHandlers {
         if (registered) return;
         registered = true;
 
+        HexieCore.network().register(PacketDirection.C2S, LIFT, (ctx, payload) -> {
+            if (payload.length == 1) ctx.senderPlayerId().ifPresent(id -> NoodleDining.lift(id, Byte.toUnsignedInt(payload[0])));
+        });
         HexieCore.network().register(PacketDirection.C2S, GROUND_STATION_SIGN_UPDATE, (ctx, payload) -> {
             UUID senderId = ctx.senderPlayerId().orElse(null);
             if (senderId == null) return;
@@ -38,6 +42,10 @@ public final class StationNetworkHandlers {
             if (player == null) return;
             handleGroundStationSignUpdate(player, payload);
         });
+    }
+
+    public static void lift(int steps) {
+        HexieCore.network().sendToServer(LIFT, new byte[]{(byte) steps});
     }
 
     public static void sendGroundStationSignUpdate(BlockPos pos, String[] fields) {

@@ -195,15 +195,6 @@ public final class StickerModifiedModelCache {
         return false;
     }
 
-    /**
-     * Test-only helper simulating a cold restart by clearing the in-memory RAM maps without
-     * touching or deleting any {@code .hxsm} files on disk. NEVER call in runtime code.
-     */
-    public static void clearMemoryForTest() {
-        WORLD_CACHE.ready.clear();
-        STRUCTURE_CACHE.ready.clear();
-    }
-
     /** Persistent-cache lookup/build for world-block parametric window cutouts. */
     public static WorldCutResult getOrCutWorldBlock(CompiledMesh host, List<WindowOp> ops) {
         return getOrCutWorldBlock(host, ops, true);

@@ -1,6 +1,8 @@
 {
   "default_category": "hexie:dining",
   "entries": [
+    { "item": "hexie:noodle_fork", "order": 71, "when_mod_loaded": "neoforge" },
+    { "item": "hexie:empty_noodle_cup", "order": 72, "when_mod_loaded": "neoforge" },
     {
       "item": "hexie:breakfast_box_a",
       "order": 20,

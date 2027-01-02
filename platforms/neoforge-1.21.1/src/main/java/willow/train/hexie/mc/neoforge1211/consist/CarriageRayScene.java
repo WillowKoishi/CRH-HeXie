@@ -61,28 +61,32 @@ public final class CarriageRayScene {
     // sweep for the world index and build the local tree on the first query.
     static final class Owners {
         final double radius;
-        final List<Cell> racks;
+        final List<Cell> racks, tables;
         private RayIndex<Cell> tree;
         private List<Cell> animated;
         private CarriageAttachmentsMsg attachmentSnapshot;
         private List<CarriageAttachmentsMsg.AttachmentEntry> bogeys = List.of();
 
-        private Owners(double radius, List<Cell> racks) {
+        private Owners(double radius, List<Cell> racks, List<Cell> tables) {
+            this.tables = tables;
             this.radius = radius;
             this.racks = racks;
         }
 
         Owners(Map<Cell, BlockStateData> cells) {
+            var mealTables = new java.util.ArrayList<Cell>();
             double x = 0, y = 0, z = 0;
             var found = new java.util.ArrayList<Cell>();
             for (var e : cells.entrySet()) {
                 Cell c = e.getKey();
                 if (e.getValue().blockId().isHexie() && "free_place_luggage_rack".equals(e.getValue().blockId().path())) found.add(c);
+                if (e.getValue().blockId().isHexie() && "yz_table".equals(e.getValue().blockId().path())) mealTables.add(c);
                 double p = padding(e.getValue());
                 x = Math.max(x, Math.max(p - c.x(), c.x() + 1.0 + p));
                 y = Math.max(y, Math.max(p - c.y(), c.y() + 1.0 + p));
                 z = Math.max(z, Math.max(p - c.z(), c.z() + 1.0 + p));
             }
+            tables = List.copyOf(mealTables);
             racks = List.copyOf(found);
             radius = Math.sqrt(x*x + y*y + z*z) + MovingPartRay.BOGEY_PICK_MARGIN;
         }
@@ -133,7 +137,12 @@ public final class CarriageRayScene {
     // Never keep the interaction tree or a world-space entry for an absent car.
     Owners boundsOnly(UUID id) {
         var parts = owners.get(id);
-        return parts == null ? null : new Owners(parts.radius, parts.racks);
+        return parts == null ? null : new Owners(parts.radius, parts.racks, parts.tables);
+    }
+
+    List<Cell> tableCells(UUID id) {
+        var parts = owners.get(id);
+        return parts == null ? List.of() : parts.tables;
     }
 
     List<Cell> rackCells(UUID id) {

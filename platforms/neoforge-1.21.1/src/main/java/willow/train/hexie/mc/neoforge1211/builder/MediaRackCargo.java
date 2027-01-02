@@ -66,6 +66,17 @@ final class MediaRackCargo extends SavedData {
             slots.add(slot);
         }
         record.put("Racks", slots);
+        ListTag meals = new ListTag();
+        for (var meal : cargo.meals()) {
+            var tag = new CompoundTag();
+            tag.putInt("Car", meal.carriage());
+            tag.putInt("X", meal.cell().x());
+            tag.putInt("Y", meal.cell().y());
+            tag.putInt("Z", meal.cell().z());
+            willow.train.hexie.mc.neoforge1211.station.MealTableEntity.write(tag, meal.data());
+            meals.add(tag);
+        }
+        record.put("Meals", meals);
         if (!cargo.floorSuitcases().isEmpty()) {
             ListTag suitcases = new ListTag();
             for (var sc : cargo.floorSuitcases()) {
@@ -116,7 +127,15 @@ final class MediaRackCargo extends SavedData {
         CompoundTag rec = records.getCompound(key);
         var slots = rec.getList("Racks", Tag.TAG_COMPOUND);
         var suitcasesTag = rec.getList("FloorSuitcases", Tag.TAG_COMPOUND);
-        if (slots.isEmpty() && suitcasesTag.isEmpty()) throw new InvalidReceipt();
+        var mealTags = rec.getList("Meals", Tag.TAG_COMPOUND);
+        if (slots.isEmpty() && suitcasesTag.isEmpty() && mealTags.isEmpty()) throw new InvalidReceipt();
+        var meals = new ArrayList<RackCargo.Meal>();
+        for (int i = 0; i < mealTags.size(); i++) {
+            var tag = mealTags.getCompound(i);
+            var cell = new Cell(tag.getInt("X"), tag.getInt("Y"), tag.getInt("Z"));
+            meals.add(new RackCargo.Meal(tag.getInt("Car"), cell,
+                    willow.train.hexie.mc.neoforge1211.station.MealTableEntity.read(tag)));
+        }
         var loads = new ArrayList<RackCargo.Load>(slots.size());
         for (int i = 0; i < slots.size(); i++) {
             var slot = slots.getCompound(i);
@@ -146,7 +165,7 @@ final class MediaRackCargo extends SavedData {
             floorSuitcases.add(new RackCargo.FloorSuitcase(st.getInt("Car"), cell, data));
         }
         reserved.add(key);
-        return new Claim(key, new RackCargo(loads, floorSuitcases));
+        return new Claim(key, new RackCargo(loads, floorSuitcases, meals));
     }
 
     final class Claim implements AutoCloseable {

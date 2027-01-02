@@ -1,6 +1,11 @@
 {
-  "parent": "minecraft:item/generated",
-  "textures": {
-    "layer0": "hexie:item/diet/mushroom_chicken_noodles"
+  "parent": "minecraft:builtin/entity",
+  "textures": { "particle": "hexie:item/diet/mushroom_chicken_noodles" },
+  "display": {
+    "ground": { "translation": [0, 3, 0], "scale": [0.35, 0.35, 0.35] },
+    "thirdperson_righthand": { "translation": [0, 3, 0], "scale": [0.32, 0.32, 0.32] },
+    "thirdperson_lefthand": { "translation": [0, 3, 0], "scale": [0.32, 0.32, 0.32] },
+    "firstperson_righthand": { "rotation": [16, 0, 0], "scale": [0.46, 0.46, 0.46] },
+    "firstperson_lefthand": { "rotation": [16, 0, 0], "scale": [0.46, 0.46, 0.46] }
   }
 }

@@ -100,6 +100,7 @@ public final class BlockEntityPayloadCodec {
     public static final BlockId BE_OMNI_CONSOLE = BlockId.hexie("omni_console");
     public static final BlockId BE_LEGACY_CUSTOM_DRIVING_CONSOLE = BlockId.hexie("custom_driving_console");
     public static final BlockId BE_SUITCASE = BlockId.hexie("suitcase");
+    public static final BlockId BE_TABLE = BlockId.hexie("yz_table");
 
     public static final BlockId BE_CARRIAGE_TYPE_SIGN = BlockId.hexie("carriage_type_sign");
     public static final BlockId BE_CARRIAGE_NO_SIGN = BlockId.hexie("carriage_no_sign");
@@ -239,6 +240,8 @@ public final class BlockEntityPayloadCodec {
         BlockId beId = beRl != null ? new BlockId(beRl.getNamespace(), beRl.getPath()) : null;
 
         // Direct O(1) fast paths avoiding per-sweep saveWithoutMetadata() + NBT round-trips
+        if (be instanceof willow.train.hexie.mc.neoforge1211.station.MealTableEntity table)
+            return table.meals().cups().isEmpty() ? Optional.empty() : Optional.of(table.meals());
         if (be instanceof FreePlaceBlockEntity placed) {
             return Optional.of(placed.rackData());
         }
@@ -1013,6 +1016,18 @@ public final class BlockEntityPayloadCodec {
         registerSubCodec(BE_OMNI_CONSOLE, OmniConsoleCellData.class, omniConsoleCodec);
         registerSubCodec(BE_LEGACY_CUSTOM_DRIVING_CONSOLE, null, omniConsoleCodec);
 
+        registerSubCodec(BE_TABLE, willow.train.hexie.base.space.payload.TableMealData.class,
+                new PayloadSubCodec<>() {
+                    @Override public willow.train.hexie.base.space.payload.TableMealData read(
+                            CompoundTag tag, BlockState state, BlockPos pos) {
+                        return willow.train.hexie.mc.neoforge1211.station.MealTableEntity.read(tag);
+                    }
+                    @Override public void write(CompoundTag tag, willow.train.hexie.base.space.payload.TableMealData data,
+                                                BlockState state, BlockPos pos) {
+                        willow.train.hexie.mc.neoforge1211.station.MealTableEntity.write(tag, data);
+                    }
+                });
+
         registerSubCodec(BE_SUITCASE, willow.train.hexie.base.space.payload.SuitcaseCellData.class,
                 new PayloadSubCodec<>() {
                     @Override
@@ -1150,6 +1165,7 @@ public final class BlockEntityPayloadCodec {
         registerBlockAlias(BlockId.hexie("crh2a_nonstandard_driving_console"), BE_DRIVING_CONSOLE);
         registerBlockAlias(BlockId.hexie("omni_console"), BE_OMNI_CONSOLE);
         registerBlockAlias(BlockId.hexie("custom_driving_console"), BE_OMNI_CONSOLE);
+        registerBlockAlias(BE_TABLE, BE_TABLE);
         registerBlockAlias(BlockId.hexie("suitcase"), BE_SUITCASE);
         registerBlockAlias(BlockId.hexie("general_janney_coupler"), BE_COUPLER);
         registerBlockAlias(BlockId.hexie("scharfenberg_coupler"), BE_COUPLER);

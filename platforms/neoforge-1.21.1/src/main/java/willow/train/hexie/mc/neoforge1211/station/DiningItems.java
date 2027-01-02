@@ -29,6 +29,15 @@ public final class DiningItems {
     public static final DeferredItem<Item> SPICED_EGG = food("six_spice_egg", 6, 0.7f, true);
     public static final DeferredItem<Item> CENTURY_EGG = food("century_egg", 5, 0.6f, true);
 
+    public static final DeferredItem<NoodleFork> FORK = ITEMS.register("noodle_fork", NoodleFork::new);
+    public static final DeferredItem<Item> EMPTY_CUP = ITEMS.registerSimpleItem("empty_noodle_cup");
+    public static final DeferredItem<NoodleItem> BRAISED = ITEMS.register("braised_beef_noodles",
+            () -> new NoodleItem(willow.train.hexie.base.space.payload.TableMealData.Flavor.BRAISED));
+    public static final DeferredItem<NoodleItem> SPICY = ITEMS.register("spicy_beef_noodles",
+            () -> new NoodleItem(willow.train.hexie.base.space.payload.TableMealData.Flavor.SPICY));
+    public static final DeferredItem<NoodleItem> MUSHROOM = ITEMS.register("mushroom_chicken_noodles",
+            () -> new NoodleItem(willow.train.hexie.base.space.payload.TableMealData.Flavor.MUSHROOM));
+
     private DiningItems() {}
 
     static void register() {
@@ -38,9 +47,6 @@ public final class DiningItems {
         ITEMS.registerSimpleItem("uncooked_century_egg_congee");
         food("yuzhongyu_sausage", 4, 0.5f, false);
         food("dried_radish", 2, 0.3f, false);
-        food("braised_beef_noodles", 6, 0.5f, false);
-        food("spicy_beef_noodles", 6, 0.5f, false);
-        food("mushroom_chicken_noodles", 6, 0.5f, false);
         meal("fried_instant_noodles", 9, () -> Items.BOWL);
         meal("breakfast_box_a", 16, MEAL_BOX);
         meal("breakfast_box_b", 12, MEAL_BOX);

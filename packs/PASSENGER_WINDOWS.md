@@ -42,8 +42,6 @@ public WindowProfile windowProfile(String blockPath) {
 - `PassengerWindow` 交付可刷新的只读几何快照。Core 的 `WindowLeanPath` 解算路径，Consist 的 `WindowLeanCamera` 负责跟随、遮挡检查及退出。随心窗继续由 `StickerPassengerWindow` 提供实际裁切边界。
 - 新增不同的开合机制或非矩形净空时，可实现新的 `PassengerWindow` 并提供 `clear` 检查。车窗消失时 `refresh` 返回 null，几何未改变时返回原快照。
 
-## 回归检查
+## 游戏内检查
 
-运行 `gradlew.bat --offline :core:windowChecks :platforms:neoforge-1.21.1:windowDragChecks`。新增车型时，在 `WindowProfileChecks` 中加入实测窗洞中心与开口断言。
-
-游戏内还需从车厢两侧分别验证静态和运行中的列车。重点检查镜像宽窗的两半、CRH 跨两格高的车厢板上半段、坐姿靠窗、探头时由另一名玩家关窗、旁车经过，以及长按只切换一次。
+新增车型时，从车厢两侧分别验证静态和运行中的列车。重点检查镜像宽窗的两半、CRH 跨两格高的车厢板上半段、坐姿靠窗、探头时由另一名玩家关窗、旁车经过，以及长按只切换一次。

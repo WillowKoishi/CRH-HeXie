@@ -120,7 +120,8 @@ public final class HexieNeoForgeClientInit {
         NeoForgeSignMetricsProvider.install();
         consumer = new HexieV3NeoForgeRenderConsumer();
         consumer.attachToRenderer(be ->
-                be instanceof willow.train.hexie.mc.neoforge1211.custom.FreePlaceBlockEntity placed
+                be instanceof willow.train.hexie.mc.neoforge1211.station.MealTableEntity
+                || be instanceof willow.train.hexie.mc.neoforge1211.custom.FreePlaceBlockEntity placed
                         && willow.train.hexie.mc.neoforge1211.custom.client.LuggageRackRenderer.needsNative(placed));
         HexieCore.renderer().register(consumer);
 
@@ -150,6 +151,7 @@ public final class HexieNeoForgeClientInit {
         modBus.addListener(net.neoforged.bus.api.EventPriority.LOW, consumer.compiler()::wrapStaticShellModels);
         CustomClientInit.install(modBus);
         willow.train.hexie.mc.neoforge1211.custom.client.LuggageRackRenderer.install();
+        willow.train.hexie.mc.neoforge1211.station.client.DiningClient.install(modBus);
         modBus.addListener(willow.train.hexie.mc.neoforge1211.custom.client.ModelWorkbenchItemRenderer::registerClientExtensions);
         modBus.addListener(willow.train.hexie.mc.neoforge1211.custom.client.ModelWorkbenchItemRenderer::onModifyBakingResult);
         willow.train.hexie.mc.neoforge1211.custom.client.CustomClientAssetCache.manager().loadPaintIndexAsync();
@@ -214,6 +216,8 @@ public final class HexieNeoForgeClientInit {
     }
 
     private static void registerEntityRenderers(EntityRenderersEvent.RegisterRenderers event) {
+        event.registerBlockEntityRenderer(NeoForgeStationRegistries.TABLE_BE.get(),
+                context -> new willow.train.hexie.mc.neoforge1211.station.client.MealRenderer());
         event.registerBlockEntityRenderer(
                 willow.train.hexie.mc.neoforge1211.custom.NeoForgeCustomRegistries.FREE_PLACE_BE.get(),
                 context -> new willow.train.hexie.mc.neoforge1211.custom.client.LuggageRackRenderer());

@@ -439,6 +439,17 @@ public final class CarriagePickVolumes {
                     if (!data.leftCargo().isEmpty()) addTranslated(out, cell, PickSubPart.DEFAULT, LuggageRack.itemBounds(pose, true), true);
                     if (!data.rightCargo().isEmpty()) addTranslated(out, cell, PickSubPart.DEFAULT, LuggageRack.itemBounds(pose, false), true);
                 }
+                case "yz_table" -> {
+                    var table = state.payloadAs(willow.train.hexie.base.space.payload.TableMealData.class);
+                    table.ifPresent(data -> {
+                        double r = willow.train.hexie.base.space.payload.TableMealData.RADIUS;
+                        for (var cup : data.cups())
+                            addTranslated(out, cell, PickSubPart.DEFAULT, new AABB(
+                                    (cup.x()-r)/16, 15./16, (cup.z()-r)/16,
+                                    (cup.x()+r)/16, 18./16, (cup.z()+r)/16), true);
+                    });
+                    return false; // Also pick the table itself.
+                }
                 case "suitcase" -> {
                     SuitcaseCellData data = state.payloadAs(SuitcaseCellData.class).orElse(SuitcaseCellData.DEFAULT);
                     addTranslated(out, cell, PickSubPart.DEFAULT, data.selectionBounds(), true);

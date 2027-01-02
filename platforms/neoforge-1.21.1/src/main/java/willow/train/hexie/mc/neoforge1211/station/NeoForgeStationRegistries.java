@@ -69,7 +69,7 @@ public final class NeoForgeStationRegistries {
 
     public static final DeferredBlock<YZTableBlock> YZ_TABLE = registerBlock(
             "yz_table",
-            () -> new YZTableBlock(BlockBehaviour.Properties.of()
+            () -> new YZTableBlock(BlockBehaviour.Properties.of().dynamicShape()
                     .mapColor(MapColor.NONE).strength(1.5f, 3.0f).sound(SoundType.STONE)
                     .requiresCorrectToolForDrops()),
             b -> new PartBlockItem(b, new Item.Properties()));
@@ -172,7 +172,7 @@ public final class NeoForgeStationRegistries {
 
     public static final DeferredBlock<PanelBlockHalf> BOILING_WATER_PLACE = registerBlock(
             "boiling_water_place",
-            () -> new PanelBlockHalf(BlockBehaviour.Properties.of()
+            () -> new WaterDispenserBlock(BlockBehaviour.Properties.of()
                     .mapColor(MapColor.NONE).strength(1.5f, 3.0f).sound(SoundType.STONE)
                     .requiresCorrectToolForDrops()),
             b -> new PartBlockItem(b, new Item.Properties()));
@@ -254,6 +254,10 @@ public final class NeoForgeStationRegistries {
     // BlockEntityTypes & MenuTypes (exact legacy save-compatible IDs)
     // ---------------------------------------------------------------------
 
+    public static final DeferredHolder<BlockEntityType<?>, BlockEntityType<MealTableEntity>> TABLE_BE =
+            BLOCK_ENTITIES.register("yz_table", () -> BlockEntityType.Builder
+                    .of(MealTableEntity::new, YZ_TABLE.get()).build(null));
+
     public static final DeferredHolder<BlockEntityType<?>, BlockEntityType<GroundStationSignEntity>> GROUND_STATION_SIGN_BE =
             BLOCK_ENTITIES.register("ground_station_sign", () -> BlockEntityType.Builder
                     .of(GroundStationSignEntity::new, GROUND_STATION_SIGN.get()).build(null));
@@ -303,6 +307,7 @@ public final class NeoForgeStationRegistries {
 
     public static void register(IEventBus modBus) {
         DiningItems.register();
+        NoodleDining.install();
         BLOCKS.register(modBus);
         ITEMS.register(modBus);
         BLOCK_ENTITIES.register(modBus);

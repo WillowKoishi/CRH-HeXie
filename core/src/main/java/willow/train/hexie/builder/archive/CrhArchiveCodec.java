@@ -851,6 +851,8 @@ public final class CrhArchiveCodec {
     }
 
     private static BlockStateData blueprintState(BlockStateData state) {
+        if (state.payload().orElse(null) instanceof willow.train.hexie.base.space.payload.TableMealData)
+            return state.withPayload(java.util.Optional.empty());
         return state.payload().orElse(null) instanceof FreePlaceCellData rack && rack.hasCargo()
                 ? state.withPayload(rack.withCargo("", "")) : state;
     }
@@ -993,6 +995,9 @@ public final class CrhArchiveCodec {
         CellPayload payload = CellPayloadBinaryCodec.read(in);
         if (payload instanceof FreePlaceCellData rack && rack.hasCargo()) {
             throw new IOException("Blueprints cannot supply luggage rack contents");
+        }
+        if (payload instanceof willow.train.hexie.base.space.payload.TableMealData) {
+            throw new IOException("Blueprints cannot supply table meals");
         }
         if (payload instanceof willow.train.hexie.base.space.payload.SuitcaseCellData) {
             throw new IOException("Blueprints cannot supply floor suitcase contents");

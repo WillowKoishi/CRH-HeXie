@@ -732,14 +732,6 @@ public final class CarriageFlowCatalog {
         return Collections.unmodifiableMap(new LinkedHashMap<>(REGISTERED_CUSTOM_MODELS));
     }
 
-    /** Clears all static registrations (intended strictly for unit test isolation). */
-    public static synchronized void clearRegisteredForTest() {
-        REGISTERED_DECLARATIONS.clear();
-        REGISTERED_PAGES.clear();
-        REGISTERED_CUSTOM_MODELS.clear();
-        TRACK_PREDICATES.clear();
-    }
-
     // =========================================================================
     // Internal Parsing & Defensive Copy Helpers
     // =========================================================================

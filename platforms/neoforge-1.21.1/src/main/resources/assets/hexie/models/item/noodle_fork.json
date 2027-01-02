@@ -1,0 +1,5 @@
+{
+  "parent": "minecraft:item/handheld",
+  "textures": { "layer0": "hexie:item/diet/noodle_fork" },
+  "overrides": [{ "predicate": { "hexie:lift": 1 }, "model": "hexie:item/fork_lift" }]
+}

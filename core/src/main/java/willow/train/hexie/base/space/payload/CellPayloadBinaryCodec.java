@@ -143,6 +143,16 @@ public final class CellPayloadBinaryCodec {
             writeWorkbenchCollider(out, wc);
         } else if (payload instanceof StationDeviceCellData sd) {
             writeStationDevice(out, sd);
+        } else if (payload instanceof TableMealData table) {
+            out.writeByte(table.cups().size());
+            for (var cup : table.cups()) {
+                out.writeFloat(cup.x());
+                out.writeFloat(cup.z());
+                out.writeUTF(cup.flavor().name());
+                out.writeLong(cup.readyAt());
+                out.writeByte(cup.bites());
+                writeUtf(out, cup.stack(), FreePlaceCellData.MAX_CARGO_LENGTH);
+            }
         } else if (payload instanceof SuitcaseCellData sc) {
             writeSuitcase(out, sc);
         } else if (payload instanceof OpaqueNbtFallback o) {
@@ -203,6 +213,15 @@ public final class CellPayloadBinaryCodec {
             case CellPayload.TAG_WORKBENCH_COLLIDER -> readWorkbenchCollider(in);
             case CellPayload.TAG_STATION_DEVICE -> readStationDevice(in);
             case CellPayload.TAG_SUITCASE -> readSuitcase(in);
+            case CellPayload.TAG_TABLE_MEAL -> {
+                int count = in.readUnsignedByte();
+                var cups = new java.util.ArrayList<TableMealData.Cup>(count);
+                for (int i = 0; i < count; i++)
+                    cups.add(new TableMealData.Cup(in.readFloat(), in.readFloat(),
+                            TableMealData.Flavor.valueOf(in.readUTF()), in.readLong(), in.readByte(),
+                            readUtf(in, FreePlaceCellData.MAX_CARGO_LENGTH)));
+                yield new TableMealData(cups);
+            }
             case CellPayload.TAG_OPAQUE_NBT -> readOpaqueNbt(in);
             default -> throw new IOException("Unknown CellPayload tag: 0x" + Integer.toHexString(tag));
         };

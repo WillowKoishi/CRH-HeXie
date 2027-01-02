@@ -54,7 +54,7 @@ final class AnimationChanges {
                 && next.payload().orElse(null) instanceof FreePlaceCellData b && a.withCargoFrom(b).equals(b)) {
             return ANIMATION;
         }
-        if (sameProps && "suitcase".equals(path)) {
+        if (sameProps && ("suitcase".equals(path) || "yz_table".equals(path))) {
             return ANIMATION;
         }
         if (willow.train.hexie.traincontrol.cab.DrivingConsoleVisualEmitter.isConsoleBlockPath(path)) {

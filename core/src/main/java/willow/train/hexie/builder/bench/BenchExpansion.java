@@ -110,6 +110,8 @@ final class BenchExpansion {
                 if (overwrite) {
                     for (Cell cell : all.keySet()) {
                         if (RackCargo.occupied(tracked.getBlock(cell))
+                                || !tracked.getBlock(cell).payloadAs(willow.train.hexie.base.space.payload.TableMealData.class)
+                                        .orElse(willow.train.hexie.base.space.payload.TableMealData.EMPTY).cups().isEmpty()
                                 || RackCargo.isFloorSuitcase(tracked.getBlock(cell))) {
                             throw new IllegalStateException("Empty the luggage before overwriting it at " + cell);
                         }

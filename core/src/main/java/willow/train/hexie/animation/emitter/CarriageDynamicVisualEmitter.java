@@ -582,6 +582,7 @@ public final class CarriageDynamicVisualEmitter {
     private final Map<Long, Long> groupSigs = new HashMap<>();
     private final Map<Long, Long> groupRevs = new HashMap<>();
     private final Map<UUID, CarriageFrame> previousFrames = new HashMap<>();
+    private final Map<UUID, MealEmitter> meals = new HashMap<>();
     private CarriageFrame spareFrame;
 
     private record VisibleDesk(Cell cell, BlockStateData block, boolean shunting) {}
@@ -872,6 +873,7 @@ public final class CarriageDynamicVisualEmitter {
         groupSigs.clear();
         groupRevs.clear();
         previousFrames.clear();
+        meals.clear();
         spareFrame = null;
         activeTargets.clear();
     }
@@ -882,6 +884,7 @@ public final class CarriageDynamicVisualEmitter {
         attachmentsCacheByCarriage.remove(carriageId);
         rigidBundleByCarriage.remove(carriageId);
         staticSignageByCarriage.remove(carriageId);
+        meals.remove(carriageId);
         CarriageFrame children = previousFrames.remove(carriageId);
         if (children != null) {
             for (Long gid : children.removedGroups(null)) {
@@ -1961,6 +1964,8 @@ public final class CarriageDynamicVisualEmitter {
         }
 
         private List<DynamicCellEntry> prepareAttachments() {
+            emitCargo("table:meals", RenderPose.IDENTITY,
+                    meals.computeIfAbsent(carId, id -> new MealEmitter()).submit(ctx.cells(), builder));
             if (!mergeRigid) {
                 staticSignageByCarriage.remove(carId);
                 for (BogeyAttachmentPayload bp : parsedAtt.attachedBogeys) {

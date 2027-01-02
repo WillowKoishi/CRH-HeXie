@@ -917,6 +917,8 @@ public final class NeoForgeConsistClientBridge {
         return pickScene.animatedCells(id);
     }
 
+    public static List<Cell> tableCells(UUID id) { return pickScene.tableCells(id); }
+
     public static List<Cell> rackCells(UUID id) {
         return pickScene.rackCells(id);
     }
@@ -1576,6 +1578,7 @@ public final class NeoForgeConsistClientBridge {
                 || "free_place".equals(path)
                 || "free_place_soft_seat".equals(path)
                 || "free_place_luggage_rack".equals(path)
+                || "yz_table".equals(path)
                 || "suitcase".equals(path)
                 || "original_color_window_25z_level".equals(path)) {
             return true;

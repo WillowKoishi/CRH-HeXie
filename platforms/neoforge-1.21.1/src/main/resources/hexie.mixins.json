@@ -46,6 +46,8 @@
     "MixinClientLevelChunkEvents",
     "MixinClientLevelBlockUpdate",
     "MixinClientPacketListenerBeSync",
+    "MixinDiningLook",
+    "MixinDiningArm",
     "MixinSuitcasePlayerModel",
     "MixinSuitcaseItemInHandLayer"
   ],
